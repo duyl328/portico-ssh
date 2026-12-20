@@ -85,14 +85,9 @@ struct MainView: View {
                                 workspaceHeader
                                 ZStack {
                                     activeContent
-                                        .id(store.activeSection)
-                                        .transition(.asymmetric(
-                                            insertion: .opacity.combined(with: .offset(y: 6)),
-                                            removal: .opacity
-                                        ))
+                                        .transition(.opacity.combined(with: .offset(y: 4)))
                                 }
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .animation(.easeOut(duration: 0.18), value: store.activeSection)
                             }
                         }
                     }
@@ -195,6 +190,9 @@ struct MainView: View {
         .sheet(item: $store.inspectingSecret) { secret in
             KeyDetailSheet(store: store, secret: secret)
         }
+        .sheet(item: $store.portForwardDraft) { draft in
+            PortForwardSheet(store: store, draft: draft)
+        }
         .sheet(isPresented: $store.showVaultSheet) {
             VaultSheet(store: store)
         }
@@ -217,6 +215,12 @@ struct MainView: View {
         .sheet(isPresented: $store.showImportKeySheet) {
             ImportPrivateKeySheet(store: store)
         }
+        .sheet(isPresented: $store.showExportBackupSheet) {
+            VaultExportBackupSheet(store: store)
+        }
+        .sheet(isPresented: $store.showImportBackupSheet) {
+            VaultImportBackupSheet(store: store)
+        }
         .task {
             await store.bootstrap()
         }
@@ -235,6 +239,7 @@ struct MainView: View {
         store.showAddHostSheet
             || store.editingHost != nil
             || store.inspectingSecret != nil
+            || store.portForwardDraft != nil
             || store.showVaultSheet
             || store.showProfileSheet
             || store.showEnrollKeySheet
@@ -380,11 +385,11 @@ struct MainView: View {
                         badge: item == .containers && store.totalContainerCount > 0 ? "\(store.totalContainerCount)" : nil,
                         dotColor: nil
                     ) {
-                        store.fullScreenTerminalSessionId = nil
-                        if item == .status && store.activeSection == .status {
-                            store.closeInspector()
-                        }
-                        withAnimation(.easeOut(duration: 0.18)) {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            store.fullScreenTerminalSessionId = nil
+                            if item == .status {
+                                store.inspectingHostId = nil
+                            }
                             store.activeSection = item
                         }
                     }
@@ -492,8 +497,8 @@ struct MainView: View {
                             ? ((store.vaultStatus?.unlocked == true) ? PorticoTheme.healthy : PorticoTheme.warn)
                             : nil
                     ) {
-                        store.fullScreenTerminalSessionId = nil
-                        withAnimation(.easeOut(duration: 0.18)) {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            store.fullScreenTerminalSessionId = nil
                             store.activeSection = item
                         }
                     }
@@ -615,7 +620,9 @@ struct MainView: View {
             ContainersView(store: store)
         case .keys:
             VaultView(store: store)
-        case .snippets, .ai, .settings:
+        case .settings:
+            SettingsView(store: store)
+        case .snippets, .ai:
             SecondarySectionView(store: store, section: store.activeSection)
         }
     }

@@ -18,9 +18,7 @@ struct VaultView: View {
                         Text(vaultTitle)
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(PorticoTheme.textPrimary)
-                        Text(store.vaultAutoManaged
-                            ? "Argon2id + XChaCha20-Poly1305 · 本机自动无感解锁 · 私钥仅驻留内存永不落盘"
-                            : "Argon2id + XChaCha20-Poly1305 · 私钥仅驻留守护进程内存，永不落盘")
+                        Text("Argon2id + XChaCha20-Poly1305 · \(store.deviceKeyStorageKind.title) · 私钥仅驻留内存")
                             .font(PorticoTheme.monoSmall)
                             .foregroundStyle(PorticoTheme.textTertiary)
                     }
@@ -28,10 +26,22 @@ struct VaultView: View {
                     Spacer()
 
                     if store.vaultStatus?.unlocked == true {
-                        Button("手动锁定") {
-                            Task { await store.lockVault() }
+                        HStack(spacing: 8) {
+                            Button("导出备份") {
+                                store.showExportBackupSheet = true
+                            }
+                            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+
+                            Button("恢复备份") {
+                                store.showImportBackupSheet = true
+                            }
+                            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+
+                            Button("手动锁定") {
+                                Task { await store.lockVault() }
+                            }
+                            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
                         }
-                        .buttonStyle(TahoeSecondaryButtonStyle())
                     } else if store.vaultAutoManaged {
                         Button("一键解锁") {
                             Task { await store.unlockVaultAutomatically() }
@@ -240,8 +250,6 @@ struct SecondarySectionView: View {
                     snippetsContent
                 case .ai:
                     aiContent
-                case .settings:
-                    settingsContent
                 default:
                     EmptyView()
                 }
@@ -414,105 +422,5 @@ struct SecondarySectionView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private var settingsContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("首次密码自动建钥")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(PorticoTheme.textPrimary)
-                        Text("默认关闭，避免在未经明确确认的情况下改动远端服务器的 ~/.ssh/authorized_keys。")
-                            .font(.system(size: 12))
-                            .foregroundStyle(PorticoTheme.textSecondary)
-                    }
-                    Spacer(minLength: 12)
-                    Toggle("", isOn: $store.autoEnrollOnPassword)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                }
-
-                Text(
-                    store.autoEnrollOnPassword
-                        ? "已开启：添加新主机并填写登录密码时，将默认勾选自动生成独立 Ed25519 密钥并部署免密验证（保留原密码不锁死）。已使用密钥的主机不受影响。"
-                        : "当前关闭：添加密码主机时仅将密码加密保存在本地密钥库；你仍可在「添加主机」弹窗内按需勾选，或在任意主机详情页手动点击「自动建钥」升级为免密登录。"
-                )
-                .font(.system(size: 11.5))
-                .foregroundStyle(PorticoTheme.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            .porticoCard(cornerRadius: 16, padding: 20)
-
-            VStack(alignment: .leading, spacing: 12) {
-                Text("终端模式与外部终端偏好")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(PorticoTheme.textPrimary)
-                Text("默认使用内置原生 Metal 终端（详情页底部或全工作区标签页，无浏览器内核）；同时支持右键或按钮一键在以下外部终端中打开。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(PorticoTheme.textSecondary)
-
-                HStack(spacing: 8) {
-                    ForEach(TerminalPreference.allCases) { pref in
-                        Button(pref.title) {
-                            store.terminalPreference = pref
-                            store.showToast("默认外部终端已设为 \(pref.title)")
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(store.terminalPreference == pref ? PorticoTheme.primaryBtnFg : PorticoTheme.textPrimary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(
-                            store.terminalPreference == pref ? PorticoTheme.primaryBtnBg : PorticoTheme.secondaryBtnBg,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(store.terminalPreference == pref ? Color.clear : PorticoTheme.secondaryBtnBorder, lineWidth: 1)
-                        )
-                    }
-                }
-            }
-            .porticoCard(cornerRadius: 16, padding: 20)
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("本地控制面守护进程（porticod）")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(PorticoTheme.textPrimary)
-
-                if let st = store.daemonStatus {
-                    Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
-                        GridRow {
-                            Text("运行状态").foregroundStyle(PorticoTheme.textTertiary)
-                            Text("v\(st.version) · protocol \(st.protocol_version) · PID \(st.pid)")
-                                .font(PorticoTheme.monoSmall)
-                                .foregroundStyle(PorticoTheme.textPrimary)
-                        }
-                        GridRow {
-                            Text("数据目录").foregroundStyle(PorticoTheme.textTertiary)
-                            Text(st.data_dir)
-                                .font(PorticoTheme.monoSmall)
-                                .foregroundStyle(PorticoTheme.textPrimary)
-                                .textSelection(.enabled)
-                        }
-                        GridRow {
-                            Text("本地 IPC").foregroundStyle(PorticoTheme.textTertiary)
-                            Text(st.socket_path)
-                                .font(PorticoTheme.monoSmall)
-                                .foregroundStyle(PorticoTheme.textPrimary)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .font(.system(size: 12))
-                }
-            }
-            .porticoCard(cornerRadius: 16, padding: 20)
-        }
-        .frame(maxWidth: 680)
     }
 }

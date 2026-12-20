@@ -168,28 +168,28 @@ enum PorticoTheme {
         dark: NSColor(red: 0.973, green: 0.443, blue: 0.443, alpha: 0.15)
     )
 
-    /// 3-tier semantic usage color scale for CPU / Memory / GPU / VRAM:
-    /// - `< 70%`: healthy emerald green (primary) or refined ocean teal (secondary inner ring)
-    /// - `70% ..< 88%`: warm amber
-    /// - `>= 88%`: vivid crimson red
+    /// 3-tier semantic usage color scale for CPU / Memory / GPU / VRAM (respects Settings threshold):
     static func usageColor(for ratio: Double, isSecondary: Bool = false) -> Color {
-        if ratio >= 0.88 {
+        let savedWarn = UserDefaults.standard.object(forKey: "portico.loadWarnThreshold") as? Int ?? 70
+        let warnAt = Double(savedWarn) / 100.0
+        let dangerAt = max(0.88, warnAt + 0.08)
+        if ratio >= dangerAt {
             return danger
-        } else if ratio >= 0.70 {
+        } else if ratio >= warnAt {
             return warn
         } else {
             return isSecondary ? gpuRingFill : healthy
         }
     }
 
-    /// Disk-specific 3-tier semantic color scale:
-    /// - `< 80%`: healthy emerald green
-    /// - `80% ..< 90%`: warm amber
-    /// - `>= 90%`: vivid crimson red (nearly full)
+    /// Disk-specific 3-tier semantic color scale (respects Settings threshold, defaults to 80% warn / 90% danger):
     static func diskUsageColor(for ratio: Double) -> Color {
-        if ratio >= 0.90 {
+        let savedWarn = UserDefaults.standard.object(forKey: "portico.diskWarnThreshold") as? Int ?? 80
+        let warnAt = Double(savedWarn) / 100.0
+        let dangerAt = max(0.90, warnAt + 0.05)
+        if ratio >= dangerAt {
             return danger
-        } else if ratio >= 0.80 {
+        } else if ratio >= warnAt {
             return warn
         } else {
             return healthy

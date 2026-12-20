@@ -448,6 +448,40 @@ impl HostStore {
         Ok((imported, skipped))
     }
 
+    /// Restores full `Host` records from an encrypted Portico migration backup,
+    /// preserving original host UUIDs and `AuthRef::VaultSecret` bindings.
+    pub fn import_backup_hosts(
+        &mut self,
+        incoming: Vec<Host>,
+        merge: bool,
+    ) -> CoreResult<(usize, usize)> {
+        if !merge {
+            let count = incoming.len();
+            self.hosts = incoming;
+            self.save()?;
+            return Ok((count, 0));
+        }
+
+        let mut imported = 0usize;
+        let mut skipped = 0usize;
+        for host in incoming {
+            let exists = self
+                .hosts
+                .iter()
+                .any(|h| h.id == host.id || h.name.eq_ignore_ascii_case(&host.name));
+            if exists {
+                skipped += 1;
+            } else {
+                self.hosts.push(host);
+                imported += 1;
+            }
+        }
+        if imported > 0 {
+            self.save()?;
+        }
+        Ok((imported, skipped))
+    }
+
     fn save(&self) -> CoreResult<()> {
         let doc = HostsDocument {
             version: STORE_VERSION,

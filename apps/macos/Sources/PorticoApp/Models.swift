@@ -354,6 +354,37 @@ struct EnrollKeyResult: Codable {
     let verified: Bool
 }
 
+struct NetworkPolicyModel: Codable, Equatable {
+    var probe_timeout_ms: UInt64
+    var connect_timeout_secs: UInt64
+    var keepalive_interval_secs: UInt64
+    var keepalive_count_max: UInt32
+
+    static let `default` = NetworkPolicyModel(
+        probe_timeout_ms: 1200,
+        connect_timeout_secs: 10,
+        keepalive_interval_secs: 20,
+        keepalive_count_max: 3
+    )
+}
+
+struct VaultBackupExportResult: Codable {
+    let envelope_json: String
+    let secret_count: Int
+    let host_count: Int
+}
+
+struct VaultBackupImportResult: Codable {
+    let imported_secrets: Int
+    let skipped_secrets: Int
+    let imported_hosts: Int
+    let skipped_hosts: Int
+}
+
+struct SimpleOkResult: Codable {
+    let ok: Bool
+}
+
 enum TerminalPreference: String, CaseIterable, Identifiable {
     case auto = "auto"
     case systemDefault = "system_default"

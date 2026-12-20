@@ -1,0 +1,222 @@
+import AppKit
+import Foundation
+import SwiftUI
+
+/// Dedicated extension handling Settings-driven capabilities:
+/// 1. Global hotkey registration & window toggling
+/// 2. Live Light/Dark/System appearance + SwiftTerm palette/font/scrollback hot-reloading
+/// 3. Rust daemon NetworkPolicy sync & macOS sleep/wake SSH pool + port-forward recovery
+/// 4. Keychain device-key migration & encrypted portable backup export/import
+extension AppStore {
+    func applyAppearanceAndTerminalTheme() {
+        appearanceMode.applyToApp()
+        for session in terminalSessions {
+            session.applyAppearance(
+                theme: terminalColorTheme,
+                appearance: appearanceMode,
+                fontSize: terminalFontSize,
+                scrollback: terminalScrollbackLines
+            )
+        }
+    }
+
+    func syncGlobalHotkey() {
+        let ok = GlobalHotkeyManager.shared.configure(
+            enabled: globalHotkeyEnabled,
+            spec: globalHotkeySpec
+        ) { [weak self] in
+            GlobalHotkeyManager.toggleMainWindow(preferredWindow: self?.mainWindowProvider?())
+        }
+        globalHotkeyRegistered = !globalHotkeyEnabled || ok
+    }
+
+    func installSystemObserversIfNeeded() {
+        guard !systemObserversInstalled else { return }
+        systemObserversInstalled = true
+
+        // 1. Recover SSH session pool & managed port forwards smoothly after macOS sleep/wake
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.handleSystemDidWake()
+            }
+        }
+
+        // 2. React to macOS system appearance flips when Terminal theme is set to Auto
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.appearanceMode == .system && self.terminalColorTheme == .auto {
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    self.applyAppearanceAndTerminalTheme()
+                }
+            }
+        }
+    }
+
+    func loadNetworkPolicy() async {
+        if let fetched: NetworkPolicyModel = try? await client.call("config.network.get") {
+            networkPolicy = fetched
+        }
+    }
+
+    func updateNetworkPolicy(_ updated: NetworkPolicyModel, showFeedback: Bool = true) async {
+        networkPolicy = updated
+        do {
+            let saved: NetworkPolicyModel = try await client.call(
+                "config.network.set",
+                params: [
+                    "probe_timeout_ms": updated.probe_timeout_ms,
+                    "connect_timeout_secs": updated.connect_timeout_secs,
+                    "keepalive_interval_secs": updated.keepalive_interval_secs,
+                    "keepalive_count_max": updated.keepalive_count_max
+                ]
+            )
+            networkPolicy = saved
+            if showFeedback {
+                showToast("连接与网络策略已保存并生效")
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func resetDaemonSshPool() async {
+        do {
+            let _: SimpleOkResult = try await client.call("daemon.reset_pool")
+            showToast("已清空后台 SSH 连接池，下次探测将重建连接")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func handleSystemDidWake() async {
+        // Evict stale pooled SSH connections immediately so probes don't hang on dead sockets
+        let _: SimpleOkResult? = try? await client.call("daemon.reset_pool")
+
+        // Give Wi-Fi / VPN a brief moment to reconnect before rebuilding active port forwards
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+
+        if autoReconnectPortForwardsOnWake && !portForwards.isEmpty {
+            await reconnectAllPortForwardsAfterWake()
+        }
+
+        if !hosts.isEmpty {
+            startProgressiveProbeAll(showCompletionToast: false)
+        }
+    }
+
+    private func reconnectAllPortForwardsAfterWake() async {
+        let existing = portForwards
+        guard !existing.isEmpty else { return }
+
+        struct SavedTunnelSpec {
+            let sourceHost: Host
+            let targetHost: Host?
+            let mode: PortForwardMode
+            let serviceLabel: String
+            let remoteTargetHost: String
+            let remotePort: UInt16
+            let exposedPort: UInt16
+            let bindAllInterfaces: Bool
+        }
+
+        let specs = existing.map {
+            SavedTunnelSpec(
+                sourceHost: $0.sourceHost,
+                targetHost: $0.targetHost,
+                mode: $0.mode,
+                serviceLabel: $0.serviceLabel,
+                remoteTargetHost: $0.remoteTargetHost,
+                remotePort: $0.remotePort,
+                exposedPort: $0.exposedPort,
+                bindAllInterfaces: $0.bindAllInterfaces
+            )
+        }
+
+        terminateAllPortForwards()
+        var recovered = 0
+        for spec in specs {
+            let err = await startPortForward(
+                sourceHost: spec.sourceHost,
+                targetHost: spec.targetHost,
+                mode: spec.mode,
+                serviceLabel: spec.serviceLabel,
+                remoteTargetHost: spec.remoteTargetHost,
+                remotePort: spec.remotePort,
+                exposedPort: spec.exposedPort,
+                bindAllInterfaces: spec.bindAllInterfaces
+            )
+            if err == nil {
+                recovered += 1
+            }
+        }
+        if recovered > 0 {
+            showToast("休眠唤醒后已自动恢复 \(recovered) 条端口映射")
+        }
+    }
+
+    // MARK: - Vault Keychain Migration & Encrypted Backup / Restore
+    func refreshDeviceKeyStorageKind() {
+        deviceKeyStorageKind = LocalDeviceKeyStore.currentStorageKind(
+            dataDir: client.dataDir,
+            vaultInitialized: vaultStatus?.initialized ?? false
+        )
+    }
+
+    func migrateDeviceKeyToKeychain() {
+        do {
+            try LocalDeviceKeyStore.migrateLegacyFileToKeychain(dataDir: client.dataDir)
+            refreshDeviceKeyStorageKind()
+            showToast("本机设备密钥已安全迁入 macOS 钥匙串，旧明文文件已粉碎删除")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func exportEncryptedBackup(
+        passphrase: String,
+        includeHosts: Bool
+    ) async throws -> VaultBackupExportResult {
+        if vaultStatus?.unlocked != true {
+            await ensureVaultAutoReady()
+        }
+        return try await client.call(
+            "vault.export_backup",
+            params: [
+                "passphrase": passphrase,
+                "include_hosts": includeHosts
+            ]
+        )
+    }
+
+    func importEncryptedBackup(
+        envelopeJson: String,
+        passphrase: String,
+        merge: Bool
+    ) async throws -> VaultBackupImportResult {
+        if vaultStatus?.unlocked != true {
+            await ensureVaultAutoReady()
+        }
+        let result: VaultBackupImportResult = try await client.call(
+            "vault.import_backup",
+            params: [
+                "envelope_json": envelopeJson,
+                "passphrase": passphrase,
+                "merge": merge
+            ]
+        )
+        await reloadAll()
+        if result.imported_hosts > 0 {
+            startProgressiveProbeAll(showCompletionToast: false)
+        }
+        return result
+    }
+}

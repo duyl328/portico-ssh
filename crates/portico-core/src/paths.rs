@@ -55,6 +55,10 @@ impl AppPaths {
         self.data_dir.join("vault.portico.json")
     }
 
+    pub fn network_config_file(&self) -> PathBuf {
+        self.data_dir.join("network.json")
+    }
+
     pub fn ensure_dirs(&self) -> CoreResult<()> {
         std::fs::create_dir_all(&self.data_dir)?;
         #[cfg(unix)]

@@ -103,3 +103,59 @@ pub struct EnrollKeyResult {
     pub host_fingerprint: String,
     pub verified: bool,
 }
+
+fn default_probe_timeout_ms() -> u64 {
+    1200
+}
+
+fn default_connect_timeout_secs() -> u64 {
+    10
+}
+
+fn default_keepalive_interval_secs() -> u64 {
+    20
+}
+
+fn default_keepalive_count_max() -> u32 {
+    3
+}
+
+/// Global SSH connection, endpoint probing, and KeepAlive policy shared by `porticod`,
+/// the CLI, and native desktop clients.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NetworkPolicy {
+    /// TCP + SSH banner endpoint probe timeout in milliseconds (400..=10000).
+    #[serde(default = "default_probe_timeout_ms")]
+    pub probe_timeout_ms: u64,
+    /// SSH handshake / `ConnectTimeout` in seconds (3..=60).
+    #[serde(default = "default_connect_timeout_secs")]
+    pub connect_timeout_secs: u64,
+    /// `ServerAliveInterval` / russh keepalive in seconds (0 disables keepalive; max 300).
+    #[serde(default = "default_keepalive_interval_secs")]
+    pub keepalive_interval_secs: u64,
+    /// `ServerAliveCountMax` / max missed keepalive probes before disconnecting (1..=10).
+    #[serde(default = "default_keepalive_count_max")]
+    pub keepalive_count_max: u32,
+}
+
+impl Default for NetworkPolicy {
+    fn default() -> Self {
+        Self {
+            probe_timeout_ms: default_probe_timeout_ms(),
+            connect_timeout_secs: default_connect_timeout_secs(),
+            keepalive_interval_secs: default_keepalive_interval_secs(),
+            keepalive_count_max: default_keepalive_count_max(),
+        }
+    }
+}
+
+impl NetworkPolicy {
+    pub fn clamped(self) -> Self {
+        Self {
+            probe_timeout_ms: self.probe_timeout_ms.clamp(400, 10_000),
+            connect_timeout_secs: self.connect_timeout_secs.clamp(3, 60),
+            keepalive_interval_secs: self.keepalive_interval_secs.min(300),
+            keepalive_count_max: self.keepalive_count_max.clamp(1, 10),
+        }
+    }
+}

@@ -29,3 +29,18 @@ pub struct VaultStatus {
     pub secret_count: usize,
     pub vault_path: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultBackupExportResult {
+    pub envelope_json: String,
+    pub secret_count: usize,
+    pub host_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultBackupImportResult {
+    pub imported_secrets: usize,
+    pub skipped_secrets: usize,
+    pub imported_hosts: usize,
+    pub skipped_hosts: usize,
+}

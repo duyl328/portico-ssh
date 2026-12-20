@@ -23,6 +23,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     @Published var state: TerminalSessionState = .connecting
     @Published var dynamicTitle: String?
+    @Published var canvasBackgroundColor: NSColor = TerminalColorTheme.obsidian.staticPalette.background
 
     var onProcessExit: ((UUID, Int32?) -> Void)?
 
@@ -51,8 +52,17 @@ final class TerminalSession: ObservableObject, Identifiable {
         self.onProcessExit = onProcessExit
 
         let tv = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 360))
-        Self.applyModernStyle(to: tv)
         self.terminalView = tv
+
+        let savedAppearance = AppAppearanceMode(
+            rawValue: UserDefaults.standard.string(forKey: "portico.appearanceMode") ?? ""
+        ) ?? .system
+        self.applyAppearance(
+            theme: TerminalColorTheme.currentFromDefaults(),
+            appearance: savedAppearance,
+            fontSize: TerminalColorTheme.currentFontSizeFromDefaults(),
+            scrollback: TerminalColorTheme.currentScrollbackFromDefaults()
+        )
 
         let proxy = TerminalDelegateProxy(session: self)
         self.delegateProxy = proxy
@@ -66,14 +76,25 @@ final class TerminalSession: ObservableObject, Identifiable {
         )
     }
 
-    private static func applyModernStyle(to tv: LocalProcessTerminalView) {
-        tv.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-        // Refined obsidian charcoal terminal canvas (modern Ghostty / Cursor aesthetic)
-        tv.nativeBackgroundColor = NSColor(red: 0.082, green: 0.090, blue: 0.110, alpha: 1.0)
-        tv.nativeForegroundColor = NSColor(red: 0.905, green: 0.922, blue: 0.945, alpha: 1.0)
-        tv.caretColor = NSColor(red: 0.45, green: 0.80, blue: 0.78, alpha: 1.0)
-        tv.selectedTextBackgroundColor = NSColor(red: 0.24, green: 0.42, blue: 0.56, alpha: 0.48)
-        tv.optionAsMetaKey = true
+    /// Live-updates terminal color palette, font size, and scrollback capacity without interrupting the PTY.
+    func applyAppearance(
+        theme: TerminalColorTheme,
+        appearance: AppAppearanceMode,
+        fontSize: Int,
+        scrollback: Int
+    ) {
+        let palette = theme.resolvedPalette(appearance: appearance)
+        let fontPt: CGFloat = fontSize == 12 ? 12.5 : CGFloat(max(10, min(fontSize, 18)))
+        terminalView.font = NSFont.monospacedSystemFont(ofSize: fontPt, weight: .regular)
+        terminalView.nativeBackgroundColor = palette.background
+        terminalView.nativeForegroundColor = palette.foreground
+        terminalView.caretColor = palette.caret
+        terminalView.selectedTextBackgroundColor = palette.selection
+        terminalView.installColors(palette.ansi16)
+        terminalView.optionAsMetaKey = true
+        terminalView.changeScrollback(max(500, min(scrollback, 100_000)))
+        canvasBackgroundColor = palette.background
+        terminalView.needsDisplay = true
     }
 
     func startSshProcess(
@@ -159,17 +180,18 @@ private final class TerminalDelegateProxy: NSObject, LocalProcessTerminalViewDel
 /// Hosts a persistent `LocalProcessTerminalView` without recreating its PTY across SwiftUI updates
 /// or when docking/expanding between the detail drawer and full-screen terminal workspace.
 struct EmbeddedTerminalHostView: NSViewRepresentable {
-    let session: TerminalSession
+    @ObservedObject var session: TerminalSession
 
     func makeNSView(context: Context) -> NSView {
         let container = NSView(frame: .zero)
         container.wantsLayer = true
-        container.layer?.backgroundColor = NSColor(red: 0.082, green: 0.090, blue: 0.110, alpha: 1.0).cgColor
+        container.layer?.backgroundColor = session.canvasBackgroundColor.cgColor
         attachTerminal(into: container)
         return container
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        nsView.layer?.backgroundColor = session.canvasBackgroundColor.cgColor
         if nsView.subviews.first !== session.terminalView {
             attachTerminal(into: nsView)
         }
@@ -400,6 +422,10 @@ struct DockedHostTerminalView: View {
                 .id(activeSession.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
+                )
                 .padding(.horizontal, 10)
                 .padding(.bottom, 10)
                 .padding(.top, 4)
@@ -575,6 +601,10 @@ struct TerminalWorkspaceView: View {
                         .id(current.id)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
+                        )
                         .padding(8)
                 }
                 .background(PorticoTheme.workspaceBg)

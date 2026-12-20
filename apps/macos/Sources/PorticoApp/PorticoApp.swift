@@ -12,8 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        // Closing/hiding the window must never kill active SSH terminal sessions.
-        false
+        let hideOnClose = UserDefaults.standard.object(forKey: "portico.hideWindowOnClose") as? Bool ?? true
+        return !hideOnClose
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -193,11 +193,14 @@ struct NornWindowConfigurator: NSViewRepresentable {
             }
         }
 
-        /// Decouple window close from terminal session lifetime: clicking the red traffic light
-        /// hides the window cleanly while preserving all active SSH terminal sessions in background.
+        /// Decouple window close from terminal session lifetime when `hideWindowOnClose` is enabled.
         func windowShouldClose(_ sender: NSWindow) -> Bool {
-            sender.orderOut(nil)
-            return false
+            let hideOnClose = UserDefaults.standard.object(forKey: "portico.hideWindowOnClose") as? Bool ?? true
+            if hideOnClose {
+                sender.orderOut(nil)
+                return false
+            }
+            return true
         }
 
         private func layoutTrafficLights(in window: NSWindow) {
@@ -251,6 +254,7 @@ struct PorticoApp: App {
     var body: some Scene {
         WindowGroup("Portico") {
             MainView(store: store)
+                .preferredColorScheme(store.appearanceMode.colorScheme)
                 .background(
                     NornWindowConfigurator { window in
                         appDelegate.mainWindow = window
@@ -258,6 +262,14 @@ struct PorticoApp: App {
                 )
                 .frame(minWidth: 940, minHeight: 600)
                 .onAppear {
+                    let delegate = appDelegate
+                    store.mainWindowProvider = { [weak delegate] in
+                        delegate?.mainWindow
+                    }
+                    store.applyAppearanceAndTerminalTheme()
+                    store.syncGlobalHotkey()
+                    store.installSystemObserversIfNeeded()
+
                     appDelegate.runningTerminalCountProvider = {
                         MainActor.assumeIsolated {
                             store.runningTerminalCount
@@ -265,8 +277,11 @@ struct PorticoApp: App {
                     }
                     appDelegate.onTerminate = {
                         Task { @MainActor in
-                            // Cleanly terminate interactive PTYs on explicit Quit, while keeping porticod warm.
+                            // Cleanly terminate interactive PTYs and active port forwards on explicit Quit,
+                            // while keeping porticod warm in the background.
+                            GlobalHotkeyManager.shared.unregister()
                             store.terminateAllTerminalSessions()
+                            store.terminateAllPortForwards()
                         }
                     }
                 }

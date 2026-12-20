@@ -2,15 +2,17 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use portico_core::paths::atomic_write_file;
 use portico_core::ssh::{AskpassStore, IsolatedAgentRegistry, SshSessionPool};
 use portico_core::{AppPaths, CoreResult, HostStore, VaultManager};
-use portico_protocol::{DaemonStatus, HostId, HostSnapshot, PROTOCOL_VERSION};
+use portico_protocol::{DaemonStatus, HostId, HostSnapshot, NetworkPolicy, PROTOCOL_VERSION};
 use tokio::sync::{RwLock, watch};
 
 pub struct DaemonState {
     pub paths: AppPaths,
     pub hosts: RwLock<HostStore>,
     pub vault: RwLock<VaultManager>,
+    pub network_policy: RwLock<NetworkPolicy>,
     pub ssh_pool: SshSessionPool,
     pub agents: IsolatedAgentRegistry,
     pub askpass: AskpassStore,
@@ -26,13 +28,20 @@ impl DaemonState {
         paths.ensure_dirs()?;
         let hosts = HostStore::load(paths.hosts_file())?;
         let vault = VaultManager::new(paths.vault_file());
+        let network_policy = load_network_policy(&paths.network_config_file());
+        let ssh_pool = SshSessionPool::new();
+        ssh_pool.set_keepalive(
+            network_policy.keepalive_interval_secs,
+            network_policy.keepalive_count_max,
+        );
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let state = Arc::new(Self {
             paths,
             hosts: RwLock::new(hosts),
             vault: RwLock::new(vault),
-            ssh_pool: SshSessionPool::new(),
+            network_policy: RwLock::new(network_policy),
+            ssh_pool,
             agents: IsolatedAgentRegistry::new(),
             askpass: AskpassStore::new(),
             snapshots: RwLock::new(HashMap::new()),
@@ -42,6 +51,17 @@ impl DaemonState {
             shutdown_tx,
         });
         Ok((state, shutdown_rx))
+    }
+
+    pub async fn update_network_policy(&self, policy: NetworkPolicy) -> CoreResult<NetworkPolicy> {
+        let clamped = policy.clamped();
+        let bytes = serde_json::to_vec_pretty(&clamped)?;
+        atomic_write_file(&self.paths.network_config_file(), &bytes, true)?;
+        *self.network_policy.write().await = clamped;
+        self.ssh_pool
+            .set_keepalive(clamped.keepalive_interval_secs, clamped.keepalive_count_max);
+        self.ssh_pool.evict_all().await;
+        Ok(clamped)
     }
 
     pub fn request_shutdown(&self) {
@@ -63,6 +83,14 @@ impl DaemonState {
             vault_unlocked: vault.is_unlocked(),
         }
     }
+}
+
+fn load_network_policy(path: &std::path::Path) -> NetworkPolicy {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<NetworkPolicy>(&raw).ok())
+        .map(NetworkPolicy::clamped)
+        .unwrap_or_default()
 }
 
 fn resolve_portico_cli_binary() -> String {

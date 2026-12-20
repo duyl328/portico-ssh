@@ -114,14 +114,29 @@ struct PooledSession {
 }
 
 /// Maintains reusable persistent SSH sessions per host for zero-overhead probe/exec channels.
-#[derive(Default)]
 pub struct SshSessionPool {
     sessions: Mutex<HashMap<HostId, Arc<PooledSession>>>,
+    keepalive: std::sync::RwLock<(u64, u32)>,
+}
+
+impl Default for SshSessionPool {
+    fn default() -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+            keepalive: std::sync::RwLock::new((20, 3)),
+        }
+    }
 }
 
 impl SshSessionPool {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_keepalive(&self, interval_secs: u64, count_max: u32) {
+        if let Ok(mut guard) = self.keepalive.write() {
+            *guard = (interval_secs.min(300), count_max.clamp(1, 10));
+        }
     }
 
     pub async fn exec_on_host(
@@ -146,6 +161,12 @@ impl SshSessionPool {
             self.evict(host.id).await;
         }
 
+        let (ka_interval, ka_max) = self
+            .keepalive
+            .read()
+            .map(|g| *g)
+            .unwrap_or((20, 3));
+
         // Fresh connection + cache for subsequent probes.
         let (handle, fingerprint) = connect_ssh(
             &host.name,
@@ -156,6 +177,8 @@ impl SshSessionPool {
             host.fingerprint.clone(),
             true,
             timeout,
+            ka_interval,
+            ka_max,
         )
         .await?;
 
@@ -171,6 +194,10 @@ impl SshSessionPool {
 
     pub async fn evict(&self, host_id: HostId) {
         self.sessions.lock().await.remove(&host_id);
+    }
+
+    pub async fn evict_all(&self) {
+        self.sessions.lock().await.clear();
     }
 
     async fn get_cached(&self, host_id: HostId, endpoint_id: Uuid) -> Option<Arc<PooledSession>> {
@@ -202,6 +229,8 @@ pub async fn connect_and_exec(
         expected_fingerprint,
         trust_new_fingerprint,
         timeout,
+        20,
+        3,
     )
     .await?;
     let output = run_exec_on_handle(&handle, command, timeout).await?;
@@ -220,11 +249,17 @@ async fn connect_ssh(
     expected_fingerprint: Option<String>,
     trust_new_fingerprint: bool,
     timeout: Duration,
+    keepalive_interval_secs: u64,
+    keepalive_count_max: u32,
 ) -> CoreResult<(Handle<PorticoClientHandler>, String)> {
     let mut config = client::Config::default();
     config.inactivity_timeout = Some(Duration::from_secs(120));
-    config.keepalive_interval = Some(Duration::from_secs(20));
-    config.keepalive_max = 3;
+    if keepalive_interval_secs > 0 {
+        config.keepalive_interval = Some(Duration::from_secs(keepalive_interval_secs));
+        config.keepalive_max = keepalive_count_max as usize;
+    } else {
+        config.keepalive_interval = None;
+    }
 
     let observed = Arc::new(std::sync::Mutex::new(None));
     let handler = PorticoClientHandler {

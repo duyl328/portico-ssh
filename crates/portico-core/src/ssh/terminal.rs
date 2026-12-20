@@ -1,6 +1,6 @@
 use std::process::Command;
 
-use portico_protocol::{ConnectPlan, EndpointProbeResult, Host, TerminalApp};
+use portico_protocol::{ConnectPlan, EndpointProbeResult, Host, NetworkPolicy, TerminalApp};
 
 use crate::{CoreError, CoreResult};
 
@@ -11,14 +11,42 @@ pub fn build_ssh_args(
     working_dir: Option<&str>,
     remote_command: Option<&str>,
 ) -> Vec<String> {
+    build_ssh_args_with_policy(
+        host,
+        endpoint,
+        identity_file,
+        working_dir,
+        remote_command,
+        NetworkPolicy::default(),
+    )
+}
+
+pub fn build_ssh_args_with_policy(
+    host: &Host,
+    endpoint: &EndpointProbeResult,
+    identity_file: Option<&str>,
+    working_dir: Option<&str>,
+    remote_command: Option<&str>,
+    policy: NetworkPolicy,
+) -> Vec<String> {
+    let policy = policy.clamped();
     let mut args = vec![
         "-o".into(),
-        "ServerAliveInterval=20".into(),
-        "-o".into(),
-        "ServerAliveCountMax=3".into(),
-        "-o".into(),
-        "IdentitiesOnly=yes".into(),
+        format!("ConnectTimeout={}", policy.connect_timeout_secs),
     ];
+
+    if policy.keepalive_interval_secs > 0 {
+        args.push("-o".into());
+        args.push(format!(
+            "ServerAliveInterval={}",
+            policy.keepalive_interval_secs
+        ));
+        args.push("-o".into());
+        args.push(format!("ServerAliveCountMax={}", policy.keepalive_count_max));
+    }
+
+    args.push("-o".into());
+    args.push("IdentitiesOnly=yes".into());
 
     // Only apply a shared logical HostKeyAlias when a host has multiple distinct endpoints
     // (e.g. LAN + VPN switching) so single-endpoint hosts reuse existing ~/.ssh/known_hosts cleanly.
@@ -288,5 +316,73 @@ mod tests {
         assert!(remote.contains("/opt/homebrew/bin"));
         assert!(remote.contains("$HOME/.orbstack/bin"));
         assert!(remote.contains("docker logs --tail 100 -f termix"));
+    }
+
+    #[test]
+    fn build_ssh_args_respects_custom_network_policy() {
+        let ep = Endpoint::new("LAN", "192.168.1.50", 22, 0);
+        let ep_id = ep.id;
+        let now = Utc::now();
+        let host = Host {
+            id: Uuid::new_v4(),
+            name: "workstation".into(),
+            alias: None,
+            group: None,
+            tags: Vec::new(),
+            profile: HostProfile::default(),
+            endpoints: vec![ep],
+            username: "dev".into(),
+            auth: AuthRef::AgentOrDefault,
+            proxy_jump: None,
+            fingerprint: None,
+            probe_policy: ProbePolicy::default(),
+            created_at: now,
+            updated_at: now,
+        };
+        let probe = EndpointProbeResult {
+            endpoint_id: ep_id,
+            label: "LAN".into(),
+            address: "192.168.1.50".into(),
+            port: 22,
+            priority: 0,
+            locked: false,
+            reachable: true,
+            rtt_ms: Some(3),
+            ssh_banner: None,
+            error: None,
+        };
+
+        let disabled_ka = build_ssh_args_with_policy(
+            &host,
+            &probe,
+            None,
+            None,
+            None,
+            NetworkPolicy {
+                probe_timeout_ms: 2500,
+                connect_timeout_secs: 15,
+                keepalive_interval_secs: 0,
+                keepalive_count_max: 5,
+            },
+        );
+        assert!(disabled_ka.iter().any(|a| a == "ConnectTimeout=15"));
+        assert!(!disabled_ka.iter().any(|a| a.starts_with("ServerAliveInterval=")));
+
+        let custom_ka = build_ssh_args_with_policy(
+            &host,
+            &probe,
+            None,
+            None,
+            None,
+            NetworkPolicy {
+                probe_timeout_ms: 1200,
+                connect_timeout_secs: 7,
+                keepalive_interval_secs: 45,
+                keepalive_count_max: 4,
+            },
+        );
+        assert!(custom_ka.iter().any(|a| a == "ConnectTimeout=7"));
+        assert!(custom_ka.iter().any(|a| a == "ServerAliveInterval=45"));
+        assert!(custom_ka.iter().any(|a| a == "ServerAliveCountMax=4"));
     }
 }

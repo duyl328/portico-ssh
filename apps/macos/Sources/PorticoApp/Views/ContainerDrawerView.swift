@@ -156,6 +156,10 @@ struct DockedContainerTerminalView: View {
                 .id(activeSession.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
+                )
                 .padding(.horizontal, 10)
                 .padding(.bottom, 10)
                 .padding(.top, 4)

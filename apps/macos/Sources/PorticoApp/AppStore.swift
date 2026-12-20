@@ -54,6 +54,123 @@ final class AppStore: ObservableObject {
             UserDefaults.standard.set(autoEnrollOnPassword, forKey: "portico.autoEnrollOnPassword")
         }
     }
+    @Published var autoRefreshEnabled: Bool = {
+        UserDefaults.standard.object(forKey: "portico.autoRefreshEnabled") as? Bool ?? true
+    }() {
+        didSet { UserDefaults.standard.set(autoRefreshEnabled, forKey: "portico.autoRefreshEnabled") }
+    }
+    @Published var detailRefreshSeconds: Int = {
+        UserDefaults.standard.object(forKey: "portico.detailRefreshSeconds") as? Int ?? 4
+    }() {
+        didSet { UserDefaults.standard.set(detailRefreshSeconds, forKey: "portico.detailRefreshSeconds") }
+    }
+    @Published var overviewRefreshSeconds: Int = {
+        UserDefaults.standard.object(forKey: "portico.overviewRefreshSeconds") as? Int ?? 15
+    }() {
+        didSet { UserDefaults.standard.set(overviewRefreshSeconds, forKey: "portico.overviewRefreshSeconds") }
+    }
+    @Published var containerRefreshSeconds: Int = {
+        UserDefaults.standard.object(forKey: "portico.containerRefreshSeconds") as? Int ?? 12
+    }() {
+        didSet { UserDefaults.standard.set(containerRefreshSeconds, forKey: "portico.containerRefreshSeconds") }
+    }
+    @Published var offlineBackoffSeconds: Int = {
+        UserDefaults.standard.object(forKey: "portico.offlineBackoffSeconds") as? Int ?? 60
+    }() {
+        didSet { UserDefaults.standard.set(offlineBackoffSeconds, forKey: "portico.offlineBackoffSeconds") }
+    }
+    @Published var terminalFontSize: Int = {
+        UserDefaults.standard.object(forKey: "portico.terminalFontSize") as? Int ?? 12
+    }() {
+        didSet {
+            UserDefaults.standard.set(terminalFontSize, forKey: "portico.terminalFontSize")
+            applyAppearanceAndTerminalTheme()
+        }
+    }
+    @Published var appearanceMode: AppAppearanceMode = {
+        AppAppearanceMode(rawValue: UserDefaults.standard.string(forKey: "portico.appearanceMode") ?? "") ?? .system
+    }() {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: "portico.appearanceMode")
+            applyAppearanceAndTerminalTheme()
+        }
+    }
+    @Published var terminalColorTheme: TerminalColorTheme = {
+        TerminalColorTheme.currentFromDefaults()
+    }() {
+        didSet {
+            UserDefaults.standard.set(terminalColorTheme.rawValue, forKey: "portico.terminalColorTheme")
+            applyAppearanceAndTerminalTheme()
+        }
+    }
+    @Published var terminalScrollbackLines: Int = {
+        TerminalColorTheme.currentScrollbackFromDefaults()
+    }() {
+        didSet {
+            UserDefaults.standard.set(terminalScrollbackLines, forKey: "portico.terminalScrollbackLines")
+            applyAppearanceAndTerminalTheme()
+        }
+    }
+    @Published var globalHotkeyEnabled: Bool = {
+        UserDefaults.standard.object(forKey: "portico.globalHotkeyEnabled") as? Bool ?? true
+    }() {
+        didSet {
+            UserDefaults.standard.set(globalHotkeyEnabled, forKey: "portico.globalHotkeyEnabled")
+            syncGlobalHotkey()
+        }
+    }
+    @Published var globalHotkeySpec: GlobalHotkeySpec = {
+        if let data = UserDefaults.standard.data(forKey: "portico.globalHotkeySpec"),
+           let decoded = try? JSONDecoder().decode(GlobalHotkeySpec.self, from: data)
+        {
+            return decoded
+        }
+        return .optionSpace
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(globalHotkeySpec) {
+                UserDefaults.standard.set(data, forKey: "portico.globalHotkeySpec")
+            }
+            syncGlobalHotkey()
+        }
+    }
+    @Published var globalHotkeyRegistered: Bool = true
+    @Published var networkPolicy: NetworkPolicyModel = .default
+    @Published var autoReconnectPortForwardsOnWake: Bool = {
+        UserDefaults.standard.object(forKey: "portico.autoReconnectPortForwardsOnWake") as? Bool ?? true
+    }() {
+        didSet {
+            UserDefaults.standard.set(autoReconnectPortForwardsOnWake, forKey: "portico.autoReconnectPortForwardsOnWake")
+        }
+    }
+    @Published var requireBiometricForSensitiveActions: Bool = {
+        UserDefaults.standard.bool(forKey: "portico.requireBiometricForSensitiveActions")
+    }() {
+        didSet {
+            UserDefaults.standard.set(requireBiometricForSensitiveActions, forKey: "portico.requireBiometricForSensitiveActions")
+        }
+    }
+    @Published var deviceKeyStorageKind: DeviceKeyStorageKind = .uninitialized
+    @Published var hideWindowOnClose: Bool = {
+        UserDefaults.standard.object(forKey: "portico.hideWindowOnClose") as? Bool ?? true
+    }() {
+        didSet { UserDefaults.standard.set(hideWindowOnClose, forKey: "portico.hideWindowOnClose") }
+    }
+    @Published var confirmCloseRunningTerminal: Bool = {
+        UserDefaults.standard.object(forKey: "portico.confirmCloseRunningTerminal") as? Bool ?? true
+    }() {
+        didSet { UserDefaults.standard.set(confirmCloseRunningTerminal, forKey: "portico.confirmCloseRunningTerminal") }
+    }
+    @Published var diskWarnThresholdPercent: Int = {
+        UserDefaults.standard.object(forKey: "portico.diskWarnThreshold") as? Int ?? 80
+    }() {
+        didSet { UserDefaults.standard.set(diskWarnThresholdPercent, forKey: "portico.diskWarnThreshold") }
+    }
+    @Published var loadWarnThresholdPercent: Int = {
+        UserDefaults.standard.object(forKey: "portico.loadWarnThreshold") as? Int ?? 70
+    }() {
+        didSet { UserDefaults.standard.set(loadWarnThresholdPercent, forKey: "portico.loadWarnThreshold") }
+    }
     @Published var hostsDisplayMode: HostsDisplayMode = HostsDisplayMode(
         rawValue: UserDefaults.standard.string(forKey: "portico.hostsDisplayMode") ?? "card"
     ) ?? .card {
@@ -80,6 +197,10 @@ final class AppStore: ObservableObject {
     @Published var inspectingContainerKeys: Set<String> = []
     @Published var busyContainerKeys: Set<String> = []
 
+    // Active managed SSH port forwards (local loopback, LAN 0.0.0.0 share, and target-host relay)
+    @Published var portForwards: [ManagedPortForward] = []
+    @Published var portForwardDraft: PortForwardDraft?
+
     @Published var discovery: LocalDiscoveryReport = .empty
     @Published var dismissedDiscoveryBanner = false
     @Published var dismissedMergeBanner = false
@@ -102,8 +223,12 @@ final class AppStore: ObservableObject {
     @Published var showApprovalDemoSheet = false
     @Published var showOnePasswordSheet = false
     @Published var showImportKeySheet = false
+    @Published var showExportBackupSheet = false
+    @Published var showImportBackupSheet = false
 
     let client = DaemonClient()
+    var mainWindowProvider: (() -> NSWindow?)?
+    var systemObserversInstalled = false
     private var probeAllTask: Task<Void, Never>?
     private var autoRefreshTask: Task<Void, Never>?
 
@@ -354,6 +479,11 @@ final class AppStore: ObservableObject {
             if !hosts.isEmpty {
                 startProgressiveProbeAll(showCompletionToast: false)
             }
+            await loadNetworkPolicy()
+            refreshDeviceKeyStorageKind()
+            applyAppearanceAndTerminalTheme()
+            syncGlobalHotkey()
+            installSystemObserversIfNeeded()
             startFocusAwareAutoRefresh()
         } catch {
             errorMessage = error.localizedDescription
@@ -434,6 +564,7 @@ final class AppStore: ObservableObject {
             self.hosts = try await hostsReq
             self.vaultStatus = try await vaultReq
             self.vaultAutoManaged = LocalDeviceKeyStore.loadExistingKey(dataDir: client.dataDir) != nil
+            self.refreshDeviceKeyStorageKind()
             if self.vaultStatus?.unlocked == true {
                 self.vaultSecrets = (try? await client.call("vault.list")) ?? []
             } else {
@@ -626,19 +757,21 @@ final class AppStore: ObservableObject {
         autoRefreshTask = Task { [weak self] in
             var detailSeconds = 0
             var overviewSeconds = 0
-            var overviewCycleCount = 0
+            var offlineElapsed = 0
             var containerSeconds = 0
             var lastDetailHostId: String?
 
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self else { break }
+                guard self.autoRefreshEnabled else { continue }
 
                 let isWindowFocused = NSApp.isActive
                     && NSApp.windows.contains(where: { $0.isVisible && !$0.isMiniaturized })
                 let hasModal = self.showAddHostSheet
                     || self.editingHost != nil
                     || self.inspectingSecret != nil
+                    || self.portForwardDraft != nil
                     || self.showVaultSheet
                     || self.showProfileSheet
                     || self.showEnrollKeySheet
@@ -657,8 +790,9 @@ final class AppStore: ObservableObject {
                     overviewSeconds = 0
                     containerSeconds = 0
                     guard inspected.probe_policy.mode == "focus_auto" else { continue }
+                    let interval = self.detailRefreshSeconds
+                    guard interval > 0 else { continue }
                     detailSeconds += 1
-                    let interval = max(3, min(Int(inspected.probe_policy.interval_secs), 10))
                     if detailSeconds >= interval {
                         detailSeconds = 0
                         await self.probeHost(inspected, includeDockerStats: false, silent: true)
@@ -667,12 +801,17 @@ final class AppStore: ObservableObject {
                     lastDetailHostId = nil
                     detailSeconds = 0
                     containerSeconds = 0
+                    let interval = self.overviewRefreshSeconds
+                    guard interval > 0 else { continue }
                     overviewSeconds += 1
-                    if overviewSeconds >= 15 {
+                    offlineElapsed += 1
+                    if overviewSeconds >= interval {
                         overviewSeconds = 0
-                        overviewCycleCount += 1
-                        // Online hosts refresh every 15s; offline hosts retry every 60s (backoff).
-                        let retryOffline = (overviewCycleCount % 4 == 0)
+                        let backoff = self.offlineBackoffSeconds
+                        let retryOffline = backoff > 0 && offlineElapsed >= backoff
+                        if retryOffline {
+                            offlineElapsed = 0
+                        }
                         self.startProgressiveProbeAll(
                             showCompletionToast: false,
                             includeDockerStats: false,
@@ -684,8 +823,10 @@ final class AppStore: ObservableObject {
                     lastDetailHostId = nil
                     detailSeconds = 0
                     overviewSeconds = 0
+                    let interval = self.containerRefreshSeconds
+                    guard interval > 0 else { continue }
                     containerSeconds += 1
-                    if containerSeconds >= 12 {
+                    if containerSeconds >= interval {
                         containerSeconds = 0
                         await self.probeContainerHosts(silent: true)
                     }
@@ -836,11 +977,170 @@ final class AppStore: ObservableObject {
 
     /// Guarded terminal close used by `⌘W`: prompts confirmation if the session is still running.
     func requestCloseTerminalSession(_ session: TerminalSession, confirmIfRunning: Bool = true) {
-        if confirmIfRunning && session.state == .running {
+        if confirmIfRunning && confirmCloseRunningTerminal && session.state == .running {
             pendingCloseTerminalSession = session
         } else {
             closeTerminalSession(session.id)
         }
+    }
+
+    // MARK: - Managed Port Forwarding (Local / LAN 0.0.0.0 / Target Host Relay)
+    func startPortForward(
+        sourceHost: Host,
+        targetHost: Host?,
+        mode: PortForwardMode,
+        serviceLabel: String,
+        remoteTargetHost: String,
+        remotePort: UInt16,
+        exposedPort: UInt16,
+        bindAllInterfaces: Bool
+    ) async -> String? {
+        let porticoBin = Bundle.main.executableURL?
+            .deletingLastPathComponent()
+            .appendingPathComponent("portico").path ?? "portico"
+        let lanIp = LocalNetworkHelper.primaryLanIPv4() ?? "127.0.0.1"
+
+        let accessHost: String
+        switch mode {
+        case .localOnly:
+            accessHost = "127.0.0.1"
+        case .lanShared:
+            accessHost = lanIp
+        case .targetHost:
+            let tgt = targetHost ?? sourceHost
+            accessHost = bindAllInterfaces
+                ? (snapshots[tgt.id]?.active_endpoint?.address ?? tgt.endpoints.first?.address ?? "127.0.0.1")
+                : "127.0.0.1"
+        }
+
+        let managed = ManagedPortForward(
+            sourceHost: sourceHost,
+            targetHost: targetHost,
+            mode: mode,
+            serviceLabel: serviceLabel,
+            remoteTargetHost: remoteTargetHost,
+            remotePort: remotePort,
+            exposedPort: exposedPort,
+            bindAllInterfaces: bindAllInterfaces,
+            accessHost: accessHost
+        )
+
+        do {
+            var spawned: [Process] = []
+            let bindAddr = bindAllInterfaces ? "0.0.0.0" : "127.0.0.1"
+
+            if mode == .targetHost {
+                let tgt = targetHost ?? sourceHost
+                if tgt.id == sourceHost.id {
+                    // Direct same-host exposure (e.g., bind container internal IP onto host port)
+                    let plan: ConnectPlan = try await client.call("host.connect_plan", params: ["host": tgt.id])
+                    let spec = "\(bindAddr):\(exposedPort):\(remoteTargetHost):\(remotePort)"
+                    let proc = try LocalNetworkHelper.spawnSshTunnel(
+                        plan: plan,
+                        forwardFlag: "-R",
+                        forwardSpec: spec,
+                        porticoBin: porticoBin,
+                        dataDir: client.dataDir,
+                        socketPath: client.socketPath
+                    ) { [weak managed] code, errText in
+                        Task { @MainActor in
+                            if let managed, code != 0 {
+                                managed.state = .failed(errText.isEmpty ? "退出码 \(code)" : errText)
+                            }
+                        }
+                    }
+                    spawned.append(proc)
+                } else {
+                    // 2-hop relay: sourceHost -> local ephemeral loopback -> targetHost (-R)
+                    guard let bridgePort = LocalNetworkHelper.findFreeLocalPort() else {
+                        return "无法分配本机中转端口"
+                    }
+                    let srcPlan: ConnectPlan = try await client.call("host.connect_plan", params: ["host": sourceHost.id])
+                    let tgtPlan: ConnectPlan = try await client.call("host.connect_plan", params: ["host": tgt.id])
+
+                    let pullSpec = "127.0.0.1:\(bridgePort):\(remoteTargetHost):\(remotePort)"
+                    let pushSpec = "\(bindAddr):\(exposedPort):127.0.0.1:\(bridgePort)"
+
+                    let p1 = try LocalNetworkHelper.spawnSshTunnel(
+                        plan: srcPlan,
+                        forwardFlag: "-L",
+                        forwardSpec: pullSpec,
+                        porticoBin: porticoBin,
+                        dataDir: client.dataDir,
+                        socketPath: client.socketPath
+                    ) { [weak managed] code, errText in
+                        Task { @MainActor in
+                            if let managed, code != 0 {
+                                managed.state = .failed(errText.isEmpty ? "源主机隧道退出（\(code)）" : errText)
+                            }
+                        }
+                    }
+                    let p2 = try LocalNetworkHelper.spawnSshTunnel(
+                        plan: tgtPlan,
+                        forwardFlag: "-R",
+                        forwardSpec: pushSpec,
+                        porticoBin: porticoBin,
+                        dataDir: client.dataDir,
+                        socketPath: client.socketPath
+                    ) { [weak managed] code, errText in
+                        Task { @MainActor in
+                            if let managed, code != 0 {
+                                managed.state = .failed(errText.isEmpty ? "目标主机隧道退出（\(code)）" : errText)
+                            }
+                        }
+                    }
+                    spawned.append(contentsOf: [p1, p2])
+                }
+            } else {
+                // Local-only (`127.0.0.1`) or direct LAN-shared (`0.0.0.0`) forward
+                let plan: ConnectPlan = try await client.call("host.connect_plan", params: ["host": sourceHost.id])
+                let spec = "\(bindAddr):\(exposedPort):\(remoteTargetHost):\(remotePort)"
+                let proc = try LocalNetworkHelper.spawnSshTunnel(
+                    plan: plan,
+                    forwardFlag: "-L",
+                    forwardSpec: spec,
+                    porticoBin: porticoBin,
+                    dataDir: client.dataDir,
+                    socketPath: client.socketPath
+                ) { [weak managed] code, errText in
+                    Task { @MainActor in
+                        if let managed, code != 0 {
+                            managed.state = .failed(errText.isEmpty ? "退出码 \(code)" : errText)
+                        }
+                    }
+                }
+                spawned.append(proc)
+            }
+
+            managed.attach(processes: spawned)
+            portForwards.append(managed)
+
+            // Briefly wait 350ms to catch immediate port-in-use or ExitOnForwardFailure errors
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            if case .failed(let msg) = managed.state {
+                stopPortForward(managed.id)
+                return msg
+            }
+            managed.state = .running
+            showToast("端口映射已启动：\(managed.accessUrl)")
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func stopPortForward(_ id: UUID) {
+        guard let idx = portForwards.firstIndex(where: { $0.id == id }) else { return }
+        let removed = portForwards.remove(at: idx)
+        removed.terminate()
+        showToast("已停止端口映射 \(removed.routeSummary)")
+    }
+
+    func terminateAllPortForwards() {
+        for fwd in portForwards {
+            fwd.terminate()
+        }
+        portForwards.removeAll()
     }
 
     func selectFullScreenTerminalSession(_ id: UUID) {
@@ -1262,6 +1562,13 @@ final class AppStore: ObservableObject {
     }
 
     func revealVaultSecret(_ secret: VaultSecretMeta) async -> RevealedVaultSecret? {
+        if requireBiometricForSensitiveActions {
+            let ok = await LocalDeviceKeyStore.authenticateOwner(reason: "验证身份以查看「\(secret.name)」私钥或密码")
+            if !ok {
+                showToast("身份验证已取消")
+                return nil
+            }
+        }
         if vaultStatus?.unlocked != true {
             await ensureVaultAutoReady()
         }

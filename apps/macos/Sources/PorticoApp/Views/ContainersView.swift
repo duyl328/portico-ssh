@@ -169,6 +169,10 @@ struct ContainersView: View {
                             )
                         }
 
+                        if !store.portForwards.isEmpty {
+                            ActivePortForwardsStrip(store: store)
+                        }
+
                         if groupedContainers.isEmpty {
                             emptyState
                         } else {
@@ -347,8 +351,8 @@ struct ContainersView: View {
 }
 
 /// Expandable container row displaying live CPU/RAM/I/O, selectable/copyable container IPs,
-/// Compose dir, command, mounts, clickable Web ports, lifecycle controls, and drawer log/shell launch.
-private struct ContainerExpandableRow: View {
+/// Compose dir, command, mounts, clickable Web ports, lifecycle controls, port forwarding, and drawer log/shell launch.
+struct ContainerExpandableRow: View {
     @ObservedObject var store: AppStore
     let host: Host
     let hostAddress: String
@@ -359,6 +363,8 @@ private struct ContainerExpandableRow: View {
     let isInspecting: Bool
     let isBusy: Bool
     let onToggleExpand: () -> Void
+    var onLaunchLogs: (() -> Void)? = nil
+    var onLaunchShell: (() -> Void)? = nil
 
     @State private var isHovered = false
 
@@ -510,6 +516,20 @@ private struct ContainerExpandableRow: View {
                     .help("在宿主机 Compose 目录打开终端：\(composeDir)")
                 }
 
+                Button {
+                    openPortForward(
+                        remoteHost: dedupedBindings.first != nil ? "127.0.0.1" : (inspectInfo?.network_endpoints.first?.ip_address ?? "127.0.0.1"),
+                        remotePort: dedupedBindings.first?.host_port ?? 8080
+                    )
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "network").font(.system(size: 10.5))
+                        Text("端口映射")
+                    }
+                }
+                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                .help("将该容器端口映射到本机、局域网（0.0.0.0）或指定目标主机")
+
                 if isRunning {
                     Button {
                         Task { await store.performDockerAction(host: host, container: container, action: "restart") }
@@ -656,40 +676,74 @@ private struct ContainerExpandableRow: View {
                         ForEach(dedupedBindings) { binding in
                             if !binding.isLocalOnly && !hostAddress.isEmpty {
                                 let urlStr = "http://\(hostAddress):\(binding.host_port)"
-                                Button {
-                                    if let url = URL(string: urlStr) {
-                                        NSWorkspace.shared.open(url)
-                                    }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Text(":\(String(binding.host_port)) → \(binding.container_port)")
-                                            .font(PorticoTheme.monoSmall)
-                                        Image(systemName: "arrow.up.right")
-                                            .font(.system(size: 9, weight: .semibold))
-                                    }
-                                    .foregroundStyle(PorticoTheme.gpuRingFill)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(PorticoTheme.cardBg, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(PorticoTheme.gpuRingFill.opacity(0.35), lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                                .help("在浏览器打开 \(urlStr)")
-                            } else {
-                                Button {
-                                    let text = "\(binding.host_ip):\(binding.host_port)"
-                                    store.copyText(text, toast: "已复制端口 \(text)")
-                                } label: {
-                                    Text("\(binding.host_ip):\(String(binding.host_port)) → \(binding.container_port)")
-                                        .font(PorticoTheme.monoSmall)
-                                        .foregroundStyle(PorticoTheme.textSecondary)
-                                        .padding(.horizontal, 9)
+                                HStack(spacing: 3) {
+                                    Button {
+                                        if let url = URL(string: urlStr) {
+                                            NSWorkspace.shared.open(url)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text(":\(String(binding.host_port)) → \(binding.container_port)")
+                                                .font(PorticoTheme.monoSmall)
+                                            Image(systemName: "arrow.up.right")
+                                                .font(.system(size: 9, weight: .semibold))
+                                        }
+                                        .foregroundStyle(PorticoTheme.gpuRingFill)
+                                        .padding(.leading, 9)
+                                        .padding(.trailing, 5)
                                         .padding(.vertical, 4)
-                                        .background(PorticoTheme.cardBg, in: Capsule())
-                                        .overlay(Capsule().strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("在浏览器打开 \(urlStr)")
+
+                                    Button {
+                                        openPortForward(remoteHost: "127.0.0.1", remotePort: binding.host_port)
+                                    } label: {
+                                        Text("映射")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(PorticoTheme.textSecondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(PorticoTheme.subBg, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.trailing, 4)
+                                    .help("将此端口映射到本机、内网或指定主机")
                                 }
-                                .buttonStyle(.plain)
-                                .help("仅本机监听端口，点击复制")
+                                .background(PorticoTheme.cardBg, in: Capsule())
+                                .overlay(Capsule().strokeBorder(PorticoTheme.gpuRingFill.opacity(0.35), lineWidth: 1))
+                            } else {
+                                HStack(spacing: 3) {
+                                    Button {
+                                        let text = "\(binding.host_ip):\(binding.host_port)"
+                                        store.copyText(text, toast: "已复制端口 \(text)")
+                                    } label: {
+                                        Text("\(binding.host_ip):\(String(binding.host_port)) → \(binding.container_port)")
+                                            .font(PorticoTheme.monoSmall)
+                                            .foregroundStyle(PorticoTheme.textSecondary)
+                                            .padding(.leading, 9)
+                                            .padding(.trailing, 5)
+                                            .padding(.vertical, 4)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("仅本机监听端口，点击复制")
+
+                                    Button {
+                                        openPortForward(remoteHost: "127.0.0.1", remotePort: binding.host_port)
+                                    } label: {
+                                        Text("映射")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(PorticoTheme.gpuRingFill)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(PorticoTheme.subBg, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.trailing, 4)
+                                    .help("将此仅本机端口映射到本机或局域网共享访问")
+                                }
+                                .background(PorticoTheme.cardBg, in: Capsule())
+                                .overlay(Capsule().strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
                             }
                         }
                     }
@@ -800,7 +854,20 @@ private struct ContainerExpandableRow: View {
         )
     }
 
+    private func openPortForward(remoteHost: String, remotePort: UInt16) {
+        store.portForwardDraft = PortForwardDraft(
+            sourceHost: host,
+            remoteTargetHost: remoteHost,
+            remotePort: remotePort,
+            serviceLabel: "\(host.name) · \(container.name)"
+        )
+    }
+
     private func openContainerLogs() {
+        if let onLaunchLogs {
+            onLaunchLogs()
+            return
+        }
         Task {
             await store.launchContainerDrawerSession(
                 for: host,
@@ -811,6 +878,10 @@ private struct ContainerExpandableRow: View {
     }
 
     private func openContainerShell() {
+        if let onLaunchShell {
+            onLaunchShell()
+            return
+        }
         Task {
             await store.launchContainerDrawerSession(
                 for: host,

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
-use portico_protocol::{SecretKind, VaultSecretMeta, VaultStatus};
+use portico_protocol::{Host, SecretKind, VaultBackupExportResult, VaultSecretMeta, VaultStatus};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -71,6 +71,16 @@ impl StoredSecret {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct VaultPlaintext {
     secrets: Vec<StoredSecret>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BackupBundlePlaintext {
+    version: u32,
+    exported_at: DateTime<Utc>,
+    #[serde(default)]
+    secrets: Vec<StoredSecret>,
+    #[serde(default)]
+    hosts: Vec<Host>,
 }
 
 struct UnlockedState {
@@ -273,6 +283,128 @@ impl VaultManager {
         Ok(self.status())
     }
 
+    /// Re-encrypts all unlocked secrets (plus optional host list) using a fresh user-provided
+    /// migration passphrase so backups can safely move across devices without sharing `.device_key`.
+    pub fn export_encrypted_backup(
+        &self,
+        backup_passphrase: &str,
+        hosts: &[Host],
+    ) -> CoreResult<VaultBackupExportResult> {
+        self.export_encrypted_backup_with_params(backup_passphrase, hosts, KdfParams::default())
+    }
+
+    pub fn export_encrypted_backup_with_params(
+        &self,
+        backup_passphrase: &str,
+        hosts: &[Host],
+        kdf_params: KdfParams,
+    ) -> CoreResult<VaultBackupExportResult> {
+        if backup_passphrase.chars().count() < 6 {
+            return Err(CoreError::InvalidInput(
+                "备份加密口令至少需要 6 个字符".into(),
+            ));
+        }
+        let state = self.require_unlocked()?;
+        let bundle = BackupBundlePlaintext {
+            version: 1,
+            exported_at: Utc::now(),
+            secrets: state.data.secrets.clone(),
+            hosts: hosts.to_vec(),
+        };
+        let secret_count = bundle.secrets.len();
+        let host_count = bundle.hosts.len();
+
+        let salt = generate_salt().to_vec();
+        let derived = DerivedKey::derive(backup_passphrase, &salt, &kdf_params)?;
+        let mut plaintext = serde_json::to_vec(&bundle)?;
+        let envelope = derived.encrypt_with_salt(&plaintext, &salt, &kdf_params)?;
+        plaintext.zeroize();
+        let envelope_json = serde_json::to_string_pretty(&envelope)?;
+
+        Ok(VaultBackupExportResult {
+            envelope_json,
+            secret_count,
+            host_count,
+        })
+    }
+
+    /// Decrypts a portable migration backup (or legacy raw vault envelope) and merges/replaces
+    /// secrets into the currently unlocked local vault while preserving secret UUIDs.
+    /// Returns `(imported_secrets, skipped_secrets, bundled_hosts)`.
+    pub fn import_encrypted_backup(
+        &mut self,
+        envelope_json: &str,
+        backup_passphrase: &str,
+        merge: bool,
+    ) -> CoreResult<(usize, usize, Vec<Host>)> {
+        if backup_passphrase.is_empty() {
+            return Err(CoreError::InvalidInput("请输入备份解密口令".into()));
+        }
+        let envelope: EncryptedEnvelope = serde_json::from_str(envelope_json)
+            .map_err(|_| CoreError::InvalidInput("备份文件格式无效（非 Portico 加密信封）".into()))?;
+        let salt = decode_salt(&envelope)?;
+        let derived = DerivedKey::derive(backup_passphrase, &salt, &envelope.kdf_params)?;
+        let mut plaintext = derived.decrypt_envelope(&envelope)?;
+
+        let (incoming_secrets, incoming_hosts) =
+            if let Ok(bundle) = serde_json::from_slice::<BackupBundlePlaintext>(&plaintext) {
+                (bundle.secrets, bundle.hosts)
+            } else if let Ok(legacy) = serde_json::from_slice::<VaultPlaintext>(&plaintext) {
+                (legacy.secrets, Vec::new())
+            } else {
+                plaintext.zeroize();
+                return Err(CoreError::InvalidInput(
+                    "无法解析备份内容，请确认文件来源".into(),
+                ));
+            };
+        plaintext.zeroize();
+
+        let (imported_secrets, skipped_secrets) = {
+            let state = self.require_unlocked_mut()?;
+            if !merge {
+                let count = incoming_secrets.len();
+                state.data.secrets = incoming_secrets;
+                (count, 0)
+            } else {
+                let mut imported = 0usize;
+                let mut skipped = 0usize;
+                for item in incoming_secrets {
+                    let exists = state
+                        .data
+                        .secrets
+                        .iter()
+                        .any(|s| s.id == item.id || s.name.eq_ignore_ascii_case(&item.name));
+                    if exists {
+                        skipped += 1;
+                    } else {
+                        state.data.secrets.push(item);
+                        imported += 1;
+                    }
+                }
+                (imported, skipped)
+            }
+        };
+
+        self.persist()?;
+        Ok((imported_secrets, skipped_secrets, incoming_hosts))
+    }
+
+    /// Re-encrypts the local vault file with a new passphrase while staying unlocked.
+    pub fn change_passphrase(&mut self, new_passphrase: &str) -> CoreResult<VaultStatus> {
+        if new_passphrase.is_empty() {
+            return Err(CoreError::InvalidInput("新密码不能为空".into()));
+        }
+        {
+            let state = self.require_unlocked_mut()?;
+            let new_salt = generate_salt().to_vec();
+            let new_key = DerivedKey::derive(new_passphrase, &new_salt, &state.kdf_params)?;
+            state.salt = new_salt;
+            state.key = new_key;
+        }
+        self.persist()?;
+        Ok(self.status())
+    }
+
     fn require_unlocked(&self) -> CoreResult<&UnlockedState> {
         if !self.is_initialized() {
             return Err(CoreError::VaultNotInitialized);
@@ -366,5 +498,53 @@ mod tests {
         vault2.import_envelope_bytes(&exported, false).unwrap();
         vault2.unlock("super-secret-pass").unwrap();
         assert_eq!(vault2.list_meta().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn portable_backup_export_import_preserves_uuids_and_rejects_bad_passphrase() {
+        let dir = tempdir().unwrap();
+        let mut src = VaultManager::new(dir.path().join("src.portico.json"));
+        src.init_with_params("device-key-A", fast_params()).unwrap();
+        let key_meta = src
+            .put_secret(
+                "lab-node-key",
+                SecretPayload::SshPrivateKey {
+                    private_key_pem: "-----BEGIN OPENSSH PRIVATE KEY-----\nMOCK\n-----END OPENSSH PRIVATE KEY-----".into(),
+                    passphrase: None,
+                    public_key: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMOCK lab".into()),
+                },
+                None,
+            )
+            .unwrap();
+
+        let backup = src
+            .export_encrypted_backup_with_params("migration-pass-2026", &[], fast_params())
+            .unwrap();
+        assert_eq!(backup.secret_count, 1);
+        assert!(!backup.envelope_json.contains("OPENSSH PRIVATE KEY"));
+
+        let mut dst = VaultManager::new(dir.path().join("dst.portico.json"));
+        dst.init_with_params("device-key-B", fast_params()).unwrap();
+
+        // Wrong backup passphrase must fail cleanly
+        assert!(matches!(
+            dst.import_encrypted_backup(&backup.envelope_json, "wrong-pass", true),
+            Err(CoreError::InvalidPassphrase)
+        ));
+
+        // Correct passphrase merges & preserves exact secret UUID
+        let (imp, skip, _) = dst
+            .import_encrypted_backup(&backup.envelope_json, "migration-pass-2026", true)
+            .unwrap();
+        assert_eq!((imp, skip), (1, 0));
+        let (loaded, _) = dst.get_secret(&key_meta.id.to_string()).unwrap();
+        assert_eq!(loaded.id, key_meta.id);
+        assert_eq!(loaded.name, "lab-node-key");
+
+        // Re-importing same backup in merge mode skips duplicates
+        let (imp2, skip2, _) = dst
+            .import_encrypted_backup(&backup.envelope_json, "migration-pass-2026", true)
+            .unwrap();
+        assert_eq!((imp2, skip2), (0, 1));
     }
 }

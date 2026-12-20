@@ -25,6 +25,8 @@ pub struct ProbeRuntimeHint<'a> {
     pub prev_containers: Option<&'a [ContainerSummary]>,
     pub collect_docker_stats: bool,
     pub refresh_static_hw: bool,
+    pub probe_timeout_ms: Option<u64>,
+    pub connect_timeout_secs: Option<u64>,
 }
 
 /// Probes a host end-to-end:
@@ -69,7 +71,8 @@ pub async fn probe_host_snapshot_with_hint(
     resolved_auth: Result<ResolvedAuth, CoreError>,
     hint: ProbeRuntimeHint<'_>,
 ) -> (HostSnapshot, Option<String>, Option<(u64, u64)>) {
-    let selection = select_endpoint(host, Some(Duration::from_millis(1200))).await;
+    let ep_timeout = Duration::from_millis(hint.probe_timeout_ms.unwrap_or(1200).clamp(400, 10_000));
+    let selection = select_endpoint(host, Some(ep_timeout)).await;
     let Some(ep) = selection.selected else {
         let diag = selection
             .candidates
@@ -151,6 +154,7 @@ pub async fn probe_host_snapshot_with_hint(
         has_prev_cpu_sample: hint.prev_cpu_sample.is_some(),
     });
 
+    let exec_timeout = Duration::from_secs(hint.connect_timeout_secs.unwrap_or(8).clamp(3, 60));
     match pool
         .exec_on_host(
             host,
@@ -159,7 +163,7 @@ pub async fn probe_host_snapshot_with_hint(
             ep.port,
             &auth,
             &script,
-            Duration::from_secs(8),
+            exec_timeout,
         )
         .await
     {

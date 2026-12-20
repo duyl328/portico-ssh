@@ -20,6 +20,9 @@ struct HostDetailPaneView: View {
     @State private var showDeleteConfirm = false
     @State private var runningDiagnostic = false
     @State private var diagnosticReport: HostDiagnosticReport?
+    @State private var expandedContainerKey: String?
+    @State private var containersCollapsed = false
+    @State private var containerSearchQuery = ""
 
     private var snapshot: HostSnapshot? { store.snapshots[host.id] }
     private var selection: EndpointSelection? { store.endpointSelections[host.id] }
@@ -178,6 +181,20 @@ struct HostDetailPaneView: View {
                                 }
 
                                 HostDetailMenuRow(
+                                    title: "端口映射 / 内网共享",
+                                    symbol: "network",
+                                    iconColor: PorticoTheme.healthy
+                                ) {
+                                    showMoreMenu = false
+                                    store.portForwardDraft = PortForwardDraft(
+                                        sourceHost: host,
+                                        remoteTargetHost: "127.0.0.1",
+                                        remotePort: 8080,
+                                        serviceLabel: host.name
+                                    )
+                                }
+
+                                HostDetailMenuRow(
                                     title: "首次自动建钥",
                                     symbol: "key.fill",
                                     iconColor: PorticoTheme.warn
@@ -270,6 +287,8 @@ struct HostDetailPaneView: View {
                             profileSection
 
                             endpointsSection
+
+                            ActivePortForwardsStrip(store: store, filterHostId: host.id)
 
                             if let containers = snapshot?.containers, !containers.isEmpty {
                                 containersSection(containers)
@@ -625,45 +644,139 @@ struct HostDetailPaneView: View {
     }
 
     private func containersSection(_ containers: [ContainerSummary]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Docker 容器（\(containers.count)）")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(PorticoTheme.textSecondary)
+        let q = containerSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = q.isEmpty ? containers : containers.filter { c in
+            c.name.lowercased().contains(q)
+                || c.image.lowercased().contains(q)
+                || c.status.lowercased().contains(q)
+                || (c.ports?.lowercased().contains(q) ?? false)
+        }
+        let runningCount = containers.filter { $0.state == "running" }.count
+        let isCollapsed = q.isEmpty && containersCollapsed
 
-            VStack(spacing: 6) {
-                ForEach(containers) { c in
-                    HStack(spacing: 10) {
-                        Circle()
-                            .fill(c.state == "running" ? PorticoTheme.healthy : PorticoTheme.warn)
-                            .frame(width: 6, height: 6)
-
-                        Text(c.name)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(PorticoTheme.textPrimary)
-
-                        Text(c.status)
-                            .font(.system(size: 11))
-                            .foregroundStyle(PorticoTheme.textTertiary)
-                            .lineLimit(1)
-
-                        Spacer()
-
-                        Button("日志") {
-                            Task {
-                                await store.launchTerminal(
-                                    for: host,
-                                    remoteCommand: "docker logs --tail 100 -f \(c.name)",
-                                    titleOverride: "\(host.name) · \(c.name)",
-                                    docked: true
-                                )
-                            }
-                        }
-                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+        return VStack(alignment: .leading, spacing: isCollapsed ? 0 : 10) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        containersCollapsed.toggle()
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+                        Text("Docker 容器（\(runningCount)/\(containers.count)）")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(PorticoTheme.textSecondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+
+                Spacer()
+
+                if containers.count > 5 && !isCollapsed {
+                    HStack(spacing: 5) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 10))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+                        TextField("筛选容器…", text: $containerSearchQuery)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(PorticoTheme.textPrimary)
+                            .frame(width: 130)
+                        if !containerSearchQuery.isEmpty {
+                            Button { containerSearchQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(PorticoTheme.textTertiary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(PorticoTheme.inputBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(PorticoTheme.inputBorder, lineWidth: 1))
+                }
+
+                Button {
+                    Task { await store.probeHost(host, includeDockerStats: true) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 10))
+                        Text("刷新统计")
+                    }
+                }
+                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                .help("拉取实时容器 CPU / 内存占比 / 网络与磁盘 I/O")
+            }
+
+            if !isCollapsed {
+                if filtered.isEmpty {
+                    Text("未找到匹配「\(containerSearchQuery)」的容器")
+                        .font(.system(size: 12))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity)
+                        .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, c in
+                            let rowKey = "\(host.id):\(c.id)"
+                            let isExpanded = expandedContainerKey == rowKey
+                            if idx > 0 {
+                                Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+                            }
+                            ContainerExpandableRow(
+                                store: store,
+                                host: host,
+                                hostAddress: primaryAddress,
+                                container: c,
+                                highlightQuery: containerSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines),
+                                isExpanded: isExpanded,
+                                inspectInfo: store.containerInspects[rowKey],
+                                isInspecting: store.inspectingContainerKeys.contains(rowKey),
+                                isBusy: store.busyContainerKeys.contains(rowKey),
+                                onToggleExpand: {
+                                    withAnimation(.easeOut(duration: 0.14)) {
+                                        expandedContainerKey = isExpanded ? nil : rowKey
+                                    }
+                                    if !isExpanded {
+                                        Task { await store.inspectContainer(host: host, containerId: c.id) }
+                                    }
+                                },
+                                onLaunchLogs: {
+                                    Task {
+                                        await store.launchTerminal(
+                                            for: host,
+                                            remoteCommand: "docker logs --tail 100 -f \(c.id)",
+                                            titleOverride: "\(c.name) · 日志",
+                                            docked: true,
+                                            forceNew: true
+                                        )
+                                    }
+                                },
+                                onLaunchShell: {
+                                    Task {
+                                        await store.launchTerminal(
+                                            for: host,
+                                            remoteCommand: "docker exec -it \(c.id) sh -c 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'",
+                                            titleOverride: "\(c.name) · Shell",
+                                            docked: true,
+                                            forceNew: true
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
                 }
             }
         }

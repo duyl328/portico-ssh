@@ -8,14 +8,14 @@ use portico_core::probe::{
     run_docker_action_with_auth,
 };
 use portico_core::ssh::{
-    ResolvedAuth, build_ssh_args, enroll_ed25519_key, launch_external_terminal, resolve_host_auth,
-    select_endpoint,
+    ResolvedAuth, build_ssh_args_with_policy, enroll_ed25519_key, launch_external_terminal,
+    resolve_host_auth, select_endpoint,
 };
 use portico_core::{CoreError, SecretPayload, parse_ssh_config_file};
 use portico_protocol::{
     AuthRef, ConnectPlan, CreateHostInput, EnrollKeyInput, EnrollKeyResult, Host, HostSnapshot,
     ImportSshConfigResult, IpcRequest, IpcResponse, LaunchTerminalInput, LaunchTerminalResult,
-    ProbeMode, UpdateHostInput, UpdateHostProfileInput,
+    NetworkPolicy, ProbeMode, UpdateHostInput, UpdateHostProfileInput, VaultBackupImportResult,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -36,6 +36,19 @@ async fn dispatch_inner(
 ) -> Result<Value, CoreError> {
     match method {
         "daemon.status" => Ok(serde_json::to_value(state.status().await)?),
+        "daemon.reset_pool" => {
+            state.ssh_pool.evict_all().await;
+            Ok(json!({ "ok": true }))
+        }
+        "config.network.get" => {
+            let policy = *state.network_policy.read().await;
+            Ok(serde_json::to_value(policy)?)
+        }
+        "config.network.set" => {
+            let policy: NetworkPolicy = parse_params(params)?;
+            let saved = state.update_network_policy(policy).await?;
+            Ok(serde_json::to_value(saved)?)
+        }
         "daemon.stop" => {
             state.agents.clear_all().await;
             state.request_shutdown();
@@ -148,7 +161,9 @@ async fn dispatch_inner(
             }
             let p: Params = parse_params(params)?;
             let host = lookup_host(state, &p.host).await?;
-            let selection = select_endpoint(&host, p.timeout_ms.map(Duration::from_millis)).await;
+            let default_ms = state.network_policy.read().await.probe_timeout_ms;
+            let selection =
+                select_endpoint(&host, Some(Duration::from_millis(p.timeout_ms.unwrap_or(default_ms)))).await;
             Ok(serde_json::to_value(selection)?)
         }
         "host.snapshot" => {
@@ -380,6 +395,60 @@ async fn dispatch_inner(
             let removed = vault.delete_secret(&p.query)?;
             Ok(serde_json::to_value(removed)?)
         }
+        "vault.export_backup" => {
+            #[derive(Deserialize)]
+            struct Params {
+                passphrase: String,
+                #[serde(default = "default_true")]
+                include_hosts: bool,
+            }
+            let p: Params = parse_params(params)?;
+            let hosts_list = if p.include_hosts {
+                state.hosts.read().await.list().to_vec()
+            } else {
+                Vec::new()
+            };
+            let vault = state.vault.read().await;
+            let exported = vault.export_encrypted_backup(&p.passphrase, &hosts_list)?;
+            Ok(serde_json::to_value(exported)?)
+        }
+        "vault.import_backup" => {
+            #[derive(Deserialize)]
+            struct Params {
+                envelope_json: String,
+                passphrase: String,
+                #[serde(default = "default_true")]
+                merge: bool,
+            }
+            let p: Params = parse_params(params)?;
+            let (imported_secrets, skipped_secrets, incoming_hosts) = {
+                let mut vault = state.vault.write().await;
+                vault.import_encrypted_backup(&p.envelope_json, &p.passphrase, p.merge)?
+            };
+            let (imported_hosts, skipped_hosts) = if !incoming_hosts.is_empty() {
+                let mut hosts = state.hosts.write().await;
+                hosts.import_backup_hosts(incoming_hosts, p.merge)?
+            } else {
+                (0, 0)
+            };
+            state.ssh_pool.evict_all().await;
+            Ok(serde_json::to_value(VaultBackupImportResult {
+                imported_secrets,
+                skipped_secrets,
+                imported_hosts,
+                skipped_hosts,
+            })?)
+        }
+        "vault.change_passphrase" => {
+            #[derive(Deserialize)]
+            struct Params {
+                new_passphrase: String,
+            }
+            let p: Params = parse_params(params)?;
+            let mut vault = state.vault.write().await;
+            let status = vault.change_passphrase(&p.new_passphrase)?;
+            Ok(serde_json::to_value(status)?)
+        }
 
         _ => Err(CoreError::InvalidInput(format!("unknown method '{method}'"))),
     }
@@ -393,7 +462,7 @@ async fn lookup_host(state: &Arc<DaemonState>, query: &str) -> Result<Host, Core
         .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))
 }
 
-async fn run_and_cache_probe(
+pub(crate) async fn run_and_cache_probe(
     state: &Arc<DaemonState>,
     host: &Host,
     include_docker_stats: bool,
@@ -407,6 +476,7 @@ async fn run_and_cache_probe(
     };
     let prev_cpu = state.cpu_samples.read().await.get(&host.id).copied();
     let prev_snap = state.snapshots.read().await.get(&host.id).cloned();
+    let policy = *state.network_policy.read().await;
 
     let (snap, observed_fp, next_cpu) = probe_host_snapshot_with_hint(
         host,
@@ -418,6 +488,8 @@ async fn run_and_cache_probe(
             prev_containers: prev_snap.as_ref().map(|s| s.containers.as_slice()),
             collect_docker_stats: include_docker_stats,
             refresh_static_hw,
+            probe_timeout_ms: Some(policy.probe_timeout_ms),
+            connect_timeout_secs: Some(policy.connect_timeout_secs),
         },
     )
     .await;
@@ -444,7 +516,9 @@ async fn build_connect_plan(
     remote_command: Option<&str>,
 ) -> Result<ConnectPlan, CoreError> {
     let host = lookup_host(state, host_query).await?;
-    let selection = select_endpoint(&host, Some(Duration::from_millis(2500))).await;
+    let policy = *state.network_policy.read().await;
+    let probe_ms = policy.probe_timeout_ms.max(2000);
+    let selection = select_endpoint(&host, Some(Duration::from_millis(probe_ms))).await;
     let endpoint = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
@@ -477,12 +551,13 @@ async fn build_connect_plan(
         AuthRef::AgentOrDefault => {}
     }
 
-    let ssh_args = build_ssh_args(
+    let ssh_args = build_ssh_args_with_policy(
         &host,
         &endpoint,
         identity_file.as_deref(),
         working_dir,
         remote_command,
+        policy,
     );
 
     Ok(ConnectPlan {
@@ -572,6 +647,10 @@ async fn handle_enroll_key(
         host_fingerprint: fingerprint,
         verified: true,
     })
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn parse_params<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T, CoreError> {
