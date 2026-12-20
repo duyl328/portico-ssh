@@ -130,6 +130,25 @@ struct HostDetailPaneView: View {
                         .disabled(isProbing)
 
                         Button {
+                            store.portForwardDraft = PortForwardDraft(
+                                sourceHost: host,
+                                remoteTargetHost: "127.0.0.1",
+                                remotePort: nil,
+                                serviceLabel: host.name
+                            )
+                        } label: {
+                            let activeCount = store.portForwards.filter { $0.sourceHost.id == host.id }.count
+                            HStack(spacing: 4) {
+                                Image(systemName: "network")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(activeCount > 0 ? PorticoTheme.healthy : PorticoTheme.textSecondary)
+                                Text(activeCount > 0 ? "端口 (\(activeCount))" : "端口映射")
+                            }
+                        }
+                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                        .help("扫描「\(host.name)」正在监听的服务端口并一键映射到本地或局域网")
+
+                        Button {
                             Task {
                                 await store.launchTerminal(
                                     for: host,
@@ -189,7 +208,7 @@ struct HostDetailPaneView: View {
                                     store.portForwardDraft = PortForwardDraft(
                                         sourceHost: host,
                                         remoteTargetHost: "127.0.0.1",
-                                        remotePort: 8080,
+                                        remotePort: nil,
                                         serviceLabel: host.name
                                     )
                                 }

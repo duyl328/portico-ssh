@@ -385,6 +385,56 @@ struct SimpleOkResult: Codable {
     let ok: Bool
 }
 
+struct ListeningPortModel: Codable, Identifiable, Equatable, Hashable {
+    let port: UInt16
+    let bind_address: String
+    let local_only: Bool
+    let process_name: String?
+    let pid: UInt32?
+    let container_name: String?
+    let service_hint: String?
+
+    var id: UInt16 { port }
+
+    var isSystemPort: Bool {
+        if port == 22 || port == 53 || port == 631 || port == 5353 {
+            return true
+        }
+        if let proc = process_name?.lowercased() {
+            if ["sshd", "systemd-resolve", "cupsd", "rpcbind", "dnsmasq", "rapportd", "controlce"].contains(proc) {
+                return true
+            }
+        }
+        return false
+    }
+
+    var primaryLabel: String {
+        if let c = container_name, !c.isEmpty { return c }
+        if let proc = process_name, !proc.isEmpty, proc != "docker-proxy", proc != "com.docke" {
+            return proc
+        }
+        if let hint = service_hint, !hint.isEmpty { return hint }
+        if let proc = process_name, !proc.isEmpty { return proc }
+        return "TCP 服务"
+    }
+
+    var secondaryDetail: String? {
+        var parts: [String] = []
+        if let c = container_name, !c.isEmpty {
+            parts.append("Docker 容器")
+            if let p = process_name, !p.isEmpty, p != "docker-proxy", p != "com.docke" {
+                parts.append(p)
+            }
+        } else if let hint = service_hint, !hint.isEmpty, hint != primaryLabel {
+            parts.append(hint)
+        }
+        if let pid {
+            parts.append("PID \(pid)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
 enum TerminalPreference: String, CaseIterable, Identifiable {
     case auto = "auto"
     case systemDefault = "system_default"

@@ -5,7 +5,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use portico_core::probe::{
     DockerAction, ProbeRuntimeHint, inspect_container_with_auth, probe_host_snapshot_with_hint,
-    run_docker_action_with_auth,
+    probe_listening_ports_with_auth, run_docker_action_with_auth,
 };
 use portico_core::ssh::{
     ResolvedAuth, build_ssh_args_with_policy, enroll_ed25519_key, launch_external_terminal,
@@ -268,6 +268,28 @@ async fn dispatch_inner(
             let input: EnrollKeyInput = parse_params(params)?;
             let result = handle_enroll_key(state, input).await?;
             Ok(serde_json::to_value(result)?)
+        }
+        "host.listening_ports" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+            }
+            let p: Params = parse_params(params)?;
+            let host = lookup_host(state, &p.host).await?;
+            let resolved_auth = {
+                let vault = state.vault.read().await;
+                resolve_host_auth(&host, &vault)
+            };
+            let policy = *state.network_policy.read().await;
+            let ports = probe_listening_ports_with_auth(
+                &host,
+                &state.ssh_pool,
+                resolved_auth,
+                policy.probe_timeout_ms,
+                policy.connect_timeout_secs,
+            )
+            .await?;
+            Ok(serde_json::to_value(ports)?)
         }
 
         // --- On-Demand Container Inspect & Lifecycle Actions ---

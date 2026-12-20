@@ -8,12 +8,16 @@ use crate::{CoreError, VaultManager};
 
 pub mod docker;
 pub mod parser;
+pub mod ports;
 pub mod script;
 
 pub use docker::{
     DockerAction, inspect_container_with_auth, run_docker_action_with_auth,
 };
 pub use parser::{parse_probe_output, parse_probe_output_with_state};
+pub use ports::{
+    build_listening_ports_script, parse_listening_ports_output, probe_listening_ports_with_auth,
+};
 pub use script::{ProbeScriptOptions, build_probe_script, build_probe_script_with_options};
 
 /// Cached runtime hints passed from daemon memory to enable 0ms CPU delta sampling,

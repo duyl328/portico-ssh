@@ -35,7 +35,9 @@ struct PortForwardDraft: Identifiable, Equatable {
     let id = UUID()
     let sourceHost: Host
     var remoteTargetHost: String
-    var remotePort: UInt16
+    /// Optional pre-selected port (e.g., when opened from a specific Docker container port pill).
+    /// When `nil`, opens straight into the host's live listening-port scanner without a blind default port.
+    var remotePort: UInt16?
     var serviceLabel: String
 }
 
@@ -150,6 +152,50 @@ enum LocalNetworkHelper {
             ptr = current.pointee.ifa_next
         }
         return preferred ?? fallback
+    }
+
+    /// Checks whether a local TCP port can currently be bound on this Mac (detects local conflicts).
+    static func isLocalPortAvailable(_ port: UInt16, bindAll: Bool = false) -> Bool {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: bindAll ? INADDR_ANY : inet_addr("127.0.0.1"))
+
+        let res = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return res == 0
+    }
+
+    /// Suggests the nearest free local port starting from `preferred` (tries preferred, +10000, +1..+50, then ephemeral).
+    static func suggestAvailableLocalPort(near preferred: UInt16, excluding: Set<UInt16> = []) -> UInt16 {
+        if preferred >= 1024 && !excluding.contains(preferred) && isLocalPortAvailable(preferred, bindAll: true) {
+            return preferred
+        }
+        if preferred <= 55000 {
+            let shifted = preferred + 10000
+            if !excluding.contains(shifted) && isLocalPortAvailable(shifted, bindAll: true) {
+                return shifted
+            }
+        }
+        let start = max(Int(preferred) + 1, 10000)
+        for offset in 0..<50 {
+            let candidate = start + offset
+            if candidate <= 65535 {
+                let p = UInt16(candidate)
+                if !excluding.contains(p) && isLocalPortAvailable(p, bindAll: true) {
+                    return p
+                }
+            }
+        }
+        return findFreeLocalPort() ?? max(preferred, 18080)
     }
 
     /// Allocates an ephemeral free TCP port on `127.0.0.1` for 2-hop cross-host port relay.

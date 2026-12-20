@@ -162,3 +162,20 @@ pub struct ContainerInspectInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_memory_mb: Option<u64>,
 }
+
+/// Active listening TCP service port discovered on a remote host (zero-agent via `ss`/`lsof`/`netstat` + Docker).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ListeningPort {
+    pub port: u16,
+    pub bind_address: String,
+    /// True if bound solely to loopback (`127.0.0.1` / `::1`) — unreachable externally without SSH forwarding.
+    pub local_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_hint: Option<String>,
+}

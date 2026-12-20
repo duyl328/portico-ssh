@@ -97,6 +97,10 @@ extension AppStore {
         }
     }
 
+    func fetchListeningPorts(for host: Host) async throws -> [ListeningPortModel] {
+        try await client.call("host.listening_ports", params: ["host": host.id])
+    }
+
     func handleSystemDidWake() async {
         // Evict stale pooled SSH connections immediately so probes don't hang on dead sockets
         let _: SimpleOkResult? = try? await client.call("daemon.reset_pool")
