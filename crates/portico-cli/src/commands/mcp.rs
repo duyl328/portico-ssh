@@ -8,9 +8,9 @@ use crate::client::{CliResult, IpcClient};
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 const MCP_INSTRUCTIONS: &str = "\
-Portico SSH & Remote Dev Bridge: Start with portico_overview. Call portico_inspect before actions (respect profile.cautions, workspaces & atomic_commands). \
-For remote projects prefer portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch (never overwrite whole files via shell), and portico_tunnel_open for local testing. \
-Paginate truncated outputs via portico_read_output(output_ref). If status=pending_approval, ask user to approve approval_id and retry.";
+Portico SSH & Remote Dev Bridge: Start with portico_overview. Call portico_inspect before mutations and strictly obey profile.cautions & workspaces. \
+For remote code prefer portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch, and portico_tunnel_open. \
+Self-review every mutating/high-risk command before calling (ask the user in chat when uncertain or destructive); Portico delegates routine approvals to your host Agent and acts as an optional L3 safety fuse. If status=pending_approval, wait for user confirmation and never bypass rejections.";
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcReq {
@@ -263,10 +263,15 @@ async fn handle_tool_call(client: &IpcClient, params: Value) -> Result<Value, St
 }
 
 fn tool_definitions() -> Value {
+    let ro = json!({ "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true });
+    let local_ux = json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true });
+    let mutating = json!({ "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true });
+
     json!([
         {
             "name": "portico_overview",
             "description": "Compact status of all SSH hosts (online, RTT, CPU/Mem/Disk/GPU/Docker, alerts).",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "properties": { "refresh": { "type": "boolean" } }
@@ -274,7 +279,8 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_inspect",
-            "description": "Single host telemetry, HostProfile cautions, unhealthy/running containers, and atomic commands.",
+            "description": "Single host telemetry, HostProfile cautions, workspaces, containers, and atomic commands.",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "required": ["host"],
@@ -288,6 +294,7 @@ fn tool_definitions() -> Value {
         {
             "name": "portico_service",
             "description": "One-shot read-only service check (Docker/systemd/brew/launchd/process) + template-compacted logs.",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "required": ["host", "service"],
@@ -300,6 +307,7 @@ fn tool_definitions() -> Value {
         {
             "name": "portico_fs_list",
             "description": "Read-only remote directory listing (supports workspace relative paths).",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "required": ["host"],
@@ -313,6 +321,7 @@ fn tool_definitions() -> Value {
         {
             "name": "portico_fs_read",
             "description": "Read bounded line slice from a remote file; returns `content_hash` for safe patching.",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "required": ["host", "path"],
@@ -328,6 +337,7 @@ fn tool_definitions() -> Value {
         {
             "name": "portico_fs_search",
             "description": "Fast read-only remote code search (auto rg -> grep, skips .git/target/node_modules).",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "required": ["host", "pattern"],
@@ -343,7 +353,8 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_fs_patch",
-            "description": "Exact search-replace patch on remote file with optimistic hash lock, .bak backup & L2 diff approval.",
+            "description": "Exact search-replace patch on remote file with optimistic hash lock and automatic .bak backup.",
+            "annotations": mutating,
             "inputSchema": {
                 "type": "object",
                 "required": ["host", "path", "old_text", "new_text"],
@@ -361,7 +372,8 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_fs_undo",
-            "description": "Restore a patched remote file from its `.portico.bak` backup (L2 controlled).",
+            "description": "Restore a patched remote file from its `.portico.bak` backup.",
+            "annotations": mutating,
             "inputSchema": {
                 "type": "object",
                 "required": ["host", "path"],
@@ -377,6 +389,7 @@ fn tool_definitions() -> Value {
         {
             "name": "portico_repo_status",
             "description": "Compact remote repo snapshot: git branch, dirty files, diff stat, and 2-level tree.",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "required": ["host"],
@@ -390,6 +403,7 @@ fn tool_definitions() -> Value {
         {
             "name": "portico_tunnel_open",
             "description": "Open a loopback-only (127.0.0.1) SSH local port forward with auto-expiry TTL.",
+            "annotations": local_ux,
             "inputSchema": {
                 "type": "object",
                 "required": ["host", "remote_port"],
@@ -406,11 +420,13 @@ fn tool_definitions() -> Value {
         {
             "name": "portico_tunnel_list",
             "description": "List active daemon-managed SSH local port forwards.",
+            "annotations": ro,
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "portico_tunnel_close",
             "description": "Close an active SSH tunnel by ID.",
+            "annotations": local_ux,
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -420,6 +436,7 @@ fn tool_definitions() -> Value {
         {
             "name": "portico_run_atomic",
             "description": "Run a saved atomic command or playbook on a host.",
+            "annotations": mutating,
             "inputSchema": {
                 "type": "object",
                 "required": ["host", "command"],
@@ -433,7 +450,8 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_exec",
-            "description": "Policy-gated remote command (L1/L2/L3 approval + template log compaction).",
+            "description": "Policy-gated remote command (spike-preserving compaction + L3 safety fuse).",
+            "annotations": mutating,
             "inputSchema": {
                 "type": "object",
                 "required": ["host", "command"],
@@ -452,6 +470,7 @@ fn tool_definitions() -> Value {
         {
             "name": "portico_read_output",
             "description": "Paginate 1-based line range from a compacted output_ref.",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "required": ["output_ref"],
@@ -465,6 +484,7 @@ fn tool_definitions() -> Value {
         {
             "name": "portico_open_terminal",
             "description": "Open a native external terminal window connected to the host for the user.",
+            "annotations": local_ux,
             "inputSchema": {
                 "type": "object",
                 "required": ["host"],

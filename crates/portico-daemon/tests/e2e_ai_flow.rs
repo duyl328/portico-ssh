@@ -259,10 +259,29 @@ async fn full_phase2_ai_overview_service_compaction_and_approval_flow() {
     assert_eq!(page.lines.len(), 10);
     assert_eq!(page.lines[0], "log-line-40");
 
-    // 5. L2 Controlled atomic command -> blocked as PendingApproval, then succeeds after approval
-    let run_pending = rpc(
+    // 5a. Default GuardHighRisk mode: L2 atomic command delegates straight to host Agent (no Portico double-prompt),
+    //     while L3 high-risk (`sudo`) is STILL caught by Portico's deterministic safety fuse!
+    let l3_pending = rpc(
         &sock,
         10,
+        "ai.exec",
+        json!({ "host": "macmini", "command": "sudo reboot" }),
+    )
+    .await;
+    let l3_res: AiExecResponse = serde_json::from_value(l3_pending.result.unwrap()).unwrap();
+    assert_eq!(l3_res.status, AiExecStatus::PendingApproval);
+    assert_eq!(l3_res.risk, RiskLevel::HighRisk);
+
+    // 5b. Switch to Strict mode -> L2 Controlled atomic command is blocked as PendingApproval, then succeeds after approval
+    assert!(
+        rpc(&sock, 100, "config.ai_approval.set", json!({ "mode": "strict" }))
+            .await
+            .error
+            .is_none()
+    );
+    let run_pending = rpc(
+        &sock,
+        101,
         "ai.run_atomic",
         json!({ "host": "macmini", "command": "restart-svc", "params": { "svc": "nginx" } }),
     )
@@ -274,8 +293,7 @@ async fn full_phase2_ai_overview_service_compaction_and_approval_flow() {
     // Verify pending queue includes host cautions for desktop UI display
     let list_resp = rpc(&sock, 11, "approval.list", json!({ "only_pending": true })).await;
     let pending_list: Vec<ApprovalRecord> = serde_json::from_value(list_resp.result.unwrap()).unwrap();
-    assert_eq!(pending_list.len(), 1);
-    assert_eq!(pending_list[0].host_cautions[0], "Do not reboot during daytime backup");
+    assert!(pending_list.iter().any(|r| r.id == approval_id && r.host_cautions[0] == "Do not reboot during daytime backup"));
 
     // Human approves -> AI retries with approval_id -> executes cleanly
     let dec_resp = rpc(

@@ -647,8 +647,10 @@ async fn execute_controlled(
         _ => eval.risk,
     };
 
-    // Enforce 3-tier safety gate for L2/L3 commands.
-    if effective_risk != RiskLevel::ReadOnly {
+    // Enforce Portico approval gate according to configured AiApprovalMode
+    // (Strict: L2+L3; GuardHighRisk: L3 fuse only, L2 delegated to host Agent; DelegateToAgent: pure bridge).
+    let approval_mode = *state.ai_approval_mode.read().await;
+    if approval_mode.requires_portico_approval(effective_risk) {
         if let Some(approval_id) = req.approval_id {
             match state
                 .approvals

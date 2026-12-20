@@ -10,7 +10,7 @@ use crate::{CoreError, CoreResult};
 const TOML_BEGIN_MARKER: &str = "# >>> portico mcp (managed by portico, do not edit block) >>>";
 const TOML_END_MARKER: &str = "# <<< portico mcp <<<";
 
-/// Ultra-compact `agentskills.io` SKILL.md (~290 tokens) to minimize activation overhead.
+/// Ultra-compact `agentskills.io` SKILL.md (~310 tokens) to minimize activation overhead.
 pub fn render_skill_markdown(portico_bin: &str) -> String {
     format!(
         r#"---
@@ -25,20 +25,23 @@ description: >-
 
 Prefer registered `portico` MCP tools when available; otherwise run `{portico_bin} ai <subcommand>`.
 
-## Workflow (Minimal Tokens, Strict Safety)
+## Workflow (Minimal Tokens)
 1. **Fleet status first**: `portico_overview` / `ai overview` (online status, RTT, CPU/Mem/Disk/GPU/Docker, alerts).
 2. **Host context before actions**: `portico_inspect` / `ai inspect <host>` (reads `profile.cautions`, `workspaces`, and `atomic_commands`).
 3. **Remote Ops & Diagnostics**:
    - Service/container + compacted logs: `portico_service` / `ai service <host> <svc>`
    - Saved user recipes: `portico_run_atomic` / `ai run-atomic <host> <name> -p k=v`
-   - Controlled shell (supports `workspace`/`cwd`/`raw`): `portico_exec` / `ai exec <host> "<cmd>"`
-   - Open native desktop terminal: `portico_open_terminal` / `ai open-terminal <host>`
+   - Remote shell (`workspace`/`cwd`/`raw`): `portico_exec` / `ai exec <host> "<cmd>"`
+   - Native terminal handover: `portico_open_terminal` / `ai open-terminal <host>`
 4. **Remote IDE / Dev Bridge** (pass `workspace` when configured):
    - Project map: `portico_repo_status` (branch, dirty files, diff stat, 2-level tree)
    - Code search & bounded read: `portico_fs_search`, `portico_fs_list`, `portico_fs_read` (returns `content_hash`)
-   - Safe diff patch & rollback: `portico_fs_patch` (with `expected_hash`, atomic `.bak`), `portico_fs_undo`
-   - Local preview tunnel: `portico_tunnel_open` (`127.0.0.1` loopback + TTL), `portico_tunnel_list`, `portico_tunnel_close`
-5. **Paginate & Gate**: if `truncated: true`, use `portico_read_output(output_ref)`. L1 read-only runs immediately; L2/L3 returns `pending_approval` + `approval_id` — ask the user to approve, never bypass rejections.
+   - Safe patch & rollback: `portico_fs_patch` (with `expected_hash`, atomic `.bak`), `portico_fs_undo`
+   - Loopback preview tunnel: `portico_tunnel_open` (`127.0.0.1` + TTL), `portico_tunnel_list`, `portico_tunnel_close`
+5. **Agent-First Review & Safety Fuse**:
+   - Portico delegates routine review to YOU (the user's host Agent). Before any mutating, destructive, `sudo`, or physical-hardware (`ros2`) action, check `profile.cautions`, assess blast radius, and confirm with the user if risky or ambiguous.
+   - If Portico's local safety fuse returns `pending_approval` + `approval_id`, wait for user approval (Touch ID / Desktop / CLI) and never bypass rejections.
+   - If `truncated: true`, paginate only what you need via `portico_read_output(output_ref)`.
 "#
     )
 }

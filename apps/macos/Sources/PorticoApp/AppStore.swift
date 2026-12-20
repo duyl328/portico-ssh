@@ -150,6 +150,26 @@ final class AppStore: ObservableObject {
             UserDefaults.standard.set(requireBiometricForSensitiveActions, forKey: "portico.requireBiometricForSensitiveActions")
         }
     }
+    @Published var aiApprovalMode: AiApprovalModeModel = .guardHighRisk
+    @Published var aiApprovalPopupEnabled: Bool = {
+        UserDefaults.standard.object(forKey: "portico.aiApprovalPopupEnabled") as? Bool ?? true
+    }() {
+        didSet {
+            UserDefaults.standard.set(aiApprovalPopupEnabled, forKey: "portico.aiApprovalPopupEnabled")
+        }
+    }
+    @Published var aiApprovalBiometricPolicy: AiApprovalBiometricPolicy = {
+        AiApprovalBiometricPolicy(
+            rawValue: UserDefaults.standard.string(forKey: "portico.aiApprovalBiometricPolicy") ?? ""
+        ) ?? .all
+    }() {
+        didSet {
+            UserDefaults.standard.set(aiApprovalBiometricPolicy.rawValue, forKey: "portico.aiApprovalBiometricPolicy")
+        }
+    }
+    @Published var pendingApprovals: [AiApprovalRecord] = []
+    @Published var activeApproval: AiApprovalRecord?
+    @Published var isDecidingApproval = false
     @Published var deviceKeyStorageKind: DeviceKeyStorageKind = .uninitialized
     @Published var hideWindowOnClose: Bool = {
         UserDefaults.standard.object(forKey: "portico.hideWindowOnClose") as? Bool ?? true
@@ -229,6 +249,8 @@ final class AppStore: ObservableObject {
     let client = DaemonClient()
     var mainWindowProvider: (() -> NSWindow?)?
     var systemObserversInstalled = false
+    var seenApprovalIds: Set<String> = []
+    var approvalPollTask: Task<Void, Never>?
     private var probeAllTask: Task<Void, Never>?
     private var autoRefreshTask: Task<Void, Never>?
 
@@ -480,11 +502,13 @@ final class AppStore: ObservableObject {
                 startProgressiveProbeAll(showCompletionToast: false)
             }
             await loadNetworkPolicy()
+            await loadAiApprovalMode()
             refreshDeviceKeyStorageKind()
             applyAppearanceAndTerminalTheme()
             syncGlobalHotkey()
             installSystemObserversIfNeeded()
             startFocusAwareAutoRefresh()
+            startApprovalPolling()
         } catch {
             errorMessage = error.localizedDescription
         }

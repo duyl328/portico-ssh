@@ -207,6 +207,33 @@ pub struct AiRunAtomicRequest {
     pub source: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AiApprovalMode {
+    /// Portico enforces approval for both L2 Controlled and L3 HighRisk operations.
+    Strict,
+    /// Delegate L1 & L2 to the calling host Agent (Codex/Claude); Portico acts as a deterministic L3 safety fuse.
+    #[default]
+    GuardHighRisk,
+    /// Pure bridge mode: delegate all approval decisions to the user's host Agent.
+    DelegateToAgent,
+}
+
+impl AiApprovalMode {
+    pub fn requires_portico_approval(self, risk: RiskLevel) -> bool {
+        match self {
+            Self::Strict => risk != RiskLevel::ReadOnly,
+            Self::GuardHighRisk => risk == RiskLevel::HighRisk,
+            Self::DelegateToAgent => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiApprovalPolicyConfig {
+    pub mode: AiApprovalMode,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalState {

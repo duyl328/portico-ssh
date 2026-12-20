@@ -385,6 +385,96 @@ struct SimpleOkResult: Codable {
     let ok: Bool
 }
 
+struct AiApprovalRecord: Codable, Identifiable, Equatable {
+    let id: String
+    let host_name: String
+    let command: String
+    let risk: String
+    let reason: String
+    let host_cautions: [String]
+    let source: String?
+    let state: String
+    let created_at: String
+
+    var isHighRisk: Bool {
+        risk == "high_risk"
+    }
+
+    var riskBadgeTitle: String {
+        switch risk {
+        case "high_risk": return "L3 高危拦截"
+        case "controlled": return "L2 受控操作"
+        default: return "L1 只读"
+        }
+    }
+
+    var sourceDisplayName: String {
+        guard let raw = source?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return "AI Agent"
+        }
+        switch raw.lowercased() {
+        case "mcp": return "MCP Agent"
+        case "cli-ai": return "Portico CLI"
+        default: return raw
+        }
+    }
+}
+
+enum AiApprovalModeModel: String, Codable, CaseIterable, Identifiable {
+    case guardHighRisk = "guard_high_risk"
+    case delegateToAgent = "delegate_to_agent"
+    case strict = "strict"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .guardHighRisk: return "仅兜底 L3 高危（推荐）"
+        case .delegateToAgent: return "完全交由 Agent"
+        case .strict: return "Portico 严格托管"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .guardHighRisk:
+            return "L1/L2 交由 Codex / Claude 自身权限管理，Portico 仅拦截 rm / sudo / reboot / 实车控制等高危操作"
+        case .delegateToAgent:
+            return "纯桥接模式：所有审核均交由调用方 Agent 自身权限控制，Portico 不二次弹窗"
+        case .strict:
+            return "L2 受控变更与 L3 高危操作均需 Portico 桌面弹窗确认（适合生产机与共享真机）"
+        }
+    }
+}
+
+struct AiApprovalPolicyConfigModel: Codable, Equatable {
+    let mode: AiApprovalModeModel
+}
+
+enum AiApprovalBiometricPolicy: String, CaseIterable, Identifiable {
+    case all = "all"
+    case highRiskOnly = "high_risk_only"
+    case off = "off"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "全部 AI 审批"
+        case .highRiskOnly: return "仅 L3 高危"
+        case .off: return "关闭指纹"
+        }
+    }
+
+    func requiresBiometric(forRisk risk: String) -> Bool {
+        switch self {
+        case .all: return true
+        case .highRiskOnly: return risk == "high_risk"
+        case .off: return false
+        }
+    }
+}
+
 struct ListeningPortModel: Codable, Identifiable, Equatable, Hashable {
     let port: UInt16
     let bind_address: String

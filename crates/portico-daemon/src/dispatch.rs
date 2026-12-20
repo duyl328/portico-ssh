@@ -13,9 +13,10 @@ use portico_core::ssh::{
 };
 use portico_core::{CoreError, SecretPayload, parse_ssh_config_file};
 use portico_protocol::{
-    AuthRef, ConnectPlan, CreateHostInput, EnrollKeyInput, EnrollKeyResult, Host, HostSnapshot,
-    ImportSshConfigResult, IpcRequest, IpcResponse, LaunchTerminalInput, LaunchTerminalResult,
-    NetworkPolicy, ProbeMode, UpdateHostInput, UpdateHostProfileInput, VaultBackupImportResult,
+    AiApprovalPolicyConfig, AuthRef, ConnectPlan, CreateHostInput, EnrollKeyInput, EnrollKeyResult,
+    Host, HostSnapshot, ImportSshConfigResult, IpcRequest, IpcResponse, LaunchTerminalInput,
+    LaunchTerminalResult, NetworkPolicy, ProbeMode, UpdateHostInput, UpdateHostProfileInput,
+    VaultBackupImportResult,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -69,6 +70,15 @@ async fn dispatch_inner(
         "config.network.set" => {
             let policy: NetworkPolicy = parse_params(params)?;
             let saved = state.update_network_policy(policy).await?;
+            Ok(serde_json::to_value(saved)?)
+        }
+        "config.ai_approval.get" => {
+            let mode = *state.ai_approval_mode.read().await;
+            Ok(serde_json::to_value(AiApprovalPolicyConfig { mode })?)
+        }
+        "config.ai_approval.set" => {
+            let cfg: AiApprovalPolicyConfig = parse_params(params)?;
+            let saved = state.update_ai_approval_mode(cfg.mode).await?;
             Ok(serde_json::to_value(saved)?)
         }
         "daemon.stop" => {

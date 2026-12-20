@@ -208,6 +208,25 @@ enum LocalDeviceKeyStore {
         }
     }
 
+    /// Returns the matching SF Symbol and concise label for the current Mac's biometric capability.
+    static func biometricDescriptor() -> (icon: String, shortLabel: String) {
+        let context = LAContext()
+        var error: NSError?
+        if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) {
+            switch context.biometryType {
+            case .touchID:
+                return ("touchid", "指纹批准")
+            case .faceID:
+                return ("faceid", "面容批准")
+            case .opticID:
+                return ("opticid", "验证批准")
+            default:
+                break
+            }
+        }
+        return ("lock.shield", "验证批准")
+    }
+
     /// Prompts the user with Touch ID / Apple Watch / macOS login password via LocalAuthentication.
     @MainActor
     static func authenticateOwner(reason: String) async -> Bool {

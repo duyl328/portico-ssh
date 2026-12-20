@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use clap::{Args, Subcommand};
 use portico_core::AppPaths;
 use portico_protocol::{
-    AiExecRequest, AiExecResponse, AiFleetOverview, AiFsPatchRequest, AiFsPatchResponse,
-    AiFsSearchRequest, AiFsSearchResponse, AiFsUndoRequest, AiHostInspect, AiOutputPage,
-    AiRepoStatusResponse, AiRunAtomicRequest, AiServiceReport, AiTunnelInfo, AiTunnelOpenRequest,
-    LaunchTerminalInput, LaunchTerminalResult, TerminalApp,
+    AiApprovalMode, AiApprovalPolicyConfig, AiExecRequest, AiExecResponse, AiFleetOverview,
+    AiFsPatchRequest, AiFsPatchResponse, AiFsSearchRequest, AiFsSearchResponse, AiFsUndoRequest,
+    AiHostInspect, AiOutputPage, AiRepoStatusResponse, AiRunAtomicRequest, AiServiceReport,
+    AiTunnelInfo, AiTunnelOpenRequest, LaunchTerminalInput, LaunchTerminalResult, TerminalApp,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -173,6 +173,11 @@ pub enum AiAction {
         host: String,
         #[arg(long)]
         dir: Option<String>,
+    },
+    /// View or set Portico's AI approval mode (guard-high-risk | delegate-to-agent | strict)
+    ApprovalMode {
+        /// Optional new mode: guard-high-risk, delegate-to-agent, or strict
+        mode: Option<String>,
     },
 }
 
@@ -410,6 +415,28 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
             let res: LaunchTerminalResult = client
                 .call("host.launch_terminal", serde_json::to_value(input)?)
                 .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::ApprovalMode { mode } => {
+            let res: AiApprovalPolicyConfig = if let Some(raw_mode) = mode {
+                let parsed = match raw_mode.trim().to_ascii_lowercase().as_str() {
+                    "strict" => AiApprovalMode::Strict,
+                    "guard-high-risk" | "guard_high_risk" | "guard" => AiApprovalMode::GuardHighRisk,
+                    "delegate-to-agent" | "delegate_to_agent" | "delegate" | "agent" => {
+                        AiApprovalMode::DelegateToAgent
+                    }
+                    other => {
+                        return Err(CliError::Message(format!(
+                            "invalid approval mode '{other}' (expected: guard-high-risk, delegate-to-agent, or strict)"
+                        )));
+                    }
+                };
+                client
+                    .call("config.ai_approval.set", serde_json::to_value(AiApprovalPolicyConfig { mode: parsed })?)
+                    .await?
+            } else {
+                client.call("config.ai_approval.get", json!({})).await?
+            };
             emit_ai(&res, pretty)
         }
     }

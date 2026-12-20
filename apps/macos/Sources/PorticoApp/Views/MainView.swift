@@ -142,18 +142,42 @@ struct MainView: View {
             .ignoresSafeArea(.container, edges: .top)
         }
         .overlay(alignment: .bottomTrailing) {
-            if let toast = store.toastMessage {
-                Text(toast)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(PorticoTheme.textPrimary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(PorticoTheme.modalBg, in: Capsule())
-                    .overlay(Capsule().strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
-                    .shadow(color: Color.black.opacity(0.10), radius: 12, x: 0, y: 4)
-                    .padding(20)
-                    .transition(.opacity)
+            VStack(alignment: .trailing, spacing: 8) {
+                if store.activeApproval == nil && !store.pendingApprovals.isEmpty {
+                    Button {
+                        store.openPendingApprovalSheet()
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: LocalDeviceKeyStore.biometricDescriptor().icon)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(PorticoTheme.warn)
+                            Text("待审批 AI 请求 (\(store.pendingApprovals.count))")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(PorticoTheme.textPrimary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(PorticoTheme.modalBg, in: Capsule())
+                        .overlay(Capsule().strokeBorder(PorticoTheme.warn.opacity(0.45), lineWidth: 1))
+                        .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 4)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+
+                if let toast = store.toastMessage {
+                    Text(toast)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(PorticoTheme.textPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(PorticoTheme.modalBg, in: Capsule())
+                        .overlay(Capsule().strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                        .shadow(color: Color.black.opacity(0.10), radius: 12, x: 0, y: 4)
+                        .transition(.opacity)
+                }
             }
+            .padding(20)
         }
         .alert("Portico", isPresented: Binding(
             get: { store.errorMessage != nil },
@@ -209,6 +233,9 @@ struct MainView: View {
         .sheet(isPresented: $store.showApprovalDemoSheet) {
             AiApprovalDemoSheet(store: store)
         }
+        .sheet(item: $store.activeApproval) { approval in
+            AiApprovalSheet(store: store, record: approval)
+        }
         .sheet(isPresented: $store.showOnePasswordSheet) {
             OnePasswordImportSheet(store: store)
         }
@@ -244,6 +271,7 @@ struct MainView: View {
             || store.showProfileSheet
             || store.showEnrollKeySheet
             || store.showApprovalDemoSheet
+            || store.activeApproval != nil
             || store.showOnePasswordSheet
             || store.showImportKeySheet
             || store.errorMessage != nil

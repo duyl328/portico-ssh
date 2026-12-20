@@ -320,6 +320,14 @@ async fn full_remote_dev_bridge_workspace_search_patch_undo_and_tunnel_flow() {
     assert_eq!(bad_p.status, AiExecStatus::Error);
     assert!(bad_p.reason.unwrap().contains("optimistic lock"));
 
+    // Switch to Strict mode to exercise the full L2 patch & undo approval gate; then also verify GuardHighRisk delegation.
+    assert!(
+        rpc(&sock, 99, "config.ai_approval.set", json!({ "mode": "strict" }))
+            .await
+            .error
+            .is_none()
+    );
+
     // 6b. ai.fs_patch with matching hash returns PendingApproval + Unified Diff preview
     let pend_resp = rpc(
         &sock,

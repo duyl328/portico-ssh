@@ -445,6 +445,50 @@ struct SettingsView: View {
 
             Rectangle().fill(PorticoTheme.divider).frame(height: 1)
 
+            optionRow(
+                title: "AI 审批与放行模式",
+                subtitle: store.aiApprovalMode.subtitle
+            ) {
+                Picker("", selection: Binding(
+                    get: { store.aiApprovalMode },
+                    set: { newMode in
+                        Task { await store.updateAiApprovalMode(newMode) }
+                    }
+                )) {
+                    ForEach(AiApprovalModeModel.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 176)
+            }
+
+            optionRow(
+                title: "收到 AI 远程变更请求时自动弹出审批窗",
+                subtitle: "当命中 Portico 审核规则时自动唤起桌面确认"
+            ) {
+                Toggle("", isOn: $store.aiApprovalPopupEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+
+            optionRow(
+                title: "AI 审批指纹验证策略",
+                subtitle: "批准 AI 执行受控或高危远程操作前触发 Touch ID / 系统密码"
+            ) {
+                Picker("", selection: $store.aiApprovalBiometricPolicy) {
+                    ForEach(AiApprovalBiometricPolicy.allCases) { policy in
+                        Text(policy.title).tag(policy)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 146)
+            }
+
+            Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+
             HStack(spacing: 10) {
                 Button {
                     store.showExportBackupSheet = true

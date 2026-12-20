@@ -5,8 +5,8 @@ use portico_core::CoreError;
 use portico_core::ai::remote_dev::{
     apply_text_patch, build_atomic_write_b64_command, build_fs_fetch_b64_command,
     build_fs_search_command, build_fs_undo_command, build_repo_status_command, decode_fetched_b64,
-    parse_fs_search_output, parse_repo_status_output, resolve_workspace_and_path,
-    split_hash_prefix,
+    local_content_hash, parse_fs_search_output, parse_repo_status_output,
+    resolve_workspace_and_path, split_hash_prefix,
 };
 use portico_core::ssh::{resolve_host_auth, select_endpoint};
 use portico_protocol::{
@@ -283,96 +283,103 @@ async fn handle_fs_patch(
             }
         };
 
-    // 3. Enforce L2 approval gate with deterministic patch signature + human-readable diff preview.
-    let approval_key = format!(
-        "fs_patch {} (hash={})\n{}",
-        target_path,
-        old_hash.as_deref().unwrap_or("none"),
-        diff_preview.join("\n")
-    );
-    if let Some(approval_id) = req.approval_id {
-        match state
-            .approvals
-            .verify_and_consume(approval_id, &host.name, &approval_key)
-            .await?
-        {
-            ApprovalState::Approved => {}
-            ApprovalState::Rejected => {
-                return Ok(AiFsPatchResponse {
-                    status: AiExecStatus::Rejected,
-                    host: host.name,
-                    path: target_path,
-                    backup_path: None,
-                    old_hash,
-                    new_hash: None,
-                    replacements,
-                    diff_preview,
-                    approval_id: Some(approval_id),
-                    reason: Some("Patch was rejected by the user.".into()),
-                    action_hint: Some("Do not retry rejected patches.".into()),
-                });
-            }
-            ApprovalState::Pending => {
-                return Ok(AiFsPatchResponse {
-                    status: AiExecStatus::PendingApproval,
-                    host: host.name,
-                    path: target_path,
-                    backup_path: None,
-                    old_hash,
-                    new_hash: None,
-                    replacements,
-                    diff_preview,
-                    approval_id: Some(approval_id),
-                    reason: Some("Waiting for user approval on remote file patch.".into()),
-                    action_hint: Some(format!(
-                        "Ask user to approve via `portico approval approve {approval_id}`."
-                    )),
-                });
-            }
-            ApprovalState::Expired => {
-                return Ok(AiFsPatchResponse {
-                    status: AiExecStatus::Error,
-                    host: host.name,
-                    path: target_path,
-                    backup_path: None,
-                    old_hash,
-                    new_hash: None,
-                    replacements,
-                    diff_preview,
-                    approval_id: Some(approval_id),
-                    reason: Some("Approval expired.".into()),
-                    action_hint: Some("Re-submit fs_patch to request a fresh approval.".into()),
-                });
-            }
-        }
-    } else {
-        let rec = state
-            .approvals
-            .create_pending(
-                host.name.clone(),
-                approval_key,
-                RiskLevel::Controlled,
-                format!("Patch remote file '{target_path}' ({replacements} replacement(s))"),
-                host.profile.cautions.clone(),
-                req.source.clone(),
-            )
-            .await;
-        return Ok(AiFsPatchResponse {
-            status: AiExecStatus::PendingApproval,
-            host: host.name,
-            path: target_path,
-            backup_path: Some(backup_path),
-            old_hash,
-            new_hash: None,
+    // 3. Enforce L2 approval gate when Portico is in Strict mode; in GuardHighRisk / DelegateToAgent
+    //    modes, routine L2 file patches are delegated to the user's host Agent (Codex/Claude).
+    let approval_mode = *state.ai_approval_mode.read().await;
+    if approval_mode.requires_portico_approval(RiskLevel::Controlled) {
+        let edit_sig = local_content_hash(format!("{}\0{}", req.old_text, req.new_text).as_bytes());
+        let short_sig = &edit_sig[..10.min(edit_sig.len())];
+        let approval_key = format!(
+            "fs_patch {} ({} replacement(s), hash={}, edit={})",
+            target_path,
             replacements,
-            diff_preview,
-            approval_id: Some(rec.id),
-            reason: Some("L2 approval required to modify remote file.".into()),
-            action_hint: Some(format!(
-                "Review diff_preview, ask user to run `portico approval approve {}`, then re-run fs_patch with approval_id={}.",
-                rec.id, rec.id
-            )),
-        });
+            old_hash.as_deref().unwrap_or("none"),
+            short_sig
+        );
+        if let Some(approval_id) = req.approval_id {
+            match state
+                .approvals
+                .verify_and_consume(approval_id, &host.name, &approval_key)
+                .await?
+            {
+                ApprovalState::Approved => {}
+                ApprovalState::Rejected => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::Rejected,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: None,
+                        old_hash,
+                        new_hash: None,
+                        replacements,
+                        diff_preview,
+                        approval_id: Some(approval_id),
+                        reason: Some("Patch was rejected by the user.".into()),
+                        action_hint: Some("Do not retry rejected patches.".into()),
+                    });
+                }
+                ApprovalState::Pending => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::PendingApproval,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: None,
+                        old_hash,
+                        new_hash: None,
+                        replacements,
+                        diff_preview,
+                        approval_id: Some(approval_id),
+                        reason: Some("Waiting for user approval on remote file patch.".into()),
+                        action_hint: Some(format!(
+                            "Ask user to approve via `portico approval approve {approval_id}`."
+                        )),
+                    });
+                }
+                ApprovalState::Expired => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::Error,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: None,
+                        old_hash,
+                        new_hash: None,
+                        replacements,
+                        diff_preview,
+                        approval_id: Some(approval_id),
+                        reason: Some("Approval expired.".into()),
+                        action_hint: Some("Re-submit fs_patch to request a fresh approval.".into()),
+                    });
+                }
+            }
+        } else {
+            let rec = state
+                .approvals
+                .create_pending(
+                    host.name.clone(),
+                    approval_key,
+                    RiskLevel::Controlled,
+                    format!("Patch remote file '{target_path}' ({replacements} replacement(s))"),
+                    host.profile.cautions.clone(),
+                    req.source.clone(),
+                )
+                .await;
+            return Ok(AiFsPatchResponse {
+                status: AiExecStatus::PendingApproval,
+                host: host.name,
+                path: target_path,
+                backup_path: Some(backup_path),
+                old_hash,
+                new_hash: None,
+                replacements,
+                diff_preview,
+                approval_id: Some(rec.id),
+                reason: Some("L2 approval required to modify remote file.".into()),
+                action_hint: Some(format!(
+                    "Ask user to approve in Portico Desktop or run `portico approval approve {}`, then re-run fs_patch with approval_id={}.",
+                    rec.id, rec.id
+                )),
+            });
+        }
     }
 
     // 4. Write atomically with `.portico.bak` backup.
@@ -427,90 +434,93 @@ async fn handle_fs_undo(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("{target_path}.portico.bak"));
 
-    let approval_key = format!("fs_undo {target_path} <- {backup_path}");
-    if let Some(approval_id) = req.approval_id {
-        match state
-            .approvals
-            .verify_and_consume(approval_id, &host.name, &approval_key)
-            .await?
-        {
-            ApprovalState::Approved => {}
-            ApprovalState::Rejected => {
-                return Ok(AiFsPatchResponse {
-                    status: AiExecStatus::Rejected,
-                    host: host.name,
-                    path: target_path,
-                    backup_path: Some(backup_path),
-                    old_hash: None,
-                    new_hash: None,
-                    replacements: 0,
-                    diff_preview: Vec::new(),
-                    approval_id: Some(approval_id),
-                    reason: Some("Undo was rejected by user.".into()),
-                    action_hint: None,
-                });
+    let approval_mode = *state.ai_approval_mode.read().await;
+    if approval_mode.requires_portico_approval(RiskLevel::Controlled) {
+        let approval_key = format!("fs_undo {target_path} <- {backup_path}");
+        if let Some(approval_id) = req.approval_id {
+            match state
+                .approvals
+                .verify_and_consume(approval_id, &host.name, &approval_key)
+                .await?
+            {
+                ApprovalState::Approved => {}
+                ApprovalState::Rejected => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::Rejected,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: Some(backup_path),
+                        old_hash: None,
+                        new_hash: None,
+                        replacements: 0,
+                        diff_preview: Vec::new(),
+                        approval_id: Some(approval_id),
+                        reason: Some("Undo was rejected by user.".into()),
+                        action_hint: None,
+                    });
+                }
+                ApprovalState::Pending => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::PendingApproval,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: Some(backup_path),
+                        old_hash: None,
+                        new_hash: None,
+                        replacements: 0,
+                        diff_preview: Vec::new(),
+                        approval_id: Some(approval_id),
+                        reason: Some("Waiting for user approval on fs_undo.".into()),
+                        action_hint: Some(format!(
+                            "Ask user to approve via `portico approval approve {approval_id}`."
+                        )),
+                    });
+                }
+                ApprovalState::Expired => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::Error,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: Some(backup_path),
+                        old_hash: None,
+                        new_hash: None,
+                        replacements: 0,
+                        diff_preview: Vec::new(),
+                        approval_id: Some(approval_id),
+                        reason: Some("Approval expired.".into()),
+                        action_hint: None,
+                    });
+                }
             }
-            ApprovalState::Pending => {
-                return Ok(AiFsPatchResponse {
-                    status: AiExecStatus::PendingApproval,
-                    host: host.name,
-                    path: target_path,
-                    backup_path: Some(backup_path),
-                    old_hash: None,
-                    new_hash: None,
-                    replacements: 0,
-                    diff_preview: Vec::new(),
-                    approval_id: Some(approval_id),
-                    reason: Some("Waiting for user approval on fs_undo.".into()),
-                    action_hint: Some(format!(
-                        "Ask user to approve via `portico approval approve {approval_id}`."
-                    )),
-                });
-            }
-            ApprovalState::Expired => {
-                return Ok(AiFsPatchResponse {
-                    status: AiExecStatus::Error,
-                    host: host.name,
-                    path: target_path,
-                    backup_path: Some(backup_path),
-                    old_hash: None,
-                    new_hash: None,
-                    replacements: 0,
-                    diff_preview: Vec::new(),
-                    approval_id: Some(approval_id),
-                    reason: Some("Approval expired.".into()),
-                    action_hint: None,
-                });
-            }
+        } else {
+            let rec = state
+                .approvals
+                .create_pending(
+                    host.name.clone(),
+                    approval_key,
+                    RiskLevel::Controlled,
+                    format!("Restore '{target_path}' from backup '{backup_path}'"),
+                    host.profile.cautions.clone(),
+                    req.source.clone(),
+                )
+                .await;
+            return Ok(AiFsPatchResponse {
+                status: AiExecStatus::PendingApproval,
+                host: host.name,
+                path: target_path,
+                backup_path: Some(backup_path),
+                old_hash: None,
+                new_hash: None,
+                replacements: 0,
+                diff_preview: Vec::new(),
+                approval_id: Some(rec.id),
+                reason: Some("L2 approval required to restore remote backup.".into()),
+                action_hint: Some(format!(
+                    "Ask user to approve in Portico Desktop or run `portico approval approve {}` and re-run with approval_id.",
+                    rec.id
+                )),
+            });
         }
-    } else {
-        let rec = state
-            .approvals
-            .create_pending(
-                host.name.clone(),
-                approval_key,
-                RiskLevel::Controlled,
-                format!("Restore '{target_path}' from backup '{backup_path}'"),
-                host.profile.cautions.clone(),
-                req.source.clone(),
-            )
-            .await;
-        return Ok(AiFsPatchResponse {
-            status: AiExecStatus::PendingApproval,
-            host: host.name,
-            path: target_path,
-            backup_path: Some(backup_path),
-            old_hash: None,
-            new_hash: None,
-            replacements: 0,
-            diff_preview: Vec::new(),
-            approval_id: Some(rec.id),
-            reason: Some("L2 approval required to restore remote backup.".into()),
-            action_hint: Some(format!(
-                "Ask user to approve via `portico approval approve {}` and re-run with approval_id.",
-                rec.id
-            )),
-        });
     }
 
     let cmd = build_fs_undo_command(&target_path, &backup_path);

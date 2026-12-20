@@ -6,7 +6,10 @@ use portico_core::ai::{ApprovalQueue, OutputBufferStore};
 use portico_core::paths::atomic_write_file;
 use portico_core::ssh::{AskpassStore, IsolatedAgentRegistry, SshSessionPool, TunnelManager};
 use portico_core::{AppPaths, CommandStore, CoreResult, HostStore, VaultManager};
-use portico_protocol::{DaemonStatus, HostId, HostSnapshot, NetworkPolicy, PROTOCOL_VERSION};
+use portico_protocol::{
+    AiApprovalMode, AiApprovalPolicyConfig, DaemonStatus, HostId, HostSnapshot, NetworkPolicy,
+    PROTOCOL_VERSION,
+};
 use tokio::sync::{RwLock, watch};
 
 pub struct DaemonState {
@@ -15,6 +18,7 @@ pub struct DaemonState {
     pub commands: RwLock<CommandStore>,
     pub vault: RwLock<VaultManager>,
     pub network_policy: RwLock<NetworkPolicy>,
+    pub ai_approval_mode: RwLock<AiApprovalMode>,
     pub ssh_pool: Arc<SshSessionPool>,
     pub tunnels: TunnelManager,
     pub agents: IsolatedAgentRegistry,
@@ -35,6 +39,7 @@ impl DaemonState {
         let commands = CommandStore::load(paths.commands_file())?;
         let vault = VaultManager::new(paths.vault_file());
         let network_policy = load_network_policy(&paths.network_config_file());
+        let ai_approval_mode = load_ai_approval_mode(&paths.ai_config_file());
         let ssh_pool = Arc::new(SshSessionPool::new());
         ssh_pool.set_keepalive(
             network_policy.keepalive_interval_secs,
@@ -48,6 +53,7 @@ impl DaemonState {
             commands: RwLock::new(commands),
             vault: RwLock::new(vault),
             network_policy: RwLock::new(network_policy),
+            ai_approval_mode: RwLock::new(ai_approval_mode),
             ssh_pool,
             tunnels: TunnelManager::new(),
             agents: IsolatedAgentRegistry::new(),
@@ -72,6 +78,17 @@ impl DaemonState {
             .set_keepalive(clamped.keepalive_interval_secs, clamped.keepalive_count_max);
         self.ssh_pool.evict_all().await;
         Ok(clamped)
+    }
+
+    pub async fn update_ai_approval_mode(
+        &self,
+        mode: AiApprovalMode,
+    ) -> CoreResult<AiApprovalPolicyConfig> {
+        let cfg = AiApprovalPolicyConfig { mode };
+        let bytes = serde_json::to_vec_pretty(&cfg)?;
+        atomic_write_file(&self.paths.ai_config_file(), &bytes, true)?;
+        *self.ai_approval_mode.write().await = mode;
+        Ok(cfg)
     }
 
     pub fn request_shutdown(&self) {
@@ -100,6 +117,14 @@ fn load_network_policy(path: &std::path::Path) -> NetworkPolicy {
         .ok()
         .and_then(|raw| serde_json::from_str::<NetworkPolicy>(&raw).ok())
         .map(NetworkPolicy::clamped)
+        .unwrap_or_default()
+}
+
+fn load_ai_approval_mode(path: &std::path::Path) -> AiApprovalMode {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<AiApprovalPolicyConfig>(&raw).ok())
+        .map(|cfg| cfg.mode)
         .unwrap_or_default()
 }
 
