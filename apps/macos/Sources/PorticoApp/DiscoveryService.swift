@@ -24,13 +24,15 @@ struct LocalDiscoveryReport: Equatable {
     var sshConfigHostCount: Int
     var onePasswordAppInstalled: Bool
     var onePasswordCliPath: String?
+    var homebrewPath: String?
 
     static let empty = LocalDiscoveryReport(
         sshConfigPath: "",
         sshConfigExists: false,
         sshConfigHostCount: 0,
         onePasswordAppInstalled: false,
-        onePasswordCliPath: nil
+        onePasswordCliPath: nil,
+        homebrewPath: nil
     )
 }
 
@@ -60,29 +62,41 @@ enum EnvironmentDiscovery {
         let hostCount = sshExists ? countStaticSshHosts(at: sshPath) : 0
         let appInstalled = fm.fileExists(atPath: "/Applications/1Password.app")
         let cliPath = locateOnePasswordCli()
+        let brewPath = locateHomebrew()
 
         return LocalDiscoveryReport(
             sshConfigPath: sshPath,
             sshConfigExists: sshExists,
             sshConfigHostCount: hostCount,
             onePasswordAppInstalled: appInstalled,
-            onePasswordCliPath: cliPath
+            onePasswordCliPath: cliPath,
+            homebrewPath: brewPath
         )
     }
 
+    static func locateHomebrew() -> String? {
+        locateExecutable(named: "brew", candidates: [
+            "/opt/homebrew/bin/brew",
+            "/usr/local/bin/brew"
+        ])
+    }
+
     static func locateOnePasswordCli() -> String? {
-        let fm = FileManager.default
-        let candidates = [
+        locateExecutable(named: "op", candidates: [
             "/opt/homebrew/bin/op",
             "/usr/local/bin/op",
             "/usr/bin/op"
-        ]
+        ])
+    }
+
+    private static func locateExecutable(named name: String, candidates: [String]) -> String? {
+        let fm = FileManager.default
         for p in candidates where fm.isExecutableFile(atPath: p) {
             return p
         }
         if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
             for dir in pathEnv.split(separator: ":") {
-                let candidate = "\(dir)/op"
+                let candidate = "\(dir)/\(name)"
                 if fm.isExecutableFile(atPath: candidate) {
                     return candidate
                 }
@@ -209,5 +223,100 @@ enum EnvironmentDiscovery {
                 }
             }
         }
+    }
+}
+
+/// Streams a user-confirmed local shell command directly inside a sheet (e.g. installing `op` CLI).
+@MainActor
+final class InlineShellRunner: ObservableObject {
+    @Published var isRunning = false
+    @Published var output = ""
+    @Published var exitCode: Int32?
+
+    private var activeProcess: Process?
+
+    func run(command: String, onFinished: @escaping (Int32) -> Void) {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isRunning else { return }
+
+        isRunning = true
+        exitCode = nil
+        output = "$ \(trimmed)\n"
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        proc.arguments = ["-lc", trimmed]
+
+        var env = ProcessInfo.processInfo.environment
+        let basePath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        let extra = ["/opt/homebrew/bin", "/usr/local/bin"].filter { !basePath.contains($0) }
+        env["PATH"] = (extra + [basePath]).joined(separator: ":")
+        env["TERM"] = "dumb"
+        proc.environment = env
+
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        proc.standardInput = FileHandle.nullDevice
+
+        let reader = pipe.fileHandleForReading
+        reader.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty else { return }
+            let raw = String(decoding: data, as: UTF8.self)
+            let cleaned = Self.stripAnsi(raw)
+            Task { @MainActor [weak self] in
+                self?.appendOutput(cleaned)
+            }
+        }
+
+        proc.terminationHandler = { [weak self] finished in
+            reader.readabilityHandler = nil
+            let remaining = reader.readDataToEndOfFile()
+            let tail = remaining.isEmpty ? "" : Self.stripAnsi(String(decoding: remaining, as: UTF8.self))
+            let status = finished.terminationStatus
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !tail.isEmpty {
+                    self.appendOutput(tail)
+                }
+                self.activeProcess = nil
+                self.isRunning = false
+                self.exitCode = status
+                onFinished(status)
+            }
+        }
+
+        do {
+            try proc.run()
+            activeProcess = proc
+        } catch {
+            reader.readabilityHandler = nil
+            isRunning = false
+            exitCode = -1
+            appendOutput("\n无法启动命令：\(error.localizedDescription)\n")
+            onFinished(-1)
+        }
+    }
+
+    func cancel() {
+        guard let proc = activeProcess, proc.isRunning else { return }
+        proc.terminate()
+        appendOutput("\n[已取消执行]\n")
+    }
+
+    private func appendOutput(_ chunk: String) {
+        output.append(chunk)
+        if output.count > 32_000 {
+            output = String(output.suffix(28_000))
+        }
+    }
+
+    private nonisolated static func stripAnsi(_ text: String) -> String {
+        text.replacingOccurrences(
+            of: #"\u{001B}\[[0-9;?]*[ -/]*[@-~]"#,
+            with: "",
+            options: .regularExpression
+        )
     }
 }

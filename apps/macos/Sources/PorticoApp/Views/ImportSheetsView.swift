@@ -13,6 +13,9 @@ struct OnePasswordImportSheet: View {
     @State private var selectedIds: Set<String> = []
     @State private var scanError: String?
     @State private var hasScanned = false
+    @State private var showInstallCommandPage = false
+    @State private var installCommand = "brew install --cask 1password-cli"
+    @StateObject private var shellRunner = InlineShellRunner()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -63,7 +66,11 @@ struct OnePasswordImportSheet: View {
                     }
 
                     if store.discovery.onePasswordCliPath == nil {
-                        cliMissingGuide
+                        if showInstallCommandPage {
+                            cliInstallCommandPage
+                        } else {
+                            cliMissingGuide
+                        }
                     } else if loading {
                         VStack(spacing: 12) {
                             ProgressView()
@@ -120,10 +127,13 @@ struct OnePasswordImportSheet: View {
         .background(PorticoTheme.modalBg)
         .frame(width: 560, height: 500)
         .task {
-            store.refreshDiscovery()
+            await rescanDiscovery()
             if store.discovery.onePasswordCliPath != nil {
                 await scanOnePassword()
             }
+        }
+        .onDisappear {
+            shellRunner.cancel()
         }
     }
 
@@ -192,13 +202,213 @@ struct OnePasswordImportSheet: View {
                 .font(.system(size: 12.5))
                 .foregroundStyle(PorticoTheme.textSecondary)
 
-            guideStep("1", "安装 1Password CLI", "在终端运行 brew install --cask 1password-cli")
+            guideStep("1", "安装 1Password CLI", "点击下方按钮在当前窗口确认并执行官方安装指令，或复制后手动安装。")
+
+            HStack(spacing: 8) {
+                Text(installCommand)
+                    .font(PorticoTheme.monoSmall)
+                    .foregroundStyle(PorticoTheme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                Spacer(minLength: 6)
+                Button("复制") {
+                    copyToClipboard(installCommand)
+                }
+                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+
+                Button("运行安装指令") {
+                    showInstallCommandPage = true
+                }
+                .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.divider, lineWidth: 1))
+
             guideStep("2", "开启桌面端集成", "打开 1Password → 设置 → 开发者 → 勾选“与 1Password CLI 集成”")
 
-            Text("如果不想安装 CLI，也可以点击左下角“改用粘贴 / 文件导入”，在 1Password 中直接复制私钥粘贴入库。")
-                .font(.system(size: 12))
+            HStack {
+                Text("如果不想安装 CLI，也可以点击左下角“改用粘贴 / 文件导入”。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+                Spacer()
+                Button("重新检测") {
+                    Task { await recheckCliAndScan() }
+                }
+                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private var cliInstallCommandPage: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Button {
+                    if !shellRunner.isRunning {
+                        showInstallCommandPage = false
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("返回引导")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(shellRunner.isRunning ? PorticoTheme.textTertiary : PorticoTheme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(shellRunner.isRunning)
+
+                Spacer()
+
+                installStatusBadge
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("待执行指令（确认后在当前页面运行）")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+
+                HStack(spacing: 8) {
+                    Text("$")
+                        .font(PorticoTheme.monoSmall)
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                    TextField("brew install --cask 1password-cli", text: $installCommand)
+                        .textFieldStyle(.plain)
+                        .font(PorticoTheme.monoSmall)
+                        .foregroundStyle(PorticoTheme.textPrimary)
+                        .disabled(shellRunner.isRunning)
+                    Button("复制") {
+                        copyToClipboard(installCommand)
+                    }
+                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(PorticoTheme.inputBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(PorticoTheme.inputBorder, lineWidth: 1))
+            }
+
+            if store.discovery.homebrewPath == nil {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(PorticoTheme.warn)
+                    Text("未检测到 Homebrew，可修改上方指令或直接下载官方安装包。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PorticoTheme.warn)
+                    Spacer()
+                    Button("官网下载") {
+                        if let url = URL(string: "https://developer.1password.com/docs/cli/get-started/") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                }
+                .padding(10)
+                .background(PorticoTheme.warnSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            HStack(spacing: 8) {
+                if shellRunner.isRunning {
+                    Button("停止运行") {
+                        shellRunner.cancel()
+                    }
+                    .buttonStyle(TahoeDestructiveButtonStyle(compact: true))
+                } else {
+                    Button(shellRunner.exitCode == nil ? "确认运行" : "重新运行") {
+                        runInstallCommand()
+                    }
+                    .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+                    .disabled(installCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                Button("检测 op 并继续") {
+                    Task { await recheckCliAndScan() }
+                }
+                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                .disabled(shellRunner.isRunning)
+
+                Spacer()
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Text(shellRunner.output.isEmpty ? "点击“确认运行”后，命令输出将实时显示在此处..." : shellRunner.output)
+                        .font(PorticoTheme.monoSmall)
+                        .foregroundStyle(shellRunner.output.isEmpty ? PorticoTheme.textTertiary : PorticoTheme.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .id("install-output-bottom")
+                }
+                .frame(height: 155)
+                .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.divider, lineWidth: 1))
+                .onChange(of: shellRunner.output) { _, _ in
+                    proxy.scrollTo("install-output-bottom", anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var installStatusBadge: some View {
+        if shellRunner.isRunning {
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text("执行中...")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+            }
+        } else if let code = shellRunner.exitCode {
+            Text(code == 0 ? "执行完成 (exit 0)" : "执行失败 (exit \(code))")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(code == 0 ? PorticoTheme.healthy : PorticoTheme.warn)
+        } else {
+            Text("等待确认")
+                .font(.system(size: 11))
                 .foregroundStyle(PorticoTheme.textTertiary)
         }
+    }
+
+    private func runInstallCommand() {
+        shellRunner.run(command: installCommand) { status in
+            Task {
+                if status == 0 {
+                    await recheckCliAndScan(autoToast: true)
+                }
+            }
+        }
+    }
+
+    private func rescanDiscovery() async {
+        let report = await Task.detached(priority: .utility) {
+            EnvironmentDiscovery.scan()
+        }.value
+        store.discovery = report
+    }
+
+    private func recheckCliAndScan(autoToast: Bool = false) async {
+        await rescanDiscovery()
+        if store.discovery.onePasswordCliPath != nil {
+            showInstallCommandPage = false
+            if autoToast {
+                store.showToast("已检测到 1Password CLI（op），正在识别密钥")
+            }
+            await scanOnePassword()
+        } else if !autoToast {
+            store.showToast("仍未检测到 op，请确认安装成功后再试")
+        }
+    }
+
+    private func copyToClipboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        store.showToast("已复制安装指令")
     }
 
     private func failureGuide(_ message: String) -> some View {
