@@ -1,0 +1,706 @@
+import SwiftUI
+
+/// Full-width Host Detail pane with:
+/// - Clean integrated draggable/double-click-zoom header & single subtle IP copy button
+/// - Collapsible click-to-copy Server Specs (`HostSystemSpecsCard`) + horizontal semantic telemetry (`HostTelemetrySection`)
+/// - Bottom-docked resizable embedded SwiftTerm drawer (with expand-to-fullscreen button)
+/// - Styled destructive Delete button with native confirmation dialog
+struct HostDetailPaneView: View {
+    @ObservedObject var store: AppStore
+    let host: Host
+    var leadingTopInset: CGFloat = 0
+
+    private static let savedTerminalHeightKey = "portico.dockedTerminalHeight"
+
+    @State private var dockedTerminalHeight: CGFloat = {
+        let saved = UserDefaults.standard.double(forKey: "portico.dockedTerminalHeight")
+        return saved > 100 ? CGFloat(saved) : 320
+    }()
+    @State private var showMoreMenu = false
+    @State private var showDeleteConfirm = false
+    @State private var runningDiagnostic = false
+    @State private var diagnosticReport: HostDiagnosticReport?
+
+    private var snapshot: HostSnapshot? { store.snapshots[host.id] }
+    private var selection: EndpointSelection? { store.endpointSelections[host.id] }
+    private var isProbing: Bool { store.probingHostIds.contains(host.id) }
+
+    private var primaryAddress: String {
+        snapshot?.active_endpoint?.address ?? host.endpoints.first?.address ?? ""
+    }
+
+    private var primaryPort: UInt16 {
+        snapshot?.active_endpoint?.port ?? host.endpoints.first?.port ?? 22
+    }
+
+    private var hostTerminalSessions: [TerminalSession] {
+        store.dockedSessions(for: host.id)
+    }
+
+    private var activeDockedTerminal: TerminalSession? {
+        store.activeDockedTerminal(for: host.id)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Pane Header (integrated draggable & double-click-zoomable top band)
+            ZStack {
+                TitlebarDragArea()
+
+                HStack(alignment: .center, spacing: 12) {
+                    if leadingTopInset > 0 {
+                        Spacer().frame(width: leadingTopInset)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text(host.name)
+                                .font(.system(size: 15.5, weight: .semibold))
+                                .foregroundStyle(PorticoTheme.textPrimary)
+                                .textSelection(.enabled)
+
+                            if let group = host.displayGroup {
+                                Text(group)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(PorticoTheme.textSecondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(PorticoTheme.subBg, in: Capsule())
+                            }
+                        }
+
+                        HStack(spacing: 4) {
+                            Text("\(host.username)@\(primaryAddress.isEmpty ? "-" : primaryAddress):\(String(primaryPort)) · \(host.auth.displayLabel)")
+                                .font(PorticoTheme.monoSmall)
+                                .foregroundStyle(PorticoTheme.textTertiary)
+                                .lineLimit(1)
+                                .textSelection(.enabled)
+
+                            if !primaryAddress.isEmpty {
+                                InlineCopyButton(
+                                    text: primaryAddress,
+                                    helpText: "复制地址 \(primaryAddress)（右键可复制完整 SSH 命令）",
+                                    onCopied: { store.showToast("已复制地址 \(primaryAddress)") }
+                                )
+                            }
+                        }
+                        .nativeContextMenu {
+                            guard !primaryAddress.isEmpty else { return [] }
+                            return [
+                                .section("复制"),
+                                .action(title: "复制 IP / 地址", symbol: "doc.on.doc") {
+                                    store.copyText(primaryAddress, toast: "已复制地址 \(primaryAddress)")
+                                },
+                                .action(title: "复制完整 SSH 命令", symbol: "terminal") {
+                                    let cmd = store.sshCommand(for: host)
+                                    store.copyText(cmd, toast: "已复制 \(cmd)")
+                                }
+                            ]
+                        }
+                    }
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            store.editingHost = host
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "slider.horizontal.3").font(.system(size: 11))
+                                Text("编辑")
+                            }
+                        }
+                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+
+                        Button {
+                            Task { await store.probeHost(host) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 11))
+                                Text(isProbing ? "刷新中" : "刷新")
+                            }
+                        }
+                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                        .disabled(isProbing)
+
+                        Button {
+                            Task {
+                                await store.launchTerminal(
+                                    for: host,
+                                    workingDir: host.profile.work_dir,
+                                    docked: true
+                                )
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "apple.terminal")
+                                    .font(.system(size: 11.5))
+                                Text(
+                                    activeDockedTerminal != nil
+                                        ? "聚焦终端"
+                                        : (hostTerminalSessions.isEmpty ? "打开终端" : "展开终端")
+                                )
+                            }
+                        }
+                        .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+                        .keyboardShortcut(.return, modifiers: [.command])
+
+                        Button {
+                            showMoreMenu.toggle()
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(PorticoTheme.textSecondary)
+                                .frame(width: 28, height: 28)
+                                .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .help("更多操作（外部终端、自动建钥、设备画像、删除主机）")
+                        .popover(isPresented: $showMoreMenu, arrowEdge: .bottom) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HostDetailMenuRow(
+                                    title: "在外部终端中打开",
+                                    symbol: "arrow.up.forward.square",
+                                    iconColor: PorticoTheme.gpuRingFill
+                                ) {
+                                    showMoreMenu = false
+                                    Task {
+                                        await store.launchExternalTerminal(for: host, workingDir: host.profile.work_dir)
+                                    }
+                                }
+
+                                HostDetailMenuRow(
+                                    title: "首次自动建钥",
+                                    symbol: "key.fill",
+                                    iconColor: PorticoTheme.warn
+                                ) {
+                                    showMoreMenu = false
+                                    store.selectedHostId = host.id
+                                    store.showEnrollKeySheet = true
+                                }
+
+                                HostDetailMenuRow(
+                                    title: "编辑设备画像",
+                                    symbol: "person.text.rectangle",
+                                    iconColor: Color(red: 0.38, green: 0.43, blue: 0.86)
+                                ) {
+                                    showMoreMenu = false
+                                    store.selectedHostId = host.id
+                                    store.showProfileSheet = true
+                                }
+
+                                Rectangle()
+                                    .fill(PorticoTheme.divider)
+                                    .frame(height: 1)
+                                    .padding(.vertical, 4)
+                                    .padding(.horizontal, 6)
+
+                                HostDetailMenuRow(
+                                    title: "删除主机",
+                                    symbol: "trash",
+                                    iconColor: PorticoTheme.danger,
+                                    isDestructive: true
+                                ) {
+                                    showMoreMenu = false
+                                    showDeleteConfirm = true
+                                }
+                            }
+                            .padding(6)
+                            .frame(width: 186)
+                            .background(PorticoTheme.modalBg)
+                        }
+
+                        Button {
+                            store.closeInspector()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(PorticoTheme.textSecondary)
+                                .frame(width: 28, height: 28)
+                                .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .help("关闭详情并返回主机列表 (Esc)")
+                    }
+                }
+                .padding(.horizontal, 22)
+            }
+            .frame(height: 54)
+
+            Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+
+            // Pane Body + Bottom-Docked Resizable Terminal (allows dragging up to ~92% of body height)
+            GeometryReader { bodyGeo in
+                let maxTerminalHeight = max(220, bodyGeo.size.height - 56)
+                let clampedTerminalHeight = min(maxTerminalHeight, max(160, dockedTerminalHeight))
+                let heightBinding = Binding<CGFloat>(
+                    get: { clampedTerminalHeight },
+                    set: { newHeight in
+                        dockedTerminalHeight = newHeight
+                    }
+                )
+
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if let err = snapshot?.error, !err.isEmpty {
+                                connectionDiagnosticCard(err)
+                            }
+
+                            if let snap = snapshot {
+                                HostSystemSpecsCard(snapshot: snap) { text, toast in
+                                    store.copyText(text, toast: toast)
+                                }
+                                HostTelemetrySection(snapshot: snap)
+                            }
+
+                            profileSection
+
+                            endpointsSection
+
+                            if let containers = snapshot?.containers, !containers.isEmpty {
+                                containersSection(containers)
+                            } else if let dockerErr = snapshot?.docker_error, !dockerErr.isEmpty {
+                                dockerDiagnosticSection(dockerErr)
+                            }
+                        }
+                        .padding(22)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if let dockedSession = activeDockedTerminal, store.fullScreenTerminalSessionId == nil {
+                        DockedHostTerminalView(
+                            store: store,
+                            host: host,
+                            sessions: hostTerminalSessions,
+                            activeSession: dockedSession,
+                            height: heightBinding,
+                            maxHeight: maxTerminalHeight,
+                            onCommitHeight: { committed in
+                                UserDefaults.standard.set(Double(committed), forKey: Self.savedTerminalHeightKey)
+                            }
+                        )
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(PorticoTheme.workspaceBg)
+        .onChange(of: host.id) { _, _ in
+            diagnosticReport = nil
+            runningDiagnostic = false
+        }
+        .confirmationDialog(
+            "确定移除主机「\(host.name)」？",
+            isPresented: $showDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("移除主机", role: .destructive) {
+                Task { await store.removeHost(host) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("此操作仅从 Portico 托管列表中移除，不会改动远端服务器或你本机的 ~/.ssh/config。")
+        }
+    }
+
+    private func connectionDiagnosticCard(_ err: String) -> some View {
+        let lower = err.lowercased()
+        let isLikelyLocalNet = ConnectionDiagnostics.isPrivateLanHost(primaryAddress)
+            && (lower.contains("local network") || lower.contains("unreachable"))
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(PorticoTheme.warn)
+                Text("连接诊断")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(PorticoTheme.warn)
+
+                Spacer()
+
+                if isLikelyLocalNet || (diagnosticReport?.likelyLocalNetworkBlocked == true) {
+                    Button {
+                        ConnectionDiagnostics.openLocalNetworkSettings()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "gearshape").font(.system(size: 10.5))
+                            Text("打开本地网络设置")
+                        }
+                    }
+                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                }
+
+                Button {
+                    guard !primaryAddress.isEmpty else { return }
+                    runningDiagnostic = true
+                    Task {
+                        let report = await ConnectionDiagnostics.diagnose(address: primaryAddress, port: primaryPort)
+                        diagnosticReport = report
+                        runningDiagnostic = false
+                        // Re-probe via daemon right after triggering permission/check
+                        await store.probeHost(host)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "stethoscope").font(.system(size: 10.5))
+                        Text(runningDiagnostic ? "排查中…" : "深度排查")
+                    }
+                }
+                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                .disabled(runningDiagnostic || primaryAddress.isEmpty)
+            }
+
+            Text(err)
+                .font(.system(size: 12))
+                .foregroundStyle(PorticoTheme.warn)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+
+            if isLikelyLocalNet && diagnosticReport == nil {
+                Text("提示：在 macOS 上访问局域网 IP（如 \(primaryAddress)）需要授予 Portico「本地网络」权限；如果终端可以 ping 通但这里提示不可达，请点击上方「打开本地网络设置」允许 Portico 访问后刷新。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let report = diagnosticReport {
+                Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(report.steps) { step in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: step.status == .pass ? "checkmark.circle.fill" : (step.status == .warn ? "exclamationmark.circle.fill" : "xmark.circle.fill"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(step.status == .pass ? PorticoTheme.healthy : (step.status == .warn ? PorticoTheme.warn : PorticoTheme.danger))
+                                .padding(.top, 1)
+
+                            Text(step.stage)
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(PorticoTheme.textPrimary)
+                                .frame(width: 118, alignment: .leading)
+
+                            Text(step.detail)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(PorticoTheme.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    Text("诊断结论：\(report.summary)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(PorticoTheme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 4)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PorticoTheme.warnSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var profileSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("设备画像（人与 AI 共享上下文）")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(PorticoTheme.textPrimary)
+                Spacer()
+                Button("编辑") {
+                    store.selectedHostId = host.id
+                    store.showProfileSheet = true
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(PorticoTheme.textSecondary)
+                .underline()
+            }
+
+            let p = host.profile
+            if p.purpose == nil && p.hardware == nil && p.work_dir == nil && p.notes == nil && p.cautions.isEmpty {
+                Text("点击“编辑”补充硬件型号、工作目录与安全禁忌，AI 接入该主机时会自动读取这些背景信息。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineSpacing(2)
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                    if let hw = p.hardware {
+                        profileRow("硬件", hw)
+                    }
+                    if let purpose = p.purpose {
+                        profileRow("用途", purpose)
+                    }
+                    if let dir = p.work_dir {
+                        profileRow("工作目录", dir, mono: true)
+                    }
+                    if !p.key_services.isEmpty {
+                        profileRow("关键服务", p.key_services.joined(separator: ", "))
+                    }
+                    if let notes = p.notes {
+                        profileRow("备注", notes)
+                    }
+                }
+
+                if !p.cautions.isEmpty {
+                    Rectangle().fill(PorticoTheme.divider).frame(height: 1).padding(.vertical, 4)
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(p.cautions, id: \.self) { caution in
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: "shield.lefthalf.filled")
+                                    .font(.system(size: 11))
+                                    .padding(.top, 2)
+                                Text(caution)
+                                    .font(.system(size: 12))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .foregroundStyle(PorticoTheme.warn)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
+        )
+    }
+
+    private func profileRow(_ label: String, _ value: String, mono: Bool = false) -> some View {
+        GridRow {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(PorticoTheme.textTertiary)
+                .frame(width: 60, alignment: .leading)
+            Text(value)
+                .font(mono ? PorticoTheme.monoSmall : .system(size: 12))
+                .foregroundStyle(PorticoTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+    }
+
+    private func dockerDiagnosticSection(_ rawError: String) -> some View {
+        let parts = rawError.components(separatedBy: " | ")
+        let statusLine: String
+
+        if parts.count >= 2 {
+            statusLine = parts[0]
+        } else if rawError.contains("Docker Server") || rawError.contains("Docker Desktop") {
+            statusLine = rawError
+        } else {
+            let lower = rawError.lowercased()
+            if lower.contains("desktop/docker.sock") {
+                statusLine = "Docker Desktop 未启动"
+            } else if lower.contains("permission denied") {
+                statusLine = "Docker 权限不足（当前用户 \(host.username) 无法访问 docker.sock）"
+            } else if lower.contains("cannot connect") || lower.contains("failed to connect") || lower.contains("no such file") {
+                statusLine = "Docker 未启动"
+            } else {
+                statusLine = rawError
+            }
+        }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Docker 容器")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(PorticoTheme.textSecondary)
+
+            HStack(spacing: 9) {
+                Image(systemName: "shippingbox")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+
+                Text(statusLine)
+                    .font(.system(size: 12))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+        }
+    }
+
+    private var endpointsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("多入口智能选路")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+                Spacer()
+                if let fp = host.fingerprint {
+                    Text(fp)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                        .lineLimit(1)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: 260, alignment: .trailing)
+                }
+            }
+
+            VStack(spacing: 6) {
+                ForEach(host.endpoints) { ep in
+                    let probe = selection?.candidates.first(where: { $0.endpoint_id == ep.id })
+                    let isActive = snapshot?.active_endpoint?.endpoint_id == ep.id
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(probe == nil ? PorticoTheme.textTertiary.opacity(0.4) : (probe!.reachable ? PorticoTheme.healthy : PorticoTheme.warn))
+                            .frame(width: 6, height: 6)
+
+                        Text(ep.label)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(PorticoTheme.textPrimary)
+
+                        Text("\(ep.address):\(String(ep.port))")
+                            .font(PorticoTheme.monoSmall)
+                            .foregroundStyle(PorticoTheme.textSecondary)
+                            .textSelection(.enabled)
+
+                        InlineCopyButton(
+                            text: ep.address,
+                            helpText: "复制地址 \(ep.address)",
+                            onCopied: { store.showToast("已复制地址 \(ep.address)") }
+                        )
+
+                        Spacer()
+
+                        if isActive, let rtt = snapshot?.active_endpoint?.rtt_ms {
+                            Text("已命中 · \(rtt)ms")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(PorticoTheme.healthy)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(PorticoTheme.subBg, in: Capsule())
+                        } else if let p = probe {
+                            if p.reachable {
+                                Text("\(p.rtt_ms ?? 0)ms")
+                                    .font(PorticoTheme.monoSmall)
+                                    .foregroundStyle(PorticoTheme.textTertiary)
+                            } else {
+                                Text(p.error ?? "不可达")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(PorticoTheme.warn)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        Button(ep.locked ? "解锁" : "锁定") {
+                            Task {
+                                await store.lockEndpoint(host: host, label: ep.locked ? nil : ep.label)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                }
+            }
+        }
+    }
+
+    private func containersSection(_ containers: [ContainerSummary]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Docker 容器（\(containers.count)）")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(PorticoTheme.textSecondary)
+
+            VStack(spacing: 6) {
+                ForEach(containers) { c in
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(c.state == "running" ? PorticoTheme.healthy : PorticoTheme.warn)
+                            .frame(width: 6, height: 6)
+
+                        Text(c.name)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(PorticoTheme.textPrimary)
+
+                        Text(c.status)
+                            .font(.system(size: 11))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+                            .lineLimit(1)
+
+                        Spacer()
+
+                        Button("日志") {
+                            Task {
+                                await store.launchTerminal(
+                                    for: host,
+                                    remoteCommand: "docker logs --tail 100 -f \(c.name)",
+                                    titleOverride: "\(host.name) · \(c.name)",
+                                    docked: true
+                                )
+                            }
+                        }
+                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                }
+            }
+        }
+    }
+}
+
+/// Color-coded semantic menu row used inside the top-right Host Detail popover menu.
+private struct HostDetailMenuRow: View {
+    let title: String
+    let symbol: String
+    let iconColor: Color
+    var isDestructive: Bool = false
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(iconColor)
+                    .frame(width: 16, alignment: .center)
+
+                Text(title)
+                    .font(.system(size: 12.5, weight: isDestructive ? .medium : .regular))
+                    .foregroundStyle(isDestructive ? PorticoTheme.danger : PorticoTheme.textPrimary)
+
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isHovered ? (isDestructive ? PorticoTheme.dangerSoft : PorticoTheme.navHover) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onHover { isHovered = $0 }
+    }
+}

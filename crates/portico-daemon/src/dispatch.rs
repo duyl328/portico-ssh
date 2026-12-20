@@ -1,0 +1,518 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use portico_core::probe::probe_host_snapshot_with_auth;
+use portico_core::ssh::{
+    ResolvedAuth, build_ssh_args, enroll_ed25519_key, launch_external_terminal, resolve_host_auth,
+    select_endpoint,
+};
+use portico_core::{CoreError, SecretPayload, parse_ssh_config_file};
+use portico_protocol::{
+    AuthRef, ConnectPlan, CreateHostInput, EnrollKeyInput, EnrollKeyResult, Host, HostSnapshot,
+    ImportSshConfigResult, IpcRequest, IpcResponse, LaunchTerminalInput, LaunchTerminalResult,
+    ProbeMode, UpdateHostInput, UpdateHostProfileInput,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::state::DaemonState;
+
+pub async fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
+    match dispatch_inner(state, &req.method, req.params).await {
+        Ok(value) => IpcResponse::ok(req.id, value),
+        Err(err) => IpcResponse::err(req.id, error_code(&err), err.to_string()),
+    }
+}
+
+async fn dispatch_inner(
+    state: &Arc<DaemonState>,
+    method: &str,
+    params: Value,
+) -> Result<Value, CoreError> {
+    match method {
+        "daemon.status" => Ok(serde_json::to_value(state.status().await)?),
+        "daemon.stop" => {
+            state.agents.clear_all().await;
+            state.request_shutdown();
+            Ok(json!({ "stopping": true }))
+        }
+
+        // --- Host CRUD & Profiles ---
+        "host.list" => {
+            let hosts = state.hosts.read().await;
+            Ok(serde_json::to_value(hosts.list())?)
+        }
+        "host.get" => {
+            #[derive(Deserialize)]
+            struct Params {
+                query: String,
+            }
+            let p: Params = parse_params(params)?;
+            let host = lookup_host(state, &p.query).await?;
+            Ok(serde_json::to_value(host)?)
+        }
+        "host.add" => {
+            let input: CreateHostInput = parse_params(params)?;
+            let mut hosts = state.hosts.write().await;
+            let host = hosts.add(input)?;
+            Ok(serde_json::to_value(host)?)
+        }
+        "host.remove" => {
+            #[derive(Deserialize)]
+            struct Params {
+                query: String,
+            }
+            let p: Params = parse_params(params)?;
+            let mut hosts = state.hosts.write().await;
+            let removed = hosts.remove(&p.query)?;
+            state.ssh_pool.evict(removed.id).await;
+            state.snapshots.write().await.remove(&removed.id);
+            Ok(serde_json::to_value(removed)?)
+        }
+        "host.merge" => {
+            #[derive(Deserialize)]
+            struct Params {
+                target: String,
+                source: String,
+            }
+            let p: Params = parse_params(params)?;
+            let (merged, removed_id) = {
+                let mut hosts = state.hosts.write().await;
+                hosts.merge(&p.target, &p.source)?
+            };
+            state.ssh_pool.evict(merged.id).await;
+            state.ssh_pool.evict(removed_id).await;
+            {
+                let mut snaps = state.snapshots.write().await;
+                snaps.remove(&removed_id);
+            }
+            Ok(serde_json::to_value(merged)?)
+        }
+        "host.update" => {
+            let input: UpdateHostInput = parse_params(params)?;
+            let mut hosts = state.hosts.write().await;
+            let updated = hosts.update(input)?;
+            state.ssh_pool.evict(updated.id).await;
+            Ok(serde_json::to_value(updated)?)
+        }
+        "host.update_profile" => {
+            let input: UpdateHostProfileInput = parse_params(params)?;
+            let mut hosts = state.hosts.write().await;
+            let updated = hosts.update_profile(input)?;
+            Ok(serde_json::to_value(updated)?)
+        }
+        "host.lock_endpoint" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                endpoint_label: Option<String>,
+            }
+            let p: Params = parse_params(params)?;
+            let mut hosts = state.hosts.write().await;
+            let updated = hosts.lock_endpoint(&p.host, p.endpoint_label.as_deref())?;
+            state.ssh_pool.evict(updated.id).await;
+            Ok(serde_json::to_value(updated)?)
+        }
+        "host.import_ssh_config" => {
+            #[derive(Deserialize)]
+            struct Params {
+                path: String,
+            }
+            let p: Params = parse_params(params)?;
+            let parsed = parse_ssh_config_file(&PathBuf::from(&p.path))?;
+            let mut hosts = state.hosts.write().await;
+            let (imported, skipped) = hosts.import_missing(parsed)?;
+            let result = ImportSshConfigResult {
+                source_path: p.path,
+                imported: imported.len(),
+                skipped,
+                host_names: imported.into_iter().map(|h| h.name).collect(),
+            };
+            Ok(serde_json::to_value(result)?)
+        }
+
+        // --- Multi-endpoint Selection, Probing & Live Snapshots ---
+        "host.probe_endpoints" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                #[serde(default)]
+                timeout_ms: Option<u64>,
+            }
+            let p: Params = parse_params(params)?;
+            let host = lookup_host(state, &p.host).await?;
+            let selection = select_endpoint(&host, p.timeout_ms.map(Duration::from_millis)).await;
+            Ok(serde_json::to_value(selection)?)
+        }
+        "host.snapshot" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+            }
+            let p: Params = parse_params(params)?;
+            let host = lookup_host(state, &p.host).await?;
+            let snap = run_and_cache_probe(state, &host).await;
+            Ok(serde_json::to_value(snap)?)
+        }
+        "host.snapshots" => {
+            let snaps: Vec<HostSnapshot> = state.snapshots.read().await.values().cloned().collect();
+            Ok(serde_json::to_value(snaps)?)
+        }
+        "host.probe_all" => {
+            let hosts: Vec<Host> = state
+                .hosts
+                .read()
+                .await
+                .list()
+                .iter()
+                .filter(|h| h.probe_policy.mode != ProbeMode::Off)
+                .cloned()
+                .collect();
+
+            let mut tasks = Vec::with_capacity(hosts.len());
+            for host in hosts {
+                let st = Arc::clone(state);
+                tasks.push(tokio::spawn(async move {
+                    run_and_cache_probe(&st, &host).await
+                }));
+            }
+
+            let mut out = Vec::with_capacity(tasks.len());
+            for t in tasks {
+                if let Ok(snap) = t.await {
+                    out.push(snap);
+                }
+            }
+            Ok(serde_json::to_value(out)?)
+        }
+
+        // --- Connect Plan, Zero-Disk Agent/Askpass & External Terminal ---
+        "host.connect_plan" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                #[serde(default)]
+                working_dir: Option<String>,
+                #[serde(default)]
+                remote_command: Option<String>,
+            }
+            let p: Params = parse_params(params)?;
+            let plan = build_connect_plan(
+                state,
+                &p.host,
+                p.working_dir.as_deref(),
+                p.remote_command.as_deref(),
+            )
+            .await?;
+            Ok(serde_json::to_value(plan)?)
+        }
+        "host.launch_terminal" => {
+            let input: LaunchTerminalInput = parse_params(params)?;
+            let plan = build_connect_plan(
+                state,
+                &input.host,
+                input.working_dir.as_deref(),
+                input.remote_command.as_deref(),
+            )
+            .await?;
+            let terminal_used = launch_external_terminal(
+                &plan,
+                input.terminal,
+                &state.portico_bin,
+                &state.paths.data_dir().to_string_lossy(),
+                &state.paths.ipc_endpoint(),
+            )?;
+            let res = LaunchTerminalResult {
+                launched: true,
+                terminal_used,
+                host_name: plan.host_name,
+                endpoint_label: plan.endpoint.label,
+                endpoint_address: plan.endpoint.address,
+                rtt_ms: plan.endpoint.rtt_ms.unwrap_or(0),
+            };
+            Ok(serde_json::to_value(res)?)
+        }
+        "host.enroll_key" => {
+            let input: EnrollKeyInput = parse_params(params)?;
+            let result = handle_enroll_key(state, input).await?;
+            Ok(serde_json::to_value(result)?)
+        }
+
+        // --- One-time Askpass Callback ---
+        "askpass.consume" => {
+            #[derive(Deserialize)]
+            struct Params {
+                token: String,
+            }
+            let p: Params = parse_params(params)?;
+            let secret = state.askpass.consume(&p.token).await?;
+            Ok(json!({ "secret": secret }))
+        }
+
+        // --- Vault ---
+        "vault.status" => {
+            let vault = state.vault.read().await;
+            Ok(serde_json::to_value(vault.status())?)
+        }
+        "vault.init" => {
+            #[derive(Deserialize)]
+            struct Params {
+                passphrase: String,
+            }
+            let p: Params = parse_params(params)?;
+            let mut vault = state.vault.write().await;
+            let status = vault.init(&p.passphrase)?;
+            Ok(serde_json::to_value(status)?)
+        }
+        "vault.unlock" => {
+            #[derive(Deserialize)]
+            struct Params {
+                passphrase: String,
+            }
+            let p: Params = parse_params(params)?;
+            let mut vault = state.vault.write().await;
+            let status = vault.unlock(&p.passphrase)?;
+            Ok(serde_json::to_value(status)?)
+        }
+        "vault.lock" => {
+            state.agents.clear_all().await;
+            let mut vault = state.vault.write().await;
+            let status = vault.lock();
+            Ok(serde_json::to_value(status)?)
+        }
+        "vault.list" => {
+            let vault = state.vault.read().await;
+            let secrets = vault.list_meta()?;
+            Ok(serde_json::to_value(secrets)?)
+        }
+        "vault.put_secret" => {
+            #[derive(Deserialize)]
+            struct Params {
+                name: String,
+                payload: SecretPayload,
+                #[serde(default)]
+                expires_at: Option<DateTime<Utc>>,
+            }
+            let p: Params = parse_params(params)?;
+            let mut vault = state.vault.write().await;
+            let meta = vault.put_secret(p.name, p.payload, p.expires_at)?;
+            Ok(serde_json::to_value(meta)?)
+        }
+        "vault.reveal_secret" => {
+            #[derive(Deserialize)]
+            struct Params {
+                query: String,
+            }
+            let p: Params = parse_params(params)?;
+            let vault = state.vault.read().await;
+            let (meta, payload) = vault.get_secret(&p.query)?;
+            Ok(json!({
+                "meta": meta,
+                "payload": payload,
+            }))
+        }
+        "vault.delete_secret" => {
+            #[derive(Deserialize)]
+            struct Params {
+                query: String,
+            }
+            let p: Params = parse_params(params)?;
+            let mut vault = state.vault.write().await;
+            let removed = vault.delete_secret(&p.query)?;
+            Ok(serde_json::to_value(removed)?)
+        }
+
+        _ => Err(CoreError::InvalidInput(format!("unknown method '{method}'"))),
+    }
+}
+
+async fn lookup_host(state: &Arc<DaemonState>, query: &str) -> Result<Host, CoreError> {
+    let hosts = state.hosts.read().await;
+    hosts
+        .find(query)
+        .cloned()
+        .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))
+}
+
+async fn run_and_cache_probe(state: &Arc<DaemonState>, host: &Host) -> HostSnapshot {
+    // Resolve credentials quickly and drop the vault read lock BEFORE any network I/O
+    // so concurrent vault writes (init/unlock/put_secret) are never starved by probes.
+    let resolved_auth = {
+        let vault = state.vault.read().await;
+        resolve_host_auth(host, &vault)
+    };
+    let (snap, observed_fp) =
+        probe_host_snapshot_with_auth(host, &state.ssh_pool, resolved_auth).await;
+
+    // Pin initial host fingerprint on first successful probe (TOFU).
+    if host.fingerprint.is_none() {
+        if let Some(fp) = observed_fp {
+            let mut hosts = state.hosts.write().await;
+            let _ = hosts.update_auth_and_fingerprint(host.id, None, Some(fp));
+        }
+    }
+
+    state.snapshots.write().await.insert(host.id, snap.clone());
+    snap
+}
+
+async fn build_connect_plan(
+    state: &Arc<DaemonState>,
+    host_query: &str,
+    working_dir: Option<&str>,
+    remote_command: Option<&str>,
+) -> Result<ConnectPlan, CoreError> {
+    let host = lookup_host(state, host_query).await?;
+    let selection = select_endpoint(&host, Some(Duration::from_millis(2500))).await;
+    let endpoint = selection
+        .selected
+        .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
+
+    let mut agent_socket = None;
+    let mut askpass_token = None;
+    let mut identity_file = None;
+
+    match &host.auth {
+        AuthRef::VaultSecret { .. } => {
+            let resolved = {
+                let vault = state.vault.read().await;
+                resolve_host_auth(&host, &vault)?
+            };
+            match resolved {
+                ResolvedAuth::PrivateKey(key) => {
+                    let slot = format!("{}", host.id);
+                    let sock = state.agents.ensure_key_agent(&slot, &key).await?;
+                    agent_socket = Some(sock);
+                }
+                ResolvedAuth::Password(pw) => {
+                    let token = state.askpass.issue(pw).await;
+                    askpass_token = Some(token);
+                }
+            }
+        }
+        AuthRef::ExternalKeyFile { path } => {
+            identity_file = Some(path.clone());
+        }
+        AuthRef::AgentOrDefault => {}
+    }
+
+    let ssh_args = build_ssh_args(
+        &host,
+        &endpoint,
+        identity_file.as_deref(),
+        working_dir,
+        remote_command,
+    );
+
+    Ok(ConnectPlan {
+        host_id: host.id,
+        host_name: host.name,
+        username: host.username,
+        endpoint,
+        host_key_alias: format!("portico-{}", host.id),
+        agent_socket,
+        askpass_token,
+        identity_file,
+        proxy_jump: host.proxy_jump,
+        ssh_args,
+    })
+}
+
+async fn handle_enroll_key(
+    state: &Arc<DaemonState>,
+    input: EnrollKeyInput,
+) -> Result<EnrollKeyResult, CoreError> {
+    // Ensure vault is unlocked before touching the remote server so we can safely persist the new key.
+    {
+        let vault = state.vault.read().await;
+        if !vault.is_initialized() {
+            return Err(CoreError::VaultNotInitialized);
+        }
+        if !vault.is_unlocked() {
+            return Err(CoreError::VaultLocked);
+        }
+    }
+
+    let host = lookup_host(state, &input.host).await?;
+    let selection = select_endpoint(&host, Some(Duration::from_millis(3000))).await;
+    let endpoint = selection
+        .selected
+        .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
+
+    let secret_name = input
+        .key_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("portico-{}", host.name.to_lowercase().replace(' ', "-")));
+    let comment = format!("portico:{secret_name}");
+
+    let (generated, fingerprint) = enroll_ed25519_key(
+        &host.name,
+        &endpoint.address,
+        endpoint.port,
+        &host.username,
+        &input.password,
+        host.fingerprint.clone(),
+        input.trust_new_fingerprint,
+        &comment,
+    )
+    .await?;
+
+    let secret_meta = {
+        let mut vault = state.vault.write().await;
+        vault.put_secret(
+            &secret_name,
+            SecretPayload::SshPrivateKey {
+                private_key_pem: generated.private_key_pem,
+                passphrase: None,
+                public_key: Some(generated.public_key_openssh.clone()),
+            },
+            None,
+        )?
+    };
+
+    {
+        let mut hosts = state.hosts.write().await;
+        hosts.update_auth_and_fingerprint(
+            host.id,
+            Some(AuthRef::VaultSecret {
+                secret_id: secret_meta.id,
+            }),
+            Some(fingerprint.clone()),
+        )?;
+    }
+    state.ssh_pool.evict(host.id).await;
+
+    Ok(EnrollKeyResult {
+        host_id: host.id,
+        host_name: host.name,
+        secret_id: secret_meta.id,
+        secret_name: secret_meta.name,
+        public_key: generated.public_key_openssh,
+        host_fingerprint: fingerprint,
+        verified: true,
+    })
+}
+
+fn parse_params<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T, CoreError> {
+    serde_json::from_value(params).map_err(|e| CoreError::InvalidInput(format!("invalid params: {e}")))
+}
+
+fn error_code(err: &CoreError) -> &'static str {
+    match err {
+        CoreError::NotFound(_) => "not_found",
+        CoreError::AlreadyExists(_) => "already_exists",
+        CoreError::InvalidInput(_) => "invalid_input",
+        CoreError::VaultNotInitialized => "vault_not_initialized",
+        CoreError::VaultAlreadyInitialized => "vault_already_initialized",
+        CoreError::VaultLocked => "vault_locked",
+        CoreError::InvalidPassphrase => "invalid_passphrase",
+        CoreError::Crypto(_) => "crypto_error",
+        CoreError::Ssh(_) => "ssh_error",
+        CoreError::FingerprintMismatch { .. } => "fingerprint_mismatch",
+        CoreError::Unreachable(_) => "unreachable",
+        CoreError::Io(_) => "io_error",
+        CoreError::Serialization(_) => "serialization_error",
+    }
+}

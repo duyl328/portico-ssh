@@ -1,0 +1,24 @@
+[package]
+name = "portico-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "portico"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+portico-core.workspace = true
+portico-daemon.workspace = true
+portico-protocol.workspace = true
+rpassword.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

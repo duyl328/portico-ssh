@@ -1,0 +1,1157 @@
+import AppKit
+import Foundation
+import SwiftUI
+
+struct EndpointDraft: Identifiable, Equatable {
+    let id: UUID
+    var existingId: String?
+    var label: String
+    var address: String
+    var port: String
+    var locked: Bool
+
+    init(
+        id: UUID = UUID(),
+        existingId: String? = nil,
+        label: String,
+        address: String,
+        port: String,
+        locked: Bool = false
+    ) {
+        self.id = id
+        self.existingId = existingId
+        self.label = label
+        self.address = address
+        self.port = port
+        self.locked = locked
+    }
+}
+
+struct HostMergeSuggestion: Identifiable, Equatable {
+    let id: String
+    let target: Host
+    let source: Host
+    let reason: String
+}
+
+@MainActor
+final class AppStore: ObservableObject {
+    @Published var hosts: [Host] = []
+    @Published var snapshots: [String: HostSnapshot] = [:]
+    @Published var endpointSelections: [String: EndpointSelection] = [:]
+    @Published var vaultSecrets: [VaultSecretMeta] = []
+    @Published var activeSection: SidebarSection = .status
+    @Published var selectedHostId: String?
+    @Published var inspectingHostId: String?
+    @Published var searchQuery: String = ""
+    @Published var vaultStatus: VaultStatus?
+    @Published var vaultAutoManaged: Bool = false
+    @Published var daemonStatus: DaemonStatus?
+    @Published var terminalPreference: TerminalPreference = .auto
+    /// Default OFF so Portico never silently modifies remote `~/.ssh/authorized_keys` unless opted in.
+    @Published var autoEnrollOnPassword: Bool = UserDefaults.standard.bool(forKey: "portico.autoEnrollOnPassword") {
+        didSet {
+            UserDefaults.standard.set(autoEnrollOnPassword, forKey: "portico.autoEnrollOnPassword")
+        }
+    }
+    @Published var hostsDisplayMode: HostsDisplayMode = HostsDisplayMode(
+        rawValue: UserDefaults.standard.string(forKey: "portico.hostsDisplayMode") ?? "card"
+    ) ?? .card {
+        didSet {
+            UserDefaults.standard.set(hostsDisplayMode.rawValue, forKey: "portico.hostsDisplayMode")
+        }
+    }
+
+    @Published var isProbingAll = false
+    @Published var probingHostIds: Set<String> = []
+    @Published var toastMessage: String?
+    @Published var errorMessage: String?
+
+    // Embedded terminal sessions (supports both bottom-docked inside Host Detail and full-workspace view)
+    @Published var terminalSessions: [TerminalSession] = []
+    @Published var fullScreenTerminalSessionId: UUID?
+    @Published var dockedTerminalByHost: [String: UUID] = [:]
+    @Published var pendingCloseTerminalSession: TerminalSession?
+
+    @Published var discovery: LocalDiscoveryReport = .empty
+    @Published var dismissedDiscoveryBanner = false
+    @Published var dismissedMergeBanner = false
+    @Published var rememberedEndpointLabels: [String] = {
+        let defaults = ["LAN", "EasyTier", "Tailscale", "VPN", "公网", "Wi-Fi"]
+        let saved = UserDefaults.standard.stringArray(forKey: "portico.endpointLabels") ?? []
+        var merged = defaults
+        for lbl in saved where !merged.contains(where: { $0.caseInsensitiveCompare(lbl) == .orderedSame }) {
+            merged.append(lbl)
+        }
+        return merged
+    }()
+
+    @Published var showAddHostSheet = false
+    @Published var editingHost: Host?
+    @Published var inspectingSecret: VaultSecretMeta?
+    @Published var showVaultSheet = false
+    @Published var showEnrollKeySheet = false
+    @Published var showProfileSheet = false
+    @Published var showApprovalDemoSheet = false
+    @Published var showOnePasswordSheet = false
+    @Published var showImportKeySheet = false
+
+    let client = DaemonClient()
+    private var probeAllTask: Task<Void, Never>?
+
+    var filteredHosts: [Host] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return hosts }
+        return hosts.filter { h in
+            h.name.lowercased().contains(q)
+                || (h.alias?.lowercased().contains(q) ?? false)
+                || (h.group?.lowercased().contains(q) ?? false)
+                || (h.profile.hardware?.lowercased().contains(q) ?? false)
+                || (h.profile.purpose?.lowercased().contains(q) ?? false)
+                || h.tags.contains(where: { $0.lowercased().contains(q) })
+                || h.endpoints.contains(where: { $0.address.lowercased().contains(q) })
+        }
+    }
+
+    var statusVisibleHosts: [Host] {
+        filteredHosts.filter { $0.probe_policy.mode != "off" }
+    }
+
+    /// Detects sibling hosts that represent different network routes of the same physical machine
+    /// (e.g. `lab-box` + `lab-box-lan`, `workstation` + `workstation-tailscale`, or matching SSH fingerprint).
+    var mergeSuggestions: [HostMergeSuggestion] {
+        var usedIds = Set<String>()
+        var results: [HostMergeSuggestion] = []
+        let suffixes = ["-easytier", "_easytier", "-tailscale", "_tailscale", "-zerotier", "_zerotier",
+                        "-public", "_public", "-local", "_local", "-wifi", "_wifi",
+                        "-lan", "_lan", "-vpn", "_vpn", "-wan", "_wan", "-pub", "_pub", "-ts", "_ts", "-et", "_et"]
+
+        func stripSuffix(_ raw: String) -> (base: String, hadSuffix: Bool) {
+            let lower = raw.lowercased()
+            for suf in suffixes where lower.hasSuffix(suf) && raw.count > suf.count {
+                return (String(raw.dropLast(suf.count)), true)
+            }
+            return (raw, false)
+        }
+
+        for i in 0..<hosts.count {
+            let a = hosts[i]
+            if usedIds.contains(a.id) { continue }
+            let infoA = stripSuffix(a.name)
+
+            for j in (i + 1)..<hosts.count {
+                let b = hosts[j]
+                if usedIds.contains(b.id) { continue }
+                let infoB = stripSuffix(b.name)
+
+                let sameFp = (a.fingerprint != nil && a.fingerprint == b.fingerprint && !(a.fingerprint ?? "").isEmpty)
+                let sameBaseAndUser = infoA.base.lowercased() == infoB.base.lowercased()
+                    && a.username.lowercased() == b.username.lowercased()
+                    && (infoA.hadSuffix || infoB.hadSuffix)
+
+                guard sameFp || sameBaseAndUser else { continue }
+
+                // Prefer the cleaner unsuffixed host name as the target
+                let (target, source): (Host, Host) = (!infoA.hadSuffix && infoB.hadSuffix)
+                    ? (a, b)
+                    : ((infoA.hadSuffix && !infoB.hadSuffix) ? (b, a) : (a.name.count <= b.name.count ? (a, b) : (b, a)))
+
+                usedIds.insert(a.id)
+                usedIds.insert(b.id)
+                results.append(HostMergeSuggestion(
+                    id: "\(target.id)->\(source.id)",
+                    target: target,
+                    source: source,
+                    reason: sameFp ? "相同主机 SSH 指纹" : "同设备多网络入口"
+                ))
+                break
+            }
+        }
+        return results
+    }
+
+    func rememberEndpointLabels(_ labels: [String]) {
+        var changed = false
+        for raw in labels {
+            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty, cleaned.lowercased() != "default" else { continue }
+            if !rememberedEndpointLabels.contains(where: { $0.caseInsensitiveCompare(cleaned) == .orderedSame }) {
+                rememberedEndpointLabels.append(cleaned)
+                changed = true
+            }
+        }
+        if changed {
+            UserDefaults.standard.set(rememberedEndpointLabels, forKey: "portico.endpointLabels")
+        }
+    }
+
+    func mergeHosts(target: Host, source: Host) async {
+        do {
+            let merged: Host = try await client.call(
+                "host.merge",
+                params: ["target": target.id, "source": source.id]
+            )
+            snapshots.removeValue(forKey: source.id)
+            endpointSelections.removeValue(forKey: source.id)
+            endpointSelections.removeValue(forKey: merged.id)
+            if inspectingHostId == source.id {
+                inspectingHostId = merged.id
+            }
+            await reloadAll()
+            rememberEndpointLabels(merged.endpoints.map(\.label))
+            showToast("已将「\(source.name)」合并为「\(merged.name)」的备用入口")
+            Task { await probeHost(merged) }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func mergeAllSuggestedHosts() async {
+        let pairs = mergeSuggestions
+        guard !pairs.isEmpty else { return }
+        var mergedCount = 0
+        for pair in pairs {
+            if let merged: Host = try? await client.call(
+                "host.merge",
+                params: ["target": pair.target.id, "source": pair.source.id]
+            ) {
+                snapshots.removeValue(forKey: pair.source.id)
+                endpointSelections.removeValue(forKey: pair.source.id)
+                endpointSelections.removeValue(forKey: merged.id)
+                if inspectingHostId == pair.source.id {
+                    inspectingHostId = merged.id
+                }
+                rememberEndpointLabels(merged.endpoints.map(\.label))
+                mergedCount += 1
+            }
+        }
+        await reloadAll()
+        if mergedCount > 0 {
+            showToast("已自动合并 \(mergedCount) 组多入口主机")
+            startProgressiveProbeAll(showCompletionToast: false)
+        }
+    }
+
+    var selectedHost: Host? {
+        guard let id = selectedHostId else { return filteredHosts.first }
+        return hosts.first(where: { $0.id == id }) ?? filteredHosts.first
+    }
+
+    var inspectingHost: Host? {
+        guard let id = inspectingHostId else { return nil }
+        return hosts.first(where: { $0.id == id })
+    }
+
+    var fullScreenTerminalSession: TerminalSession? {
+        guard let id = fullScreenTerminalSessionId else { return nil }
+        return terminalSessions.first(where: { $0.id == id })
+    }
+
+    var runningTerminalCount: Int {
+        terminalSessions.filter { $0.state == .running }.count
+    }
+
+    var activeFocusedTerminalSession: TerminalSession? {
+        if let fs = fullScreenTerminalSession {
+            return fs
+        }
+        if let host = inspectingHost, let docked = activeDockedTerminal(for: host.id) {
+            return docked
+        }
+        return nil
+    }
+
+    func dockedSessions(for hostId: String) -> [TerminalSession] {
+        terminalSessions.filter { $0.host.id == hostId }
+    }
+
+    func activeDockedTerminal(for hostId: String) -> TerminalSession? {
+        let hostSessions = dockedSessions(for: hostId)
+        guard !hostSessions.isEmpty else { return nil }
+        if let activeId = dockedTerminalByHost[hostId],
+           let found = hostSessions.first(where: { $0.id == activeId }) {
+            return found
+        }
+        return nil
+    }
+
+    var totalContainerCount: Int {
+        snapshots.values.reduce(0) { $0 + $1.containers.count }
+    }
+
+    var onlineHostCount: Int {
+        hosts.filter { h in
+            guard let snap = snapshots[h.id] else { return false }
+            return snap.reachable && snap.error == nil
+        }.count
+    }
+
+    func sshCommand(for host: Host, endpoint: Endpoint? = nil) -> String {
+        let address = endpoint?.address ?? snapshots[host.id]?.active_endpoint?.address ?? host.endpoints.first?.address ?? ""
+        let port = endpoint?.port ?? snapshots[host.id]?.active_endpoint?.port ?? host.endpoints.first?.port ?? 22
+        if port == 22 {
+            return "ssh \(host.username)@\(address)"
+        }
+        return "ssh -p \(String(port)) \(host.username)@\(address)"
+    }
+
+    func copyText(_ text: String, toast: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        showToast(toast)
+    }
+
+    /// Instant, non-blocking startup:
+    /// 1. Local file discovery runs off the main thread.
+    /// 2. Connects to warm background `porticod` and renders cached hosts/snapshots immediately.
+    /// 3. Silently auto-initializes/unlocks the local encrypted vault with a 0600 device key.
+    /// 4. Streams per-host live probes concurrently in the background (online hosts light up in milliseconds).
+    func bootstrap() async {
+        Task {
+            let report = await Task.detached(priority: .utility) {
+                EnvironmentDiscovery.scan()
+            }.value
+            self.discovery = report
+        }
+
+        do {
+            try await client.ensureRunning()
+            await reloadAll()
+
+            // Silently unlock/initialize the local encrypted vault in the background
+            Task { [weak self] in
+                await self?.ensureVaultAutoReady()
+            }
+
+            // Gently request macOS Local Network privacy access from the GUI process if any LAN hosts exist
+            if let lanEp = hosts.flatMap(\.endpoints).first(where: { ConnectionDiagnostics.isPrivateLanHost($0.address) }) {
+                ConnectionDiagnostics.triggerLocalNetworkPermissionPrompt(address: lanEp.address, port: lanEp.port)
+            }
+
+            // Stream progressive background probes without blocking the UI
+            if !hosts.isEmpty {
+                startProgressiveProbeAll(showCompletionToast: false)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func refreshDiscovery() {
+        Task {
+            let report = await Task.detached(priority: .utility) {
+                EnvironmentDiscovery.scan()
+            }.value
+            self.discovery = report
+        }
+    }
+
+    /// Eliminates the first-run vault initialization friction:
+    /// - If vault isn't initialized yet, auto-generates a 0600 device key and initializes silently.
+    /// - If vault is initialized & locked AND we have a managed device key, unlocks silently.
+    /// - If vault was manually initialized with a user passphrase (no device key), leaves it locked for passphrase unlock.
+    func ensureVaultAutoReady() async {
+        guard let st = vaultStatus else { return }
+        if st.unlocked {
+            vaultAutoManaged = LocalDeviceKeyStore.loadExistingKey(dataDir: client.dataDir) != nil
+            return
+        }
+
+        if !st.initialized {
+            guard let deviceKey = LocalDeviceKeyStore.loadOrCreateKey(dataDir: client.dataDir) else { return }
+            if let newStatus: VaultStatus = try? await client.call("vault.init", params: ["passphrase": deviceKey]) {
+                self.vaultStatus = newStatus
+                self.vaultAutoManaged = true
+                self.vaultSecrets = (try? await client.call("vault.list")) ?? []
+            }
+        } else if let deviceKey = LocalDeviceKeyStore.loadExistingKey(dataDir: client.dataDir) {
+            if let newStatus: VaultStatus = try? await client.call("vault.unlock", params: ["passphrase": deviceKey]) {
+                self.vaultStatus = newStatus
+                self.vaultAutoManaged = true
+                self.vaultSecrets = (try? await client.call("vault.list")) ?? []
+            }
+        }
+    }
+
+    func importPrivateKeyToVault(name: String, privateKeyPem: String, publicKey: String?) async -> Bool {
+        if vaultStatus?.unlocked != true {
+            await ensureVaultAutoReady()
+        }
+        var payload: [String: Any] = [
+            "kind": "ssh_private_key",
+            "private_key_pem": privateKeyPem
+        ]
+        if let pub = publicKey?.trimmingCharacters(in: .whitespacesAndNewlines), !pub.isEmpty {
+            payload["public_key"] = pub
+        }
+        do {
+            let _: VaultSecretMeta = try await client.call(
+                "vault.put_secret",
+                params: [
+                    "name": name,
+                    "payload": payload
+                ]
+            )
+            await reloadAll()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func reloadAll() async {
+        do {
+            async let statusReq: DaemonStatus = client.call("daemon.status")
+            async let hostsReq: [Host] = client.call("host.list")
+            async let vaultReq: VaultStatus = client.call("vault.status")
+            async let snapsReq: [HostSnapshot] = client.call("host.snapshots")
+
+            self.daemonStatus = try await statusReq
+            self.hosts = try await hostsReq
+            self.vaultStatus = try await vaultReq
+            self.vaultAutoManaged = LocalDeviceKeyStore.loadExistingKey(dataDir: client.dataDir) != nil
+            if self.vaultStatus?.unlocked == true {
+                self.vaultSecrets = (try? await client.call("vault.list")) ?? []
+            } else {
+                self.vaultSecrets = []
+            }
+            let cached = try await snapsReq
+            for snap in cached {
+                self.snapshots[snap.host_id] = snap
+            }
+            if selectedHostId == nil || !hosts.contains(where: { $0.id == selectedHostId }) {
+                selectedHostId = hosts.first?.id
+            }
+            if let id = inspectingHostId, !hosts.contains(where: { $0.id == id }) {
+                inspectingHostId = nil
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func probeAllHosts() async {
+        startProgressiveProbeAll(showCompletionToast: true)
+    }
+
+    /// Streams per-host live probes concurrently in the background with bounded concurrency (6).
+    /// Each host card updates the exact millisecond its probe finishes — fast LAN/VPS hosts
+    /// never wait on unreachable hosts timing out.
+    func startProgressiveProbeAll(showCompletionToast: Bool) {
+        guard !isProbingAll else { return }
+        let targetHosts = hosts.filter { $0.probe_policy.mode != "off" }
+        guard !targetHosts.isEmpty else { return }
+
+        probeAllTask?.cancel()
+        isProbingAll = true
+        probingHostIds = Set(targetHosts.map(\.id))
+
+        let daemonClient = self.client
+        probeAllTask = Task { [weak self] in
+            var completedCount = 0
+            let maxConcurrent = 6
+
+            await withTaskGroup(of: (String, HostSnapshot?).self) { group in
+                var iterator = targetHosts.makeIterator()
+
+                for _ in 0..<min(maxConcurrent, targetHosts.count) {
+                    if let host = iterator.next() {
+                        group.addTask {
+                            let snap: HostSnapshot? = try? await daemonClient.call(
+                                "host.snapshot",
+                                params: ["host": host.id]
+                            )
+                            return (host.id, snap)
+                        }
+                    }
+                }
+
+                for await (hostId, maybeSnap) in group {
+                    completedCount += 1
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        self.probingHostIds.remove(hostId)
+                        if let snap = maybeSnap {
+                            self.snapshots[hostId] = snap
+                        }
+                    }
+
+                    if !Task.isCancelled, let nextHost = iterator.next() {
+                        group.addTask {
+                            let snap: HostSnapshot? = try? await daemonClient.call(
+                                "host.snapshot",
+                                params: ["host": nextHost.id]
+                            )
+                            return (nextHost.id, snap)
+                        }
+                    }
+                }
+            }
+
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isProbingAll = false
+                self.probingHostIds.removeAll()
+                if showCompletionToast {
+                    self.showToast("已完成 \(completedCount) 台主机实时状态刷新")
+                }
+            }
+        }
+    }
+
+    func probeHost(_ host: Host) async {
+        probingHostIds.insert(host.id)
+        defer { probingHostIds.remove(host.id) }
+        do {
+            async let epReq: EndpointSelection = client.call(
+                "host.probe_endpoints",
+                params: ["host": host.id]
+            )
+            async let snapReq: HostSnapshot = client.call(
+                "host.snapshot",
+                params: ["host": host.id]
+            )
+            endpointSelections[host.id] = try await epReq
+            snapshots[host.id] = try await snapReq
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func openInspector(for host: Host) {
+        selectedHostId = host.id
+        fullScreenTerminalSessionId = nil
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+            inspectingHostId = host.id
+        }
+        if endpointSelections[host.id] == nil {
+            Task { await probeHost(host) }
+        }
+    }
+
+    func closeInspector() {
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+            inspectingHostId = nil
+        }
+    }
+
+    /// Default embedded native SwiftTerm connection flow:
+    /// - `docked == true`: opens right at the bottom of `HostDetailPaneView` (resizable, expandable).
+    /// - `docked == false`: opens in the full-workspace `TerminalWorkspaceView` (can dock back anytime).
+    func launchTerminal(
+        for host: Host,
+        workingDir: String? = nil,
+        remoteCommand: String? = nil,
+        titleOverride: String? = nil,
+        docked: Bool = false,
+        forceNew: Bool = false
+    ) async {
+        if !forceNew && remoteCommand == nil,
+           let existing = terminalSessions.first(where: { $0.host.id == host.id && $0.remoteCommand == nil && $0.state == .running }) {
+            if docked {
+                selectDockedTerminal(existing, for: host.id)
+            } else {
+                selectFullScreenTerminalSession(existing.id)
+            }
+            return
+        }
+
+        var params: [String: Any] = ["host": host.id]
+        if let workingDir, !workingDir.isEmpty {
+            params["working_dir"] = workingDir
+        }
+        if let remoteCommand, !remoteCommand.isEmpty {
+            params["remote_command"] = remoteCommand
+        }
+
+        do {
+            let plan: ConnectPlan = try await client.call("host.connect_plan", params: params)
+            let porticoBin = Bundle.main.executableURL?
+                .deletingLastPathComponent()
+                .appendingPathComponent("portico").path ?? "portico"
+
+            let session = TerminalSession(
+                host: host,
+                plan: plan,
+                title: titleOverride ?? host.name,
+                workingDir: workingDir,
+                remoteCommand: remoteCommand,
+                porticoBin: porticoBin,
+                dataDir: client.dataDir,
+                socketPath: client.socketPath,
+                onProcessExit: { [weak self] sessionId, exitCode in
+                    guard let self else { return }
+                    // Auto-close immediately on clean exit (`exit` / Ctrl+D).
+                    // Keep visible only on non-zero exit so connection errors remain readable.
+                    if exitCode == nil || exitCode == 0 {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            self.closeTerminalSession(sessionId)
+                        }
+                    }
+                }
+            )
+            terminalSessions.append(session)
+            if docked {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                    dockedTerminalByHost[host.id] = session.id
+                    fullScreenTerminalSessionId = nil
+                }
+                session.focus()
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    fullScreenTerminalSessionId = session.id
+                }
+                session.focus()
+            }
+            showToast("已连接 \(plan.host_name)（\(plan.endpoint.label) · \(plan.endpoint.rtt_ms ?? 0)ms）")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func selectDockedTerminal(_ session: TerminalSession, for hostId: String) {
+        withAnimation(.easeOut(duration: 0.16)) {
+            dockedTerminalByHost[hostId] = session.id
+            fullScreenTerminalSessionId = nil
+        }
+        session.focus()
+    }
+
+    func expandTerminalToFullWorkspace(_ session: TerminalSession) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            fullScreenTerminalSessionId = session.id
+        }
+        session.focus()
+    }
+
+    func dockTerminalToDetail(_ session: TerminalSession) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            fullScreenTerminalSessionId = nil
+            activeSection = .status
+            selectedHostId = session.host.id
+            inspectingHostId = session.host.id
+            dockedTerminalByHost[session.host.id] = session.id
+        }
+        session.focus()
+    }
+
+    /// Hides the bottom docked terminal drawer for a host WITHOUT terminating its SSH sessions.
+    func hideDockedTerminal(for hostId: String) {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+            dockedTerminalByHost[hostId] = nil
+        }
+    }
+
+    /// Hides the full-screen terminal workspace and returns to the main panel WITHOUT terminating sessions.
+    func hideFullScreenTerminal() {
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+            fullScreenTerminalSessionId = nil
+        }
+    }
+
+    /// Hides the macOS window while preserving all active SSH sessions running in the background.
+    func hideMainWindow() {
+        if let win = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.canBecomeKey }) {
+            win.orderOut(nil)
+        } else {
+            NSApp.hide(nil)
+        }
+    }
+
+    /// Guarded terminal close used by `⌘W`: prompts confirmation if the session is still running.
+    func requestCloseTerminalSession(_ session: TerminalSession, confirmIfRunning: Bool = true) {
+        if confirmIfRunning && session.state == .running {
+            pendingCloseTerminalSession = session
+        } else {
+            closeTerminalSession(session.id)
+        }
+    }
+
+    func selectFullScreenTerminalSession(_ id: UUID) {
+        withAnimation(.easeOut(duration: 0.14)) {
+            fullScreenTerminalSessionId = id
+        }
+        if let session = terminalSessions.first(where: { $0.id == id }) {
+            session.focus()
+        }
+    }
+
+    func closeTerminalSession(_ id: UUID) {
+        guard let idx = terminalSessions.firstIndex(where: { $0.id == id }) else { return }
+        let removed = terminalSessions[idx]
+        removed.terminate()
+        terminalSessions.remove(at: idx)
+
+        if fullScreenTerminalSessionId == id {
+            fullScreenTerminalSessionId = terminalSessions.last?.id
+        }
+        if dockedTerminalByHost[removed.host.id] == id {
+            dockedTerminalByHost[removed.host.id] = terminalSessions.last(where: { $0.host.id == removed.host.id })?.id
+        }
+    }
+
+    func reconnectTerminalSession(_ session: TerminalSession) async {
+        var params: [String: Any] = ["host": session.host.id]
+        if let dir = session.workingDir, !dir.isEmpty { params["working_dir"] = dir }
+        if let cmd = session.remoteCommand, !cmd.isEmpty { params["remote_command"] = cmd }
+        do {
+            let plan: ConnectPlan = try await client.call("host.connect_plan", params: params)
+            let porticoBin = Bundle.main.executableURL?
+                .deletingLastPathComponent()
+                .appendingPathComponent("portico").path ?? "portico"
+            session.terminate()
+            session.onProcessExit = { [weak self] sessionId, exitCode in
+                guard let self else { return }
+                if exitCode == nil || exitCode == 0 {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        self.closeTerminalSession(sessionId)
+                    }
+                }
+            }
+            session.startSshProcess(
+                plan: plan,
+                porticoBin: porticoBin,
+                dataDir: client.dataDir,
+                socketPath: client.socketPath
+            )
+            session.focus()
+            showToast("已重新连接 \(session.host.name)")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func terminateAllTerminalSessions() {
+        for s in terminalSessions {
+            s.terminate()
+        }
+        terminalSessions.removeAll()
+        fullScreenTerminalSessionId = nil
+        dockedTerminalByHost.removeAll()
+    }
+
+    /// Optional fallback: open in an external native terminal app (Terminal.app / Ghostty / iTerm2).
+    func launchExternalTerminal(for host: Host, workingDir: String? = nil, remoteCommand: String? = nil) async {
+        var params: [String: Any] = [
+            "host": host.id,
+            "terminal": terminalPreference.rawValue
+        ]
+        if let workingDir, !workingDir.isEmpty {
+            params["working_dir"] = workingDir
+        }
+        if let remoteCommand, !remoteCommand.isEmpty {
+            params["remote_command"] = remoteCommand
+        }
+
+        do {
+            let res: LaunchTerminalResult = try await client.call("host.launch_terminal", params: params)
+            showToast("已在外部 \(res.terminal_used) 打开 \(res.host_name)（\(res.endpoint_label) · \(res.rtt_ms)ms）")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func addHost(
+        name: String,
+        group: String,
+        username: String,
+        endpoints: [EndpointDraft],
+        authDict initialAuthDict: [String: Any],
+        proxyJump: String = "",
+        hardware: String,
+        purpose: String,
+        workDir: String,
+        caution: String,
+        showInStatus: Bool = true,
+        enrollPassword: String?,
+        autoEnrollKey: Bool = false
+    ) async -> Bool {
+        let validEndpoints = endpoints
+            .filter { !$0.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .enumerated()
+            .map { idx, draft -> [String: Any] in
+                [
+                    "id": draft.existingId ?? UUID().uuidString.lowercased(),
+                    "label": draft.label.isEmpty ? "LAN" : draft.label,
+                    "address": draft.address.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "port": UInt16(draft.port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22,
+                    "priority": idx,
+                    "locked": draft.locked
+                ]
+            }
+
+        guard !validEndpoints.isEmpty else {
+            errorMessage = "请至少填写一个有效的主机地址"
+            return false
+        }
+
+        var profileDict: [String: Any] = [
+            "key_services": [] as [String],
+            "cautions": caution.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? [] as [String]
+                : [caution.trimmingCharacters(in: .whitespacesAndNewlines)]
+        ]
+        if !hardware.trimmingCharacters(in: .whitespaces).isEmpty { profileDict["hardware"] = hardware.trimmingCharacters(in: .whitespaces) }
+        if !purpose.trimmingCharacters(in: .whitespaces).isEmpty { profileDict["purpose"] = purpose.trimmingCharacters(in: .whitespaces) }
+        if !workDir.trimmingCharacters(in: .whitespaces).isEmpty { profileDict["work_dir"] = workDir.trimmingCharacters(in: .whitespaces) }
+
+        var authDict = initialAuthDict
+
+        // If user entered a password and chose NOT to auto-enroll a remote key, store the password
+        // securely in the local encrypted vault and bind the host to it without touching remote authorized_keys.
+        if let pw = enrollPassword, !pw.isEmpty, !autoEnrollKey {
+            await ensureVaultAutoReady()
+            if vaultStatus?.unlocked == true {
+                let secretName = "pw-\(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: " ", with: "-"))"
+                if let meta: VaultSecretMeta = try? await client.call(
+                    "vault.put_secret",
+                    params: [
+                        "name": secretName,
+                        "payload": ["kind": "password", "password": pw]
+                    ]
+                ) {
+                    authDict = ["type": "vault_secret", "secret_id": meta.id]
+                }
+            }
+        }
+
+        let probePolicyDict: [String: Any] = [
+            "mode": showInStatus ? "focus_auto" : "off",
+            "interval_secs": 5,
+            "collect_docker": true,
+            "collect_gpu": true
+        ]
+
+        var params: [String: Any] = [
+            "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
+            "username": username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "root" : username.trimmingCharacters(in: .whitespacesAndNewlines),
+            "endpoints": validEndpoints,
+            "auth": authDict,
+            "tags": [] as [String],
+            "profile": profileDict,
+            "probe_policy": probePolicyDict
+        ]
+        if !group.trimmingCharacters(in: .whitespaces).isEmpty {
+            params["group"] = group.trimmingCharacters(in: .whitespaces)
+        }
+        if !proxyJump.trimmingCharacters(in: .whitespaces).isEmpty {
+            params["proxy_jump"] = proxyJump.trimmingCharacters(in: .whitespaces)
+        }
+
+        do {
+            let created: Host = try await client.call("host.add", params: params)
+            rememberEndpointLabels(created.endpoints.map(\.label))
+            await reloadAll()
+            selectedHostId = created.id
+
+            if let pw = enrollPassword, !pw.isEmpty, autoEnrollKey {
+                await ensureVaultAutoReady()
+                if vaultStatus?.unlocked == true {
+                    let enrolled = await enrollKey(host: created, password: pw, keyName: "")
+                    if enrolled { return true }
+                }
+            }
+
+            showToast("已添加主机「\(created.name)」")
+            if showInStatus {
+                Task { await probeHost(created) }
+            }
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func updateHost(
+        host: Host,
+        name: String,
+        group: String,
+        username: String,
+        endpoints: [EndpointDraft],
+        authDict initialAuthDict: [String: Any],
+        proxyJump: String,
+        workDir: String = "",
+        hardware: String = "",
+        showInStatus: Bool = true,
+        password: String? = nil,
+        autoEnrollKey: Bool = false
+    ) async -> Bool {
+        let validEndpoints = endpoints
+            .filter { !$0.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .enumerated()
+            .map { idx, draft -> [String: Any] in
+                [
+                    "id": draft.existingId ?? UUID().uuidString.lowercased(),
+                    "label": draft.label.isEmpty ? "LAN" : draft.label,
+                    "address": draft.address.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "port": UInt16(draft.port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22,
+                    "priority": idx,
+                    "locked": draft.locked
+                ]
+            }
+
+        guard !validEndpoints.isEmpty else {
+            errorMessage = "请至少保留一个有效的主机入口地址"
+            return false
+        }
+
+        var authDict = initialAuthDict
+        if let pw = password, !pw.isEmpty, !autoEnrollKey {
+            await ensureVaultAutoReady()
+            if vaultStatus?.unlocked == true {
+                let secretName = "pw-\(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: " ", with: "-"))"
+                if let meta: VaultSecretMeta = try? await client.call(
+                    "vault.put_secret",
+                    params: [
+                        "name": secretName,
+                        "payload": ["kind": "password", "password": pw]
+                    ]
+                ) {
+                    authDict = ["type": "vault_secret", "secret_id": meta.id]
+                }
+            }
+        }
+
+        let probePolicyDict: [String: Any] = [
+            "mode": showInStatus ? "focus_auto" : "off",
+            "interval_secs": host.probe_policy.interval_secs,
+            "collect_docker": host.probe_policy.collect_docker,
+            "collect_gpu": host.probe_policy.collect_gpu
+        ]
+
+        let params: [String: Any] = [
+            "host": host.id,
+            "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
+            "group": group.trimmingCharacters(in: .whitespacesAndNewlines),
+            "username": username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "root" : username.trimmingCharacters(in: .whitespacesAndNewlines),
+            "endpoints": validEndpoints,
+            "auth": authDict,
+            "proxy_jump": proxyJump.trimmingCharacters(in: .whitespacesAndNewlines),
+            "work_dir": workDir.trimmingCharacters(in: .whitespacesAndNewlines),
+            "probe_policy": probePolicyDict
+        ]
+
+        do {
+            let updated: Host = try await client.call("host.update", params: params)
+            rememberEndpointLabels(updated.endpoints.map(\.label))
+            if hardware.trimmingCharacters(in: .whitespacesAndNewlines) != (host.profile.hardware ?? "") {
+                let _: Host? = try? await client.call(
+                    "host.update_profile",
+                    params: ["host": updated.id, "hardware": hardware]
+                )
+            }
+            await reloadAll()
+            endpointSelections.removeValue(forKey: updated.id)
+
+            if let pw = password, !pw.isEmpty, autoEnrollKey {
+                await ensureVaultAutoReady()
+                if vaultStatus?.unlocked == true {
+                    let enrolled = await enrollKey(host: updated, password: pw, keyName: "")
+                    if enrolled { return true }
+                }
+            }
+
+            showToast("已更新主机「\(updated.name)」配置")
+            if showInStatus {
+                Task { await probeHost(updated) }
+            }
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func revealVaultSecret(_ secret: VaultSecretMeta) async -> RevealedVaultSecret? {
+        if vaultStatus?.unlocked != true {
+            await ensureVaultAutoReady()
+        }
+        do {
+            let revealed: RevealedVaultSecret = try await client.call(
+                "vault.reveal_secret",
+                params: ["query": secret.id]
+            )
+            return revealed
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func deleteVaultSecret(_ secret: VaultSecretMeta) async -> Bool {
+        do {
+            let _: VaultSecretMeta = try await client.call(
+                "vault.delete_secret",
+                params: ["query": secret.id]
+            )
+            await reloadAll()
+            showToast("已删除凭证「\(secret.name)」")
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func removeHost(_ host: Host) async {
+        do {
+            // Terminate any open terminal sessions belonging to this host first
+            let hostSessionIds = terminalSessions.filter { $0.host.id == host.id }.map(\.id)
+            for sid in hostSessionIds {
+                closeTerminalSession(sid)
+            }
+            let _: Host = try await client.call("host.remove", params: ["query": host.id])
+            snapshots.removeValue(forKey: host.id)
+            endpointSelections.removeValue(forKey: host.id)
+            if inspectingHostId == host.id {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                    inspectingHostId = nil
+                }
+            }
+            await reloadAll()
+            showToast("已移除主机「\(host.name)」")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func lockEndpoint(host: Host, label: String?) async {
+        var params: [String: Any] = ["host": host.id]
+        if let label { params["endpoint_label"] = label }
+        do {
+            let _: Host = try await client.call("host.lock_endpoint", params: params)
+            await reloadAll()
+            await probeHost(host)
+            showToast(label.map { "已锁定入口「\($0)」" } ?? "已恢复多入口自动择优")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func updateProfile(
+        host: Host,
+        purpose: String,
+        hardware: String,
+        workDir: String,
+        servicesRaw: String,
+        notes: String,
+        cautionsRaw: String
+    ) async -> Bool {
+        let services = servicesRaw
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let cautions = cautionsRaw
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let params: [String: Any] = [
+            "host": host.id,
+            "purpose": purpose,
+            "hardware": hardware,
+            "work_dir": workDir,
+            "key_services": services,
+            "notes": notes,
+            "cautions": cautions
+        ]
+
+        do {
+            let _: Host = try await client.call("host.update_profile", params: params)
+            await reloadAll()
+            showToast("已更新「\(host.name)」设备画像")
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func importDefaultSshConfig() async {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let path = "\(home)/.ssh/config"
+        do {
+            let res: ImportSshConfigResult = try await client.call(
+                "host.import_ssh_config",
+                params: ["path": path]
+            )
+            await reloadAll()
+            showToast("已从 ~/.ssh/config 导入 \(res.imported) 台主机（跳过 \(res.skipped) 台重复项）")
+            if res.imported > 0 {
+                startProgressiveProbeAll(showCompletionToast: false)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func initOrUnlockVault(passphrase: String) async -> Bool {
+        let method = (vaultStatus?.initialized ?? false) ? "vault.unlock" : "vault.init"
+        do {
+            let status: VaultStatus = try await client.call(method, params: ["passphrase": passphrase])
+            vaultStatus = status
+            vaultSecrets = (try? await client.call("vault.list")) ?? []
+            showToast(method == "vault.init" ? "加密密钥库已创建并解锁" : "密钥库已解锁")
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func unlockVaultAutomatically() async {
+        await ensureVaultAutoReady()
+        if vaultStatus?.unlocked == true {
+            showToast("已通过本机设备密钥自动解锁")
+        } else {
+            showVaultSheet = true
+        }
+    }
+
+    func lockVault() async {
+        do {
+            vaultStatus = try await client.call("vault.lock")
+            vaultSecrets = []
+            showToast("密钥库已锁定，内存私钥已清零")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func enrollKey(host: Host, password: String, keyName: String) async -> Bool {
+        if vaultStatus?.unlocked != true {
+            await ensureVaultAutoReady()
+        }
+        var params: [String: Any] = [
+            "host": host.id,
+            "password": password,
+            "trust_new_fingerprint": true
+        ]
+        if !keyName.trimmingCharacters(in: .whitespaces).isEmpty {
+            params["key_name"] = keyName
+        }
+        do {
+            let res: EnrollKeyResult = try await client.call("host.enroll_key", params: params)
+            await reloadAll()
+            showToast("已部署并实测通过专属 Ed25519 密钥「\(res.secret_name)」")
+            Task { await probeHost(host) }
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func showToast(_ message: String) {
+        toastMessage = message
+        Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if toastMessage == message {
+                toastMessage = nil
+            }
+        }
+    }
+}

@@ -1,0 +1,277 @@
+import AppKit
+import SwiftUI
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var onTerminate: (() -> Void)?
+    var runningTerminalCountProvider: (() -> Int)?
+    weak var mainWindow: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.activate()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        // Closing/hiding the window must never kill active SSH terminal sessions.
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            if let window = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeKey }) {
+                window.makeKeyAndOrderFront(nil)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let running = runningTerminalCountProvider?() ?? 0
+        guard running > 0 else { return .terminateNow }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "当前有 \(running) 个 SSH 终端正在运行"
+        alert.informativeText = "退出 Portico 将断开所有活跃终端会话。如果只是想暂时收起界面，可以选择隐藏窗口（Shift+Esc 或点击左上角关闭按钮），后台终端将继续运行。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "仅隐藏窗口")
+        alert.addButton(withTitle: "退出并断开")
+
+        switch alert.runModal() {
+        case .alertSecondButtonReturn:
+            (mainWindow ?? NSApp.keyWindow)?.orderOut(nil)
+            return .terminateCancel
+        case .alertThirdButtonReturn:
+            return .terminateNow
+        default:
+            return .terminateCancel
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onTerminate?()
+    }
+}
+
+/// Native NSVisualEffectView (.sidebar, .behindWindow) matching Norn's macOS vibrancy base.
+/// Configured once in `makeNSView` so SwiftUI state updates never invalidate the backdrop texture cache.
+struct NativeSidebarVibrancy: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        view.state = .followsWindowActiveState
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+/// Interactive 44pt macOS titlebar background region:
+/// - Single-click drag moves the window natively (`performDrag`).
+/// - Double-click toggles window zoom/maximize (or minimizes if the user configured
+///   System Settings → Desktop & Dock → Double-click window's title bar to Minimize).
+struct TitlebarDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> TitlebarDragNSView {
+        TitlebarDragNSView()
+    }
+
+    func updateNSView(_ nsView: TitlebarDragNSView, context: Context) {}
+
+    final class TitlebarDragNSView: NSView {
+        private var pendingDragEvent: NSEvent?
+
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            if event.clickCount == 2 {
+                pendingDragEvent = nil
+                let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick")
+                if action == "Minimize" {
+                    window.miniaturize(nil)
+                } else {
+                    window.zoom(nil)
+                }
+            } else {
+                pendingDragEvent = event
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let window, let down = pendingDragEvent else { return }
+            pendingDragEvent = nil
+            window.performDrag(with: down)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            pendingDragEvent = nil
+        }
+    }
+}
+
+/// Configures a transparent full-size macOS window matching Norn's traffic-light geometry
+/// (x = 16, center Y = 22 inside a 44pt overlay titlebar) while restricting the native
+/// titlebar hit region strictly to the leading 76pt traffic-light zone.
+struct NornWindowConfigurator: NSViewRepresentable {
+    var onWindowAttached: ((NSWindow) -> Void)? = nil
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onWindowAttached: onWindowAttached)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            if let window = view.window {
+                context.coordinator.attach(to: window)
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        // Attach once per window; NSWindow resize/fullscreen notifications keep traffic lights aligned
+        // without mutating AppKit titlebar frames on every SwiftUI state redraw.
+        context.coordinator.onWindowAttached = onWindowAttached
+        if context.coordinator.needsAttach, let window = nsView.window {
+            DispatchQueue.main.async {
+                context.coordinator.attach(to: window)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSWindowDelegate {
+        private weak var configuredWindow: NSWindow?
+        private var observers: [NSObjectProtocol] = []
+        var onWindowAttached: ((NSWindow) -> Void)?
+
+        init(onWindowAttached: ((NSWindow) -> Void)?) {
+            self.onWindowAttached = onWindowAttached
+        }
+
+        var needsAttach: Bool { configuredWindow == nil }
+
+        func attach(to window: NSWindow) {
+            guard configuredWindow !== window else { return }
+            configuredWindow = window
+            onWindowAttached?(window)
+
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.styleMask.insert(.fullSizeContentView)
+            // Keep content drags (like the bottom terminal resize handle) strictly inside content;
+            // window dragging & double-click zoom are handled exclusively by `TitlebarDragArea`.
+            window.isMovableByWindowBackground = false
+            window.toolbar = nil
+            window.delegate = self
+
+            layoutTrafficLights(in: window)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self, weak window] in
+                if let window { self?.layoutTrafficLights(in: window) }
+            }
+
+            let nc = NotificationCenter.default
+            observers.forEach { nc.removeObserver($0) }
+            let names: [Notification.Name] = [
+                NSWindow.didResizeNotification,
+                NSWindow.didBecomeKeyNotification,
+                NSWindow.didEndLiveResizeNotification,
+                NSWindow.didExitFullScreenNotification
+            ]
+            observers = names.map { name in
+                nc.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] _ in
+                    if let window {
+                        DispatchQueue.main.async {
+                            self?.layoutTrafficLights(in: window)
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Decouple window close from terminal session lifetime: clicking the red traffic light
+        /// hides the window cleanly while preserving all active SSH terminal sessions in background.
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            sender.orderOut(nil)
+            return false
+        }
+
+        private func layoutTrafficLights(in window: NSWindow) {
+            guard
+                let close = window.standardWindowButton(.closeButton),
+                let mini = window.standardWindowButton(.miniaturizeButton),
+                let zoom = window.standardWindowButton(.zoomButton),
+                let titlebar = close.superview
+            else { return }
+
+            let titlebarHeight: CGFloat = 44
+            let trafficZoneWidth: CGFloat = 76
+
+            if let container = titlebar.superview, let frameView = container.superview {
+                let containerY = frameView.isFlipped
+                    ? 0
+                    : frameView.bounds.height - titlebarHeight
+                container.frame = NSRect(x: 0, y: containerY, width: trafficZoneWidth, height: titlebarHeight)
+                titlebar.frame = container.bounds
+            }
+
+            let buttons = [close, mini, zoom]
+            let btnH = close.frame.height
+            let startX: CGFloat = 16
+            let spacing: CGFloat = 20
+            let centerFromTop: CGFloat = 22
+
+            let targetY = titlebar.isFlipped
+                ? (centerFromTop - btnH / 2)
+                : (titlebar.bounds.height - centerFromTop - btnH / 2)
+
+            for (index, btn) in buttons.enumerated() {
+                var origin = btn.frame.origin
+                origin.x = startX + CGFloat(index) * spacing
+                origin.y = max(4, targetY)
+                btn.setFrameOrigin(origin)
+            }
+        }
+
+        deinit {
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+        }
+    }
+}
+
+@main
+struct PorticoApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var store = AppStore()
+
+    var body: some Scene {
+        WindowGroup("Portico") {
+            MainView(store: store)
+                .background(
+                    NornWindowConfigurator { window in
+                        appDelegate.mainWindow = window
+                    }
+                )
+                .frame(minWidth: 940, minHeight: 600)
+                .onAppear {
+                    appDelegate.runningTerminalCountProvider = {
+                        MainActor.assumeIsolated {
+                            store.runningTerminalCount
+                        }
+                    }
+                    appDelegate.onTerminate = {
+                        Task { @MainActor in
+                            // Cleanly terminate interactive PTYs on explicit Quit, while keeping porticod warm.
+                            store.terminateAllTerminalSessions()
+                        }
+                    }
+                }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1180, height: 740)
+    }
+}

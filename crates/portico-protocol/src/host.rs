@@ -1,0 +1,193 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub type HostId = Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Host {
+    pub id: HostId,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub profile: HostProfile,
+    pub endpoints: Vec<Endpoint>,
+    pub username: String,
+    #[serde(default)]
+    pub auth: AuthRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_jump: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub probe_policy: ProbePolicy,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HostProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_dir: Option<String>,
+    #[serde(default)]
+    pub key_services: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub cautions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Endpoint {
+    pub id: Uuid,
+    pub label: String,
+    pub address: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub priority: u16,
+    #[serde(default)]
+    pub locked: bool,
+}
+
+impl Endpoint {
+    pub fn new(label: impl Into<String>, address: impl Into<String>, port: u16, priority: u16) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            label: label.into(),
+            address: address.into(),
+            port,
+            priority,
+            locked: false,
+        }
+    }
+}
+
+pub const fn default_ssh_port() -> u16 {
+    22
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AuthRef {
+    #[default]
+    AgentOrDefault,
+    VaultSecret {
+        secret_id: Uuid,
+    },
+    ExternalKeyFile {
+        path: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProbePolicy {
+    pub mode: ProbeMode,
+    #[serde(default = "default_probe_interval_secs")]
+    pub interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub collect_docker: bool,
+    #[serde(default = "default_true")]
+    pub collect_gpu: bool,
+}
+
+impl Default for ProbePolicy {
+    fn default() -> Self {
+        Self {
+            mode: ProbeMode::FocusAuto,
+            interval_secs: default_probe_interval_secs(),
+            collect_docker: true,
+            collect_gpu: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeMode {
+    #[default]
+    FocusAuto,
+    Manual,
+    Off,
+}
+
+const fn default_probe_interval_secs() -> u64 {
+    5
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateHostInput {
+    pub name: String,
+    #[serde(default)]
+    pub alias: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub profile: HostProfile,
+    pub endpoints: Vec<Endpoint>,
+    pub username: String,
+    #[serde(default)]
+    pub auth: AuthRef,
+    #[serde(default)]
+    pub proxy_jump: Option<String>,
+    #[serde(default)]
+    pub probe_policy: ProbePolicy,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateHostInput {
+    pub host: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub endpoints: Option<Vec<Endpoint>>,
+    #[serde(default)]
+    pub auth: Option<AuthRef>,
+    #[serde(default)]
+    pub proxy_jump: Option<String>,
+    #[serde(default)]
+    pub work_dir: Option<String>,
+    #[serde(default)]
+    pub probe_policy: Option<ProbePolicy>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateHostProfileInput {
+    pub host: String,
+    pub purpose: Option<String>,
+    pub hardware: Option<String>,
+    pub os_hint: Option<String>,
+    pub work_dir: Option<String>,
+    pub key_services: Option<Vec<String>>,
+    pub notes: Option<String>,
+    pub cautions: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportSshConfigResult {
+    pub source_path: String,
+    pub imported: usize,
+    pub skipped: usize,
+    pub host_names: Vec<String>,
+}

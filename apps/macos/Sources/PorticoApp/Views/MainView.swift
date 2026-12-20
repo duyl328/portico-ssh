@@ -1,0 +1,785 @@
+import AppKit
+import SwiftUI
+
+/// Norn-inspired macOS layout with:
+/// - Full-window native NSVisualEffectView(.sidebar) vibrancy base
+/// - Frameless transparent left sidebar with active embedded terminal sessions + quick devices
+/// - Quiet 44pt transparent overlay titlebar
+/// - Single elevated rounded workspace card hosting either embedded SwiftTerm sessions,
+///   Master-Detail focused host view, or the overview dashboard
+struct MainView: View {
+    @ObservedObject var store: AppStore
+    @State private var sidebarOpen = true
+    @State private var escKeyMonitor: Any?
+
+    private let sidebarWidth: CGFloat = 212
+    private let titlebarHeight: CGFloat = 44
+
+    private var isShowingTerminal: Bool {
+        store.fullScreenTerminalSession != nil
+    }
+
+    private var activeInspectedHost: Host? {
+        guard !isShowingTerminal, store.activeSection == .status else { return nil }
+        return store.inspectingHost
+    }
+
+    private var isShowingMasterDetail: Bool {
+        activeInspectedHost != nil
+    }
+
+    /// Show the device list in the sidebar ONLY when the main workspace is not already
+    /// showing the hosts overview grid/list (eliminates duplicate lists while always
+    /// showing the quick-switch device list whenever Host Detail, Containers, Terminal, etc. is open).
+    private var shouldShowSidebarDevices: Bool {
+        guard !store.hosts.isEmpty else { return false }
+        if isShowingTerminal { return true }
+        if store.activeSection != .status { return true }
+        return activeInspectedHost != nil
+    }
+
+    /// Leading horizontal space inside the white card's top bar when the sidebar is collapsed,
+    /// so header titles & tabs never overlap the traffic lights or sidebar toggle button.
+    private var collapsedHeaderLeadingInset: CGFloat {
+        sidebarOpen ? 0 : 108
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            NativeSidebarVibrancy()
+                .ignoresSafeArea()
+            PorticoTheme.vibrancyWash
+                .ignoresSafeArea()
+
+            HStack(spacing: 0) {
+                if sidebarOpen {
+                    VStack(spacing: 0) {
+                        // Draggable & double-click-zoomable top region above the sidebar
+                        TitlebarDragArea()
+                            .frame(height: titlebarHeight)
+                        integratedSidebar
+                            .padding(.bottom, 8)
+                    }
+                    .frame(width: sidebarWidth)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+                }
+
+                // Single elevated white workspace card extending cleanly all the way to the top (8pt margin).
+                // Shadow stays strictly on the background shape so scrolling & Metal terminal avoid offscreen compositing.
+                ZStack {
+                    Group {
+                        if let inspected = activeInspectedHost {
+                            HostDetailPaneView(
+                                store: store,
+                                host: inspected,
+                                leadingTopInset: collapsedHeaderLeadingInset
+                            )
+                            .id(inspected.id)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .trailing).combined(with: .opacity),
+                                removal: .opacity
+                            ))
+                        } else {
+                            VStack(spacing: 0) {
+                                workspaceHeader
+                                activeContent
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                        }
+                    }
+                    .opacity(isShowingTerminal ? 0 : 1)
+                    .allowsHitTesting(!isShowingTerminal)
+
+                    if isShowingTerminal {
+                        TerminalWorkspaceView(store: store, leadingTopInset: collapsedHeaderLeadingInset)
+                            .transition(
+                                .asymmetric(
+                                    insertion: .move(edge: .bottom)
+                                        .combined(with: .scale(scale: 0.96, anchor: .bottom))
+                                        .combined(with: .opacity),
+                                    removal: .move(edge: .bottom)
+                                        .combined(with: .scale(scale: 0.96, anchor: .bottom))
+                                        .combined(with: .opacity)
+                                )
+                            )
+                    }
+                }
+                .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isShowingTerminal)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(PorticoTheme.workspaceBg)
+                        .shadow(color: Color.black.opacity(0.035), radius: 10, x: 0, y: 2)
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(PorticoTheme.workspaceBorder, lineWidth: 1)
+                }
+                .padding(.top, 8)
+                .padding(.leading, sidebarOpen ? 0 : 8)
+                .padding(.trailing, 8)
+                .padding(.bottom, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .animation(.spring(response: 0.30, dampingFraction: 0.90), value: sidebarOpen)
+
+            // Stationary sidebar toggle button anchored right beside the native traffic lights (never blocks other clicks)
+            GhostTitlebarIconButton(
+                systemName: "sidebar.left",
+                helpText: sidebarOpen ? "收起侧边栏 (⌥⌘S)" : "展开侧边栏 (⌥⌘S)",
+                isActive: sidebarOpen
+            ) {
+                sidebarOpen.toggle()
+            }
+            .keyboardShortcut("s", modifiers: [.command, .option])
+            .padding(.leading, 80)
+            .padding(.top, 8)
+            .ignoresSafeArea(.container, edges: .top)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let toast = store.toastMessage {
+                Text(toast)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(PorticoTheme.textPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(PorticoTheme.modalBg, in: Capsule())
+                    .overlay(Capsule().strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.10), radius: 12, x: 0, y: 4)
+                    .padding(20)
+                    .transition(.opacity)
+            }
+        }
+        .alert("Portico", isPresented: Binding(
+            get: { store.errorMessage != nil },
+            set: { if !$0 { store.errorMessage = nil } }
+        )) {
+            Button("确定") { store.errorMessage = nil }
+        } message: {
+            Text(store.errorMessage ?? "")
+        }
+        .alert(
+            "关闭正在运行的终端？",
+            isPresented: Binding(
+                get: { store.pendingCloseTerminalSession != nil },
+                set: { if !$0 { store.pendingCloseTerminalSession = nil } }
+            ),
+            presenting: store.pendingCloseTerminalSession
+        ) { session in
+            Button("关闭终端", role: .destructive) {
+                store.pendingCloseTerminalSession = nil
+                store.closeTerminalSession(session.id)
+            }
+            Button("取消", role: .cancel) {
+                store.pendingCloseTerminalSession = nil
+            }
+        } message: { session in
+            Text("终端「\(session.title)」仍在运行中，关闭将中断当前 SSH 会话。如果只想暂时收起，请使用收起按钮或按 Shift+Esc 隐藏窗口。")
+        }
+        .sheet(isPresented: $store.showAddHostSheet) {
+            HostFormSheet(store: store)
+        }
+        .sheet(item: $store.editingHost) { host in
+            HostFormSheet(store: store, editingHost: host)
+        }
+        .sheet(item: $store.inspectingSecret) { secret in
+            KeyDetailSheet(store: store, secret: secret)
+        }
+        .sheet(isPresented: $store.showVaultSheet) {
+            VaultSheet(store: store)
+        }
+        .sheet(isPresented: $store.showProfileSheet) {
+            if let host = store.selectedHost {
+                EditProfileSheet(store: store, host: host)
+            }
+        }
+        .sheet(isPresented: $store.showEnrollKeySheet) {
+            if let host = store.selectedHost {
+                EnrollKeySheet(store: store, host: host)
+            }
+        }
+        .sheet(isPresented: $store.showApprovalDemoSheet) {
+            AiApprovalDemoSheet(store: store)
+        }
+        .sheet(isPresented: $store.showOnePasswordSheet) {
+            OnePasswordImportSheet(store: store)
+        }
+        .sheet(isPresented: $store.showImportKeySheet) {
+            ImportPrivateKeySheet(store: store)
+        }
+        .task {
+            await store.bootstrap()
+        }
+        .onAppear {
+            installKeyboardShortcutMonitor()
+        }
+        .onDisappear {
+            if let monitor = escKeyMonitor {
+                NSEvent.removeMonitor(monitor)
+                escKeyMonitor = nil
+            }
+        }
+    }
+
+    private var hasPresentedSheet: Bool {
+        store.showAddHostSheet
+            || store.editingHost != nil
+            || store.inspectingSecret != nil
+            || store.showVaultSheet
+            || store.showProfileSheet
+            || store.showEnrollKeySheet
+            || store.showApprovalDemoSheet
+            || store.showOnePasswordSheet
+            || store.showImportKeySheet
+            || store.errorMessage != nil
+            || store.pendingCloseTerminalSession != nil
+    }
+
+    /// Unified macOS keyboard shortcut layer:
+    /// - `Shift+Esc`: hide main window (active SSH terminals keep running in background)
+    /// - `Esc`: cancel / close Host Detail inspector (passes through to Vim / text inputs / sheets)
+    /// - `⌘T` (or `Ctrl+T` when not focused in a terminal/text input): create new terminal tab or add host
+    /// - `⌘W`: close active terminal tab (with confirmation if running), else close detail / hide window
+    /// - `⇧⌘F`: smoothly expand docked terminal to full-screen or shrink back into Host Detail
+    private func installKeyboardShortcutMonitor() {
+        guard escKeyMonitor == nil else { return }
+        escKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let keyChar = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+            let responder = NSApp.keyWindow?.firstResponder
+            let responderName = responder.map { String(describing: type(of: $0)) } ?? ""
+            let isInTextInput = (responder is NSTextView)
+            let isInTerminal = responderName.contains("TerminalView")
+
+            // 1. Shift+Esc -> Hide window globally without killing any terminal sessions
+            if event.keyCode == 53 && mods == [.shift] {
+                DispatchQueue.main.async {
+                    store.hideMainWindow()
+                }
+                return nil
+            }
+
+            // 2. Esc (no modifiers) -> Close Host Detail inspector when not in sheet/input/terminal
+            if event.keyCode == 53 && mods.isEmpty {
+                guard store.inspectingHostId != nil,
+                      store.fullScreenTerminalSessionId == nil,
+                      !hasPresentedSheet,
+                      !isInTextInput,
+                      !isInTerminal
+                else {
+                    return event
+                }
+                DispatchQueue.main.async {
+                    store.closeInspector()
+                }
+                return nil
+            }
+
+            // 3. ⌘T (or Ctrl+T outside terminal/text input) -> Create new terminal tab (or Add Host on overview)
+            let isCreateShortcut = (keyChar == "t" && mods == [.command])
+                || (keyChar == "t" && mods == [.control] && !isInTerminal && !isInTextInput)
+            if isCreateShortcut && !hasPresentedSheet {
+                if let current = store.fullScreenTerminalSession {
+                    Task {
+                        await store.launchTerminal(
+                            for: current.host,
+                            workingDir: current.host.profile.work_dir,
+                            docked: false,
+                            forceNew: true
+                        )
+                    }
+                    return nil
+                } else if let host = store.inspectingHost {
+                    Task {
+                        await store.launchTerminal(
+                            for: host,
+                            workingDir: host.profile.work_dir,
+                            docked: true,
+                            forceNew: true
+                        )
+                    }
+                    return nil
+                } else {
+                    store.showAddHostSheet = true
+                    return nil
+                }
+            }
+
+            // 4. ⌘W -> Guarded close of active terminal tab (prompts if running), else close detail / hide window
+            if keyChar == "w" && mods == [.command] {
+                guard !hasPresentedSheet else { return event }
+                if let activeTerm = store.activeFocusedTerminalSession {
+                    DispatchQueue.main.async {
+                        store.requestCloseTerminalSession(activeTerm, confirmIfRunning: true)
+                    }
+                    return nil
+                } else if store.inspectingHostId != nil {
+                    DispatchQueue.main.async {
+                        store.closeInspector()
+                    }
+                    return nil
+                } else {
+                    DispatchQueue.main.async {
+                        store.hideMainWindow()
+                    }
+                    return nil
+                }
+            }
+
+            // 5. ⇧⌘F -> Animated expand to full-screen terminal / shrink back into detail drawer
+            if keyChar == "f" && mods == [.command, .shift] && !hasPresentedSheet {
+                if let fs = store.fullScreenTerminalSession {
+                    DispatchQueue.main.async {
+                        store.dockTerminalToDetail(fs)
+                    }
+                    return nil
+                } else if let host = store.inspectingHost,
+                          let docked = store.activeDockedTerminal(for: host.id) {
+                    DispatchQueue.main.async {
+                        store.expandTerminalToFullWorkspace(docked)
+                    }
+                    return nil
+                }
+            }
+
+            return event
+        }
+    }
+
+    // MARK: - Integrated Frameless Transparent Sidebar
+    private var integratedSidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(spacing: 2) {
+                ForEach(SidebarSection.primaryItems) { item in
+                    SidebarRowButton(
+                        title: item.title,
+                        symbol: item.symbol,
+                        isSelected: !isShowingTerminal && store.activeSection == item,
+                        badge: item == .containers && store.totalContainerCount > 0 ? "\(store.totalContainerCount)" : nil,
+                        dotColor: nil
+                    ) {
+                        store.fullScreenTerminalSessionId = nil
+                        if item == .status && store.activeSection == .status {
+                            store.closeInspector()
+                        }
+                        store.activeSection = item
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
+
+            // Active Embedded Terminal Sessions + Quick Devices
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !store.terminalSessions.isEmpty {
+                        Text("活跃终端（\(store.terminalSessions.count)）")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 16)
+                            .padding(.bottom, 2)
+
+                        VStack(spacing: 2) {
+                            ForEach(store.terminalSessions) { session in
+                                SidebarSessionRow(
+                                    session: session,
+                                    isSelected: store.fullScreenTerminalSessionId == session.id,
+                                    onSelect: { store.selectFullScreenTerminalSession(session.id) },
+                                    onClose: { store.closeTerminalSession(session.id) }
+                                )
+                            }
+                        }
+                    }
+
+                    if shouldShowSidebarDevices {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("设备列表（\(store.filteredHosts.count)）")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(PorticoTheme.textTertiary)
+                                Spacer()
+                                if store.inspectingHost != nil {
+                                    Button {
+                                        store.closeInspector()
+                                    } label: {
+                                        Image(systemName: "square.grid.2x2")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(PorticoTheme.textTertiary)
+                                            .frame(width: 20, height: 20)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .focusEffectDisabled()
+                                    .help("返回主机总览")
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.top, 16)
+                            .padding(.bottom, 2)
+
+                            VStack(spacing: 2) {
+                                ForEach(store.filteredHosts) { host in
+                                    QuickDeviceRow(
+                                        host: host,
+                                        snapshot: store.snapshots[host.id],
+                                        isSelected: !isShowingTerminal && store.inspectingHostId == host.id,
+                                        hasActiveTerminal: !store.dockedSessions(for: host.id).isEmpty,
+                                        mergeTargets: store.hosts.filter { $0.id != host.id },
+                                        onInspect: {
+                                            store.activeSection = .status
+                                            store.openInspector(for: host)
+                                        },
+                                        onConnect: {
+                                            Task { await store.launchTerminal(for: host, workingDir: host.profile.work_dir) }
+                                        },
+                                        onExternalConnect: {
+                                            Task { await store.launchExternalTerminal(for: host, workingDir: host.profile.work_dir) }
+                                        },
+                                        onMergeInto: { target in
+                                            Task { await store.mergeHosts(target: target, source: host) }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                    }
+                }
+                .padding(.horizontal, 10)
+            }
+
+            Spacer(minLength: 8)
+
+            Rectangle()
+                .fill(PorticoTheme.divider)
+                .frame(height: 1)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 6)
+
+            VStack(spacing: 2) {
+                ForEach(SidebarSection.footerItems) { item in
+                    SidebarRowButton(
+                        title: item.title,
+                        symbol: item.symbol,
+                        isSelected: !isShowingTerminal && store.activeSection == item,
+                        badge: nil,
+                        dotColor: item == .keys
+                            ? ((store.vaultStatus?.unlocked == true) ? PorticoTheme.healthy : PorticoTheme.warn)
+                            : nil
+                    ) {
+                        store.fullScreenTerminalSessionId = nil
+                        store.activeSection = item
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 2)
+        }
+    }
+
+    private var workspaceHeader: some View {
+        ZStack {
+            TitlebarDragArea()
+
+            HStack(alignment: .center, spacing: 10) {
+                if collapsedHeaderLeadingInset > 0 {
+                    Spacer().frame(width: collapsedHeaderLeadingInset)
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(store.activeSection.title)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(PorticoTheme.textPrimary)
+
+                    Text(sectionSubtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                }
+
+                Spacer()
+
+                HStack(spacing: 6) {
+                    if store.activeSection == .status && !store.hosts.isEmpty {
+                        HStack(spacing: 2) {
+                            ForEach(HostsDisplayMode.allCases) { mode in
+                                let active = store.hostsDisplayMode == mode
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        store.hostsDisplayMode = mode
+                                    }
+                                } label: {
+                                    Image(systemName: mode == .card ? "square.grid.2x2" : "list.bullet")
+                                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                                        .foregroundStyle(active ? PorticoTheme.textPrimary : PorticoTheme.textTertiary)
+                                        .frame(width: 26, height: 22)
+                                        .background(
+                                            active ? PorticoTheme.cardBg : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .focusEffectDisabled()
+                                .help(mode == .card ? "状态卡片视图" : "紧凑列表视图")
+                            }
+                        }
+                        .padding(2)
+                        .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
+                        )
+                        .padding(.trailing, 4)
+
+                        GhostTitlebarIconButton(
+                            systemName: "square.and.arrow.down",
+                            helpText: "无损导入 ~/.ssh/config"
+                        ) {
+                            Task { await store.importDefaultSshConfig() }
+                        }
+                    }
+
+                    GhostTitlebarIconButton(
+                        systemName: "arrow.clockwise",
+                        helpText: "刷新全部主机状态 (⌘R)",
+                        isSpinning: store.isProbingAll
+                    ) {
+                        Task { await store.probeAllHosts() }
+                    }
+                    .keyboardShortcut("r", modifiers: [.command])
+
+                    GhostTitlebarIconButton(
+                        systemName: "plus",
+                        helpText: "添加主机 (⌘N)"
+                    ) {
+                        store.showAddHostSheet = true
+                    }
+                    .keyboardShortcut("n", modifiers: [.command])
+                }
+            }
+            .padding(.leading, collapsedHeaderLeadingInset > 0 ? 12 : 22)
+            .padding(.trailing, 14)
+        }
+        .frame(height: 46)
+    }
+
+    private var sectionSubtitle: String {
+        switch store.activeSection {
+        case .status:
+            return store.hosts.isEmpty ? "实时设备状态与连接入口" : "\(store.onlineHostCount)/\(store.hosts.count) 在线"
+        case .containers:
+            return "跨主机 Docker 聚合视图"
+        case .snippets:
+            return "原子指令与组合编排"
+        case .ai:
+            return "省 Token MCP / CLI 与桌面安全审批"
+        case .keys:
+            return "Argon2id + XChaCha20-Poly1305 本地加密"
+        case .settings:
+            return "原生内嵌终端与本地守护进程"
+        }
+    }
+
+    @ViewBuilder
+    private var activeContent: some View {
+        switch store.activeSection {
+        case .status:
+            StatusGridView(store: store)
+        case .containers:
+            ContainersView(store: store)
+        case .keys:
+            VaultView(store: store)
+        case .snippets, .ai, .settings:
+            SecondarySectionView(store: store, section: store.activeSection)
+        }
+    }
+}
+
+private struct SidebarRowButton: View {
+    let title: String
+    let symbol: String
+    let isSelected: Bool
+    let badge: String?
+    let dotColor: Color?
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13.5, weight: .regular))
+                    .frame(width: 18, alignment: .center)
+                    .foregroundStyle(isSelected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+
+                Text(title)
+                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(isSelected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+
+                Spacer(minLength: 4)
+
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(PorticoTheme.navHover, in: Capsule())
+                }
+
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isSelected ? PorticoTheme.navActive : (isHovered ? PorticoTheme.navHover : Color.clear))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct SidebarSessionRow: View {
+    @ObservedObject var session: TerminalSession
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onClose: () -> Void
+    @State private var isHovered = false
+
+    private var dotColor: Color {
+        switch session.state {
+        case .running: return PorticoTheme.healthy
+        case .connecting: return PorticoTheme.textTertiary
+        case .exited, .failed: return PorticoTheme.warn
+        }
+    }
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 7) {
+                Image(systemName: "apple.terminal")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(isSelected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+
+                Text(session.title)
+                    .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(isSelected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if isHovered {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+                            .frame(width: 16, height: 16)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isSelected ? PorticoTheme.navActive : (isHovered ? PorticoTheme.navHover : Color.clear))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct QuickDeviceRow: View {
+    let host: Host
+    let snapshot: HostSnapshot?
+    let isSelected: Bool
+    var hasActiveTerminal: Bool = false
+    var mergeTargets: [Host] = []
+    let onInspect: () -> Void
+    let onConnect: () -> Void
+    let onExternalConnect: () -> Void
+    var onMergeInto: ((Host) -> Void)? = nil
+    @State private var isHovered = false
+
+    private var online: Bool {
+        guard let snap = snapshot else { return false }
+        return snap.reachable && snap.error == nil
+    }
+
+    private var dotColor: Color {
+        guard let snap = snapshot else { return PorticoTheme.textTertiary.opacity(0.45) }
+        if !snap.reachable || snap.error != nil { return PorticoTheme.warn }
+        if (snap.cpu_percent ?? 0) >= 85 { return PorticoTheme.warn }
+        return PorticoTheme.healthy
+    }
+
+    var body: some View {
+        Button(action: onInspect) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6, height: 6)
+
+                Text(host.name)
+                    .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(isSelected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                    .lineLimit(1)
+
+                if hasActiveTerminal {
+                    Image(systemName: "apple.terminal")
+                        .font(.system(size: 9))
+                        .foregroundStyle(PorticoTheme.healthy)
+                }
+
+                Spacer(minLength: 4)
+
+                if let rtt = snapshot?.active_endpoint?.rtt_ms, online {
+                    Text("\(rtt)ms")
+                        .font(PorticoTheme.monoSmall)
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                } else if snapshot != nil && !online {
+                    Text("离线")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(PorticoTheme.warn)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isSelected ? PorticoTheme.navActive : (isHovered ? PorticoTheme.navHover : Color.clear))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onHover { isHovered = $0 }
+        .nativeContextMenu {
+            HostContextMenuBuilder.entries(
+                onConnect: onConnect,
+                onExternalConnect: onExternalConnect,
+                onSelect: onInspect,
+                mergeTargets: mergeTargets,
+                onMergeInto: onMergeInto
+            )
+        }
+    }
+}

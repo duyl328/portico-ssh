@@ -1,0 +1,95 @@
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+use portico_core::AppPaths;
+
+mod client;
+mod commands;
+mod output;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "portico",
+    version,
+    about = "Portico — lightweight native SSH control plane & AI-ready host manager"
+)]
+pub struct Cli {
+    /// Output machine-readable JSON (ideal for scripts and AI agents)
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Override Portico data directory
+    #[arg(long, global = true, env = "PORTICO_DATA_DIR")]
+    pub data_dir: Option<PathBuf>,
+
+    /// Override local IPC socket / named pipe endpoint
+    #[arg(long, global = true, env = "PORTICO_SOCKET")]
+    pub socket: Option<String>,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Manage the local porticod control-plane daemon
+    Daemon(commands::daemon::DaemonArgs),
+    /// Manage hosts, multi-endpoints, SSH config imports, and host profiles
+    Host(commands::host::HostArgs),
+    /// Manage the local encrypted credential vault
+    Vault(commands::vault::VaultArgs),
+    /// Connect to a host (inline or via external native terminal) with zero-disk credential injection
+    Connect(commands::connect::ConnectArgs),
+    /// Probe all candidate endpoints for a host and report RTT / diagnostics
+    Probe(commands::connect::ProbeArgs),
+    /// Fetch live read-only hardware, GPU/Jetson, and Docker status snapshots
+    Status(commands::connect::StatusArgs),
+    /// First-time password login -> auto-generate, deploy, and verify a per-host Ed25519 key
+    EnrollKey(commands::connect::EnrollKeyArgs),
+    /// Internal SSH_ASKPASS callback helper (reads PORTICO_ASKPASS_TOKEN)
+    #[command(hide = true)]
+    Askpass,
+}
+
+#[tokio::main]
+async fn main() {
+    // When invoked directly by OpenSSH as SSH_ASKPASS, bypass normal CLI arg parsing.
+    if std::env::var("PORTICO_ASKPASS_TOKEN").is_ok()
+        && std::env::args().nth(1).map(|a| a.contains("password") || a.contains("passphrase")).unwrap_or(false)
+    {
+        if let Ok(paths) = AppPaths::resolve(None, std::env::var("PORTICO_SOCKET").ok()) {
+            if commands::connect::run_askpass(&paths).await.is_ok() {
+                return;
+            }
+        }
+        std::process::exit(1);
+    }
+
+    let cli = Cli::parse();
+    let json = cli.json;
+
+    let result = async {
+        let paths = AppPaths::resolve(cli.data_dir, cli.socket)?;
+        match cli.command {
+            Command::Daemon(args) => commands::daemon::run(args, &paths, json).await,
+            Command::Host(args) => commands::host::run(args, &paths, json).await,
+            Command::Vault(args) => commands::vault::run(args, &paths, json).await,
+            Command::Connect(args) => commands::connect::run_connect(args, &paths, json).await,
+            Command::Probe(args) => commands::connect::run_probe(args, &paths, json).await,
+            Command::Status(args) => commands::connect::run_status(args, &paths, json).await,
+            Command::EnrollKey(args) => commands::connect::run_enroll_key(args, &paths, json).await,
+            Command::Askpass => commands::connect::run_askpass(&paths).await,
+        }
+    }
+    .await;
+
+    if let Err(err) = result {
+        if json {
+            let payload = serde_json::json!({ "error": err.to_string() });
+            eprintln!("{payload}");
+        } else {
+            eprintln!("error: {err}");
+        }
+        std::process::exit(1);
+    }
+}

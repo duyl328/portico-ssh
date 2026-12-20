@@ -1,0 +1,9 @@
+/target
+/dist
+/apps/macos/.build
+Cargo.lock
+.DS_Store
+*.swp
+*.swo
+.env
+.portico-test-*

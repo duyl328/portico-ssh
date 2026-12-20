@@ -1,0 +1,320 @@
+import Foundation
+
+struct Host: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    var name: String
+    var alias: String?
+    var group: String?
+    var tags: [String]
+    var profile: HostProfile
+    var endpoints: [Endpoint]
+    var username: String
+    var auth: AuthRef
+    var proxy_jump: String?
+    var fingerprint: String?
+    var probe_policy: ProbePolicy
+    var created_at: String
+    var updated_at: String
+
+    /// Returns a user-meaningful group name, hiding legacy auto-import placeholder `"imported"`.
+    var displayGroup: String? {
+        guard let g = group?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !g.isEmpty,
+              g.lowercased() != "imported"
+        else { return nil }
+        return g
+    }
+}
+
+struct HostProfile: Codable, Equatable, Hashable {
+    var purpose: String?
+    var hardware: String?
+    var os_hint: String?
+    var work_dir: String?
+    var key_services: [String]
+    var notes: String?
+    var cautions: [String]
+
+    init(
+        purpose: String? = nil,
+        hardware: String? = nil,
+        os_hint: String? = nil,
+        work_dir: String? = nil,
+        key_services: [String] = [],
+        notes: String? = nil,
+        cautions: [String] = []
+    ) {
+        self.purpose = purpose
+        self.hardware = hardware
+        self.os_hint = os_hint
+        self.work_dir = work_dir
+        self.key_services = key_services
+        self.notes = notes
+        self.cautions = cautions
+    }
+}
+
+struct Endpoint: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    var label: String
+    var address: String
+    var port: UInt16
+    var priority: UInt16
+    var locked: Bool
+}
+
+struct AuthRef: Codable, Equatable, Hashable {
+    var type: String
+    var secret_id: String?
+    var path: String?
+
+    var displayLabel: String {
+        switch type {
+        case "vault_secret": return "Vault Managed"
+        case "external_key_file": return "Key File"
+        default: return "Default / Agent"
+        }
+    }
+}
+
+struct ProbePolicy: Codable, Equatable, Hashable {
+    var mode: String
+    var interval_secs: UInt64
+    var collect_docker: Bool
+    var collect_gpu: Bool
+}
+
+struct SystemInfo: Codable, Equatable {
+    let os_name: String?
+    let kernel: String?
+    let arch: String?
+    let cpu_model: String?
+    let cpu_cores: UInt32?
+    let memory_spec: String?
+    let board_model: String?
+    let uptime_secs: UInt64?
+}
+
+struct HostSnapshot: Codable, Equatable {
+    let host_id: String
+    let reachable: Bool
+    let active_endpoint: EndpointHit?
+    let system_info: SystemInfo?
+    let cpu_percent: Double?
+    let memory: UsageBytes?
+    let disks: [DiskUsage]
+    let gpus: [GpuUsage]
+    let containers: [ContainerSummary]
+    let docker_error: String?
+    let error: String?
+    let sampled_at: String
+}
+
+struct EndpointHit: Codable, Equatable {
+    let endpoint_id: String
+    let label: String
+    let address: String
+    let port: UInt16
+    let rtt_ms: UInt32
+}
+
+struct UsageBytes: Codable, Equatable {
+    let used_bytes: UInt64
+    let total_bytes: UInt64
+}
+
+struct DiskUsage: Codable, Equatable, Identifiable {
+    var id: String { mount_point }
+    let mount_point: String
+    let used_bytes: UInt64
+    let total_bytes: UInt64
+}
+
+struct GpuUsage: Codable, Equatable, Identifiable {
+    var id: String { name }
+    let name: String
+    let utilization_percent: Double?
+    let memory_used_mb: UInt64?
+    let memory_total_mb: UInt64?
+    let temperature_celsius: Double?
+}
+
+struct ContainerSummary: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let image: String
+    let state: String
+    let status: String
+    let cpu_percent: Double?
+    let memory_used_bytes: UInt64?
+}
+
+struct EndpointProbeResult: Codable, Equatable, Identifiable {
+    var id: String { endpoint_id }
+    let endpoint_id: String
+    let label: String
+    let address: String
+    let port: UInt16
+    let priority: UInt16
+    let locked: Bool
+    let reachable: Bool
+    let rtt_ms: UInt32?
+    let ssh_banner: String?
+    let error: String?
+}
+
+struct EndpointSelection: Codable, Equatable {
+    let host_id: String
+    let host_name: String
+    let selected: EndpointProbeResult?
+    let candidates: [EndpointProbeResult]
+}
+
+struct VaultStatus: Codable, Equatable {
+    let initialized: Bool
+    let unlocked: Bool
+    let secret_count: Int
+    let vault_path: String
+}
+
+struct VaultSecretMeta: Codable, Identifiable, Equatable {
+    let id: String
+    let name: String
+    let kind: String
+    let public_key: String?
+    let created_at: String
+    let updated_at: String
+    let expires_at: String?
+}
+
+struct VaultSecretPayload: Codable, Equatable {
+    let kind: String
+    let password: String?
+    let private_key_pem: String?
+    let passphrase: String?
+    let public_key: String?
+}
+
+struct RevealedVaultSecret: Codable, Equatable {
+    let meta: VaultSecretMeta
+    let payload: VaultSecretPayload
+}
+
+enum HostsDisplayMode: String, CaseIterable, Identifiable {
+    case card
+    case list
+
+    var id: String { rawValue }
+}
+
+enum SidebarSection: String, CaseIterable, Identifiable {
+    case status
+    case containers
+    case snippets
+    case ai
+    case keys
+    case settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .status: return "主机"
+        case .containers: return "容器"
+        case .snippets: return "命令片段"
+        case .ai: return "AI 协同"
+        case .keys: return "密钥"
+        case .settings: return "设置"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .status: return "server.rack"
+        case .containers: return "square.stack.3d.up"
+        case .snippets: return "chevron.left.forwardslash.chevron.right"
+        case .ai: return "bolt.circle"
+        case .keys: return "key"
+        case .settings: return "gearshape"
+        }
+    }
+
+    static var primaryItems: [SidebarSection] {
+        [.status, .containers, .snippets, .ai]
+    }
+
+    static var footerItems: [SidebarSection] {
+        [.keys, .settings]
+    }
+}
+
+struct DaemonStatus: Codable, Equatable {
+    let version: String
+    let protocol_version: String
+    let pid: UInt32
+    let started_at: String
+    let data_dir: String
+    let socket_path: String
+    let host_count: Int
+    let vault_initialized: Bool
+    let vault_unlocked: Bool
+}
+
+struct ImportSshConfigResult: Codable {
+    let source_path: String
+    let imported: Int
+    let skipped: Int
+    let host_names: [String]
+}
+
+struct LaunchTerminalResult: Codable {
+    let launched: Bool
+    let terminal_used: String
+    let host_name: String
+    let endpoint_label: String
+    let endpoint_address: String
+    let rtt_ms: UInt32
+}
+
+struct ConnectPlan: Codable {
+    let host_id: String
+    let host_name: String
+    let username: String
+    let endpoint: EndpointProbeResult
+    let host_key_alias: String
+    let agent_socket: String?
+    let askpass_token: String?
+    let identity_file: String?
+    let proxy_jump: String?
+    let ssh_args: [String]
+}
+
+struct EnrollKeyResult: Codable {
+    let host_id: String
+    let host_name: String
+    let secret_id: String
+    let secret_name: String
+    let public_key: String
+    let host_fingerprint: String
+    let verified: Bool
+}
+
+enum TerminalPreference: String, CaseIterable, Identifiable {
+    case auto = "auto"
+    case systemDefault = "system_default"
+    case ghostty = "ghostty"
+    case iterm2 = "i_term2"
+    case kitty = "kitty"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "Auto"
+        case .systemDefault: return "Terminal.app"
+        case .ghostty: return "Ghostty"
+        case .iterm2: return "iTerm2"
+        case .kitty: return "Kitty"
+        }
+    }
+}

@@ -1,0 +1,566 @@
+use std::path::PathBuf;
+
+use chrono::Utc;
+use portico_protocol::{CreateHostInput, Host, HostId, UpdateHostInput, UpdateHostProfileInput};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::paths::atomic_write_file;
+use crate::{CoreError, CoreResult};
+
+const STORE_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HostsDocument {
+    version: u32,
+    hosts: Vec<Host>,
+}
+
+impl Default for HostsDocument {
+    fn default() -> Self {
+        Self {
+            version: STORE_VERSION,
+            hosts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HostStore {
+    path: PathBuf,
+    hosts: Vec<Host>,
+}
+
+impl HostStore {
+    pub fn load(path: PathBuf) -> CoreResult<Self> {
+        if !path.exists() {
+            return Ok(Self {
+                path,
+                hosts: Vec::new(),
+            });
+        }
+        let raw = std::fs::read_to_string(&path)?;
+        let doc: HostsDocument = serde_json::from_str(&raw)?;
+        Ok(Self {
+            path,
+            hosts: doc.hosts,
+        })
+    }
+
+    pub fn list(&self) -> &[Host] {
+        &self.hosts
+    }
+
+    pub fn len(&self) -> usize {
+        self.hosts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.hosts.is_empty()
+    }
+
+    /// Finds a host by UUID, exact/case-insensitive name, or alias.
+    pub fn find(&self, query: &str) -> Option<&Host> {
+        let trimmed = query.trim();
+        if let Ok(id) = Uuid::parse_str(trimmed) {
+            if let Some(host) = self.hosts.iter().find(|h| h.id == id) {
+                return Some(host);
+            }
+        }
+        let lower = trimmed.to_lowercase();
+        self.hosts.iter().find(|h| {
+            h.name.to_lowercase() == lower
+                || h.alias
+                    .as_deref()
+                    .map(|a| a.to_lowercase() == lower)
+                    .unwrap_or(false)
+        })
+    }
+
+    pub fn get_by_id(&self, id: HostId) -> Option<&Host> {
+        self.hosts.iter().find(|h| h.id == id)
+    }
+
+    pub fn add(&mut self, input: CreateHostInput) -> CoreResult<Host> {
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(CoreError::InvalidInput("host name cannot be empty".into()));
+        }
+        if input.endpoints.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "host must have at least one endpoint".into(),
+            ));
+        }
+        if self.find(&name).is_some() {
+            return Err(CoreError::AlreadyExists(format!("host '{name}'")));
+        }
+        if let Some(ref alias) = input.alias {
+            if !alias.trim().is_empty() && self.find(alias).is_some() {
+                return Err(CoreError::AlreadyExists(format!("host alias '{alias}'")));
+            }
+        }
+
+        let now = Utc::now();
+        let host = Host {
+            id: Uuid::new_v4(),
+            name,
+            alias: input.alias.filter(|a| !a.trim().is_empty()),
+            group: input.group.filter(|g| !g.trim().is_empty()),
+            tags: normalize_tags(input.tags),
+            profile: input.profile,
+            endpoints: input.endpoints,
+            username: if input.username.trim().is_empty() {
+                default_username()
+            } else {
+                input.username.trim().to_string()
+            },
+            auth: input.auth,
+            proxy_jump: input.proxy_jump.filter(|p| !p.trim().is_empty()),
+            fingerprint: None,
+            probe_policy: input.probe_policy,
+            created_at: now,
+            updated_at: now,
+        };
+
+        self.hosts.push(host.clone());
+        self.save()?;
+        Ok(host)
+    }
+
+    pub fn remove(&mut self, query: &str) -> CoreResult<Host> {
+        let id = self
+            .find(query)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?;
+        let idx = self
+            .hosts
+            .iter()
+            .position(|h| h.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?;
+        let removed = self.hosts.remove(idx);
+        self.save()?;
+        Ok(removed)
+    }
+
+    /// Merges all unique endpoints (and missing profile metadata) from `source` into `target`,
+    /// infers clean network labels for `"default"` endpoints, sorts LAN before VPN/Public,
+    /// and removes the redundant `source` entry.
+    pub fn merge(&mut self, target_query: &str, source_query: &str) -> CoreResult<(Host, HostId)> {
+        let target_id = self
+            .find(target_query)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{target_query}'")))?;
+        let source_id = self
+            .find(source_query)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{source_query}'")))?;
+
+        if target_id == source_id {
+            return Err(CoreError::InvalidInput(
+                "cannot merge a host into itself".into(),
+            ));
+        }
+
+        let source_idx = self
+            .hosts
+            .iter()
+            .position(|h| h.id == source_id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{source_query}'")))?;
+        let source = self.hosts.remove(source_idx);
+
+        let (_, source_suffix_label) = crate::ssh_config::split_network_suffix(&source.name);
+
+        let target = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == target_id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{target_query}'")))?;
+
+        // Upgrade generic `"default"` labels on existing target endpoints to readable network labels
+        let (_, target_suffix_label) = crate::ssh_config::split_network_suffix(&target.name);
+        for ep in &mut target.endpoints {
+            if ep.label.eq_ignore_ascii_case("default") || ep.label.trim().is_empty() {
+                ep.label = target_suffix_label
+                    .clone()
+                    .unwrap_or_else(|| crate::ssh_config::infer_endpoint_label(&ep.address));
+            }
+        }
+
+        for mut ep in source.endpoints {
+            let dup = target
+                .endpoints
+                .iter()
+                .any(|e| e.address.eq_ignore_ascii_case(&ep.address) && e.port == ep.port);
+            if dup {
+                continue;
+            }
+            if ep.label.eq_ignore_ascii_case("default") || ep.label.trim().is_empty() {
+                ep.label = source_suffix_label
+                    .clone()
+                    .unwrap_or_else(|| crate::ssh_config::infer_endpoint_label(&ep.address));
+            }
+            ep.locked = false;
+            target.endpoints.push(ep);
+        }
+
+        target
+            .endpoints
+            .sort_by_key(|e| crate::ssh_config::endpoint_label_priority(&e.label));
+        for (idx, ep) in target.endpoints.iter_mut().enumerate() {
+            ep.priority = idx as u16;
+        }
+
+        if target.profile.hardware.is_none() {
+            target.profile.hardware = source.profile.hardware;
+        }
+        if target.profile.purpose.is_none() {
+            target.profile.purpose = source.profile.purpose;
+        }
+        if target.profile.work_dir.is_none() {
+            target.profile.work_dir = source.profile.work_dir;
+        }
+        if target.profile.notes.is_none() {
+            target.profile.notes = source.profile.notes;
+        }
+        if target.fingerprint.is_none() {
+            target.fingerprint = source.fingerprint;
+        }
+
+        target.updated_at = Utc::now();
+        let merged = target.clone();
+        self.save()?;
+        Ok((merged, source_id))
+    }
+
+    pub fn update(&mut self, input: UpdateHostInput) -> CoreResult<Host> {
+        let id = self
+            .find(&input.host)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{}'", input.host)))?;
+
+        if let Some(ref raw_name) = input.name {
+            let trimmed = raw_name.trim();
+            if trimmed.is_empty() {
+                return Err(CoreError::InvalidInput("host name cannot be empty".into()));
+            }
+            if let Some(conflict) = self.find(trimmed) {
+                if conflict.id != id {
+                    return Err(CoreError::AlreadyExists(format!("host '{trimmed}'")));
+                }
+            }
+        }
+
+        if let Some(ref eps) = input.endpoints {
+            if eps.is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "host must have at least one endpoint".into(),
+                ));
+            }
+        }
+
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{}'", input.host)))?;
+
+        if let Some(name) = input.name {
+            host.name = name.trim().to_string();
+        }
+        if let Some(group) = input.group {
+            host.group = non_empty_opt(group);
+        }
+        if let Some(username) = input.username {
+            let trimmed = username.trim();
+            if !trimmed.is_empty() {
+                host.username = trimmed.to_string();
+            }
+        }
+        if let Some(endpoints) = input.endpoints {
+            host.endpoints = endpoints;
+        }
+        if let Some(auth) = input.auth {
+            host.auth = auth;
+        }
+        if let Some(proxy_jump) = input.proxy_jump {
+            host.proxy_jump = non_empty_opt(proxy_jump);
+        }
+        if let Some(work_dir) = input.work_dir {
+            host.profile.work_dir = non_empty_opt(work_dir);
+        }
+        if let Some(probe_policy) = input.probe_policy {
+            host.probe_policy = probe_policy;
+        }
+
+        host.updated_at = Utc::now();
+        let updated = host.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    pub fn update_profile(&mut self, input: UpdateHostProfileInput) -> CoreResult<Host> {
+        let id = self
+            .find(&input.host)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{}'", input.host)))?;
+
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{}'", input.host)))?;
+
+        if let Some(purpose) = input.purpose {
+            host.profile.purpose = non_empty_opt(purpose);
+        }
+        if let Some(hardware) = input.hardware {
+            host.profile.hardware = non_empty_opt(hardware);
+        }
+        if let Some(os_hint) = input.os_hint {
+            host.profile.os_hint = non_empty_opt(os_hint);
+        }
+        if let Some(work_dir) = input.work_dir {
+            host.profile.work_dir = non_empty_opt(work_dir);
+        }
+        if let Some(key_services) = input.key_services {
+            host.profile.key_services = normalize_tags(key_services);
+        }
+        if let Some(notes) = input.notes {
+            host.profile.notes = non_empty_opt(notes);
+        }
+        if let Some(cautions) = input.cautions {
+            host.profile.cautions = cautions
+                .into_iter()
+                .map(|c| c.trim().to_string())
+                .filter(|c| !c.is_empty())
+                .collect();
+        }
+        host.updated_at = Utc::now();
+        let updated = host.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    pub fn update_auth_and_fingerprint(
+        &mut self,
+        host_id: HostId,
+        auth: Option<portico_protocol::AuthRef>,
+        fingerprint: Option<String>,
+    ) -> CoreResult<Host> {
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == host_id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{host_id}'")))?;
+        if let Some(a) = auth {
+            host.auth = a;
+        }
+        if let Some(fp) = fingerprint {
+            host.fingerprint = Some(fp);
+        }
+        host.updated_at = Utc::now();
+        let updated = host.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    pub fn lock_endpoint(&mut self, query: &str, endpoint_label: Option<&str>) -> CoreResult<Host> {
+        let id = self
+            .find(query)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?;
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?;
+
+        if let Some(label) = endpoint_label {
+            let exists = host
+                .endpoints
+                .iter()
+                .any(|e| e.label.eq_ignore_ascii_case(label));
+            if !exists {
+                return Err(CoreError::NotFound(format!(
+                    "endpoint '{label}' on host '{}'",
+                    host.name
+                )));
+            }
+            for ep in &mut host.endpoints {
+                ep.locked = ep.label.eq_ignore_ascii_case(label);
+            }
+        } else {
+            for ep in &mut host.endpoints {
+                ep.locked = false;
+            }
+        }
+
+        host.updated_at = Utc::now();
+        let updated = host.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    /// Imports hosts skipping entries whose name or alias already exists.
+    pub fn import_missing(&mut self, inputs: Vec<CreateHostInput>) -> CoreResult<(Vec<Host>, usize)> {
+        let mut imported = Vec::new();
+        let mut skipped = 0usize;
+
+        for input in inputs {
+            let dup_name = self.find(&input.name).is_some();
+            let dup_alias = input
+                .alias
+                .as_deref()
+                .map(|a| self.find(a).is_some())
+                .unwrap_or(false);
+            if dup_name || dup_alias || input.endpoints.is_empty() {
+                skipped += 1;
+                continue;
+            }
+            let now = Utc::now();
+            let host = Host {
+                id: Uuid::new_v4(),
+                name: input.name.trim().to_string(),
+                alias: input.alias.filter(|a| !a.trim().is_empty()),
+                group: input.group.filter(|g| !g.trim().is_empty()),
+                tags: normalize_tags(input.tags),
+                profile: input.profile,
+                endpoints: input.endpoints,
+                username: if input.username.trim().is_empty() {
+                    default_username()
+                } else {
+                    input.username.trim().to_string()
+                },
+                auth: input.auth,
+                proxy_jump: input.proxy_jump.filter(|p| !p.trim().is_empty()),
+                fingerprint: None,
+                probe_policy: input.probe_policy,
+                created_at: now,
+                updated_at: now,
+            };
+            self.hosts.push(host.clone());
+            imported.push(host);
+        }
+
+        if !imported.is_empty() {
+            self.save()?;
+        }
+        Ok((imported, skipped))
+    }
+
+    fn save(&self) -> CoreResult<()> {
+        let doc = HostsDocument {
+            version: STORE_VERSION,
+            hosts: self.hosts.clone(),
+        };
+        let bytes = serde_json::to_vec_pretty(&doc)?;
+        atomic_write_file(&self.path, &bytes, true)
+    }
+}
+
+fn normalize_tags(tags: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for tag in tags {
+        let cleaned = tag.trim().to_string();
+        if !cleaned.is_empty() && !out.contains(&cleaned) {
+            out.push(cleaned);
+        }
+    }
+    out
+}
+
+fn non_empty_opt(val: String) -> Option<String> {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn default_username() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "root".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use portico_protocol::{Endpoint, HostProfile};
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn host_crud_and_profile_update_persist() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("hosts.json");
+        let mut store = HostStore::load(path.clone()).unwrap();
+
+        let created = store
+            .add(CreateHostInput {
+                name: "Go2-03".into(),
+                alias: Some("go2-03".into()),
+                group: Some("lab".into()),
+                tags: vec!["jetson".into(), "robot".into()],
+                profile: HostProfile::default(),
+                endpoints: vec![Endpoint::new("LAN", "192.168.123.15", 22, 0)],
+                username: "unitree".into(),
+                auth: Default::default(),
+                proxy_jump: None,
+                probe_policy: Default::default(),
+            })
+            .unwrap();
+
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.find("go2-03").unwrap().id, created.id);
+
+        let updated = store
+            .update_profile(UpdateHostProfileInput {
+                host: "Go2-03".into(),
+                purpose: Some("Navigation testing robot dog".into()),
+                hardware: Some("Jetson Nano 4GB".into()),
+                os_hint: Some("Ubuntu 20.04".into()),
+                work_dir: Some("/opt/dog_ws".into()),
+                key_services: Some(vec!["nav2".into(), "lidar".into()]),
+                notes: Some("Wired eth0 uses static IP".into()),
+                cautions: Some(vec!["Do not trigger motor power without safety stand".into()]),
+            })
+            .unwrap();
+        assert_eq!(updated.profile.hardware.as_deref(), Some("Jetson Nano 4GB"));
+        assert_eq!(updated.profile.cautions.len(), 1);
+
+        let updated = store
+            .update(UpdateHostInput {
+                host: created.id.to_string(),
+                name: Some("Go2-03-Lab".into()),
+                group: Some("robots".into()),
+                username: Some("nvidia".into()),
+                endpoints: Some(vec![
+                    Endpoint::new("LAN", "192.168.123.20", 2222, 0),
+                    Endpoint::new("VPN", "10.0.0.15", 22, 1),
+                ]),
+                auth: None,
+                proxy_jump: None,
+                work_dir: Some("/srv/app".into()),
+                probe_policy: None,
+            })
+            .unwrap();
+        assert_eq!(updated.name, "Go2-03-Lab");
+        assert_eq!(updated.username, "nvidia");
+        assert_eq!(updated.endpoints.len(), 2);
+        assert_eq!(updated.endpoints[0].port, 2222);
+
+        let reloaded = HostStore::load(path).unwrap();
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(
+            reloaded.find("Go2-03-Lab").unwrap().profile.work_dir.as_deref(),
+            Some("/srv/app")
+        );
+        assert_eq!(reloaded.find("Go2-03-Lab").unwrap().endpoints[0].address, "192.168.123.20");
+
+        let mut reloaded = reloaded;
+        reloaded.remove("go2-03").unwrap();
+        assert!(reloaded.is_empty());
+    }
+}
