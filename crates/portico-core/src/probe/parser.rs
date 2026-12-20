@@ -6,15 +6,63 @@ use portico_protocol::{
 };
 
 pub fn parse_probe_output(host_id: HostId, raw: &str) -> HostSnapshot {
+    parse_probe_output_with_state(host_id, raw, None, None, None, true).0
+}
+
+/// Parses probe output while optionally merging cached static `SystemInfo`, computing 0ms CPU%
+/// delta against a previously cached `/proc/stat` counter, and retaining prior Docker stats when
+/// `docker stats --no-stream` was skipped on fast host refreshes.
+pub fn parse_probe_output_with_state(
+    host_id: HostId,
+    raw: &str,
+    prev_cpu: Option<(u64, u64)>,
+    cached_sys: Option<&SystemInfo>,
+    prev_containers: Option<&[ContainerSummary]>,
+    collected_docker_stats: bool,
+) -> (HostSnapshot, Option<(u64, u64)>) {
     let sections = split_sections(raw);
 
-    let mut system_info = sections.get("SYS").and_then(|s| parse_sys_info(s));
+    let parsed_sys = sections.get("SYS").and_then(|s| parse_sys_info(s));
+    let mut system_info = match (cached_sys, parsed_sys) {
+        (Some(cached), Some(fresh)) => {
+            let mut merged = cached.clone();
+            if fresh.os_name.is_some() {
+                merged.os_name = fresh.os_name;
+            }
+            if fresh.kernel.is_some() {
+                merged.kernel = fresh.kernel;
+            }
+            if fresh.arch.is_some() {
+                merged.arch = fresh.arch;
+            }
+            if fresh.cpu_model.is_some() {
+                merged.cpu_model = fresh.cpu_model;
+            }
+            if fresh.cpu_cores.is_some() {
+                merged.cpu_cores = fresh.cpu_cores;
+            }
+            if fresh.board_model.is_some() {
+                merged.board_model = fresh.board_model;
+            }
+            if fresh.uptime_secs.is_some() {
+                merged.uptime_secs = fresh.uptime_secs;
+            }
+            Some(merged)
+        }
+        (Some(cached), None) => Some(cached.clone()),
+        (None, fresh) => fresh,
+    };
+
     if let Some(mem_spec) = sections.get("MEM_HW").and_then(|s| parse_mem_hw(s)) {
         system_info
             .get_or_insert_with(SystemInfo::default)
             .memory_spec = Some(mem_spec);
     }
-    let cpu_percent = sections.get("CPU").and_then(|s| parse_cpu_stat(s));
+
+    let (cpu_percent, latest_cpu_sample) = sections
+        .get("CPU")
+        .map(|s| parse_cpu_stat_with_prev(s, prev_cpu))
+        .unwrap_or((None, prev_cpu));
     let memory = sections.get("MEM").and_then(|s| parse_meminfo(s));
     let disks = sections
         .get("DISK")
@@ -31,26 +79,60 @@ pub fn parse_probe_output(host_id: HostId, raw: &str) -> HostSnapshot {
         }
     }
 
-    let (containers, docker_error) = parse_docker(
+    let (mut containers, docker_error) = parse_docker(
         sections.get("DOCKER_PS").map(String::as_str).unwrap_or(""),
         sections.get("DOCKER_STATS").map(String::as_str).unwrap_or(""),
         sections.get("DOCKER_INFO").map(String::as_str).unwrap_or(""),
     );
 
-    HostSnapshot {
-        host_id,
-        reachable: true,
-        active_endpoint: None,
-        system_info,
-        cpu_percent,
-        memory,
-        disks,
-        gpus,
-        containers,
-        docker_error,
-        error: None,
-        sampled_at: Utc::now(),
+    if !collected_docker_stats {
+        if let Some(prev_list) = prev_containers {
+            let prev_by_id: HashMap<&str, &ContainerSummary> =
+                prev_list.iter().map(|c| (c.id.as_str(), c)).collect();
+            for c in &mut containers {
+                if c.state == "running" {
+                    if let Some(prev) = prev_by_id.get(c.id.as_str()) {
+                        if c.cpu_percent.is_none() {
+                            c.cpu_percent = prev.cpu_percent;
+                        }
+                        if c.memory_used_bytes.is_none() {
+                            c.memory_used_bytes = prev.memory_used_bytes;
+                        }
+                        if c.memory_limit_bytes.is_none() {
+                            c.memory_limit_bytes = prev.memory_limit_bytes;
+                        }
+                        if c.memory_percent.is_none() {
+                            c.memory_percent = prev.memory_percent;
+                        }
+                        if c.net_io.is_none() {
+                            c.net_io = prev.net_io.clone();
+                        }
+                        if c.block_io.is_none() {
+                            c.block_io = prev.block_io.clone();
+                        }
+                    }
+                }
+            }
+        }
     }
+
+    (
+        HostSnapshot {
+            host_id,
+            reachable: true,
+            active_endpoint: None,
+            system_info,
+            cpu_percent,
+            memory,
+            disks,
+            gpus,
+            containers,
+            docker_error,
+            error: None,
+            sampled_at: Utc::now(),
+        },
+        latest_cpu_sample,
+    )
 }
 
 fn parse_sys_info(section: &str) -> Option<SystemInfo> {
@@ -149,6 +231,7 @@ fn parse_sys_info(section: &str) -> Option<SystemInfo> {
         && info.cpu_model.is_none()
         && info.cpu_cores.is_none()
         && info.board_model.is_none()
+        && info.uptime_secs.is_none()
     {
         None
     } else {
@@ -299,7 +382,10 @@ fn split_sections(raw: &str) -> HashMap<String, String> {
     map
 }
 
-fn parse_cpu_stat(section: &str) -> Option<f32> {
+fn parse_cpu_stat_with_prev(
+    section: &str,
+    prev_sample: Option<(u64, u64)>,
+) -> (Option<f32>, Option<(u64, u64)>) {
     let samples: Vec<(u64, u64)> = section
         .lines()
         .filter_map(|line| {
@@ -320,13 +406,30 @@ fn parse_cpu_stat(section: &str) -> Option<f32> {
 
     if samples.len() >= 2 {
         let (idle1, total1) = samples[0];
-        let (idle2, total2) = samples[1];
+        let (idle2, total2) = samples[samples.len() - 1];
         let d_total = total2.saturating_sub(total1);
         let d_idle = idle2.saturating_sub(idle1);
-        if d_total > 0 {
+        let pct = if d_total > 0 {
             let busy = d_total.saturating_sub(d_idle) as f64;
-            return Some(((busy / d_total as f64) * 100.0) as f32);
-        }
+            Some(((busy / d_total as f64) * 100.0) as f32)
+        } else {
+            None
+        };
+        return (pct, Some((idle2, total2)));
+    }
+
+    if let Some(&(idle2, total2)) = samples.last() {
+        let pct = prev_sample.and_then(|(idle1, total1)| {
+            let d_total = total2.saturating_sub(total1);
+            let d_idle = idle2.saturating_sub(idle1);
+            if d_total > 0 {
+                let busy = d_total.saturating_sub(d_idle) as f64;
+                Some(((busy / d_total as f64) * 100.0) as f32)
+            } else {
+                None
+            }
+        });
+        return (pct, Some((idle2, total2)));
     }
 
     // macOS `top -l 2 -n 0 -s 0`: `CPU usage: 2.77% user, 11.11% sys, 86.11% idle`
@@ -344,13 +447,13 @@ fn parse_cpu_stat(section: &str) -> Option<f32> {
                         .parse::<f32>()
                         .ok();
                     if let Some(idle) = num {
-                        return Some((100.0 - idle).clamp(0.0, 100.0));
+                        return (Some((100.0 - idle).clamp(0.0, 100.0)), prev_sample);
                     }
                 }
             }
         }
     }
-    None
+    (None, prev_sample)
 }
 
 fn parse_meminfo(section: &str) -> Option<UsageBytes> {
@@ -571,12 +674,22 @@ fn parse_jetson_gpu(section: &str) -> Vec<GpuUsage> {
         .collect()
 }
 
+#[derive(Default, Clone)]
+struct ParsedDockerStats {
+    cpu_percent: Option<f32>,
+    memory_used_bytes: Option<u64>,
+    memory_limit_bytes: Option<u64>,
+    memory_percent: Option<f32>,
+    net_io: Option<String>,
+    block_io: Option<String>,
+}
+
 fn parse_docker(
     ps_section: &str,
     stats_section: &str,
     info_section: &str,
 ) -> (Vec<ContainerSummary>, Option<String>) {
-    let mut stats_map: HashMap<String, (Option<f32>, Option<u64>)> = HashMap::new();
+    let mut stats_map: HashMap<String, ParsedDockerStats> = HashMap::new();
     for line in stats_section.lines() {
         let cols: Vec<&str> = line.split('\t').collect();
         if cols.len() < 3 {
@@ -584,11 +697,35 @@ fn parse_docker(
         }
         let id = cols[0].trim();
         let cpu = cols[1].trim().trim_end_matches('%').parse::<f32>().ok();
-        let mem = cols[2]
-            .split('/')
-            .next()
-            .and_then(|s| parse_human_bytes(s.trim()));
-        stats_map.insert(id.to_string(), (cpu, mem));
+        let mut mem_parts = cols[2].split('/');
+        let mem_used = mem_parts.next().and_then(|s| parse_human_bytes(s.trim()));
+        let mem_limit = mem_parts.next().and_then(|s| parse_human_bytes(s.trim()));
+        let mem_pct = cols
+            .get(3)
+            .and_then(|s| s.trim().trim_end_matches('%').parse::<f32>().ok())
+            .or_else(|| match (mem_used, mem_limit) {
+                (Some(u), Some(l)) if l > 0 => Some(((u as f64 / l as f64) * 100.0) as f32),
+                _ => None,
+            });
+        let net_io = cols
+            .get(4)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != "-- / --");
+        let block_io = cols
+            .get(5)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != "-- / --");
+        stats_map.insert(
+            id.to_string(),
+            ParsedDockerStats {
+                cpu_percent: cpu,
+                memory_used_bytes: mem_used,
+                memory_limit_bytes: mem_limit,
+                memory_percent: mem_pct,
+                net_io,
+                block_io,
+            },
+        );
     }
 
     let mut containers = Vec::new();
@@ -607,19 +744,28 @@ fn parse_docker(
             continue;
         }
         let id = cols[0].trim().to_string();
-        let (cpu_percent, memory_used_bytes) = stats_map
+        let ports = cols
+            .get(5)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let st = stats_map
             .iter()
             .find(|(k, _)| id.starts_with(k.as_str()) || k.starts_with(id.as_str()))
-            .map(|(_, v)| *v)
-            .unwrap_or((None, None));
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
         containers.push(ContainerSummary {
             id,
             name: cols[1].trim().to_string(),
             image: cols[2].trim().to_string(),
             state: cols[3].trim().to_string(),
             status: cols[4].trim().to_string(),
-            cpu_percent,
-            memory_used_bytes,
+            ports,
+            cpu_percent: st.cpu_percent,
+            memory_used_bytes: st.memory_used_bytes,
+            memory_limit_bytes: st.memory_limit_bytes,
+            memory_percent: st.memory_percent,
+            net_io: st.net_io,
+            block_io: st.block_io,
         });
     }
 
@@ -874,5 +1020,53 @@ map auto_home            0          0          0   100%    /System/Volumes/Data/
         assert_eq!(snap.disks[0].used_bytes, (239_362_496 - 74_731_576) * 1024);
         assert_eq!(snap.disks[1].mount_point, "/Volumes/Data-1");
         assert_eq!(snap.disks[2].mount_point, "/Volumes/Data-2");
+    }
+
+    #[test]
+    fn computes_zero_sleep_cpu_delta_and_reuses_cached_sys_info() {
+        let host_id = Uuid::new_v4();
+        let cached_sys = SystemInfo {
+            os_name: Some("OpenWrt 21.02".into()),
+            cpu_model: Some("ARMv8".into()),
+            uptime_secs: Some(100),
+            ..Default::default()
+        };
+        let frame1 = "\
+---PORTICO:SYS---
+PORTICO_UPTIME=200.00 10.00
+---PORTICO:CPU---
+cpu  100 0 100 800 0 0 0 0
+";
+        let (snap1, sample1) = parse_probe_output_with_state(
+            host_id,
+            frame1,
+            None,
+            Some(&cached_sys),
+            None,
+            false,
+        );
+        assert!(snap1.cpu_percent.is_none());
+        assert_eq!(sample1, Some((800, 1000)));
+        assert_eq!(snap1.system_info.as_ref().unwrap().os_name.as_deref(), Some("OpenWrt 21.02"));
+        assert_eq!(snap1.system_info.as_ref().unwrap().uptime_secs, Some(200));
+
+        // Second single-line `/proc/stat` read (0ms remote sleep) computes exact 40% CPU busy delta.
+        let frame2 = "\
+---PORTICO:SYS---
+PORTICO_UPTIME=205.00 10.00
+---PORTICO:CPU---
+cpu  130 0 110 860 0 0 0 0
+";
+        let (snap2, sample2) = parse_probe_output_with_state(
+            host_id,
+            frame2,
+            sample1,
+            snap1.system_info.as_ref(),
+            None,
+            false,
+        );
+        assert!((snap2.cpu_percent.unwrap() - 40.0).abs() < 0.1);
+        assert_eq!(sample2, Some((860, 1100)));
+        assert_eq!(snap2.system_info.as_ref().unwrap().uptime_secs, Some(205));
     }
 }

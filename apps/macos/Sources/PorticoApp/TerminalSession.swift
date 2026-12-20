@@ -196,7 +196,7 @@ struct EmbeddedTerminalHostView: NSViewRepresentable {
 /// Native AppKit vertical splitter handle for resizing the bottom-docked terminal drawer.
 /// Explicitly opts out of window dragging (`mouseDownCanMoveWindow = false`) and tracks global
 /// screen Y coordinates (`NSEvent.mouseLocation.y`) for 100% jitter-free resizing.
-private struct TerminalResizeHandle: NSViewRepresentable {
+struct TerminalResizeHandle: NSViewRepresentable {
     @Binding var height: CGFloat
     let minHeight: CGFloat
     let maxHeight: CGFloat
@@ -484,17 +484,23 @@ struct TerminalWorkspaceView: View {
                             .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
                             .help("为「\(current.host.name)」新建终端标签 (⌘T)")
 
+                            let isContainerSession = store.containerDrawerSessionIds.contains(current.id)
                             Button {
-                                store.dockTerminalToDetail(current)
+                                if isContainerSession {
+                                    store.activeSection = .containers
+                                    store.selectContainerDrawerSession(current.id)
+                                } else {
+                                    store.dockTerminalToDetail(current)
+                                }
                             } label: {
                                 HStack(spacing: 4) {
                                     Image(systemName: "arrow.down.right.and.arrow.up.left")
                                         .font(.system(size: 10))
-                                    Text("缩小到详情")
+                                    Text(isContainerSession ? "缩小到容器" : "缩小到详情")
                                 }
                             }
                             .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                            .help("缩小回到主机详情页底部抽屉 (⇧⌘F)")
+                            .help(isContainerSession ? "缩小回到容器页底部抽屉 (⇧⌘F)" : "缩小回到主机详情页底部抽屉 (⇧⌘F)")
 
                             Button {
                                 Task { await store.reconnectTerminalSession(current) }
@@ -577,7 +583,7 @@ struct TerminalWorkspaceView: View {
     }
 }
 
-private struct TerminalSessionTab: View {
+struct TerminalSessionTab: View {
     @ObservedObject var session: TerminalSession
     let isActive: Bool
     let compact: Bool

@@ -83,8 +83,16 @@ struct MainView: View {
                         } else {
                             VStack(spacing: 0) {
                                 workspaceHeader
-                                activeContent
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                ZStack {
+                                    activeContent
+                                        .id(store.activeSection)
+                                        .transition(.asymmetric(
+                                            insertion: .opacity.combined(with: .offset(y: 6)),
+                                            removal: .opacity
+                                        ))
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .animation(.easeOut(duration: 0.18), value: store.activeSection)
                             }
                         }
                     }
@@ -329,11 +337,22 @@ struct MainView: View {
                 }
             }
 
-            // 5. ⇧⌘F -> Animated expand to full-screen terminal / shrink back into detail drawer
+            // 5. ⇧⌘F -> Animated expand to full-screen terminal / shrink back into detail/container drawer
             if keyChar == "f" && mods == [.command, .shift] && !hasPresentedSheet {
                 if let fs = store.fullScreenTerminalSession {
                     DispatchQueue.main.async {
-                        store.dockTerminalToDetail(fs)
+                        if store.containerDrawerSessionIds.contains(fs.id) {
+                            store.selectContainerDrawerSession(fs.id)
+                            store.activeSection = .containers
+                        } else {
+                            store.dockTerminalToDetail(fs)
+                        }
+                    }
+                    return nil
+                } else if store.activeSection == .containers,
+                          let ct = store.activeContainerDrawerSession {
+                    DispatchQueue.main.async {
+                        store.expandTerminalToFullWorkspace(ct)
                     }
                     return nil
                 } else if let host = store.inspectingHost,
@@ -365,7 +384,9 @@ struct MainView: View {
                         if item == .status && store.activeSection == .status {
                             store.closeInspector()
                         }
-                        store.activeSection = item
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            store.activeSection = item
+                        }
                     }
                 }
             }
@@ -472,7 +493,9 @@ struct MainView: View {
                             : nil
                     ) {
                         store.fullScreenTerminalSessionId = nil
-                        store.activeSection = item
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            store.activeSection = item
+                        }
                     }
                 }
             }
@@ -738,6 +761,11 @@ private struct QuickDeviceRow: View {
                     .fill(dotColor)
                     .frame(width: 6, height: 6)
 
+                let osKind = DetectedOsKind.detect(host: host, snapshot: snapshot)
+                if osKind != .unknown {
+                    OsBadgeIcon(kind: osKind, size: 11.5)
+                }
+
                 Text(host.name)
                     .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
                     .foregroundStyle(isSelected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
@@ -754,7 +782,7 @@ private struct QuickDeviceRow: View {
                 if let rtt = snapshot?.active_endpoint?.rtt_ms, online {
                     Text("\(rtt)ms")
                         .font(PorticoTheme.monoSmall)
-                        .foregroundStyle(PorticoTheme.textTertiary)
+                        .foregroundStyle(PorticoTheme.latencyColor(for: rtt))
                 } else if snapshot != nil && !online {
                     Text("离线")
                         .font(.system(size: 10.5))

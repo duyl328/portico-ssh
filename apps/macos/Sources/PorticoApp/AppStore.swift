@@ -71,7 +71,14 @@ final class AppStore: ObservableObject {
     @Published var terminalSessions: [TerminalSession] = []
     @Published var fullScreenTerminalSessionId: UUID?
     @Published var dockedTerminalByHost: [String: UUID] = [:]
+    @Published var containerDrawerSessionIds: [UUID] = []
+    @Published var activeContainerDrawerSessionId: UUID?
     @Published var pendingCloseTerminalSession: TerminalSession?
+
+    // On-demand Docker container inspect cache & busy action state (keyed by "\(hostId):\(containerId)")
+    @Published var containerInspects: [String: ContainerInspectInfo] = [:]
+    @Published var inspectingContainerKeys: Set<String> = []
+    @Published var busyContainerKeys: Set<String> = []
 
     @Published var discovery: LocalDiscoveryReport = .empty
     @Published var dismissedDiscoveryBanner = false
@@ -98,6 +105,7 @@ final class AppStore: ObservableObject {
 
     let client = DaemonClient()
     private var probeAllTask: Task<Void, Never>?
+    private var autoRefreshTask: Task<Void, Never>?
 
     var filteredHosts: [Host] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -255,10 +263,24 @@ final class AppStore: ObservableObject {
         if let fs = fullScreenTerminalSession {
             return fs
         }
+        if activeSection == .containers, let ct = activeContainerDrawerSession {
+            return ct
+        }
         if let host = inspectingHost, let docked = activeDockedTerminal(for: host.id) {
             return docked
         }
         return nil
+    }
+
+    var containerDrawerSessions: [TerminalSession] {
+        containerDrawerSessionIds.compactMap { sid in
+            terminalSessions.first(where: { $0.id == sid })
+        }
+    }
+
+    var activeContainerDrawerSession: TerminalSession? {
+        guard let activeId = activeContainerDrawerSessionId else { return nil }
+        return terminalSessions.first(where: { $0.id == activeId })
     }
 
     func dockedSessions(for hostId: String) -> [TerminalSession] {
@@ -332,6 +354,7 @@ final class AppStore: ObservableObject {
             if !hosts.isEmpty {
                 startProgressiveProbeAll(showCompletionToast: false)
             }
+            startFocusAwareAutoRefresh()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -433,20 +456,37 @@ final class AppStore: ObservableObject {
     }
 
     func probeAllHosts() async {
-        startProgressiveProbeAll(showCompletionToast: true)
+        startProgressiveProbeAll(
+            showCompletionToast: true,
+            includeDockerStats: activeSection == .containers
+        )
     }
 
     /// Streams per-host live probes concurrently in the background with bounded concurrency (6).
     /// Each host card updates the exact millisecond its probe finishes — fast LAN/VPS hosts
     /// never wait on unreachable hosts timing out.
-    func startProgressiveProbeAll(showCompletionToast: Bool) {
+    func startProgressiveProbeAll(
+        showCompletionToast: Bool,
+        includeDockerStats: Bool = false,
+        onlyOnline: Bool = false,
+        silent: Bool = false
+    ) {
         guard !isProbingAll else { return }
-        let targetHosts = hosts.filter { $0.probe_policy.mode != "off" }
+        let targetHosts = hosts.filter { h in
+            guard h.probe_policy.mode != "off" else { return false }
+            if onlyOnline {
+                guard let snap = snapshots[h.id] else { return false }
+                return snap.reachable && snap.error == nil
+            }
+            return true
+        }
         guard !targetHosts.isEmpty else { return }
 
         probeAllTask?.cancel()
-        isProbingAll = true
-        probingHostIds = Set(targetHosts.map(\.id))
+        if !silent {
+            isProbingAll = true
+            probingHostIds = Set(targetHosts.map(\.id))
+        }
 
         let daemonClient = self.client
         probeAllTask = Task { [weak self] in
@@ -461,7 +501,10 @@ final class AppStore: ObservableObject {
                         group.addTask {
                             let snap: HostSnapshot? = try? await daemonClient.call(
                                 "host.snapshot",
-                                params: ["host": host.id]
+                                params: [
+                                    "host": host.id,
+                                    "include_docker_stats": includeDockerStats
+                                ]
                             )
                             return (host.id, snap)
                         }
@@ -482,7 +525,10 @@ final class AppStore: ObservableObject {
                         group.addTask {
                             let snap: HostSnapshot? = try? await daemonClient.call(
                                 "host.snapshot",
-                                params: ["host": nextHost.id]
+                                params: [
+                                    "host": nextHost.id,
+                                    "include_docker_stats": includeDockerStats
+                                ]
                             )
                             return (nextHost.id, snap)
                         }
@@ -492,8 +538,10 @@ final class AppStore: ObservableObject {
 
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                self.isProbingAll = false
-                self.probingHostIds.removeAll()
+                if !silent {
+                    self.isProbingAll = false
+                    self.probingHostIds.removeAll()
+                }
                 if showCompletionToast {
                     self.showToast("已完成 \(completedCount) 台主机实时状态刷新")
                 }
@@ -501,22 +549,148 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func probeHost(_ host: Host) async {
-        probingHostIds.insert(host.id)
-        defer { probingHostIds.remove(host.id) }
+    func probeHost(_ host: Host, includeDockerStats: Bool = false, silent: Bool = false) async {
+        if !silent {
+            probingHostIds.insert(host.id)
+        }
+        defer {
+            if !silent {
+                probingHostIds.remove(host.id)
+            }
+        }
         do {
-            async let epReq: EndpointSelection = client.call(
-                "host.probe_endpoints",
-                params: ["host": host.id]
-            )
-            async let snapReq: HostSnapshot = client.call(
-                "host.snapshot",
-                params: ["host": host.id]
-            )
-            endpointSelections[host.id] = try await epReq
-            snapshots[host.id] = try await snapReq
+            let snapParams: [String: Any] = [
+                "host": host.id,
+                "include_docker_stats": includeDockerStats
+            ]
+            if silent {
+                let snap: HostSnapshot = try await client.call("host.snapshot", params: snapParams)
+                snapshots[host.id] = snap
+            } else {
+                async let epReq: EndpointSelection = client.call(
+                    "host.probe_endpoints",
+                    params: ["host": host.id]
+                )
+                async let snapReq: HostSnapshot = client.call("host.snapshot", params: snapParams)
+                endpointSelections[host.id] = try await epReq
+                snapshots[host.id] = try await snapReq
+            }
         } catch {
-            errorMessage = error.localizedDescription
+            if !silent {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// Fetches full `docker stats --no-stream` (CPU, RAM%, Net/Block I/O) ONLY for online hosts
+    /// that have Docker containers — keeping normal host status refreshes sub-second.
+    func probeContainerHosts(silent: Bool = false) async {
+        let targets = hosts.filter { h in
+            guard h.probe_policy.mode != "off" && h.probe_policy.collect_docker else { return false }
+            guard let snap = snapshots[h.id], snap.reachable && snap.error == nil else { return false }
+            return !snap.containers.isEmpty
+        }
+        guard !targets.isEmpty else { return }
+        let daemonClient = self.client
+        await withTaskGroup(of: (String, HostSnapshot?).self) { group in
+            for host in targets {
+                group.addTask {
+                    let snap: HostSnapshot? = try? await daemonClient.call(
+                        "host.snapshot",
+                        params: [
+                            "host": host.id,
+                            "include_docker_stats": true
+                        ]
+                    )
+                    return (host.id, snap)
+                }
+            }
+            for await (hostId, maybeSnap) in group {
+                if let snap = maybeSnap {
+                    self.snapshots[hostId] = snap
+                }
+            }
+        }
+        if !silent {
+            showToast("已刷新 \(targets.count) 台主机容器资源统计")
+        }
+    }
+
+    /// Restrained focus-aware auto-refresh loop (0 background / hidden-window polling):
+    /// - Single Host Detail: refreshes ONLY the inspected host every 4s on fast path (~100–350ms).
+    /// - Hosts Overview: refreshes online hosts every 15s; offline hosts back off to every 60s.
+    /// - Containers View: refreshes online Docker hosts with full stats every 12s.
+    /// - Background / hidden window (`Shift+Esc`) / modal open: paused completely.
+    func startFocusAwareAutoRefresh() {
+        guard autoRefreshTask == nil else { return }
+        autoRefreshTask = Task { [weak self] in
+            var detailSeconds = 0
+            var overviewSeconds = 0
+            var overviewCycleCount = 0
+            var containerSeconds = 0
+            var lastDetailHostId: String?
+
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self else { break }
+
+                let isWindowFocused = NSApp.isActive
+                    && NSApp.windows.contains(where: { $0.isVisible && !$0.isMiniaturized })
+                let hasModal = self.showAddHostSheet
+                    || self.editingHost != nil
+                    || self.inspectingSecret != nil
+                    || self.showVaultSheet
+                    || self.showProfileSheet
+                    || self.showEnrollKeySheet
+                    || self.showOnePasswordSheet
+                    || self.showImportKeySheet
+
+                guard isWindowFocused, !hasModal, self.fullScreenTerminalSessionId == nil else {
+                    continue
+                }
+
+                if self.activeSection == .status, let inspected = self.inspectingHost {
+                    if lastDetailHostId != inspected.id {
+                        lastDetailHostId = inspected.id
+                        detailSeconds = 0
+                    }
+                    overviewSeconds = 0
+                    containerSeconds = 0
+                    guard inspected.probe_policy.mode == "focus_auto" else { continue }
+                    detailSeconds += 1
+                    let interval = max(3, min(Int(inspected.probe_policy.interval_secs), 10))
+                    if detailSeconds >= interval {
+                        detailSeconds = 0
+                        await self.probeHost(inspected, includeDockerStats: false, silent: true)
+                    }
+                } else if self.activeSection == .status {
+                    lastDetailHostId = nil
+                    detailSeconds = 0
+                    containerSeconds = 0
+                    overviewSeconds += 1
+                    if overviewSeconds >= 15 {
+                        overviewSeconds = 0
+                        overviewCycleCount += 1
+                        // Online hosts refresh every 15s; offline hosts retry every 60s (backoff).
+                        let retryOffline = (overviewCycleCount % 4 == 0)
+                        self.startProgressiveProbeAll(
+                            showCompletionToast: false,
+                            includeDockerStats: false,
+                            onlyOnline: !retryOffline,
+                            silent: true
+                        )
+                    }
+                } else if self.activeSection == .containers {
+                    lastDetailHostId = nil
+                    detailSeconds = 0
+                    overviewSeconds = 0
+                    containerSeconds += 1
+                    if containerSeconds >= 12 {
+                        containerSeconds = 0
+                        await self.probeContainerHosts(silent: true)
+                    }
+                }
+            }
         }
     }
 
@@ -689,6 +863,128 @@ final class AppStore: ObservableObject {
         }
         if dockedTerminalByHost[removed.host.id] == id {
             dockedTerminalByHost[removed.host.id] = terminalSessions.last(where: { $0.host.id == removed.host.id })?.id
+        }
+        containerDrawerSessionIds.removeAll { $0 == id }
+        if activeContainerDrawerSessionId == id {
+            activeContainerDrawerSessionId = containerDrawerSessions.last?.id
+        }
+    }
+
+    /// Launches a container real-time log or interactive shell stream inside the Containers bottom drawer.
+    func launchContainerDrawerSession(
+        for host: Host,
+        remoteCommand: String,
+        title: String
+    ) async {
+        // Reuse an already-open running tab with the exact same title & host if present
+        if let existing = containerDrawerSessions.first(where: {
+            $0.host.id == host.id && $0.title == title && $0.state == .running
+        }) {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                activeContainerDrawerSessionId = existing.id
+                fullScreenTerminalSessionId = nil
+            }
+            existing.focus()
+            return
+        }
+
+        let params: [String: Any] = [
+            "host": host.id,
+            "remote_command": remoteCommand
+        ]
+
+        do {
+            let plan: ConnectPlan = try await client.call("host.connect_plan", params: params)
+            let porticoBin = Bundle.main.executableURL?
+                .deletingLastPathComponent()
+                .appendingPathComponent("portico").path ?? "portico"
+
+            let session = TerminalSession(
+                host: host,
+                plan: plan,
+                title: title,
+                workingDir: nil,
+                remoteCommand: remoteCommand,
+                porticoBin: porticoBin,
+                dataDir: client.dataDir,
+                socketPath: client.socketPath,
+                onProcessExit: { [weak self] sessionId, exitCode in
+                    guard let self else { return }
+                    if exitCode == nil || exitCode == 0 {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            self.closeTerminalSession(sessionId)
+                        }
+                    }
+                }
+            )
+            terminalSessions.append(session)
+            containerDrawerSessionIds.append(session.id)
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                activeContainerDrawerSessionId = session.id
+                fullScreenTerminalSessionId = nil
+            }
+            session.focus()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func selectContainerDrawerSession(_ id: UUID) {
+        withAnimation(.easeOut(duration: 0.14)) {
+            activeContainerDrawerSessionId = id
+            fullScreenTerminalSessionId = nil
+        }
+        if let s = terminalSessions.first(where: { $0.id == id }) {
+            s.focus()
+        }
+    }
+
+    func hideContainerDrawer() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+            activeContainerDrawerSessionId = nil
+        }
+    }
+
+    func inspectContainer(host: Host, containerId: String, force: Bool = false) async {
+        let key = "\(host.id):\(containerId)"
+        if !force && containerInspects[key] != nil { return }
+        if inspectingContainerKeys.contains(key) { return }
+        inspectingContainerKeys.insert(key)
+        defer { inspectingContainerKeys.remove(key) }
+        do {
+            let info: ContainerInspectInfo = try await client.call(
+                "docker.inspect",
+                params: ["host": host.id, "container_id": containerId]
+            )
+            containerInspects[key] = info
+        } catch {
+            showToast("获取容器详情失败：\(error.localizedDescription)")
+        }
+    }
+
+    func performDockerAction(host: Host, container: ContainerSummary, action: String) async {
+        let key = "\(host.id):\(container.id)"
+        guard !busyContainerKeys.contains(key) else { return }
+        busyContainerKeys.insert(key)
+        defer { busyContainerKeys.remove(key) }
+
+        let labelMap = ["start": "启动", "stop": "停止", "restart": "重启"]
+        let verbLabel = labelMap[action] ?? action
+        do {
+            let _: DockerActionResult = try await client.call(
+                "docker.action",
+                params: [
+                    "host": host.id,
+                    "container_id": container.id,
+                    "action": action
+                ]
+            )
+            showToast("已\(verbLabel)容器「\(container.name)」")
+            await probeHost(host)
+            containerInspects.removeValue(forKey: key)
+            await inspectContainer(host: host, containerId: container.id, force: true)
+        } catch {
+            errorMessage = "\(verbLabel)容器「\(container.name)」失败：\(error.localizedDescription)"
         }
     }
 

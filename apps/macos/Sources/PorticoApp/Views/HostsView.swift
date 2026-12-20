@@ -46,6 +46,42 @@ struct VaultView: View {
                 }
                 .porticoCard(cornerRadius: 16, padding: 20)
 
+                if store.discovery.onePasswordAppInstalled || store.discovery.onePasswordCliPath != nil {
+                    HStack(spacing: 12) {
+                        Image(systemName: "key.viewfinder")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(PorticoTheme.gpuRingFill)
+                            .frame(width: 36, height: 36)
+                            .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(
+                                store.discovery.onePasswordCliPath != nil
+                                    ? "已检测到本机 1Password 与官方 CLI（op），可直接扫描导入 SSH 密钥"
+                                    : "已检测到本机安装 1Password，可引导连接 CLI 或导出迁入 SSH 密钥"
+                            )
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(PorticoTheme.textPrimary)
+
+                            Text(
+                                store.discovery.onePasswordCliPath != nil
+                                    ? "私钥经 Touch ID 授权直接读入内存并加密写入 Portico Vault，全程零明文落盘"
+                                    : "点击右侧按钮查看一键启用 CLI 引导，或直接将 1Password 导出的私钥安全迁入本地库"
+                            )
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+                        }
+
+                        Spacer()
+
+                        Button("识别并导入") {
+                            store.showOnePasswordSheet = true
+                        }
+                        .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+                    }
+                    .porticoCard(cornerRadius: 14, padding: 16)
+                }
+
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
                         Text("已托管密钥（按主机隔离 SSH Agent 注入）")

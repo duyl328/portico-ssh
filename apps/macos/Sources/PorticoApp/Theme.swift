@@ -196,6 +196,32 @@ enum PorticoTheme {
         }
     }
 
+    /// Network RTT latency grading:
+    /// - `< 100ms`: healthy emerald green (fast / LAN / nearby)
+    /// - `100ms ..< 300ms`: warm amber (moderate)
+    /// - `>= 300ms`: crimson red (slow / high latency)
+    static func latencyColor(for rttMs: UInt32) -> Color {
+        if rttMs >= 300 {
+            return danger
+        } else if rttMs >= 100 {
+            return warn
+        } else {
+            return healthy
+        }
+    }
+
+    static func latencyLevelLabel(for rttMs: UInt32) -> String {
+        if rttMs < 100 {
+            return "极速 (<100ms)"
+        } else if rttMs < 300 {
+            return "一般 (100–300ms)"
+        } else if rttMs < 500 {
+            return "偏高 (300–500ms)"
+        } else {
+            return "高延迟 (>500ms)"
+        }
+    }
+
     // MARK: - Typography
     static let monoNumber = Font.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit()
     static let monoUnit = Font.system(size: 11, weight: .medium, design: .rounded)
@@ -395,8 +421,10 @@ struct InlineCopyButton: View {
 
 // MARK: - Telemetry Components
 /// Single or dual concentric telemetry ring with 3-tier semantic status coloring:
-/// - Outer ring: Primary metric (CPU load / System RAM / Storage)
-/// - Inner ring (when `secondaryProgress` is provided): Secondary metric (GPU load / GPU VRAM)
+/// - Single ring: Primary metric (CPU load / System RAM / Storage)
+/// - Dual concentric ring (inside-out):
+///   - Inner ring: Primary metric (CPU load / System RAM) — directly hugs the matching center `%`
+///   - Outer ring: Secondary metric (GPU load / GPU VRAM)
 struct MetricRingView: View {
     let progress: Double?
     let caption: String
@@ -409,13 +437,13 @@ struct MetricRingView: View {
         secondaryProgress != nil
     }
 
-    private var outerColor: Color {
+    private var primaryColor: Color {
         guard let p = progress else { return PorticoTheme.ringTrack }
         let clamped = min(max(p, 0), 1)
         return isDisk ? PorticoTheme.diskUsageColor(for: clamped) : PorticoTheme.usageColor(for: clamped, isSecondary: false)
     }
 
-    private var innerColor: Color {
+    private var secondaryColor: Color {
         guard let p = secondaryProgress else { return PorticoTheme.ringTrack }
         return PorticoTheme.usageColor(for: min(max(p, 0), 1), isSecondary: true)
     }
@@ -433,33 +461,33 @@ struct MetricRingView: View {
         VStack(spacing: showCaption ? 6 : 0) {
             ZStack {
                 if hasDual {
-                    // Outer ring track + progress (CPU / RAM)
+                    // Outer ring track + progress (Secondary: GPU / VRAM)
                     Circle()
                         .stroke(PorticoTheme.ringTrack, lineWidth: 5)
                         .frame(width: size, height: size)
-                    if let p = progress {
-                        let clamped = min(max(p, 0), 1)
-                        Circle()
-                            .trim(from: 0, to: max(clamped, 0.02))
-                            .stroke(outerColor, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .frame(width: size, height: size)
-                            .animation(.easeOut(duration: 0.32), value: clamped)
-                    }
-
-                    // Inner ring track + progress (GPU / VRAM)
-                    let innerSize = size - 15
-                    Circle()
-                        .stroke(PorticoTheme.ringTrack.opacity(0.75), lineWidth: 4.5)
-                        .frame(width: innerSize, height: innerSize)
                     if let sp = secondaryProgress {
                         let clampedS = min(max(sp, 0), 1)
                         Circle()
                             .trim(from: 0, to: max(clampedS, 0.02))
-                            .stroke(innerColor, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+                            .stroke(secondaryColor, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .frame(width: size, height: size)
+                            .animation(.easeOut(duration: 0.32), value: clampedS)
+                    }
+
+                    // Inner ring track + progress (Primary: CPU / RAM — matches center percentage directly)
+                    let innerSize = size - 15
+                    Circle()
+                        .stroke(PorticoTheme.ringTrack.opacity(0.75), lineWidth: 4.5)
+                        .frame(width: innerSize, height: innerSize)
+                    if let p = progress {
+                        let clamped = min(max(p, 0), 1)
+                        Circle()
+                            .trim(from: 0, to: max(clamped, 0.02))
+                            .stroke(primaryColor, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                             .frame(width: innerSize, height: innerSize)
-                            .animation(.easeOut(duration: 0.32), value: clampedS)
+                            .animation(.easeOut(duration: 0.32), value: clamped)
                     }
 
                     if let p = progress {
@@ -481,7 +509,7 @@ struct MetricRingView: View {
                         let clamped = min(max(p, 0), 1)
                         Circle()
                             .trim(from: 0, to: max(clamped, 0.02))
-                            .stroke(outerColor, style: StrokeStyle(lineWidth: 5.5, lineCap: .round))
+                            .stroke(primaryColor, style: StrokeStyle(lineWidth: 5.5, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                             .frame(width: size, height: size)
                             .animation(.easeOut(duration: 0.32), value: clamped)
@@ -516,21 +544,27 @@ struct StackedMetricColumn: View {
     let bottomLabel: String
     var topAlert: Bool = false
     var bottomAlert: Bool = false
+    var bottomColor: Color? = nil
 
     var body: some View {
         VStack(spacing: 8) {
-            metricBlock(value: topValue, unit: topUnit, label: topLabel, alert: topAlert)
-            metricBlock(value: bottomValue, unit: bottomUnit, label: bottomLabel, alert: bottomAlert)
+            metricBlock(value: topValue, unit: topUnit, label: topLabel, color: topAlert ? PorticoTheme.warn : PorticoTheme.textPrimary)
+            metricBlock(
+                value: bottomValue,
+                unit: bottomUnit,
+                label: bottomLabel,
+                color: bottomColor ?? (bottomAlert ? PorticoTheme.warn : PorticoTheme.textPrimary)
+            )
         }
         .frame(minWidth: 64)
     }
 
-    private func metricBlock(value: String, unit: String, label: String, alert: Bool) -> some View {
+    private func metricBlock(value: String, unit: String, label: String, color: Color) -> some View {
         VStack(spacing: 1) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(value)
                     .font(PorticoTheme.monoNumber)
-                    .foregroundStyle(alert ? PorticoTheme.warn : PorticoTheme.textPrimary)
+                    .foregroundStyle(color)
                 if !unit.isEmpty {
                     Text(unit)
                         .font(PorticoTheme.monoUnit)

@@ -145,8 +145,63 @@ struct ContainerSummary: Codable, Equatable, Identifiable {
     let image: String
     let state: String
     let status: String
+    let ports: String?
     let cpu_percent: Double?
     let memory_used_bytes: UInt64?
+    let memory_limit_bytes: UInt64?
+    let memory_percent: Double?
+    let net_io: String?
+    let block_io: String?
+}
+
+struct ContainerMount: Codable, Equatable, Identifiable {
+    let mount_type: String
+    let source: String
+    let destination: String
+    let read_write: Bool
+    var id: String { "\(mount_type):\(source)->\(destination)" }
+}
+
+struct ContainerPortBinding: Codable, Equatable, Identifiable {
+    let host_ip: String
+    let host_port: UInt16
+    let container_port: String
+    var id: String { "\(host_ip):\(host_port)->\(container_port)" }
+
+    var isLocalOnly: Bool {
+        host_ip == "127.0.0.1" || host_ip == "::1" || host_ip == "localhost"
+    }
+}
+
+struct ContainerNetworkEndpoint: Codable, Equatable, Identifiable {
+    let network: String
+    let ip_address: String
+    let gateway: String?
+    var id: String { "\(network):\(ip_address)" }
+}
+
+struct ContainerInspectInfo: Codable, Equatable {
+    let container_id: String
+    let full_id: String?
+    let image: String?
+    let working_dir: String?
+    let command: String?
+    let compose_project: String?
+    let compose_dir: String?
+    let size_display: String?
+    let restart_policy: String?
+    let started_at: String?
+    let networks: [String]
+    let network_endpoints: [ContainerNetworkEndpoint]
+    let mounts: [ContainerMount]
+    let port_bindings: [ContainerPortBinding]
+    let gpu_memory_mb: UInt64?
+}
+
+struct DockerActionResult: Codable, Equatable {
+    let ok: Bool
+    let action: String
+    let container_id: String
 }
 
 struct EndpointProbeResult: Codable, Equatable, Identifiable {

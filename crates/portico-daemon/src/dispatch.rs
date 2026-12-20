@@ -3,7 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use portico_core::probe::probe_host_snapshot_with_auth;
+use portico_core::probe::{
+    DockerAction, ProbeRuntimeHint, inspect_container_with_auth, probe_host_snapshot_with_hint,
+    run_docker_action_with_auth,
+};
 use portico_core::ssh::{
     ResolvedAuth, build_ssh_args, enroll_ed25519_key, launch_external_terminal, resolve_host_auth,
     select_endpoint,
@@ -69,6 +72,7 @@ async fn dispatch_inner(
             let removed = hosts.remove(&p.query)?;
             state.ssh_pool.evict(removed.id).await;
             state.snapshots.write().await.remove(&removed.id);
+            state.cpu_samples.write().await.remove(&removed.id);
             Ok(serde_json::to_value(removed)?)
         }
         "host.merge" => {
@@ -87,6 +91,7 @@ async fn dispatch_inner(
             {
                 let mut snaps = state.snapshots.write().await;
                 snaps.remove(&removed_id);
+                state.cpu_samples.write().await.remove(&removed_id);
             }
             Ok(serde_json::to_value(merged)?)
         }
@@ -150,10 +155,20 @@ async fn dispatch_inner(
             #[derive(Deserialize)]
             struct Params {
                 host: String,
+                #[serde(default)]
+                include_docker_stats: bool,
+                #[serde(default)]
+                refresh_static_hw: bool,
             }
             let p: Params = parse_params(params)?;
             let host = lookup_host(state, &p.host).await?;
-            let snap = run_and_cache_probe(state, &host).await;
+            let snap = run_and_cache_probe(
+                state,
+                &host,
+                p.include_docker_stats,
+                p.refresh_static_hw,
+            )
+            .await;
             Ok(serde_json::to_value(snap)?)
         }
         "host.snapshots" => {
@@ -175,7 +190,7 @@ async fn dispatch_inner(
             for host in hosts {
                 let st = Arc::clone(state);
                 tasks.push(tokio::spawn(async move {
-                    run_and_cache_probe(&st, &host).await
+                    run_and_cache_probe(&st, &host, false, false).await
                 }));
             }
 
@@ -238,6 +253,48 @@ async fn dispatch_inner(
             let input: EnrollKeyInput = parse_params(params)?;
             let result = handle_enroll_key(state, input).await?;
             Ok(serde_json::to_value(result)?)
+        }
+
+        // --- On-Demand Container Inspect & Lifecycle Actions ---
+        "docker.inspect" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                container_id: String,
+            }
+            let p: Params = parse_params(params)?;
+            let host = lookup_host(state, &p.host).await?;
+            let resolved_auth = {
+                let vault = state.vault.read().await;
+                resolve_host_auth(&host, &vault)
+            };
+            let info =
+                inspect_container_with_auth(&host, &p.container_id, &state.ssh_pool, resolved_auth)
+                    .await?;
+            Ok(serde_json::to_value(info)?)
+        }
+        "docker.action" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                container_id: String,
+                action: DockerAction,
+            }
+            let p: Params = parse_params(params)?;
+            let host = lookup_host(state, &p.host).await?;
+            let resolved_auth = {
+                let vault = state.vault.read().await;
+                resolve_host_auth(&host, &vault)
+            };
+            let verb = run_docker_action_with_auth(
+                &host,
+                &p.container_id,
+                p.action,
+                &state.ssh_pool,
+                resolved_auth,
+            )
+            .await?;
+            Ok(json!({ "ok": true, "action": verb, "container_id": p.container_id }))
         }
 
         // --- One-time Askpass Callback ---
@@ -336,15 +393,34 @@ async fn lookup_host(state: &Arc<DaemonState>, query: &str) -> Result<Host, Core
         .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))
 }
 
-async fn run_and_cache_probe(state: &Arc<DaemonState>, host: &Host) -> HostSnapshot {
-    // Resolve credentials quickly and drop the vault read lock BEFORE any network I/O
-    // so concurrent vault writes (init/unlock/put_secret) are never starved by probes.
+async fn run_and_cache_probe(
+    state: &Arc<DaemonState>,
+    host: &Host,
+    include_docker_stats: bool,
+    refresh_static_hw: bool,
+) -> HostSnapshot {
+    // Resolve credentials & read cached hints quickly BEFORE any network I/O
+    // so concurrent vault/snapshot writes are never starved by SSH probes.
     let resolved_auth = {
         let vault = state.vault.read().await;
         resolve_host_auth(host, &vault)
     };
-    let (snap, observed_fp) =
-        probe_host_snapshot_with_auth(host, &state.ssh_pool, resolved_auth).await;
+    let prev_cpu = state.cpu_samples.read().await.get(&host.id).copied();
+    let prev_snap = state.snapshots.read().await.get(&host.id).cloned();
+
+    let (snap, observed_fp, next_cpu) = probe_host_snapshot_with_hint(
+        host,
+        &state.ssh_pool,
+        resolved_auth,
+        ProbeRuntimeHint {
+            prev_cpu_sample: prev_cpu,
+            cached_system_info: prev_snap.as_ref().and_then(|s| s.system_info.as_ref()),
+            prev_containers: prev_snap.as_ref().map(|s| s.containers.as_slice()),
+            collect_docker_stats: include_docker_stats,
+            refresh_static_hw,
+        },
+    )
+    .await;
 
     // Pin initial host fingerprint on first successful probe (TOFU).
     if host.fingerprint.is_none() {
@@ -354,6 +430,9 @@ async fn run_and_cache_probe(state: &Arc<DaemonState>, host: &Host) -> HostSnaps
         }
     }
 
+    if let Some(cpu_sample) = next_cpu {
+        state.cpu_samples.write().await.insert(host.id, cpu_sample);
+    }
     state.snapshots.write().await.insert(host.id, snap.clone());
     snap
 }

@@ -54,6 +54,8 @@ struct HostDetailPaneView: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
+                            OsBadgeIcon(kind: DetectedOsKind.detect(host: host, snapshot: snapshot), size: 16)
+
                             Text(host.name)
                                 .font(.system(size: 15.5, weight: .semibold))
                                 .foregroundStyle(PorticoTheme.textPrimary)
@@ -586,10 +588,11 @@ struct HostDetailPaneView: View {
                         if isActive, let rtt = snapshot?.active_endpoint?.rtt_ms {
                             Text("已命中 · \(rtt)ms")
                                 .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(PorticoTheme.healthy)
+                                .foregroundStyle(PorticoTheme.latencyColor(for: rtt))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2.5)
                                 .background(PorticoTheme.subBg, in: Capsule())
+                                .help("延迟评级：\(PorticoTheme.latencyLevelLabel(for: rtt))")
                         } else if let p = probe {
                             if p.reachable {
                                 Text("\(p.rtt_ms ?? 0)ms")

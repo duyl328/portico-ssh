@@ -1,26 +1,76 @@
-/// Builds a strictly read-only, whitelisted POSIX sh probe command.
-/// Zero writes, zero remote agents, resilient across Ubuntu/Debian/Alpine/OpenWrt/Jetson.
+/// Fine-grained options for fast-path vs full telemetry probing.
+#[derive(Debug, Clone, Copy)]
+pub struct ProbeScriptOptions {
+    pub collect_gpu: bool,
+    pub collect_docker: bool,
+    pub collect_docker_stats: bool,
+    pub include_static_hw: bool,
+    pub has_prev_cpu_sample: bool,
+}
+
+impl Default for ProbeScriptOptions {
+    fn default() -> Self {
+        Self {
+            collect_gpu: true,
+            collect_docker: true,
+            collect_docker_stats: true,
+            include_static_hw: true,
+            has_prev_cpu_sample: false,
+        }
+    }
+}
+
+/// Builds a strictly read-only, whitelisted POSIX sh probe command (full probe defaults).
 pub fn build_probe_script(collect_gpu: bool, collect_docker: bool) -> String {
+    build_probe_script_with_options(ProbeScriptOptions {
+        collect_gpu,
+        collect_docker,
+        collect_docker_stats: collect_docker,
+        include_static_hw: true,
+        has_prev_cpu_sample: false,
+    })
+}
+
+/// Builds an adaptive read-only POSIX sh probe command:
+/// - Skips remote `sleep` entirely when a prior Linux `/proc/stat` counter is cached in `porticod`
+///   (and never falls back to `sleep 1` on BusyBox/OpenWrt).
+/// - Skips expensive static hardware (`udevadm` DIMM / DMI) once cached.
+/// - Decouples slow `docker stats --no-stream` (~1.2s) from fast host status refreshes (`docker ps`).
+pub fn build_probe_script_with_options(opts: ProbeScriptOptions) -> String {
     let mut parts = vec![
         "PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.orbstack/bin:$HOME/.docker/bin\"".to_string(),
         "echo '---PORTICO:SYS---'".to_string(),
-        "if [ -r /etc/os-release ]; then grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null || true; elif command -v sw_vers >/dev/null 2>&1; then printf 'PRETTY_NAME=%s %s\\n' \"$(sw_vers -productName 2>/dev/null)\" \"$(sw_vers -productVersion 2>/dev/null)\"; else uname -s 2>/dev/null; fi".to_string(),
-        "printf 'PORTICO_UNAME=%s\\n' \"$(uname -rm 2>/dev/null)\"".to_string(),
-        "if [ -r /proc/cpuinfo ]; then grep -m1 -E '^(model name|Model|Hardware)[[:space:]]*:' /proc/cpuinfo 2>/dev/null || true; elif command -v sysctl >/dev/null 2>&1; then printf 'model name: %s\\n' \"$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)\"; fi".to_string(),
-        "printf 'PORTICO_CORES=%s\\n' \"$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || true)\"".to_string(),
-        "if [ -r /sys/class/dmi/id/board_name ]; then printf 'PORTICO_BOARD=%s %s\\n' \"$(cat /sys/class/dmi/id/board_vendor 2>/dev/null || true)\" \"$(cat /sys/class/dmi/id/board_name 2>/dev/null || true)\"; elif command -v sysctl >/dev/null 2>&1; then printf 'PORTICO_BOARD=%s\\n' \"$(sysctl -n hw.model 2>/dev/null || true)\"; fi".to_string(),
-        "if [ -r /proc/uptime ]; then printf 'PORTICO_UPTIME=%s\\n' \"$(cat /proc/uptime 2>/dev/null || true)\"; elif command -v sysctl >/dev/null 2>&1; then printf 'PORTICO_BOOT_RAW=%s\\n' \"$(sysctl -n kern.boottime 2>/dev/null || true)\"; printf 'PORTICO_NOW=%s\\n' \"$(date +%s 2>/dev/null || true)\"; fi".to_string(),
-        "echo '---PORTICO:MEM_HW---'".to_string(),
-        "if command -v udevadm >/dev/null 2>&1; then udevadm info -q property -p /sys/devices/virtual/dmi/id 2>/dev/null | grep -E '^MEMORY_DEVICE_[0-9]+_(PRESENT|SIZE|TYPE|SPEED_MTS|CONFIGURED_SPEED_MTS|MANUFACTURER|PART_NUMBER)=' || true; fi".to_string(),
-        "echo '---PORTICO:CPU---'".to_string(),
-        "if [ -r /proc/stat ]; then head -n 1 /proc/stat; sleep 0.12 2>/dev/null || sleep 1; head -n 1 /proc/stat; elif [ \"$(uname -s 2>/dev/null)\" = 'Darwin' ]; then top -l 2 -n 0 -s 0 2>/dev/null | grep 'CPU usage' | tail -n 1 || true; fi".to_string(),
-        "echo '---PORTICO:MEM---'".to_string(),
-        "if [ -r /proc/meminfo ]; then grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo; elif [ \"$(uname -s 2>/dev/null)\" = 'Darwin' ]; then printf 'PORTICO_DARWIN_MEMTOTAL=%s\\n' \"$(sysctl -n hw.memsize 2>/dev/null || true)\"; vm_stat 2>/dev/null || true; fi".to_string(),
-        "echo '---PORTICO:DISK---'".to_string(),
-        "df -PB1 2>/dev/null || df -Pk 2>/dev/null".to_string(),
     ];
 
-    if collect_gpu {
+    if opts.include_static_hw {
+        parts.push("if [ -r /etc/os-release ]; then grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null || true; elif command -v sw_vers >/dev/null 2>&1; then printf 'PRETTY_NAME=%s %s\\n' \"$(sw_vers -productName 2>/dev/null)\" \"$(sw_vers -productVersion 2>/dev/null)\"; else uname -s 2>/dev/null; fi".to_string());
+        parts.push("printf 'PORTICO_UNAME=%s\\n' \"$(uname -rm 2>/dev/null)\"".to_string());
+        parts.push("if [ -r /proc/cpuinfo ]; then grep -m1 -E '^(model name|Model|Hardware)[[:space:]]*:' /proc/cpuinfo 2>/dev/null || true; elif command -v sysctl >/dev/null 2>&1; then printf 'model name: %s\\n' \"$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)\"; fi".to_string());
+        parts.push("printf 'PORTICO_CORES=%s\\n' \"$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || true)\"".to_string());
+        parts.push("if [ -r /sys/class/dmi/id/board_name ]; then printf 'PORTICO_BOARD=%s %s\\n' \"$(cat /sys/class/dmi/id/board_vendor 2>/dev/null || true)\" \"$(cat /sys/class/dmi/id/board_name 2>/dev/null || true)\"; elif command -v sysctl >/dev/null 2>&1; then printf 'PORTICO_BOARD=%s\\n' \"$(sysctl -n hw.model 2>/dev/null || true)\"; fi".to_string());
+    }
+    parts.push("if [ -r /proc/uptime ]; then printf 'PORTICO_UPTIME=%s\\n' \"$(cat /proc/uptime 2>/dev/null || true)\"; elif command -v sysctl >/dev/null 2>&1; then printf 'PORTICO_BOOT_RAW=%s\\n' \"$(sysctl -n kern.boottime 2>/dev/null || true)\"; printf 'PORTICO_NOW=%s\\n' \"$(date +%s 2>/dev/null || true)\"; fi".to_string());
+
+    if opts.include_static_hw {
+        parts.push("echo '---PORTICO:MEM_HW---'".to_string());
+        parts.push("if command -v udevadm >/dev/null 2>&1; then udevadm info -q property -p /sys/devices/virtual/dmi/id 2>/dev/null | grep -E '^MEMORY_DEVICE_[0-9]+_(PRESENT|SIZE|TYPE|SPEED_MTS|CONFIGURED_SPEED_MTS|MANUFACTURER|PART_NUMBER)=' || true; fi".to_string());
+    }
+
+    parts.push("echo '---PORTICO:CPU---'".to_string());
+    if opts.has_prev_cpu_sample {
+        // 0ms zero-sleep Linux/OpenWrt `/proc/stat` counter read; delta is computed in daemon memory.
+        parts.push("if [ -r /proc/stat ]; then head -n 1 /proc/stat; elif [ \"$(uname -s 2>/dev/null)\" = 'Darwin' ]; then top -l 2 -n 0 -s 0 2>/dev/null | grep 'CPU usage' | tail -n 1 || true; fi".to_string());
+    } else {
+        // First-sample fast path: try 0.12s subsecond sleep where supported, NEVER fall back to 1s BusyBox sleep.
+        parts.push("if [ -r /proc/stat ]; then head -n 1 /proc/stat; if sleep 0.12 2>/dev/null; then head -n 1 /proc/stat; fi; elif [ \"$(uname -s 2>/dev/null)\" = 'Darwin' ]; then top -l 2 -n 0 -s 0 2>/dev/null | grep 'CPU usage' | tail -n 1 || true; fi".to_string());
+    }
+
+    parts.push("echo '---PORTICO:MEM---'".to_string());
+    parts.push("if [ -r /proc/meminfo ]; then grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo; elif [ \"$(uname -s 2>/dev/null)\" = 'Darwin' ]; then printf 'PORTICO_DARWIN_MEMTOTAL=%s\\n' \"$(sysctl -n hw.memsize 2>/dev/null || true)\"; vm_stat 2>/dev/null || true; fi".to_string());
+    parts.push("echo '---PORTICO:DISK---'".to_string());
+    parts.push("df -PB1 2>/dev/null || df -Pk 2>/dev/null".to_string());
+
+    if opts.collect_gpu {
         parts.push("echo '---PORTICO:NVIDIA---'".into());
         parts.push(
             "if command -v nvidia-smi >/dev/null 2>&1; then nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null; fi".into(),
@@ -42,7 +92,7 @@ pub fn build_probe_script(collect_gpu: bool, collect_docker: bool) -> String {
         );
     }
 
-    if collect_docker {
+    if opts.collect_docker {
         // Detect BOTH Docker Server (dockerd / docker.service / /var/run/docker.sock / rootless)
         // AND Docker Desktop (~/.docker/desktop/docker.sock), even when stopped.
         parts.push("echo '---PORTICO:DOCKER_INFO---'".into());
@@ -55,11 +105,11 @@ pub fn build_probe_script(collect_gpu: bool, collect_docker: bool) -> String {
         parts.push("printf 'DESKTOP_DIR=%s\\n' \"$([ -d \"$HOME/.docker/desktop\" ] && echo present || true)\"".into());
         parts.push("printf 'DESKTOP_SOCK=%s\\n' \"$([ -S \"$HOME/.docker/desktop/docker.sock\" ] && echo present || true)\"".into());
 
-        // Try active context first, then explicitly fall back across Docker Server, Rootless, and Docker Desktop sockets.
+        // Fast `docker ps -a` (~30ms) always runs when Docker collection is enabled.
         parts.push("echo '---PORTICO:DOCKER_PS---'".into());
         parts.push(
             "if command -v docker >/dev/null 2>&1; then \
-               FMT='{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}'; \
+               FMT='{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}'; \
                if docker ps -a --format \"$FMT\" 2>/dev/null; then :; \
                elif [ -S /var/run/docker.sock ] && DOCKER_HOST=unix:///var/run/docker.sock docker ps -a --format \"$FMT\" 2>/dev/null; then :; \
                elif [ -S \"/run/user/$(id -u)/docker.sock\" ] && DOCKER_HOST=\"unix:///run/user/$(id -u)/docker.sock\" docker ps -a --format \"$FMT\" 2>/dev/null; then :; \
@@ -71,17 +121,20 @@ pub fn build_probe_script(collect_gpu: bool, collect_docker: bool) -> String {
              fi".into(),
         );
 
-        parts.push("echo '---PORTICO:DOCKER_STATS---'".into());
-        parts.push(
-            "if command -v docker >/dev/null 2>&1; then \
-               SFMT='{{.ID}}\\t{{.CPUPerc}}\\t{{.MemUsage}}'; \
-               docker stats --no-stream --format \"$SFMT\" 2>/dev/null \
-               || ([ -S /var/run/docker.sock ] && DOCKER_HOST=unix:///var/run/docker.sock docker stats --no-stream --format \"$SFMT\" 2>/dev/null) \
-               || ([ -S \"/run/user/$(id -u)/docker.sock\" ] && DOCKER_HOST=\"unix:///run/user/$(id -u)/docker.sock\" docker stats --no-stream --format \"$SFMT\" 2>/dev/null) \
-               || ([ -S \"$HOME/.docker/desktop/docker.sock\" ] && DOCKER_HOST=\"unix://$HOME/.docker/desktop/docker.sock\" docker stats --no-stream --format \"$SFMT\" 2>/dev/null) \
-               || true; \
-             fi".into(),
-        );
+        // Slow `docker stats --no-stream` (~1.2s) only runs when explicitly requested (e.g., Containers view).
+        if opts.collect_docker_stats {
+            parts.push("echo '---PORTICO:DOCKER_STATS---'".into());
+            parts.push(
+                "if command -v docker >/dev/null 2>&1; then \
+                   SFMT='{{.ID}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}'; \
+                   docker stats --no-stream --format \"$SFMT\" 2>/dev/null \
+                   || ([ -S /var/run/docker.sock ] && DOCKER_HOST=unix:///var/run/docker.sock docker stats --no-stream --format \"$SFMT\" 2>/dev/null) \
+                   || ([ -S \"/run/user/$(id -u)/docker.sock\" ] && DOCKER_HOST=\"unix:///run/user/$(id -u)/docker.sock\" docker stats --no-stream --format \"$SFMT\" 2>/dev/null) \
+                   || ([ -S \"$HOME/.docker/desktop/docker.sock\" ] && DOCKER_HOST=\"unix://$HOME/.docker/desktop/docker.sock\" docker stats --no-stream --format \"$SFMT\" 2>/dev/null) \
+                   || true; \
+                 fi".into(),
+            );
+        }
     }
 
     // Wrap strictly in single-quoted `sh -c '...'` so the remote login shell (bash/zsh/fish/csh)

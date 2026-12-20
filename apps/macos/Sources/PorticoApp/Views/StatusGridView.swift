@@ -311,11 +311,24 @@ struct StatusHostCard: View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 7) {
-                        Text(host.name)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(PorticoTheme.textPrimary)
-                            .lineLimit(1)
+                    HStack(alignment: .center, spacing: 7) {
+                        OsBadgeIcon(kind: DetectedOsKind.detect(host: host, snapshot: snapshot), size: 15)
+
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(host.name)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(PorticoTheme.textPrimary)
+                                .lineLimit(1)
+
+                            if let ep = snapshot?.active_endpoint, isConnected {
+                                let routePrefix = ep.label.lowercased() == "default" ? "" : "\(ep.label) "
+                                Text("\(routePrefix)\(ep.rtt_ms)ms")
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(PorticoTheme.latencyColor(for: ep.rtt_ms))
+                                    .lineLimit(1)
+                                    .help("延迟评级：\(PorticoTheme.latencyLevelLabel(for: ep.rtt_ms))")
+                            }
+                        }
 
                         if let hw = host.profile.hardware, !hw.isEmpty {
                             Text(hw)
@@ -329,15 +342,18 @@ struct StatusHostCard: View {
                     }
 
                     if let ep = snapshot?.active_endpoint, isConnected {
-                        Text("\(ep.label) · \(ep.rtt_ms)ms · \(host.username)@\(ep.address)")
+                        let portSuffix = ep.port == 22 ? "" : ":\(String(ep.port))"
+                        Text("\(host.username)@\(ep.address)\(portSuffix)")
                             .font(PorticoTheme.monoSmall)
                             .foregroundStyle(PorticoTheme.textTertiary)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                     } else if let primary = host.endpoints.first {
                         Text("\(host.username)@\(primary.address):\(String(primary.port))")
                             .font(PorticoTheme.monoSmall)
                             .foregroundStyle(PorticoTheme.textTertiary)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                 }
 
@@ -469,7 +485,9 @@ struct StatusHostCard: View {
     private var gpuOrContainerColumn: some View {
         let total = snapshot?.containers.count ?? 0
         let running = snapshot?.containers.filter { $0.state == "running" }.count ?? 0
-        let rtt = snapshot?.active_endpoint.map { "\($0.rtt_ms)" } ?? "-"
+        let rttMs = snapshot?.active_endpoint?.rtt_ms
+        let rtt = rttMs.map { "\($0)" } ?? "-"
+        let rttColor = rttMs.map { PorticoTheme.latencyColor(for: $0) }
 
         if let gpu = snapshot?.gpus.first, total == 0 {
             let tempStr = gpu.temperature_celsius.map { String(format: "%.0f", $0) } ?? "-"
@@ -481,7 +499,8 @@ struct StatusHostCard: View {
                 bottomValue: rtt,
                 bottomUnit: rtt == "-" ? "" : "ms",
                 bottomLabel: "延迟",
-                topAlert: highTemp
+                topAlert: highTemp,
+                bottomColor: rttColor
             )
         } else {
             return StackedMetricColumn(
@@ -491,7 +510,8 @@ struct StatusHostCard: View {
                 bottomValue: rtt,
                 bottomUnit: rtt == "-" ? "" : "ms",
                 bottomLabel: "延迟",
-                topAlert: total > 0 && running < total
+                topAlert: total > 0 && running < total,
+                bottomColor: rttColor
             )
         }
     }
@@ -535,6 +555,8 @@ private struct StatusHostListRow: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
+                    OsBadgeIcon(kind: DetectedOsKind.detect(host: host, snapshot: snapshot), size: 13.5)
+
                     Text(host.name)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(PorticoTheme.textPrimary)
@@ -595,7 +617,8 @@ private struct StatusHostListRow: View {
                     if let ep = snap.active_endpoint {
                         Text("\(ep.label) · \(ep.rtt_ms)ms")
                             .font(PorticoTheme.monoSmall)
-                            .foregroundStyle(PorticoTheme.textTertiary)
+                            .foregroundStyle(PorticoTheme.latencyColor(for: ep.rtt_ms))
+                            .help("延迟评级：\(PorticoTheme.latencyLevelLabel(for: ep.rtt_ms))")
                     }
                 }
             } else if host.probe_policy.mode == "off" {
