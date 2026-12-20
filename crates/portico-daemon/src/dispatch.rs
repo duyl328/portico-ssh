@@ -24,9 +24,47 @@ use serde_json::{Value, json};
 use crate::state::DaemonState;
 
 pub async fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
-    match dispatch_inner(state, &req.method, req.params).await {
-        Ok(value) => IpcResponse::ok(req.id, value),
-        Err(err) => IpcResponse::err(req.id, error_code(&err), err.to_string()),
+    let started = std::time::Instant::now();
+    let host_hint = req
+        .params
+        .get("host")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let source_hint = req
+        .params
+        .get("_ai_source")
+        .or_else(|| req.params.get("source"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    let res = dispatch_inner(state, &req.method, req.params).await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    match res {
+        Ok(value) => {
+            state.telemetry.record_rpc(
+                &req.method,
+                duration_ms,
+                host_hint.as_deref(),
+                source_hint.as_deref(),
+                None,
+                None,
+            );
+            IpcResponse::ok(req.id, value)
+        }
+        Err(err) => {
+            let code = error_code(&err);
+            let msg = err.to_string();
+            state.telemetry.record_rpc(
+                &req.method,
+                duration_ms,
+                host_hint.as_deref(),
+                source_hint.as_deref(),
+                Some(code),
+                Some(&msg),
+            );
+            IpcResponse::err(req.id, code, msg)
+        }
     }
 }
 
@@ -35,6 +73,19 @@ async fn dispatch_inner(
     method: &str,
     params: Value,
 ) -> Result<Value, CoreError> {
+    if method.starts_with("telemetry.") {
+        return crate::telemetry_dispatch::dispatch(state, method, params).await;
+    }
+    if matches!(
+        method,
+        "ai.session_register"
+            | "ai.session_heartbeat"
+            | "ai.session_unregister"
+            | "ai.activity"
+            | "ai.activity_clear"
+    ) {
+        return crate::activity_hook::dispatch(state, method, params).await;
+    }
     if matches!(
         method,
         "ai.tunnel_open"
@@ -47,14 +98,48 @@ async fn dispatch_inner(
             | "host.workspace_set"
             | "host.workspace_remove"
     ) {
-        return crate::bridge_dispatch::dispatch(state, method, params).await;
+        let started = std::time::Instant::now();
+        let params_snapshot = if method.starts_with("ai.") {
+            Some(params.clone())
+        } else {
+            None
+        };
+        let res = crate::bridge_dispatch::dispatch(state, method, params).await;
+        if let Some(ref ps) = params_snapshot {
+            crate::activity_hook::record_ai_rpc_call(
+                state,
+                method,
+                ps,
+                &res,
+                started.elapsed().as_millis() as u64,
+            )
+            .await;
+        }
+        return res;
     }
     if method.starts_with("ai.")
         || method.starts_with("cmd.")
         || method.starts_with("approval.")
         || method.starts_with("agent.")
     {
-        return crate::ai_dispatch::dispatch(state, method, params).await;
+        let started = std::time::Instant::now();
+        let params_snapshot = if method.starts_with("ai.") {
+            Some(params.clone())
+        } else {
+            None
+        };
+        let res = crate::ai_dispatch::dispatch(state, method, params).await;
+        if let Some(ref ps) = params_snapshot {
+            crate::activity_hook::record_ai_rpc_call(
+                state,
+                method,
+                ps,
+                &res,
+                started.elapsed().as_millis() as u64,
+            )
+            .await;
+        }
+        return res;
     }
 
     match method {
@@ -84,6 +169,9 @@ async fn dispatch_inner(
         "daemon.stop" => {
             state.tunnels.close_all().await;
             state.agents.clear_all().await;
+            let live_pool = state.ssh_pool.stats().await;
+            state.telemetry.sync_pool_stats(&live_pool);
+            let _ = state.telemetry.flush_now();
             state.request_shutdown();
             Ok(json!({ "stopping": true }))
         }
@@ -534,6 +622,7 @@ pub(crate) async fn run_and_cache_probe(
     let prev_snap = state.snapshots.read().await.get(&host.id).cloned();
     let policy = *state.network_policy.read().await;
 
+    let probe_started = std::time::Instant::now();
     let (snap, observed_fp, next_cpu) = probe_host_snapshot_with_hint(
         host,
         &state.ssh_pool,
@@ -549,6 +638,11 @@ pub(crate) async fn run_and_cache_probe(
         },
     )
     .await;
+    state.telemetry.record_probe(
+        &host.name,
+        probe_started.elapsed().as_millis() as u64,
+        snap.error.as_deref(),
+    );
 
     // Pin initial host fingerprint on first successful probe (TOFU).
     if host.fingerprint.is_none() {

@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 use clap::{Args, Subcommand};
 use portico_core::AppPaths;
 use portico_protocol::{
-    AiApprovalMode, AiApprovalPolicyConfig, AiExecRequest, AiExecResponse, AiFleetOverview,
-    AiFsPatchRequest, AiFsPatchResponse, AiFsSearchRequest, AiFsSearchResponse, AiFsUndoRequest,
-    AiHostInspect, AiOutputPage, AiRepoStatusResponse, AiRunAtomicRequest, AiServiceReport,
-    AiTunnelInfo, AiTunnelOpenRequest, LaunchTerminalInput, LaunchTerminalResult, TerminalApp,
+    AiActivitySnapshot, AiApprovalMode, AiApprovalPolicyConfig, AiExecRequest, AiExecResponse,
+    AiFleetOverview, AiFsPatchRequest, AiFsPatchResponse, AiFsSearchRequest, AiFsSearchResponse,
+    AiFsUndoRequest, AiHostInspect, AiOutputPage, AiRepoStatusResponse, AiRunAtomicRequest,
+    AiServiceReport, AiTunnelInfo, AiTunnelOpenRequest, LaunchTerminalInput, LaunchTerminalResult,
+    TerminalApp,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -178,6 +179,11 @@ pub enum AiAction {
     ApprovalMode {
         /// Optional new mode: guard-high-risk, delegate-to-agent, or strict
         mode: Option<String>,
+    },
+    /// Inspect currently connected AI sessions and recent audited AI calls
+    Activity {
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
     },
 }
 
@@ -437,6 +443,12 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
             } else {
                 client.call("config.ai_approval.get", json!({})).await?
             };
+            emit_ai(&res, pretty)
+        }
+        AiAction::Activity { limit } => {
+            let res: AiActivitySnapshot = client
+                .call("ai.activity", json!({ "limit": limit }))
+                .await?;
             emit_ai(&res, pretty)
         }
     }

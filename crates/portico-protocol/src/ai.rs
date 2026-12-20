@@ -444,6 +444,52 @@ pub struct AiRepoStatusResponse {
     pub tree: Vec<String>,
 }
 
+// --- Live AI Connection & Activity Observability ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiClientSession {
+    pub session_id: String,
+    pub client_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<String>,
+    pub transport: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    pub connected_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_host: Option<String>,
+    pub call_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiActivityEntry {
+    pub id: Uuid,
+    pub timestamp: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub action: String,
+    pub command: String,
+    pub risk: RiskLevel,
+    pub status: String,
+    pub duration_ms: u64,
+    pub result_summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub result_preview: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiActivitySnapshot {
+    pub active_sessions: Vec<AiClientSession>,
+    pub recent_events: Vec<AiActivityEntry>,
+    pub total_calls: u64,
+}
+
 fn default_loopback() -> String {
     "127.0.0.1".to_string()
 }

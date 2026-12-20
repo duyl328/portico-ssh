@@ -190,6 +190,7 @@ pub async fn dispatch(
                 .output_buffer
                 .read_page(&p.output_ref, p.start_line, p.count)
                 .await?;
+            state.telemetry.record_ai_output_page_read();
             Ok(serde_json::to_value(page)?)
         }
 
@@ -261,6 +262,9 @@ pub async fn dispatch(
             }
             let p: Params = parse_params(params)?;
             let rec = state.approvals.decide(p.id, p.approve).await?;
+            state
+                .telemetry
+                .record_approval_outcome(if p.approve { "approved" } else { "rejected" });
             Ok(serde_json::to_value(rec)?)
         }
 
@@ -555,6 +559,11 @@ async fn handle_ai_service(
     };
 
     let compacted = compact_output(&logs_raw, Some(25));
+    let compacted_bytes: usize = compacted.lines.iter().map(|l| l.len() + 1).sum();
+    let spikes = compacted.lines.iter().filter(|l| l.contains("[spike:")).count();
+    state
+        .telemetry
+        .record_ai_compaction(logs_raw.len(), compacted_bytes, spikes);
     let output_ref = if compacted.total_lines > 0 {
         Some(state.output_buffer.store(compacted.full_cleaned_lines).await)
     } else {
@@ -730,6 +739,7 @@ async fn execute_controlled(
                     req.source.clone(),
                 )
                 .await;
+            state.telemetry.record_approval_outcome("pending");
             return Ok(AiExecResponse {
                 status: AiExecStatus::PendingApproval,
                 host: host.name,
@@ -781,6 +791,13 @@ async fn execute_controlled(
                 format!("{stdout}\n--- stderr ---\n{stderr}")
             };
             let compacted = compact_output_with_options(&combined, req.max_lines, req.raw);
+            if !req.raw {
+                let compacted_bytes: usize = compacted.lines.iter().map(|l| l.len() + 1).sum();
+                let spikes = compacted.lines.iter().filter(|l| l.contains("[spike:")).count();
+                state
+                    .telemetry
+                    .record_ai_compaction(combined.len(), compacted_bytes, spikes);
+            }
             let output_ref = if compacted.truncated || compacted.total_lines > 20 {
                 Some(state.output_buffer.store(compacted.full_cleaned_lines).await)
             } else {

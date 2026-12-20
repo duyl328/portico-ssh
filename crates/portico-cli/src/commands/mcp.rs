@@ -1,7 +1,11 @@
+use std::time::Duration;
+
 use portico_core::AppPaths;
+use portico_protocol::AiClientSession;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::task::JoinHandle;
 
 use crate::client::{CliResult, IpcClient};
 
@@ -21,10 +25,28 @@ struct JsonRpcReq {
     params: Value,
 }
 
+struct McpSessionState {
+    session_id: Option<String>,
+    client_label: String,
+    heartbeat_task: Option<JoinHandle<()>>,
+}
+
+impl Default for McpSessionState {
+    fn default() -> Self {
+        Self {
+            session_id: None,
+            client_label: "mcp".into(),
+            heartbeat_task: None,
+        }
+    }
+}
+
 /// Runs a standard stdio MCP server (JSON-RPC 2.0 over newline-delimited stdin/stdout)
-/// backed by the local `porticod` daemon.
+/// backed by the local `porticod` daemon, registering live session telemetry with `porticod`.
 pub async fn run(paths: &AppPaths) -> CliResult<()> {
-    let client = IpcClient::new(paths.ipc_endpoint());
+    let endpoint = paths.ipc_endpoint();
+    let client = IpcClient::new(endpoint.clone());
+    let mut session = McpSessionState::default();
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     let mut reader = BufReader::new(stdin);
@@ -58,7 +80,9 @@ pub async fn run(paths: &AppPaths) -> CliResult<()> {
             continue;
         };
 
-        let resp = match handle_mcp_method(&client, &req.method, req.params).await {
+        let resp = match handle_mcp_method(&client, &endpoint, &mut session, &req.method, req.params)
+            .await
+        {
             Ok(result) => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -73,30 +97,87 @@ pub async fn run(paths: &AppPaths) -> CliResult<()> {
         write_line(&mut stdout, &resp).await?;
     }
 
+    if let Some(task) = session.heartbeat_task.take() {
+        task.abort();
+    }
+    if let Some(sid) = session.session_id.take() {
+        let _: Result<Value, _> = client
+            .call("ai.session_unregister", json!({ "session_id": sid }))
+            .await;
+    }
+
     Ok(())
 }
 
 async fn handle_mcp_method(
     client: &IpcClient,
+    endpoint: &str,
+    session: &mut McpSessionState,
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
     match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {
-                "tools": { "listChanged": false },
-                "resources": { "subscribe": false, "listChanged": false }
-            },
-            "serverInfo": {
-                "name": "portico",
-                "version": env!("CARGO_PKG_VERSION")
-            },
-            "instructions": MCP_INSTRUCTIONS
-        })),
+        "initialize" => {
+            let client_name = params
+                .get("clientInfo")
+                .and_then(|c| c.get("name"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("mcp")
+                .to_string();
+            let client_version = params
+                .get("clientInfo")
+                .and_then(|c| c.get("version"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            session.client_label = client_name.clone();
+
+            if session.session_id.is_none() {
+                if let Ok(reg) = client
+                    .call::<AiClientSession>(
+                        "ai.session_register",
+                        json!({
+                            "client_name": client_name,
+                            "client_version": client_version,
+                            "transport": "mcp",
+                            "pid": std::process::id()
+                        }),
+                    )
+                    .await
+                {
+                    let sid = reg.session_id.clone();
+                    session.session_id = Some(sid.clone());
+                    let hb_client = IpcClient::new(endpoint.to_string());
+                    session.heartbeat_task = Some(tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(Duration::from_secs(30)).await;
+                            let _: Result<Value, _> = hb_client
+                                .call("ai.session_heartbeat", json!({ "session_id": sid }))
+                                .await;
+                        }
+                    }));
+                }
+            }
+
+            Ok(json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {
+                    "tools": { "listChanged": false },
+                    "resources": { "subscribe": false, "listChanged": false }
+                },
+                "serverInfo": {
+                    "name": "portico",
+                    "version": env!("CARGO_PKG_VERSION")
+                },
+                "instructions": MCP_INSTRUCTIONS
+            }))
+        }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
-        "tools/call" => handle_tool_call(client, params).await,
+        "tools/call" => handle_tool_call(client, session, params).await,
         "resources/list" => Ok(json!({
             "resources": [
                 {
@@ -148,12 +229,22 @@ async fn handle_mcp_method(
     }
 }
 
-async fn handle_tool_call(client: &IpcClient, params: Value) -> Result<Value, String> {
+async fn handle_tool_call(
+    client: &IpcClient,
+    session: &McpSessionState,
+    params: Value,
+) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "missing tool name".to_string())?;
-    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let mut args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    if let Some(obj) = args.as_object_mut() {
+        obj.insert("_ai_source".into(), json!(session.client_label));
+        if let Some(ref sid) = session.session_id {
+            obj.insert("_ai_session_id".into(), json!(sid));
+        }
+    }
 
     let rpc_res: Result<Value, String> = match name {
         "portico_overview" => client
@@ -181,22 +272,20 @@ async fn handle_tool_call(client: &IpcClient, params: Value) -> Result<Value, St
             .await
             .map_err(|e| e.to_string()),
         "portico_fs_patch" => {
-            let mut a = args;
-            if let Some(obj) = a.as_object_mut() {
-                obj.entry("source").or_insert_with(|| json!("mcp"));
+            if let Some(obj) = args.as_object_mut() {
+                obj.entry("source").or_insert_with(|| json!(session.client_label));
             }
             client
-                .call("ai.fs_patch", a)
+                .call("ai.fs_patch", args)
                 .await
                 .map_err(|e| e.to_string())
         }
         "portico_fs_undo" => {
-            let mut a = args;
-            if let Some(obj) = a.as_object_mut() {
-                obj.entry("source").or_insert_with(|| json!("mcp"));
+            if let Some(obj) = args.as_object_mut() {
+                obj.entry("source").or_insert_with(|| json!(session.client_label));
             }
             client
-                .call("ai.fs_undo", a)
+                .call("ai.fs_undo", args)
                 .await
                 .map_err(|e| e.to_string())
         }
@@ -217,21 +306,22 @@ async fn handle_tool_call(client: &IpcClient, params: Value) -> Result<Value, St
             .await
             .map_err(|e| e.to_string()),
         "portico_run_atomic" => {
-            let mut a = args;
-            if let Some(obj) = a.as_object_mut() {
-                obj.entry("source").or_insert_with(|| json!("mcp"));
+            if let Some(obj) = args.as_object_mut() {
+                obj.entry("source").or_insert_with(|| json!(session.client_label));
             }
             client
-                .call("ai.run_atomic", a)
+                .call("ai.run_atomic", args)
                 .await
                 .map_err(|e| e.to_string())
         }
         "portico_exec" => {
-            let mut a = args;
-            if let Some(obj) = a.as_object_mut() {
-                obj.entry("source").or_insert_with(|| json!("mcp"));
+            if let Some(obj) = args.as_object_mut() {
+                obj.entry("source").or_insert_with(|| json!(session.client_label));
             }
-            client.call("ai.exec", a).await.map_err(|e| e.to_string())
+            client
+                .call("ai.exec", args)
+                .await
+                .map_err(|e| e.to_string())
         }
         "portico_read_output" => client
             .call("ai.read_output", args)

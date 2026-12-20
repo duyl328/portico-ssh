@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use portico_core::ai::{ApprovalQueue, OutputBufferStore};
+use portico_core::ai::{AiActivityTracker, ApprovalQueue, OutputBufferStore};
 use portico_core::paths::atomic_write_file;
 use portico_core::ssh::{AskpassStore, IsolatedAgentRegistry, SshSessionPool, TunnelManager};
-use portico_core::{AppPaths, CommandStore, CoreResult, HostStore, VaultManager};
+use portico_core::{AppPaths, CommandStore, CoreResult, HostStore, TelemetryHub, VaultManager};
 use portico_protocol::{
     AiApprovalMode, AiApprovalPolicyConfig, DaemonStatus, HostId, HostSnapshot, NetworkPolicy,
     PROTOCOL_VERSION,
@@ -25,6 +25,8 @@ pub struct DaemonState {
     pub askpass: AskpassStore,
     pub output_buffer: OutputBufferStore,
     pub approvals: ApprovalQueue,
+    pub ai_activity: AiActivityTracker,
+    pub telemetry: Arc<TelemetryHub>,
     pub snapshots: RwLock<HashMap<HostId, HostSnapshot>>,
     pub cpu_samples: RwLock<HashMap<HostId, (u64, u64)>>,
     pub portico_bin: String,
@@ -45,6 +47,7 @@ impl DaemonState {
             network_policy.keepalive_interval_secs,
             network_policy.keepalive_count_max,
         );
+        let telemetry = TelemetryHub::open(paths.stats_dir(), paths.logs_dir())?;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let state = Arc::new(Self {
@@ -60,6 +63,8 @@ impl DaemonState {
             askpass: AskpassStore::new(),
             output_buffer: OutputBufferStore::new(),
             approvals: ApprovalQueue::new(),
+            ai_activity: AiActivityTracker::new(),
+            telemetry,
             snapshots: RwLock::new(HashMap::new()),
             cpu_samples: RwLock::new(HashMap::new()),
             portico_bin: resolve_portico_cli_binary(),

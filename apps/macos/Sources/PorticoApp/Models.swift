@@ -451,6 +451,91 @@ struct AiApprovalPolicyConfigModel: Codable, Equatable {
     let mode: AiApprovalModeModel
 }
 
+struct AiClientSessionModel: Codable, Identifiable, Equatable {
+    let session_id: String
+    let client_name: String
+    let client_version: String?
+    let transport: String
+    let pid: UInt32?
+    let connected_at: String
+    let last_seen_at: String
+    let last_host: String?
+    let call_count: UInt64
+
+    var id: String { session_id }
+}
+
+struct AiActivityEntryModel: Codable, Identifiable, Equatable {
+    let id: String
+    let timestamp: String
+    let session_id: String?
+    let source: String
+    let host: String?
+    let action: String
+    let command: String
+    let risk: String
+    let status: String
+    let duration_ms: UInt64
+    let result_summary: String
+    let result_preview: [String]?
+    let output_ref: String?
+
+    var previewLines: [String] { result_preview ?? [] }
+
+    var isHighRisk: Bool { risk == "high_risk" }
+    var isControlled: Bool { risk == "controlled" }
+
+    var riskLabel: String {
+        switch risk {
+        case "high_risk": return "L3 高危"
+        case "controlled": return "L2 受控"
+        default: return "L1 只读"
+        }
+    }
+
+    var statusLabel: String {
+        switch status {
+        case "ok": return "成功"
+        case "pending_approval": return "待审批"
+        case "rejected": return "已拒绝"
+        default: return "失败"
+        }
+    }
+}
+
+struct AiActivitySnapshotModel: Codable, Equatable {
+    let active_sessions: [AiClientSessionModel]
+    let recent_events: [AiActivityEntryModel]
+    let total_calls: UInt64
+
+    static let empty = AiActivitySnapshotModel(active_sessions: [], recent_events: [], total_calls: 0)
+}
+
+struct DetectedAgentModel: Codable, Identifiable, Equatable {
+    let id: String
+    let display_name: String
+    let detected: Bool
+    let base_dir: String
+    let skill_path: String
+    let skill_installed: Bool
+    let mcp_config_path: String?
+    let mcp_installed: Bool
+}
+
+struct AgentInstallItemModel: Codable, Equatable {
+    let agent_id: String
+    let display_name: String
+    let skill_updated: Bool
+    let mcp_updated: Bool
+    let note: String?
+}
+
+struct AgentInstallReportModel: Codable, Equatable {
+    let action: String
+    let portico_bin: String
+    let results: [AgentInstallItemModel]
+}
+
 enum AiApprovalBiometricPolicy: String, CaseIterable, Identifiable {
     case all = "all"
     case highRiskOnly = "high_risk_only"

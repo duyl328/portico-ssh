@@ -32,14 +32,18 @@ impl DaemonServer {
 
     pub async fn run(self) -> CoreResult<()> {
         let endpoint = self.endpoint();
+        self.state
+            .telemetry
+            .start_background_tasks(self.shutdown_rx.clone());
         #[cfg(unix)]
-        {
-            run_unix(self.state, self.shutdown_rx, &endpoint).await
-        }
+        let res = run_unix(Arc::clone(&self.state), self.shutdown_rx, &endpoint).await;
         #[cfg(windows)]
-        {
-            run_windows(self.state, self.shutdown_rx, &endpoint).await
-        }
+        let res = run_windows(Arc::clone(&self.state), self.shutdown_rx, &endpoint).await;
+
+        let live_pool = self.state.ssh_pool.stats().await;
+        self.state.telemetry.sync_pool_stats(&live_pool);
+        let _ = self.state.telemetry.flush_now();
+        res
     }
 }
 

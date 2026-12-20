@@ -67,6 +67,14 @@ impl AppPaths {
         self.data_dir.join("ai_policy.json")
     }
 
+    pub fn stats_dir(&self) -> PathBuf {
+        self.data_dir.join("stats")
+    }
+
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+
     pub fn ensure_dirs(&self) -> CoreResult<()> {
         std::fs::create_dir_all(&self.data_dir)?;
         #[cfg(unix)]

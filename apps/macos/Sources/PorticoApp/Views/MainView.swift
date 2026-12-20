@@ -236,6 +236,9 @@ struct MainView: View {
         .sheet(item: $store.activeApproval) { approval in
             AiApprovalSheet(store: store, record: approval)
         }
+        .sheet(isPresented: $store.showAiActivitySheet) {
+            AiActivitySheet(store: store)
+        }
         .sheet(isPresented: $store.showOnePasswordSheet) {
             OnePasswordImportSheet(store: store)
         }
@@ -272,6 +275,7 @@ struct MainView: View {
             || store.showEnrollKeySheet
             || store.showApprovalDemoSheet
             || store.activeApproval != nil
+            || store.showAiActivitySheet
             || store.showOnePasswordSheet
             || store.showImportKeySheet
             || store.errorMessage != nil
@@ -515,6 +519,18 @@ struct MainView: View {
                 .padding(.bottom, 6)
 
             VStack(spacing: 2) {
+                SidebarRowButton(
+                    title: store.aiSidebarTitle,
+                    symbol: "sparkles",
+                    isSelected: store.showAiActivitySheet,
+                    badge: store.aiSidebarBadge,
+                    dotColor: store.hasActiveAiConnection
+                        ? PorticoTheme.healthy
+                        : (!store.pendingApprovals.isEmpty ? PorticoTheme.warn : nil)
+                ) {
+                    store.showAiActivitySheet = true
+                }
+
                 ForEach(SidebarSection.footerItems) { item in
                     SidebarRowButton(
                         title: item.title,

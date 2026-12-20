@@ -170,6 +170,10 @@ final class AppStore: ObservableObject {
     @Published var pendingApprovals: [AiApprovalRecord] = []
     @Published var activeApproval: AiApprovalRecord?
     @Published var isDecidingApproval = false
+    @Published var aiActivity: AiActivitySnapshotModel = .empty
+    @Published var detectedAgents: [DetectedAgentModel] = []
+    @Published var busyAgentIds: Set<String> = []
+    @Published var showAiActivitySheet = false
     @Published var deviceKeyStorageKind: DeviceKeyStorageKind = .uninitialized
     @Published var hideWindowOnClose: Bool = {
         UserDefaults.standard.object(forKey: "portico.hideWindowOnClose") as? Bool ?? true
@@ -503,6 +507,7 @@ final class AppStore: ObservableObject {
             }
             await loadNetworkPolicy()
             await loadAiApprovalMode()
+            await refreshDetectedAgents()
             refreshDeviceKeyStorageKind()
             applyAppearanceAndTerminalTheme()
             syncGlobalHotkey()

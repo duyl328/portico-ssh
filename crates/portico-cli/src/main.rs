@@ -56,6 +56,10 @@ pub enum Command {
     Approval(commands::cmd::ApprovalArgs),
     /// Auto-detect local AI agents and incrementally install/uninstall Portico SKILL.md & MCP
     Agent(commands::agent::AgentArgs),
+    /// View local-first daily runtime telemetry, SSH pool reuse, latency, and AI token savings
+    Stats(commands::stats::StatsArgs),
+    /// Inspect sanitized local structured logs or export a diagnostic bundle
+    Diag(commands::stats::DiagArgs),
     /// Internal SSH_ASKPASS callback helper (reads PORTICO_ASKPASS_TOKEN)
     #[command(hide = true)]
     Askpass,
@@ -93,6 +97,8 @@ async fn main() {
             Command::Cmd(args) => commands::cmd::run_cmd(args, &paths, json).await,
             Command::Approval(args) => commands::cmd::run_approval(args, &paths, json).await,
             Command::Agent(args) => commands::agent::run(args, json).await,
+            Command::Stats(args) => commands::stats::run_stats(args, &paths, json).await,
+            Command::Diag(args) => commands::stats::run_diag(args, &paths, json).await,
             Command::Askpass => commands::connect::run_askpass(&paths).await,
         }
     }

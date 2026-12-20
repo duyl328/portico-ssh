@@ -42,6 +42,16 @@ extension AppStore {
     }
 
     func pollPendingApprovals() async {
+        // Also refresh live AI connections & recent audited activity in the same lightweight tick.
+        if let activitySnap: AiActivitySnapshotModel = try? await client.call(
+            "ai.activity",
+            params: ["limit": 60]
+        ) {
+            if activitySnap != aiActivity {
+                aiActivity = activitySnap
+            }
+        }
+
         guard let fetched: [AiApprovalRecord] = try? await client.call(
             "approval.list",
             params: ["only_pending": true]
@@ -157,6 +167,102 @@ extension AppStore {
         hosts.first {
             $0.name.caseInsensitiveCompare(record.host_name) == .orderedSame
                 || ($0.alias?.caseInsensitiveCompare(record.host_name) == .orderedSame)
+        }
+    }
+
+    var hasActiveAiConnection: Bool {
+        !aiActivity.active_sessions.isEmpty
+    }
+
+    var aiSidebarTitle: String {
+        if let first = aiActivity.active_sessions.first {
+            let short = first.client_name
+                .replacingOccurrences(of: "-mcp-client", with: "")
+                .replacingOccurrences(of: "_mcp_client", with: "")
+            return "AI · \(short)"
+        }
+        return "AI 桥接"
+    }
+
+    var aiSidebarBadge: String? {
+        if !pendingApprovals.isEmpty {
+            return "\(pendingApprovals.count)"
+        }
+        if !aiActivity.active_sessions.isEmpty {
+            return "\(aiActivity.active_sessions.count)"
+        }
+        if aiActivity.total_calls > 0 {
+            return "\(aiActivity.total_calls)"
+        }
+        return nil
+    }
+
+    func refreshDetectedAgents() async {
+        if let list: [DetectedAgentModel] = try? await client.call("agent.detect") {
+            detectedAgents = list
+        }
+    }
+
+    func installAgentIntegration(_ agentId: String) async {
+        busyAgentIds.insert(agentId)
+        defer { busyAgentIds.remove(agentId) }
+        do {
+            let _: AgentInstallReportModel = try await client.call(
+                "agent.install",
+                params: ["targets": [agentId], "include_mcp": true]
+            )
+            await refreshDetectedAgents()
+            showToast("已完成 \(agentId) 的增量接入（Skill + MCP）")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func uninstallAgentIntegration(_ agentId: String) async {
+        busyAgentIds.insert(agentId)
+        defer { busyAgentIds.remove(agentId) }
+        do {
+            let _: AgentInstallReportModel = try await client.call(
+                "agent.uninstall",
+                params: ["targets": [agentId]]
+            )
+            await refreshDetectedAgents()
+            showToast("已移除 \(agentId) 中的 Portico 配置")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func clearAiActivityLog() async {
+        let _: SimpleOkResult? = try? await client.call("ai.activity_clear")
+        aiActivity = AiActivitySnapshotModel(
+            active_sessions: aiActivity.active_sessions,
+            recent_events: [],
+            total_calls: aiActivity.total_calls
+        )
+    }
+
+    func addAiPolicyRule(pattern: String, riskLevel: String, reason: String) async {
+        let cleaned = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        do {
+            let _: [String: String]? = try? await client.call(
+                "cmd.policy_add",
+                params: [
+                    "pattern": cleaned,
+                    "risk_level": riskLevel,
+                    "reason": reason
+                ]
+            )
+            showToast("已将「\(cleaned)」加入 \(riskLevel == "high_risk" ? "L3 高危拦截" : "策略") 规则")
+        }
+    }
+
+    func hostMatchingName(_ name: String?) -> Host? {
+        guard let name, !name.isEmpty else { return nil }
+        return hosts.first {
+            $0.name.caseInsensitiveCompare(name) == .orderedSame
+                || ($0.alias?.caseInsensitiveCompare(name) == .orderedSame)
         }
     }
 

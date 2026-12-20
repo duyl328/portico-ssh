@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use portico_protocol::{AuthRef, Host, HostId};
+use portico_protocol::{AuthRef, Host, HostId, SshPoolStats};
 use russh::client::{self, Handle};
 use russh::keys::{
     HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key,
@@ -117,7 +118,10 @@ struct PooledSession {
 pub struct SshSessionPool {
     sessions: Mutex<HashMap<HostId, Arc<PooledSession>>>,
     keepalive: std::sync::RwLock<(u64, u32)>,
-    idle_timeout_secs: std::sync::atomic::AtomicU64,
+    idle_timeout_secs: AtomicU64,
+    reuse_hits: AtomicU64,
+    new_handshakes: AtomicU64,
+    reconnects: AtomicU64,
 }
 
 impl Default for SshSessionPool {
@@ -126,7 +130,10 @@ impl Default for SshSessionPool {
             sessions: Mutex::new(HashMap::new()),
             keepalive: std::sync::RwLock::new((20, 3)),
             // 5-minute idle TTL keeps multi-turn AI/IDE sessions feeling local without hogging sockets.
-            idle_timeout_secs: std::sync::atomic::AtomicU64::new(300),
+            idle_timeout_secs: AtomicU64::new(300),
+            reuse_hits: AtomicU64::new(0),
+            new_handshakes: AtomicU64::new(0),
+            reconnects: AtomicU64::new(0),
         }
     }
 }
@@ -150,6 +157,26 @@ impl SshSessionPool {
     pub fn idle_timeout_secs(&self) -> u64 {
         self.idle_timeout_secs
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub async fn stats(&self) -> SshPoolStats {
+        let reuse_hits = self.reuse_hits.load(Ordering::Relaxed);
+        let new_handshakes = self.new_handshakes.load(Ordering::Relaxed);
+        let reconnects = self.reconnects.load(Ordering::Relaxed);
+        let active_sessions = self.sessions.lock().await.len();
+        let total = reuse_hits + new_handshakes;
+        let hit_rate_pct = if total == 0 {
+            0.0
+        } else {
+            ((reuse_hits as f64 / total as f64) * 1000.0).round() as f32 / 10.0
+        };
+        SshPoolStats {
+            reuse_hits,
+            new_handshakes,
+            reconnects,
+            active_sessions,
+            hit_rate_pct,
+        }
     }
 
     async fn get_or_connect(
@@ -191,6 +218,7 @@ impl SshSessionPool {
             fingerprint,
             handle: Arc::new(Mutex::new(handle)),
         });
+        self.new_handshakes.fetch_add(1, Ordering::Relaxed);
         self.sessions
             .lock()
             .await
@@ -227,8 +255,10 @@ impl SshSessionPool {
                 .await
             };
             if let Ok(Ok(ch)) = attempt {
+                self.reuse_hits.fetch_add(1, Ordering::Relaxed);
                 return Ok(ch);
             }
+            self.reconnects.fetch_add(1, Ordering::Relaxed);
             self.evict(host.id).await;
         }
 
@@ -267,8 +297,10 @@ impl SshSessionPool {
                 run_exec_on_handle(&handle, command, timeout).await
             };
             if let Ok(output) = attempt {
+                self.reuse_hits.fetch_add(1, Ordering::Relaxed);
                 return Ok((output, pooled.fingerprint.clone()));
             }
+            self.reconnects.fetch_add(1, Ordering::Relaxed);
             self.evict(host.id).await;
         }
 
