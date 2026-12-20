@@ -113,10 +113,11 @@ struct PooledSession {
     handle: Arc<Mutex<Handle<PorticoClientHandler>>>,
 }
 
-/// Maintains reusable persistent SSH sessions per host for zero-overhead probe/exec channels.
+/// Maintains reusable persistent SSH sessions per host for zero-overhead probe/exec/tunnel channels.
 pub struct SshSessionPool {
     sessions: Mutex<HashMap<HostId, Arc<PooledSession>>>,
     keepalive: std::sync::RwLock<(u64, u32)>,
+    idle_timeout_secs: std::sync::atomic::AtomicU64,
 }
 
 impl Default for SshSessionPool {
@@ -124,6 +125,8 @@ impl Default for SshSessionPool {
         Self {
             sessions: Mutex::new(HashMap::new()),
             keepalive: std::sync::RwLock::new((20, 3)),
+            // 5-minute idle TTL keeps multi-turn AI/IDE sessions feeling local without hogging sockets.
+            idle_timeout_secs: std::sync::atomic::AtomicU64::new(300),
         }
     }
 }
@@ -137,6 +140,114 @@ impl SshSessionPool {
         if let Ok(mut guard) = self.keepalive.write() {
             *guard = (interval_secs.min(300), count_max.clamp(1, 10));
         }
+    }
+
+    pub fn set_idle_timeout_secs(&self, secs: u64) {
+        self.idle_timeout_secs
+            .store(secs.clamp(30, 3600), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn idle_timeout_secs(&self) -> u64 {
+        self.idle_timeout_secs
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    async fn get_or_connect(
+        &self,
+        host: &Host,
+        endpoint_id: Uuid,
+        address: &str,
+        port: u16,
+        auth: &ResolvedAuth,
+        timeout: Duration,
+    ) -> CoreResult<Arc<PooledSession>> {
+        if let Some(pooled) = self.get_cached(host.id, endpoint_id).await {
+            return Ok(pooled);
+        }
+        let (ka_interval, ka_max) = self
+            .keepalive
+            .read()
+            .map(|g| *g)
+            .unwrap_or((20, 3));
+        let idle_secs = self.idle_timeout_secs();
+
+        let (handle, fingerprint) = connect_ssh(
+            &host.name,
+            address,
+            port,
+            &host.username,
+            auth,
+            host.fingerprint.clone(),
+            true,
+            timeout,
+            ka_interval,
+            ka_max,
+            idle_secs,
+        )
+        .await?;
+
+        let pooled = Arc::new(PooledSession {
+            endpoint_id,
+            fingerprint,
+            handle: Arc::new(Mutex::new(handle)),
+        });
+        self.sessions
+            .lock()
+            .await
+            .insert(host.id, Arc::clone(&pooled));
+        Ok(pooled)
+    }
+
+    /// Opens a `direct-tcpip` forwarding channel on the host's pooled SSH session,
+    /// silently reconnecting once if the cached transport has expired.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn open_direct_tcpip(
+        &self,
+        host: &Host,
+        endpoint_id: Uuid,
+        address: &str,
+        port: u16,
+        auth: &ResolvedAuth,
+        remote_host: &str,
+        remote_port: u16,
+        timeout: Duration,
+    ) -> CoreResult<russh::Channel<russh::client::Msg>> {
+        if let Some(pooled) = self.get_cached(host.id, endpoint_id).await {
+            let attempt = {
+                let handle = pooled.handle.lock().await;
+                tokio::time::timeout(
+                    timeout,
+                    handle.channel_open_direct_tcpip(
+                        remote_host,
+                        u32::from(remote_port),
+                        "127.0.0.1",
+                        0,
+                    ),
+                )
+                .await
+            };
+            if let Ok(Ok(ch)) = attempt {
+                return Ok(ch);
+            }
+            self.evict(host.id).await;
+        }
+
+        let pooled = self
+            .get_or_connect(host, endpoint_id, address, port, auth, timeout)
+            .await?;
+        let handle = pooled.handle.lock().await;
+        tokio::time::timeout(
+            timeout,
+            handle.channel_open_direct_tcpip(
+                remote_host,
+                u32::from(remote_port),
+                "127.0.0.1",
+                0,
+            ),
+        )
+        .await
+        .map_err(|_| CoreError::Ssh("direct-tcpip channel open timed out".into()))?
+        .map_err(|e| CoreError::Ssh(format!("direct-tcpip failed: {e}")))
     }
 
     pub async fn exec_on_host(
@@ -161,35 +272,12 @@ impl SshSessionPool {
             self.evict(host.id).await;
         }
 
-        let (ka_interval, ka_max) = self
-            .keepalive
-            .read()
-            .map(|g| *g)
-            .unwrap_or((20, 3));
-
-        // Fresh connection + cache for subsequent probes.
-        let (handle, fingerprint) = connect_ssh(
-            &host.name,
-            address,
-            port,
-            &host.username,
-            auth,
-            host.fingerprint.clone(),
-            true,
-            timeout,
-            ka_interval,
-            ka_max,
-        )
-        .await?;
-
+        let pooled = self
+            .get_or_connect(host, endpoint_id, address, port, auth, timeout)
+            .await?;
+        let handle = pooled.handle.lock().await;
         let output = run_exec_on_handle(&handle, command, timeout).await?;
-        let pooled = Arc::new(PooledSession {
-            endpoint_id,
-            fingerprint: fingerprint.clone(),
-            handle: Arc::new(Mutex::new(handle)),
-        });
-        self.sessions.lock().await.insert(host.id, pooled);
-        Ok((output, fingerprint))
+        Ok((output, pooled.fingerprint.clone()))
     }
 
     pub async fn evict(&self, host_id: HostId) {
@@ -231,6 +319,7 @@ pub async fn connect_and_exec(
         timeout,
         20,
         3,
+        300,
     )
     .await?;
     let output = run_exec_on_handle(&handle, command, timeout).await?;
@@ -251,9 +340,10 @@ async fn connect_ssh(
     timeout: Duration,
     keepalive_interval_secs: u64,
     keepalive_count_max: u32,
+    idle_timeout_secs: u64,
 ) -> CoreResult<(Handle<PorticoClientHandler>, String)> {
     let mut config = client::Config::default();
-    config.inactivity_timeout = Some(Duration::from_secs(120));
+    config.inactivity_timeout = Some(Duration::from_secs(idle_timeout_secs.clamp(30, 3600)));
     if keepalive_interval_secs > 0 {
         config.keepalive_interval = Some(Duration::from_secs(keepalive_interval_secs));
         config.keepalive_max = keepalive_count_max as usize;

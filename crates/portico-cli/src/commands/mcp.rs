@@ -1,0 +1,486 @@
+use portico_core::AppPaths;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use crate::client::{CliResult, IpcClient};
+
+const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+const MCP_INSTRUCTIONS: &str = "\
+Portico SSH & Remote Dev Bridge: Start with portico_overview. Call portico_inspect before actions (respect profile.cautions, workspaces & atomic_commands). \
+For remote projects prefer portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch (never overwrite whole files via shell), and portico_tunnel_open for local testing. \
+Paginate truncated outputs via portico_read_output(output_ref). If status=pending_approval, ask user to approve approval_id and retry.";
+
+#[derive(Debug, Deserialize)]
+struct JsonRpcReq {
+    #[serde(default)]
+    id: Option<Value>,
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+/// Runs a standard stdio MCP server (JSON-RPC 2.0 over newline-delimited stdin/stdout)
+/// backed by the local `porticod` daemon.
+pub async fn run(paths: &AppPaths) -> CliResult<()> {
+    let client = IpcClient::new(paths.ipc_endpoint());
+    let stdin = tokio::io::stdin();
+    let mut stdout = tokio::io::stdout();
+    let mut reader = BufReader::new(stdin);
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).await?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: JsonRpcReq = match serde_json::from_str(trimmed) {
+            Ok(r) => r,
+            Err(err) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("parse error: {err}") }
+                });
+                write_line(&mut stdout, &err_resp).await?;
+                continue;
+            }
+        };
+
+        // Notifications have no `id` and expect no reply.
+        let Some(id) = req.id else {
+            continue;
+        };
+
+        let resp = match handle_mcp_method(&client, &req.method, req.params).await {
+            Ok(result) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result
+            }),
+            Err(msg) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32000, "message": msg }
+            }),
+        };
+        write_line(&mut stdout, &resp).await?;
+    }
+
+    Ok(())
+}
+
+async fn handle_mcp_method(
+    client: &IpcClient,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {
+                "tools": { "listChanged": false },
+                "resources": { "subscribe": false, "listChanged": false }
+            },
+            "serverInfo": {
+                "name": "portico",
+                "version": env!("CARGO_PKG_VERSION")
+            },
+            "instructions": MCP_INSTRUCTIONS
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": tool_definitions() })),
+        "tools/call" => handle_tool_call(client, params).await,
+        "resources/list" => Ok(json!({
+            "resources": [
+                {
+                    "uri": "portico://fleet",
+                    "name": "Portico Fleet Overview",
+                    "description": "Compact live summary of all managed SSH hosts",
+                    "mimeType": "application/json"
+                },
+                {
+                    "uri": "portico://commands",
+                    "name": "Portico Atomic Commands & Playbooks",
+                    "description": "User-saved atomic commands and composed playbooks",
+                    "mimeType": "application/json"
+                }
+            ]
+        })),
+        "resources/read" => {
+            let uri = params
+                .get("uri")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing resource uri".to_string())?;
+            let data: Value = match uri {
+                "portico://fleet" => client
+                    .call("ai.overview", json!({ "refresh": false }))
+                    .await
+                    .map_err(|e| e.to_string())?,
+                "portico://commands" => {
+                    let cmds: Value = client
+                        .call("cmd.list", json!({}))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let pbs: Value = client
+                        .call("cmd.playbook_list", json!({}))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    json!({ "commands": cmds, "playbooks": pbs })
+                }
+                _ => return Err(format!("unknown resource '{uri}'")),
+            };
+            Ok(json!({
+                "contents": [{
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": serde_json::to_string(&data).unwrap_or_default()
+                }]
+            }))
+        }
+        _ => Err(format!("unsupported MCP method '{method}'")),
+    }
+}
+
+async fn handle_tool_call(client: &IpcClient, params: Value) -> Result<Value, String> {
+    let name = params
+        .get("name")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "missing tool name".to_string())?;
+    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+
+    let rpc_res: Result<Value, String> = match name {
+        "portico_overview" => client
+            .call("ai.overview", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_inspect" => client
+            .call("ai.inspect", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_service" => client
+            .call("ai.service", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_fs_list" => client
+            .call("ai.fs_list", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_fs_read" => client
+            .call("ai.fs_read", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_fs_search" => client
+            .call("ai.fs_search", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_fs_patch" => {
+            let mut a = args;
+            if let Some(obj) = a.as_object_mut() {
+                obj.entry("source").or_insert_with(|| json!("mcp"));
+            }
+            client
+                .call("ai.fs_patch", a)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "portico_fs_undo" => {
+            let mut a = args;
+            if let Some(obj) = a.as_object_mut() {
+                obj.entry("source").or_insert_with(|| json!("mcp"));
+            }
+            client
+                .call("ai.fs_undo", a)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "portico_repo_status" => client
+            .call("ai.repo_status", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_tunnel_open" => client
+            .call("ai.tunnel_open", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_tunnel_list" => client
+            .call("ai.tunnel_list", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_tunnel_close" => client
+            .call("ai.tunnel_close", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_run_atomic" => {
+            let mut a = args;
+            if let Some(obj) = a.as_object_mut() {
+                obj.entry("source").or_insert_with(|| json!("mcp"));
+            }
+            client
+                .call("ai.run_atomic", a)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "portico_exec" => {
+            let mut a = args;
+            if let Some(obj) = a.as_object_mut() {
+                obj.entry("source").or_insert_with(|| json!("mcp"));
+            }
+            client.call("ai.exec", a).await.map_err(|e| e.to_string())
+        }
+        "portico_read_output" => client
+            .call("ai.read_output", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_open_terminal" => client
+            .call("host.launch_terminal", args)
+            .await
+            .map_err(|e| e.to_string()),
+        _ => Err(format!("unknown tool '{name}'")),
+    };
+
+    match rpc_res {
+        Ok(val) => Ok(json!({
+            "content": [{
+                "type": "text",
+                "text": serde_json::to_string(&val).unwrap_or_default()
+            }],
+            "isError": false
+        })),
+        Err(err) => Ok(json!({
+            "content": [{
+                "type": "text",
+                "text": serde_json::to_string(&json!({ "error": err })).unwrap_or_default()
+            }],
+            "isError": true
+        })),
+    }
+}
+
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": "portico_overview",
+            "description": "Compact status of all SSH hosts (online, RTT, CPU/Mem/Disk/GPU/Docker, alerts).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "refresh": { "type": "boolean" } }
+            }
+        },
+        {
+            "name": "portico_inspect",
+            "description": "Single host telemetry, HostProfile cautions, unhealthy/running containers, and atomic commands.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "refresh": { "type": "boolean" },
+                    "full_containers": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": "portico_service",
+            "description": "One-shot read-only service check (Docker/systemd/brew/launchd/process) + template-compacted logs.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "service"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "service": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "portico_fs_list",
+            "description": "Read-only remote directory listing (supports workspace relative paths).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "path": { "type": "string" },
+                    "workspace": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "portico_fs_read",
+            "description": "Read bounded line slice from a remote file; returns `content_hash` for safe patching.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "path"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "path": { "type": "string" },
+                    "workspace": { "type": "string" },
+                    "start": { "type": "integer" },
+                    "count": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "portico_fs_search",
+            "description": "Fast read-only remote code search (auto rg -> grep, skips .git/target/node_modules).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "pattern"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "pattern": { "type": "string" },
+                    "path": { "type": "string" },
+                    "workspace": { "type": "string" },
+                    "glob": { "type": "string" },
+                    "max_results": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "portico_fs_patch",
+            "description": "Exact search-replace patch on remote file with optimistic hash lock, .bak backup & L2 diff approval.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "path", "old_text", "new_text"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "path": { "type": "string" },
+                    "workspace": { "type": "string" },
+                    "old_text": { "type": "string" },
+                    "new_text": { "type": "string" },
+                    "replace_all": { "type": "boolean" },
+                    "expected_hash": { "type": "string" },
+                    "approval_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "portico_fs_undo",
+            "description": "Restore a patched remote file from its `.portico.bak` backup (L2 controlled).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "path"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "path": { "type": "string" },
+                    "workspace": { "type": "string" },
+                    "backup_path": { "type": "string" },
+                    "approval_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "portico_repo_status",
+            "description": "Compact remote repo snapshot: git branch, dirty files, diff stat, and 2-level tree.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "path": { "type": "string" },
+                    "workspace": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "portico_tunnel_open",
+            "description": "Open a loopback-only (127.0.0.1) SSH local port forward with auto-expiry TTL.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "remote_port"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "remote_host": { "type": "string" },
+                    "remote_port": { "type": "integer" },
+                    "local_port": { "type": "integer" },
+                    "ttl_secs": { "type": "integer" },
+                    "label": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "portico_tunnel_list",
+            "description": "List active daemon-managed SSH local port forwards.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "portico_tunnel_close",
+            "description": "Close an active SSH tunnel by ID.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": { "id": { "type": "string" } }
+            }
+        },
+        {
+            "name": "portico_run_atomic",
+            "description": "Run a saved atomic command or playbook on a host.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "command"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "command": { "type": "string" },
+                    "params": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "approval_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "portico_exec",
+            "description": "Policy-gated remote command (L1/L2/L3 approval + template log compaction).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "command"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "command": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "workspace": { "type": "string" },
+                    "sample_secs": { "type": "integer" },
+                    "max_lines": { "type": "integer" },
+                    "raw": { "type": "boolean" },
+                    "approval_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "portico_read_output",
+            "description": "Paginate 1-based line range from a compacted output_ref.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["output_ref"],
+                "properties": {
+                    "output_ref": { "type": "string" },
+                    "start_line": { "type": "integer" },
+                    "count": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "portico_open_terminal",
+            "description": "Open a native external terminal window connected to the host for the user.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "working_dir": { "type": "string" }
+                }
+            }
+        }
+    ])
+}
+
+async fn write_line(stdout: &mut tokio::io::Stdout, val: &Value) -> CliResult<()> {
+    let mut bytes = serde_json::to_vec(val)?;
+    bytes.push(b'\n');
+    stdout.write_all(&bytes).await?;
+    stdout.flush().await?;
+    Ok(())
+}

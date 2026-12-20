@@ -1,0 +1,1053 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use portico_core::agent::{detect_agents, install_agents, uninstall_agents, user_home_dir};
+use portico_core::ai::remote_dev::{
+    build_fs_read_with_hash_command, resolve_workspace_and_path, split_hash_prefix,
+    wrap_command_with_context,
+};
+use portico_core::ai::{classify_command, compact_output, compact_output_with_options};
+use portico_core::ssh::terminal::shell_quote;
+use portico_core::ssh::{resolve_host_auth, select_endpoint};
+use portico_core::{CommandStore, CoreError};
+use portico_protocol::{
+    AiAtomicBrief, AiContainerBrief, AiExecRequest, AiExecResponse, AiExecStatus, AiFleetOverview,
+    AiHostBrief, AiHostInspect, AiPlaybookBrief, AiRunAtomicRequest, AiServiceReport,
+    ApprovalState, CreateAtomicCommandInput, CreatePlaybookInput, Host, HostSnapshot, ProbeMode,
+    RiskLevel,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::dispatch::run_and_cache_probe;
+use crate::state::DaemonState;
+
+pub async fn dispatch(
+    state: &Arc<DaemonState>,
+    method: &str,
+    params: Value,
+) -> Result<Value, CoreError> {
+    match method {
+        // --- AI Token-Efficient Read & Intent Verbs ---
+        "ai.overview" => {
+            #[derive(Deserialize, Default)]
+            struct Params {
+                #[serde(default)]
+                refresh: bool,
+            }
+            let p: Params = parse_params_or_default(params)?;
+            let overview = handle_ai_overview(state, p.refresh).await;
+            Ok(serde_json::to_value(overview)?)
+        }
+        "ai.inspect" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                #[serde(default = "default_true")]
+                refresh: bool,
+                #[serde(default)]
+                full_containers: bool,
+            }
+            let p: Params = parse_params(params)?;
+            let inspect = handle_ai_inspect(state, &p.host, p.refresh, p.full_containers).await?;
+            Ok(serde_json::to_value(inspect)?)
+        }
+        "ai.service" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                service: String,
+            }
+            let p: Params = parse_params(params)?;
+            let report = handle_ai_service(state, &p.host, &p.service).await?;
+            Ok(serde_json::to_value(report)?)
+        }
+        "ai.fs_list" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                #[serde(default)]
+                path: Option<String>,
+                #[serde(default)]
+                workspace: Option<String>,
+            }
+            let p: Params = parse_params(params)?;
+            let host_obj = resolve_host_fuzzy(state, &p.host).await?;
+            let ctx = resolve_workspace_and_path(
+                &host_obj,
+                p.workspace.as_deref(),
+                None,
+                p.path.as_deref(),
+            )?;
+            let cmd = format!("ls -la {}", shell_quote(&ctx.target_path));
+            let resp = execute_controlled(
+                state,
+                AiExecRequest {
+                    host: p.host,
+                    command: cmd,
+                    cwd: None,
+                    workspace: None,
+                    sample_secs: Some(6),
+                    max_lines: Some(60),
+                    raw: true,
+                    approval_id: None,
+                    source: Some("ai.fs_list".into()),
+                },
+                Some(RiskLevel::ReadOnly),
+            )
+            .await?;
+            Ok(serde_json::to_value(resp)?)
+        }
+        "ai.fs_read" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                path: String,
+                #[serde(default)]
+                workspace: Option<String>,
+                #[serde(default = "default_one")]
+                start: usize,
+                #[serde(default = "default_eighty")]
+                count: usize,
+            }
+            let p: Params = parse_params(params)?;
+            let host_obj = resolve_host_fuzzy(state, &p.host).await?;
+            let ctx = resolve_workspace_and_path(
+                &host_obj,
+                p.workspace.as_deref(),
+                None,
+                Some(&p.path),
+            )?;
+            let start = p.start.max(1);
+            let count = p.count.clamp(1, 200);
+            let end = start + count - 1;
+            let cmd = build_fs_read_with_hash_command(&ctx.target_path, start, end);
+            let (stdout, stderr, exit_code) =
+                run_raw_ssh(state, &host_obj, &cmd, Duration::from_secs(8)).await?;
+            let (content_hash, body) = split_hash_prefix(&stdout);
+            let combined = if stderr.trim().is_empty() {
+                body
+            } else if body.trim().is_empty() {
+                stderr
+            } else {
+                format!("{body}\n--- stderr ---\n{stderr}")
+            };
+            let compacted = compact_output_with_options(&combined, Some(count), true);
+            let output_ref = if compacted.truncated || compacted.total_lines > 20 {
+                Some(state.output_buffer.store(compacted.full_cleaned_lines).await)
+            } else {
+                None
+            };
+            let resp = AiExecResponse {
+                status: if exit_code.unwrap_or(0) == 0 {
+                    AiExecStatus::Ok
+                } else {
+                    AiExecStatus::Error
+                },
+                host: host_obj.name,
+                risk: RiskLevel::ReadOnly,
+                exit_code,
+                summary: Some(format!(
+                    "path={} lines={}-{}",
+                    ctx.target_path,
+                    start,
+                    start + compacted.total_lines.saturating_sub(1)
+                )),
+                errors: compacted.errors,
+                lines: compacted.lines,
+                total_lines: compacted.total_lines,
+                truncated: compacted.truncated,
+                output_ref,
+                content_hash,
+                approval_id: None,
+                reason: None,
+                action_hint: None,
+            };
+            Ok(serde_json::to_value(resp)?)
+        }
+        "ai.exec" => {
+            let req: AiExecRequest = parse_params(params)?;
+            let resp = execute_controlled(state, req, None).await?;
+            Ok(serde_json::to_value(resp)?)
+        }
+        "ai.run_atomic" => {
+            let req: AiRunAtomicRequest = parse_params(params)?;
+            let resp = handle_run_atomic(state, req).await?;
+            Ok(serde_json::to_value(resp)?)
+        }
+        "ai.read_output" => {
+            #[derive(Deserialize)]
+            struct Params {
+                output_ref: String,
+                #[serde(default = "default_one")]
+                start_line: usize,
+                #[serde(default = "default_sixty")]
+                count: usize,
+            }
+            let p: Params = parse_params(params)?;
+            let page = state
+                .output_buffer
+                .read_page(&p.output_ref, p.start_line, p.count)
+                .await?;
+            Ok(serde_json::to_value(page)?)
+        }
+
+        // --- Atomic Commands, Playbooks & Custom Policy Rules ---
+        "cmd.list" => {
+            let cmds = state.commands.read().await;
+            Ok(serde_json::to_value(cmds.list_commands())?)
+        }
+        "cmd.add" => {
+            let input: CreateAtomicCommandInput = parse_params(params)?;
+            let mut cmds = state.commands.write().await;
+            let created = cmds.add_command(input)?;
+            Ok(serde_json::to_value(created)?)
+        }
+        "cmd.remove" => {
+            #[derive(Deserialize)]
+            struct Params {
+                query: String,
+            }
+            let p: Params = parse_params(params)?;
+            let mut cmds = state.commands.write().await;
+            let removed = cmds.remove_command(&p.query)?;
+            Ok(serde_json::to_value(removed)?)
+        }
+        "cmd.playbook_list" => {
+            let cmds = state.commands.read().await;
+            Ok(serde_json::to_value(cmds.list_playbooks())?)
+        }
+        "cmd.playbook_add" => {
+            let input: CreatePlaybookInput = parse_params(params)?;
+            let mut cmds = state.commands.write().await;
+            let created = cmds.add_playbook(input)?;
+            Ok(serde_json::to_value(created)?)
+        }
+        "cmd.policy_list" => {
+            let cmds = state.commands.read().await;
+            Ok(serde_json::to_value(cmds.list_policy_rules())?)
+        }
+        "cmd.policy_add" => {
+            #[derive(Deserialize)]
+            struct Params {
+                pattern: String,
+                risk_level: RiskLevel,
+                #[serde(default)]
+                reason: Option<String>,
+            }
+            let p: Params = parse_params(params)?;
+            let mut cmds = state.commands.write().await;
+            let rule = cmds.add_policy_rule(p.pattern, p.risk_level, p.reason)?;
+            Ok(serde_json::to_value(rule)?)
+        }
+
+        // --- Approval Queue (shared with Desktop UI & CLI) ---
+        "approval.list" => {
+            #[derive(Deserialize, Default)]
+            struct Params {
+                #[serde(default = "default_true")]
+                only_pending: bool,
+            }
+            let p: Params = parse_params_or_default(params)?;
+            let list = state.approvals.list(p.only_pending).await;
+            Ok(serde_json::to_value(list)?)
+        }
+        "approval.decide" => {
+            #[derive(Deserialize)]
+            struct Params {
+                id: Uuid,
+                approve: bool,
+            }
+            let p: Params = parse_params(params)?;
+            let rec = state.approvals.decide(p.id, p.approve).await?;
+            Ok(serde_json::to_value(rec)?)
+        }
+
+        // --- Auto-Detection & Incremental Agent Installer ---
+        "agent.detect" => {
+            let home = user_home_dir()?;
+            Ok(serde_json::to_value(detect_agents(&home))?)
+        }
+        "agent.install" => {
+            #[derive(Deserialize, Default)]
+            struct Params {
+                #[serde(default)]
+                targets: Vec<String>,
+                #[serde(default = "default_true")]
+                include_mcp: bool,
+            }
+            let p: Params = parse_params_or_default(params)?;
+            let home = user_home_dir()?;
+            let report = install_agents(&home, &state.portico_bin, &p.targets, p.include_mcp)?;
+            Ok(serde_json::to_value(report)?)
+        }
+        "agent.uninstall" => {
+            #[derive(Deserialize, Default)]
+            struct Params {
+                #[serde(default)]
+                targets: Vec<String>,
+            }
+            let p: Params = parse_params_or_default(params)?;
+            let home = user_home_dir()?;
+            let report = uninstall_agents(&home, &p.targets)?;
+            Ok(serde_json::to_value(report)?)
+        }
+
+        _ => Err(CoreError::InvalidInput(format!("unknown method '{method}'"))),
+    }
+}
+
+async fn handle_ai_overview(state: &Arc<DaemonState>, refresh: bool) -> AiFleetOverview {
+    let hosts: Vec<Host> = state.hosts.read().await.list().to_vec();
+    let existing = state.snapshots.read().await.clone();
+
+    let mut to_probe = Vec::new();
+    for h in &hosts {
+        if h.probe_policy.mode != ProbeMode::Off && (refresh || !existing.contains_key(&h.id)) {
+            to_probe.push(h.clone());
+        }
+    }
+
+    let mut handles = Vec::with_capacity(to_probe.len());
+    for h in to_probe {
+        let st = Arc::clone(state);
+        handles.push(tokio::spawn(async move {
+            run_and_cache_probe(&st, &h, false, false).await
+        }));
+    }
+    for handle in handles {
+        let _ = handle.await;
+    }
+
+    let snaps = state.snapshots.read().await;
+    let mut briefs = Vec::with_capacity(hosts.len());
+    let mut online = 0usize;
+
+    for h in &hosts {
+        let snap = snaps.get(&h.id);
+        let brief = build_host_brief(h, snap);
+        if brief.up {
+            online += 1;
+        }
+        briefs.push(brief);
+    }
+
+    let vault_locked = {
+        let v = state.vault.read().await;
+        v.is_initialized() && !v.is_unlocked()
+    };
+    let action_hint = if vault_locked {
+        Some("Portico vault is locked; ask the user to unlock it in Portico Desktop if key-based hosts fail auth.".into())
+    } else if hosts.is_empty() {
+        Some("No hosts configured yet. Ask the user to add hosts or import ~/.ssh/config in Portico.".into())
+    } else {
+        None
+    };
+
+    AiFleetOverview {
+        total: hosts.len(),
+        online,
+        hosts: briefs,
+        action_hint,
+    }
+}
+
+async fn handle_ai_inspect(
+    state: &Arc<DaemonState>,
+    host_query: &str,
+    refresh: bool,
+    full_containers: bool,
+) -> Result<AiHostInspect, CoreError> {
+    let host = resolve_host_fuzzy(state, host_query).await?;
+    let snap = if refresh {
+        run_and_cache_probe(state, &host, true, true).await
+    } else if let Some(cached) = state.snapshots.read().await.get(&host.id).cloned() {
+        cached
+    } else {
+        run_and_cache_probe(state, &host, true, true).await
+    };
+
+    let (atomic_commands, playbooks) = {
+        let store = state.commands.read().await;
+        let cmds = store
+            .commands_for_tags(&host.tags)
+            .into_iter()
+            .map(|c| AiAtomicBrief {
+                name: c.name,
+                description: c.description,
+                risk: c.risk_level,
+                params: c.params.into_iter().map(|p| p.name).collect(),
+            })
+            .collect();
+        let pbs = store
+            .playbooks_for_tags(&host.tags)
+            .into_iter()
+            .map(|p| AiPlaybookBrief {
+                name: p.name,
+                description: p.description,
+                step_count: p.steps.len(),
+            })
+            .collect();
+        (cmds, pbs)
+    };
+
+    let via = snap
+        .active_endpoint
+        .as_ref()
+        .map(|e| format!("{} {}ms", e.label, e.rtt_ms));
+    let mem_summary = snap.memory.as_ref().map(|m| {
+        format!(
+            "{}/{} ({:.0}%)",
+            short_bytes(m.used_bytes),
+            short_bytes(m.total_bytes),
+            pct(m.used_bytes, m.total_bytes)
+        )
+    });
+    let disks = snap
+        .disks
+        .iter()
+        .map(|d| {
+            format!(
+                "{}: {}/{} ({:.0}%)",
+                d.mount_point,
+                short_bytes(d.used_bytes),
+                short_bytes(d.total_bytes),
+                pct(d.used_bytes, d.total_bytes)
+            )
+        })
+        .collect();
+    let gpus = snap
+        .gpus
+        .iter()
+        .map(|g| {
+            let mut parts = vec![g.name.clone()];
+            if let Some(u) = g.utilization_percent {
+                parts.push(format!("{u:.0}%"));
+            }
+            if let Some(t) = g.temperature_celsius {
+                parts.push(format!("{t:.0}C"));
+            }
+            parts.join(" ")
+        })
+        .collect();
+    let running_count = snap.containers.iter().filter(|c| c.state == "running").count();
+    let containers_summary = if snap.containers.is_empty() {
+        None
+    } else {
+        Some(format!("{running_count}/{} running", snap.containers.len()))
+    };
+
+    let mut unhealthy_containers = Vec::new();
+    let mut running_containers = Vec::new();
+    let mut full_list = Vec::new();
+
+    for c in &snap.containers {
+        let brief = AiContainerBrief {
+            name: c.name.clone(),
+            state: c.state.clone(),
+            status: c.status.clone(),
+            cpu: c.cpu_percent,
+        };
+        if full_containers {
+            full_list.push(brief);
+        } else if c.state != "running" || c.status.to_ascii_lowercase().contains("unhealthy") {
+            unhealthy_containers.push(brief);
+        } else if let Some(cpu) = c.cpu_percent.filter(|v| *v >= 1.0) {
+            running_containers.push(format!("{} ({cpu:.1}%)", c.name));
+        } else {
+            running_containers.push(c.name.clone());
+        }
+    }
+
+    let action_hint = snap.error.as_deref().map(build_error_hint);
+
+    Ok(AiHostInspect {
+        name: host.name,
+        up: snap.reachable && snap.error.is_none(),
+        via,
+        os: snap
+            .system_info
+            .as_ref()
+            .and_then(|s| s.os_name.clone())
+            .or(host.profile.os_hint.clone()),
+        cpu_pct: snap.cpu_percent.map(|v| (v * 10.0).round() / 10.0),
+        mem_summary,
+        disks,
+        gpus,
+        containers_summary,
+        unhealthy_containers,
+        running_containers,
+        containers: full_list,
+        profile: host.profile,
+        atomic_commands,
+        playbooks,
+        err: snap.error,
+        action_hint,
+    })
+}
+
+async fn handle_ai_service(
+    state: &Arc<DaemonState>,
+    host_query: &str,
+    service: &str,
+) -> Result<AiServiceReport, CoreError> {
+    let host = resolve_host_fuzzy(state, host_query).await?;
+    let svc = service.trim();
+    if svc.is_empty() {
+        return Err(CoreError::InvalidInput("service name cannot be empty".into()));
+    }
+    let q_svc = shell_quote(svc);
+
+    // Strictly read-only multi-OS service probe (Docker -> systemd -> brew/launchctl -> process).
+    // Prepend common macOS/Homebrew/Docker/OrbStack paths because non-interactive SSH omits login PATH.
+    let script = format!(
+        "sh -c 'PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin:$HOME/.docker/bin:$HOME/.orbstack/bin:$HOME/.rd/bin:/Applications/Docker.app/Contents/Resources/bin\"; export PATH; \
+         SVC={q_svc}; \
+         if command -v docker >/dev/null 2>&1; then \
+           LINE=$(docker ps -a --format \"{{{{.Names}}}}\\t{{{{.State}}}}\\t{{{{.Status}}}}\" 2>/dev/null | grep -iF \"$SVC\" | head -n 1); \
+         else \
+           LINE=\"\"; \
+         fi; \
+         if [ -n \"$LINE\" ]; then \
+           NAME=$(printf \"%s\" \"$LINE\" | cut -f1); STATE=$(printf \"%s\" \"$LINE\" | cut -f2); DETAIL=$(printf \"%s\" \"$LINE\" | cut -f3); \
+           printf \"KIND=docker\\nSTATE=%s\\nDETAIL=%s\\n---LOGS---\\n\" \"$STATE\" \"$DETAIL\"; \
+           docker logs --tail 60 \"$NAME\" 2>&1; \
+         elif command -v systemctl >/dev/null 2>&1 && systemctl status \"$SVC\" --no-pager 2>&1 | head -n 12 | grep -q \"Loaded:\"; then \
+           STATE=$(systemctl is-active \"$SVC\" 2>/dev/null || echo unknown); \
+           printf \"KIND=systemd\\nSTATE=%s\\nDETAIL=systemd unit\\n---LOGS---\\n\" \"$STATE\"; \
+           journalctl -u \"$SVC\" -n 60 --no-pager 2>&1 || systemctl status \"$SVC\" --no-pager 2>&1; \
+         elif command -v brew >/dev/null 2>&1 && brew services list 2>/dev/null | grep -iF \"$SVC\" >/dev/null 2>&1; then \
+           LINE=$(brew services list 2>/dev/null | grep -iF \"$SVC\" | head -n 1); \
+           STATE=$(printf \"%s\" \"$LINE\" | awk \"{{print \\$2}}\"); \
+           printf \"KIND=brew_service\\nSTATE=%s\\nDETAIL=%s\\n---LOGS---\\n\" \"$STATE\" \"$LINE\"; \
+         elif command -v launchctl >/dev/null 2>&1 && launchctl list 2>/dev/null | grep -iF \"$SVC\" >/dev/null 2>&1; then \
+           LINE=$(launchctl list 2>/dev/null | grep -iF \"$SVC\" | head -n 1); \
+           printf \"KIND=launchd\\nSTATE=loaded\\nDETAIL=%s\\n---LOGS---\\n\" \"$LINE\"; \
+         elif pgrep -af \"$SVC\" 2>/dev/null | grep -v \"sh -c\" >/dev/null 2>&1; then \
+           PROCS=$(pgrep -af \"$SVC\" 2>/dev/null | grep -v \"sh -c\" | head -n 10); \
+           printf \"KIND=process\\nSTATE=running\\nDETAIL=matched process\\n---LOGS---\\n%s\\n\" \"$PROCS\"; \
+         else \
+           printf \"KIND=unknown\\nSTATE=not_found\\nDETAIL=no matching docker/systemd/brew/launchd/process found\\n---LOGS---\\n\"; \
+         fi'"
+    );
+
+    let (stdout, stderr, _exit) = run_raw_ssh(state, &host, &script, Duration::from_secs(10)).await?;
+    let mut kind = "unknown".to_string();
+    let mut svc_state = "unknown".to_string();
+    let mut detail = None;
+    let logs_raw = if let Some((head, tail)) = stdout.split_once("---LOGS---") {
+        for line in head.lines() {
+            if let Some(v) = line.strip_prefix("KIND=") {
+                kind = v.trim().to_string();
+            } else if let Some(v) = line.strip_prefix("STATE=") {
+                svc_state = v.trim().to_string();
+            } else if let Some(v) = line.strip_prefix("DETAIL=") {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    detail = Some(trimmed.to_string());
+                }
+            }
+        }
+        tail.trim_start_matches('\n').to_string()
+    } else {
+        format!("{stdout}\n{stderr}")
+    };
+
+    let compacted = compact_output(&logs_raw, Some(25));
+    let output_ref = if compacted.total_lines > 0 {
+        Some(state.output_buffer.store(compacted.full_cleaned_lines).await)
+    } else {
+        None
+    };
+
+    let action_hint = if svc_state == "not_found" {
+        Some("Service not matched directly; inspect host.profile.key_services or run `ai exec <host> \"ps aux | grep -i <name>\"`.".into())
+    } else if compacted.truncated {
+        Some("Logs compacted; use read-output with output_ref to inspect more lines.".into())
+    } else {
+        None
+    };
+
+    Ok(AiServiceReport {
+        host: host.name,
+        service: svc.to_string(),
+        kind,
+        state: svc_state,
+        detail,
+        errors_recent: compacted.errors,
+        tail: compacted.lines,
+        output_ref,
+        total_lines: compacted.total_lines,
+        action_hint,
+    })
+}
+
+async fn handle_run_atomic(
+    state: &Arc<DaemonState>,
+    req: AiRunAtomicRequest,
+) -> Result<AiExecResponse, CoreError> {
+    let (rendered_cmd, declared_risk) = {
+        let store = state.commands.read().await;
+        if let Some(cmd) = store.find_command(&req.command) {
+            let rendered = CommandStore::render_command(cmd, &req.params)?;
+            (rendered, cmd.risk_level)
+        } else if let Some(pb) = store.find_playbook(&req.command) {
+            let mut parts = Vec::with_capacity(pb.steps.len());
+            let mut max_risk = RiskLevel::ReadOnly;
+            for step in &pb.steps {
+                let step_cmd = store
+                    .find_command(&step.command_id.to_string())
+                    .ok_or_else(|| {
+                        CoreError::NotFound(format!("playbook step '{}'", step.command_id))
+                    })?;
+                if step_cmd.risk_level > max_risk {
+                    max_risk = step_cmd.risk_level;
+                }
+                parts.push(CommandStore::render_command(step_cmd, &req.params)?);
+            }
+            (parts.join(" && "), max_risk)
+        } else {
+            return Err(CoreError::NotFound(format!(
+                "atomic command or playbook '{}'",
+                req.command
+            )));
+        }
+    };
+
+    execute_controlled(
+        state,
+        AiExecRequest {
+            host: req.host,
+            command: rendered_cmd,
+            cwd: None,
+            workspace: None,
+            sample_secs: Some(12),
+            max_lines: Some(50),
+            raw: false,
+            approval_id: req.approval_id,
+            source: req.source.or_else(|| Some(format!("atomic:{}", req.command))),
+        },
+        Some(declared_risk),
+    )
+    .await
+}
+
+async fn execute_controlled(
+    state: &Arc<DaemonState>,
+    req: AiExecRequest,
+    min_risk_floor: Option<RiskLevel>,
+) -> Result<AiExecResponse, CoreError> {
+    let host = resolve_host_fuzzy(state, &req.host).await?;
+    let policy_rules = state.commands.read().await.list_policy_rules().to_vec();
+    let eval = classify_command(&req.command, &policy_rules);
+
+    let effective_risk = match min_risk_floor {
+        Some(floor) if floor > eval.risk => floor,
+        _ => eval.risk,
+    };
+
+    // Enforce 3-tier safety gate for L2/L3 commands.
+    if effective_risk != RiskLevel::ReadOnly {
+        if let Some(approval_id) = req.approval_id {
+            match state
+                .approvals
+                .verify_and_consume(approval_id, &host.name, &req.command)
+                .await?
+            {
+                ApprovalState::Approved => {}
+                ApprovalState::Rejected => {
+                    return Ok(AiExecResponse {
+                        status: AiExecStatus::Rejected,
+                        host: host.name,
+                        risk: effective_risk,
+                        exit_code: None,
+                        summary: Some("Command was rejected by the user.".into()),
+                        errors: Vec::new(),
+                        lines: Vec::new(),
+                        total_lines: 0,
+                        truncated: false,
+                        output_ref: None,
+                        content_hash: None,
+                        approval_id: Some(approval_id),
+                        reason: Some(eval.reason),
+                        action_hint: Some(
+                            "User rejected this operation; do not retry or attempt workarounds."
+                                .into(),
+                        ),
+                    });
+                }
+                ApprovalState::Pending => {
+                    return Ok(AiExecResponse {
+                        status: AiExecStatus::PendingApproval,
+                        host: host.name,
+                        risk: effective_risk,
+                        exit_code: None,
+                        summary: Some("Still waiting for user approval.".into()),
+                        errors: Vec::new(),
+                        lines: Vec::new(),
+                        total_lines: 0,
+                        truncated: false,
+                        output_ref: None,
+                        content_hash: None,
+                        approval_id: Some(approval_id),
+                        reason: Some(eval.reason),
+                        action_hint: Some(format!(
+                            "Ask user to approve in Portico Desktop or run `portico approval approve {approval_id}`."
+                        )),
+                    });
+                }
+                ApprovalState::Expired => {
+                    return Ok(AiExecResponse {
+                        status: AiExecStatus::Error,
+                        host: host.name,
+                        risk: effective_risk,
+                        exit_code: None,
+                        summary: Some("Approval expired.".into()),
+                        errors: Vec::new(),
+                        lines: Vec::new(),
+                        total_lines: 0,
+                        truncated: false,
+                        output_ref: None,
+                        content_hash: None,
+                        approval_id: Some(approval_id),
+                        reason: Some("approval request timed out".into()),
+                        action_hint: Some("Re-submit the request to create a fresh approval.".into()),
+                    });
+                }
+            }
+        } else {
+            let rec = state
+                .approvals
+                .create_pending(
+                    host.name.clone(),
+                    req.command.clone(),
+                    effective_risk,
+                    eval.reason.clone(),
+                    host.profile.cautions.clone(),
+                    req.source.clone(),
+                )
+                .await;
+            return Ok(AiExecResponse {
+                status: AiExecStatus::PendingApproval,
+                host: host.name,
+                risk: effective_risk,
+                exit_code: None,
+                summary: Some(format!(
+                    "Approval required ({:?}) before executing on host.",
+                    effective_risk
+                )),
+                errors: Vec::new(),
+                lines: Vec::new(),
+                total_lines: 0,
+                truncated: false,
+                output_ref: None,
+                content_hash: None,
+                approval_id: Some(rec.id),
+                reason: Some(eval.reason),
+                action_hint: Some(format!(
+                    "Ask user to confirm in Portico Desktop or run `portico approval approve {}`, then re-run with --approval-id {}.",
+                    rec.id, rec.id
+                )),
+            });
+        }
+    }
+
+    let timeout = Duration::from_secs(req.sample_secs.unwrap_or(10).clamp(1, 60));
+    let ctx = if req.cwd.is_some() || req.workspace.is_some() {
+        Some(resolve_workspace_and_path(
+            &host,
+            req.workspace.as_deref(),
+            req.cwd.as_deref(),
+            None,
+        )?)
+    } else {
+        None
+    };
+    let exec_cmd = wrap_command_with_context(
+        &req.command,
+        ctx.as_ref().and_then(|c| c.cwd.as_deref()),
+        ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
+    );
+    match run_raw_ssh(state, &host, &exec_cmd, timeout).await {
+        Ok((stdout, stderr, exit_code)) => {
+            let combined = if stderr.trim().is_empty() {
+                stdout
+            } else if stdout.trim().is_empty() {
+                stderr
+            } else {
+                format!("{stdout}\n--- stderr ---\n{stderr}")
+            };
+            let compacted = compact_output_with_options(&combined, req.max_lines, req.raw);
+            let output_ref = if compacted.truncated || compacted.total_lines > 20 {
+                Some(state.output_buffer.store(compacted.full_cleaned_lines).await)
+            } else {
+                None
+            };
+            Ok(AiExecResponse {
+                status: AiExecStatus::Ok,
+                host: host.name,
+                risk: effective_risk,
+                exit_code,
+                summary: Some(format!(
+                    "exit={} lines={}{}",
+                    exit_code.map(|c| c.to_string()).unwrap_or_else(|| "none".into()),
+                    compacted.total_lines,
+                    if compacted.truncated { " (compacted)" } else { "" }
+                )),
+                errors: compacted.errors,
+                lines: compacted.lines,
+                total_lines: compacted.total_lines,
+                truncated: compacted.truncated,
+                output_ref,
+                content_hash: None,
+                approval_id: req.approval_id,
+                reason: None,
+                action_hint: if compacted.truncated {
+                    Some("Use read-output with output_ref to paginate omitted lines.".into())
+                } else {
+                    None
+                },
+            })
+        }
+        Err(err) => Ok(AiExecResponse {
+            status: AiExecStatus::Error,
+            host: host.name,
+            risk: effective_risk,
+            exit_code: None,
+            summary: Some(err.to_string()),
+            errors: vec![err.to_string()],
+            lines: Vec::new(),
+            total_lines: 0,
+            truncated: false,
+            output_ref: None,
+            content_hash: None,
+            approval_id: req.approval_id,
+            reason: None,
+            action_hint: Some(build_error_hint(&err.to_string())),
+        }),
+    }
+}
+
+pub(crate) async fn run_raw_ssh(
+    state: &Arc<DaemonState>,
+    host: &Host,
+    command: &str,
+    timeout: Duration,
+) -> Result<(String, String, Option<u32>), CoreError> {
+    let selection = select_endpoint(host, Some(Duration::from_millis(2000))).await;
+    let endpoint = selection
+        .selected
+        .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
+    let auth = {
+        let vault = state.vault.read().await;
+        resolve_host_auth(host, &vault)?
+    };
+    let (out, fp) = state
+        .ssh_pool
+        .exec_on_host(
+            host,
+            endpoint.endpoint_id,
+            &endpoint.address,
+            endpoint.port,
+            &auth,
+            command,
+            timeout,
+        )
+        .await?;
+    if host.fingerprint.is_none() && !fp.is_empty() {
+        let mut hosts = state.hosts.write().await;
+        let _ = hosts.update_auth_and_fingerprint(host.id, None, Some(fp));
+    }
+    Ok((out.stdout, out.stderr, out.exit_code))
+}
+
+pub(crate) async fn resolve_host_fuzzy(state: &Arc<DaemonState>, query: &str) -> Result<Host, CoreError> {
+    let hosts = state.hosts.read().await;
+    if let Some(exact) = hosts.find(query) {
+        return Ok(exact.clone());
+    }
+    let needle = query.trim().to_ascii_lowercase();
+    let matches: Vec<&Host> = hosts
+        .list()
+        .iter()
+        .filter(|h| {
+            h.name.to_ascii_lowercase().contains(&needle)
+                || h.alias
+                    .as_deref()
+                    .map(|a| a.to_ascii_lowercase().contains(&needle))
+                    .unwrap_or(false)
+        })
+        .collect();
+    match matches.len() {
+        1 => Ok(matches[0].clone()),
+        0 => Err(CoreError::NotFound(format!(
+            "host '{query}' not found; run `ai overview` to see available host names"
+        ))),
+        _ => {
+            let names = matches
+                .iter()
+                .map(|h| h.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(CoreError::InvalidInput(format!(
+                "ambiguous host '{query}'; matches: {names}"
+            )))
+        }
+    }
+}
+
+fn build_host_brief(host: &Host, snap: Option<&HostSnapshot>) -> AiHostBrief {
+    let Some(s) = snap else {
+        return AiHostBrief {
+            name: host.name.clone(),
+            group: host.group.clone(),
+            up: false,
+            via: None,
+            cpu: None,
+            mem: None,
+            disk: None,
+            gpu: None,
+            docker: None,
+            hw: host.profile.hardware.clone(),
+            warn: Vec::new(),
+            err: Some("not probed yet".into()),
+        };
+    };
+
+    let up = s.reachable && s.error.is_none();
+    let via = s
+        .active_endpoint
+        .as_ref()
+        .map(|e| format!("{} {}ms", e.label, e.rtt_ms));
+    let cpu = s.cpu_percent.map(|v| v.round().clamp(0.0, 100.0) as u8);
+    let mem = s
+        .memory
+        .as_ref()
+        .map(|m| pct(m.used_bytes, m.total_bytes).round().clamp(0.0, 100.0) as u8);
+    let root_disk = s
+        .disks
+        .iter()
+        .find(|d| d.mount_point == "/")
+        .or_else(|| s.disks.first());
+    let disk = root_disk.map(|d| pct(d.used_bytes, d.total_bytes).round().clamp(0.0, 100.0) as u8);
+    let gpu = s.gpus.first().map(|g| {
+        let u = g
+            .utilization_percent
+            .map(|v| format!("{v:.0}%"))
+            .unwrap_or_else(|| "-".into());
+        let t = g
+            .temperature_celsius
+            .map(|v| format!(" {v:.0}C"))
+            .unwrap_or_default();
+        format!("{u}{t}")
+    });
+    let docker = if s.containers.is_empty() {
+        None
+    } else {
+        let running = s.containers.iter().filter(|c| c.state == "running").count();
+        Some(format!("{running}/{}", s.containers.len()))
+    };
+
+    let mut warn = Vec::new();
+    if cpu.unwrap_or(0) >= 85 {
+        warn.push(format!("high cpu {}%", cpu.unwrap()));
+    }
+    if mem.unwrap_or(0) >= 90 {
+        warn.push(format!("high mem {}%", mem.unwrap()));
+    }
+    if disk.unwrap_or(0) >= 90 {
+        warn.push(format!("high disk {}%", disk.unwrap()));
+    }
+    for c in &s.containers {
+        if c.state != "running" {
+            warn.push(format!("container {} {}", c.name, c.state));
+        }
+    }
+
+    let group = host
+        .group
+        .as_deref()
+        .filter(|g| !g.eq_ignore_ascii_case("imported"))
+        .map(str::to_string);
+
+    AiHostBrief {
+        name: host.name.clone(),
+        group,
+        up,
+        via,
+        cpu,
+        mem,
+        disk,
+        gpu,
+        docker,
+        hw: host.profile.hardware.clone(),
+        warn,
+        err: s.error.clone(),
+    }
+}
+
+fn build_error_hint(err: &str) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("vault is locked") {
+        "Vault is locked; ask the user to unlock it in Portico Desktop or via `portico vault unlock`.".into()
+    } else if lower.contains("unreachable") || lower.contains("timed out") {
+        "Host unreachable on all configured endpoints; check network/VPN or ask user.".into()
+    } else if lower.contains("fingerprint mismatch") {
+        "Host fingerprint changed (possible IP reuse or MITM); alert user before reconnecting.".into()
+    } else {
+        "Inspect error details and report clearly to the user before retrying.".into()
+    }
+}
+
+fn pct(used: u64, total: u64) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        (used as f64 / total as f64) * 100.0
+    }
+}
+
+fn short_bytes(bytes: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.1}G", b / GIB)
+    } else if b >= MIB {
+        format!("{:.0}M", b / MIB)
+    } else {
+        format!("{bytes}B")
+    }
+}
+
+fn parse_params<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T, CoreError> {
+    serde_json::from_value(params)
+        .map_err(|e| CoreError::InvalidInput(format!("invalid params: {e}")))
+}
+
+fn parse_params_or_default<T: for<'de> Deserialize<'de> + Default>(
+    params: Value,
+) -> Result<T, CoreError> {
+    if params.is_null() {
+        return Ok(T::default());
+    }
+    serde_json::from_value(params)
+        .map_err(|e| CoreError::InvalidInput(format!("invalid params: {e}")))
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_one() -> usize {
+    1
+}
+
+const fn default_sixty() -> usize {
+    60
+}
+
+const fn default_eighty() -> usize {
+    80
+}

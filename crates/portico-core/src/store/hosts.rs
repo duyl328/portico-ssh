@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use chrono::Utc;
-use portico_protocol::{CreateHostInput, Host, HostId, UpdateHostInput, UpdateHostProfileInput};
+use portico_protocol::{
+    CreateHostInput, Host, HostId, UpdateHostInput, UpdateHostProfileInput, WorkspaceProfile,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -335,6 +337,81 @@ impl HostStore {
                 .filter(|c| !c.is_empty())
                 .collect();
         }
+        if let Some(workspaces) = input.workspaces {
+            host.profile.workspaces = workspaces;
+        }
+        host.updated_at = Utc::now();
+        let updated = host.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    pub fn upsert_workspace(
+        &mut self,
+        host_query: &str,
+        ws: WorkspaceProfile,
+    ) -> CoreResult<Host> {
+        let name = ws.name.trim().to_string();
+        let root = ws.root.trim().to_string();
+        if name.is_empty() || root.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "workspace name and root cannot be empty".into(),
+            ));
+        }
+        let id = self
+            .find(host_query)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{host_query}'")))?;
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{host_query}'")))?;
+
+        let cleaned = WorkspaceProfile {
+            name: name.clone(),
+            root,
+            env_bootstrap: ws.env_bootstrap.and_then(non_empty_opt),
+            build_cmd: ws.build_cmd.and_then(non_empty_opt),
+            test_cmd: ws.test_cmd.and_then(non_empty_opt),
+        };
+        if let Some(existing) = host
+            .profile
+            .workspaces
+            .iter_mut()
+            .find(|w| w.name.eq_ignore_ascii_case(&name))
+        {
+            *existing = cleaned;
+        } else {
+            host.profile.workspaces.push(cleaned);
+        }
+        host.updated_at = Utc::now();
+        let updated = host.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    pub fn remove_workspace(&mut self, host_query: &str, workspace_name: &str) -> CoreResult<Host> {
+        let id = self
+            .find(host_query)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{host_query}'")))?;
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{host_query}'")))?;
+
+        let before = host.profile.workspaces.len();
+        host.profile
+            .workspaces
+            .retain(|w| !w.name.eq_ignore_ascii_case(workspace_name.trim()));
+        if host.profile.workspaces.len() == before {
+            return Err(CoreError::NotFound(format!(
+                "workspace '{workspace_name}' on host '{}'",
+                host.name
+            )));
+        }
         host.updated_at = Utc::now();
         let updated = host.clone();
         self.save()?;
@@ -559,6 +636,7 @@ mod tests {
                 key_services: Some(vec!["nav2".into(), "lidar".into()]),
                 notes: Some("Wired eth0 uses static IP".into()),
                 cautions: Some(vec!["Do not trigger motor power without safety stand".into()]),
+                workspaces: None,
             })
             .unwrap();
         assert_eq!(updated.profile.hardware.as_deref(), Some("Jetson Nano 4GB"));

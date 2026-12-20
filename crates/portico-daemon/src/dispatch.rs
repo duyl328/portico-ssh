@@ -34,6 +34,28 @@ async fn dispatch_inner(
     method: &str,
     params: Value,
 ) -> Result<Value, CoreError> {
+    if matches!(
+        method,
+        "ai.tunnel_open"
+            | "ai.tunnel_list"
+            | "ai.tunnel_close"
+            | "ai.fs_search"
+            | "ai.fs_patch"
+            | "ai.fs_undo"
+            | "ai.repo_status"
+            | "host.workspace_set"
+            | "host.workspace_remove"
+    ) {
+        return crate::bridge_dispatch::dispatch(state, method, params).await;
+    }
+    if method.starts_with("ai.")
+        || method.starts_with("cmd.")
+        || method.starts_with("approval.")
+        || method.starts_with("agent.")
+    {
+        return crate::ai_dispatch::dispatch(state, method, params).await;
+    }
+
     match method {
         "daemon.status" => Ok(serde_json::to_value(state.status().await)?),
         "daemon.reset_pool" => {
@@ -50,6 +72,7 @@ async fn dispatch_inner(
             Ok(serde_json::to_value(saved)?)
         }
         "daemon.stop" => {
+            state.tunnels.close_all().await;
             state.agents.clear_all().await;
             state.request_shutdown();
             Ok(json!({ "stopping": true }))
@@ -371,6 +394,7 @@ async fn dispatch_inner(
             Ok(serde_json::to_value(status)?)
         }
         "vault.lock" => {
+            state.tunnels.close_all().await;
             state.agents.clear_all().await;
             let mut vault = state.vault.write().await;
             let status = vault.lock();

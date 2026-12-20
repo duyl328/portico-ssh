@@ -2,20 +2,25 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use portico_core::ai::{ApprovalQueue, OutputBufferStore};
 use portico_core::paths::atomic_write_file;
-use portico_core::ssh::{AskpassStore, IsolatedAgentRegistry, SshSessionPool};
-use portico_core::{AppPaths, CoreResult, HostStore, VaultManager};
+use portico_core::ssh::{AskpassStore, IsolatedAgentRegistry, SshSessionPool, TunnelManager};
+use portico_core::{AppPaths, CommandStore, CoreResult, HostStore, VaultManager};
 use portico_protocol::{DaemonStatus, HostId, HostSnapshot, NetworkPolicy, PROTOCOL_VERSION};
 use tokio::sync::{RwLock, watch};
 
 pub struct DaemonState {
     pub paths: AppPaths,
     pub hosts: RwLock<HostStore>,
+    pub commands: RwLock<CommandStore>,
     pub vault: RwLock<VaultManager>,
     pub network_policy: RwLock<NetworkPolicy>,
-    pub ssh_pool: SshSessionPool,
+    pub ssh_pool: Arc<SshSessionPool>,
+    pub tunnels: TunnelManager,
     pub agents: IsolatedAgentRegistry,
     pub askpass: AskpassStore,
+    pub output_buffer: OutputBufferStore,
+    pub approvals: ApprovalQueue,
     pub snapshots: RwLock<HashMap<HostId, HostSnapshot>>,
     pub cpu_samples: RwLock<HashMap<HostId, (u64, u64)>>,
     pub portico_bin: String,
@@ -27,9 +32,10 @@ impl DaemonState {
     pub fn load(paths: AppPaths) -> CoreResult<(Arc<Self>, watch::Receiver<bool>)> {
         paths.ensure_dirs()?;
         let hosts = HostStore::load(paths.hosts_file())?;
+        let commands = CommandStore::load(paths.commands_file())?;
         let vault = VaultManager::new(paths.vault_file());
         let network_policy = load_network_policy(&paths.network_config_file());
-        let ssh_pool = SshSessionPool::new();
+        let ssh_pool = Arc::new(SshSessionPool::new());
         ssh_pool.set_keepalive(
             network_policy.keepalive_interval_secs,
             network_policy.keepalive_count_max,
@@ -39,11 +45,15 @@ impl DaemonState {
         let state = Arc::new(Self {
             paths,
             hosts: RwLock::new(hosts),
+            commands: RwLock::new(commands),
             vault: RwLock::new(vault),
             network_policy: RwLock::new(network_policy),
             ssh_pool,
+            tunnels: TunnelManager::new(),
             agents: IsolatedAgentRegistry::new(),
             askpass: AskpassStore::new(),
+            output_buffer: OutputBufferStore::new(),
+            approvals: ApprovalQueue::new(),
             snapshots: RwLock::new(HashMap::new()),
             cpu_samples: RwLock::new(HashMap::new()),
             portico_bin: resolve_portico_cli_binary(),

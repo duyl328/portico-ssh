@@ -4,7 +4,7 @@ use clap::{Args, Subcommand};
 use portico_core::{AppPaths, HostStore, parse_ssh_config_file};
 use portico_protocol::{
     AuthRef, CreateHostInput, Endpoint, Host, HostProfile, ImportSshConfigResult, ProbePolicy,
-    UpdateHostProfileInput,
+    UpdateHostProfileInput, WorkspaceProfile,
 };
 use serde_json::json;
 
@@ -89,6 +89,26 @@ pub enum HostAction {
         /// Path to SSH config file
         #[arg(long)]
         path: Option<PathBuf>,
+    },
+    /// Add or update a named remote project workspace on a host (for AI/IDE bridge)
+    WorkspaceSet {
+        host: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        root: String,
+        /// Optional shell env init (e.g. `source /opt/ros/humble/setup.bash`)
+        #[arg(long)]
+        env_bootstrap: Option<String>,
+        #[arg(long)]
+        build_cmd: Option<String>,
+        #[arg(long)]
+        test_cmd: Option<String>,
+    },
+    /// Remove a named workspace from a host
+    WorkspaceRemove {
+        host: String,
+        name: String,
     },
 }
 
@@ -216,6 +236,7 @@ pub async fn run(args: HostArgs, paths: &AppPaths, json_out: bool) -> CliResult<
                 key_services,
                 notes,
                 cautions,
+                workspaces: None,
             };
             let updated: Host = if use_daemon {
                 client
@@ -258,6 +279,62 @@ pub async fn run(args: HostArgs, paths: &AppPaths, json_out: bool) -> CliResult<
                 print_json(&result)?;
             } else {
                 print_import_result(&result);
+            }
+            Ok(())
+        }
+        HostAction::WorkspaceSet {
+            host,
+            name,
+            root,
+            env_bootstrap,
+            build_cmd,
+            test_cmd,
+        } => {
+            let ws = WorkspaceProfile {
+                name,
+                root,
+                env_bootstrap,
+                build_cmd,
+                test_cmd,
+            };
+            let updated: Host = if use_daemon {
+                client
+                    .call(
+                        "host.workspace_set",
+                        json!({
+                            "host": host,
+                            "name": ws.name,
+                            "root": ws.root,
+                            "env_bootstrap": ws.env_bootstrap,
+                            "build_cmd": ws.build_cmd,
+                            "test_cmd": ws.test_cmd,
+                        }),
+                    )
+                    .await?
+            } else {
+                let mut store = HostStore::load(paths.hosts_file())?;
+                store.upsert_workspace(&host, ws)?
+            };
+            if json_out {
+                print_json(&updated)?;
+            } else {
+                print_host_detail(&updated);
+            }
+            Ok(())
+        }
+        HostAction::WorkspaceRemove { host, name } => {
+            let updated: Host = if use_daemon {
+                client
+                    .call("host.workspace_remove", json!({ "host": host, "name": name }))
+                    .await?
+            } else {
+                let mut store = HostStore::load(paths.hosts_file())?;
+                store.remove_workspace(&host, &name)?
+            };
+            if json_out {
+                print_json(&updated)?;
+            } else {
+                print_host_detail(&updated);
             }
             Ok(())
         }

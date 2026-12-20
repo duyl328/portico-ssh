@@ -536,6 +536,7 @@ fn parse_df(section: &str) -> Vec<DiskUsage> {
     let mut out = Vec::new();
     let mut seen_mounts = std::collections::HashSet::new();
     let mut apfs_data_volume: Option<(u64, u64)> = None;
+    let mut openwrt_root_overlay_total: Option<u64> = None;
 
     for line in lines {
         let cols: Vec<&str> = line.split_whitespace().collect();
@@ -570,11 +571,22 @@ fn parse_df(section: &str) -> Vec<DiskUsage> {
             continue;
         }
 
+        let total_bytes = total_raw.saturating_mul(multiplier);
+        if fs == "overlayfs:/overlay" && mount == "/" {
+            openwrt_root_overlay_total = Some(total_bytes);
+        }
+
         out.push(DiskUsage {
             mount_point: mount,
             used_bytes: used_raw.saturating_mul(multiplier),
-            total_bytes: total_raw.saturating_mul(multiplier),
+            total_bytes,
         });
+    }
+
+    // On OpenWrt, `overlayfs:/overlay` (`/`) and its backing device (`/overlay`) report the exact
+    // same writable partition; keep `/` and drop the duplicate `/overlay` entry.
+    if let Some(root_total) = openwrt_root_overlay_total {
+        out.retain(|d| !(d.mount_point == "/overlay" && d.total_bytes == root_total));
     }
 
     if let Some((used_bytes, total_bytes)) = apfs_data_volume {
@@ -596,13 +608,19 @@ fn parse_df(section: &str) -> Vec<DiskUsage> {
 }
 
 fn should_skip_filesystem(fs: &str, mount: &str) -> bool {
+    // OpenWrt mounts its writable root filesystem as `overlayfs:/overlay` on `/`.
+    if fs == "overlayfs:/overlay" && mount == "/" {
+        return false;
+    }
     let skip_fs = [
         "tmpfs", "devtmpfs", "devfs", "overlay", "udev", "squashfs", "shm", "map",
     ];
     if skip_fs.iter().any(|s| fs == *s || fs.starts_with(s)) {
         return true;
     }
-    mount.starts_with("/snap")
+    mount == "/rom"
+        || mount.starts_with("/rom/")
+        || mount.starts_with("/snap")
         || mount.starts_with("/sys")
         || mount.starts_with("/proc")
         || mount.starts_with("/dev")
@@ -1068,5 +1086,25 @@ cpu  130 0 110 860 0 0 0 0
         assert!((snap2.cpu_percent.unwrap() - 40.0).abs() < 0.1);
         assert_eq!(sample2, Some((860, 1100)));
         assert_eq!(snap2.system_info.as_ref().unwrap().uptime_secs, Some(205));
+    }
+
+    #[test]
+    fn skips_openwrt_readonly_rom_and_reports_writable_overlay_root() {
+        let sample = "\
+---PORTICO:DISK---
+Filesystem           1024-blocks      Used Available Capacity Mounted on
+/dev/root                  77568     77568         0 100% /rom
+tmpfs                     501640       784    500856   0% /tmp
+/dev/loop0               6795648    452100   6343548   7% /overlay
+overlayfs:/overlay       6795648    452100   6343548   7% /
+tmpfs                        512         0       512   0% /dev
+/dev/sda1               30000000   6000000  24000000  20% /mnt/usb
+";
+        let snap = parse_probe_output(Uuid::new_v4(), sample);
+        assert_eq!(snap.disks.len(), 2);
+        assert_eq!(snap.disks[0].mount_point, "/");
+        assert_eq!(snap.disks[0].total_bytes, 6_795_648 * 1024);
+        assert_eq!(snap.disks[0].used_bytes, 452_100 * 1024);
+        assert_eq!(snap.disks[1].mount_point, "/mnt/usb");
     }
 }

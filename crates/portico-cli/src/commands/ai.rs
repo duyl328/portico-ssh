@@ -1,0 +1,439 @@
+use std::collections::BTreeMap;
+
+use clap::{Args, Subcommand};
+use portico_core::AppPaths;
+use portico_protocol::{
+    AiExecRequest, AiExecResponse, AiFleetOverview, AiFsPatchRequest, AiFsPatchResponse,
+    AiFsSearchRequest, AiFsSearchResponse, AiFsUndoRequest, AiHostInspect, AiOutputPage,
+    AiRepoStatusResponse, AiRunAtomicRequest, AiServiceReport, AiTunnelInfo, AiTunnelOpenRequest,
+    LaunchTerminalInput, LaunchTerminalResult, TerminalApp,
+};
+use serde::Serialize;
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::client::{CliError, CliResult, IpcClient};
+
+#[derive(Debug, Args)]
+pub struct AiArgs {
+    /// Emit pretty-printed JSON instead of token-saving compact single-line JSON
+    #[arg(long)]
+    pub pretty: bool,
+
+    #[command(subcommand)]
+    pub action: AiAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AiAction {
+    /// Compact fleet overview (online status, RTT, CPU/Mem/Disk/GPU/Docker, warnings)
+    Overview {
+        /// Force fresh live probes instead of using cached snapshots
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Inspect one host: live metrics + HostProfile (with cautions) + available atomic commands
+    Inspect {
+        host: String,
+        #[arg(long)]
+        no_refresh: bool,
+    },
+    /// Intent-level remote service check (Docker -> systemd -> brew -> launchd -> process + errors)
+    Service { host: String, service: String },
+    /// Read-only remote directory listing
+    FsList {
+        host: String,
+        path: Option<String>,
+        #[arg(long)]
+        workspace: Option<String>,
+    },
+    /// Read a bounded line range of a remote file (returns optimistic lock `content_hash`)
+    FsRead {
+        host: String,
+        path: String,
+        #[arg(long)]
+        workspace: Option<String>,
+        #[arg(long, alias = "start-line", default_value_t = 1)]
+        start: usize,
+        #[arg(long, default_value_t = 80)]
+        count: usize,
+    },
+    /// Fast read-only remote code search (auto rg -> grep fallback, skips .git/target/node_modules)
+    FsSearch {
+        host: String,
+        pattern: String,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        workspace: Option<String>,
+        #[arg(long)]
+        glob: Option<String>,
+        #[arg(long)]
+        max_results: Option<usize>,
+    },
+    /// Exact search-replace patch on a remote file with optimistic hash lock, .bak backup & L2 diff gate
+    FsPatch {
+        host: String,
+        path: String,
+        #[arg(long)]
+        old_text: String,
+        #[arg(long)]
+        new_text: String,
+        #[arg(long)]
+        workspace: Option<String>,
+        #[arg(long)]
+        replace_all: bool,
+        #[arg(long)]
+        expected_hash: Option<String>,
+        #[arg(long)]
+        approval_id: Option<Uuid>,
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Roll back a remote file from its `.portico.bak` backup (L2 controlled)
+    FsUndo {
+        host: String,
+        path: String,
+        #[arg(long)]
+        workspace: Option<String>,
+        #[arg(long)]
+        backup_path: Option<String>,
+        #[arg(long)]
+        approval_id: Option<Uuid>,
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Compact project snapshot: git branch, short status, diff stat, and 2-level tree
+    RepoStatus {
+        host: String,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        workspace: Option<String>,
+    },
+    /// Open a temporary loopback-only (127.0.0.1) SSH local port forward managed by porticod
+    TunnelOpen {
+        host: String,
+        remote_port: u16,
+        #[arg(long, default_value = "127.0.0.1")]
+        remote_host: String,
+        #[arg(long)]
+        local_port: Option<u16>,
+        #[arg(long)]
+        ttl_secs: Option<u64>,
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// List active daemon-managed SSH tunnels
+    TunnelList,
+    /// Close an active tunnel by ID
+    TunnelClose { id: String },
+    /// Execute a user-defined atomic command or composed playbook
+    RunAtomic {
+        host: String,
+        command: String,
+        /// Parameter pairs in `key=value` format (repeatable)
+        #[arg(long = "param", short = 'p')]
+        params: Vec<String>,
+        #[arg(long)]
+        approval_id: Option<Uuid>,
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Execute a policy-gated command with automatic output compaction & streaming timeout
+    Exec {
+        host: String,
+        command: String,
+        #[arg(long)]
+        cwd: Option<String>,
+        #[arg(long)]
+        workspace: Option<String>,
+        #[arg(long)]
+        sample_secs: Option<u64>,
+        #[arg(long)]
+        max_lines: Option<usize>,
+        /// Disable structural/spike folding and return exact cleaned lines
+        #[arg(long)]
+        raw: bool,
+        #[arg(long)]
+        approval_id: Option<Uuid>,
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Paginate omitted lines from a previous compacted output reference
+    ReadOutput {
+        output_ref: String,
+        #[arg(long, alias = "start-line", default_value_t = 1)]
+        start: usize,
+        #[arg(long, default_value_t = 60)]
+        count: usize,
+    },
+    /// Open an interactive external native terminal for the human user
+    OpenTerminal {
+        host: String,
+        #[arg(long)]
+        dir: Option<String>,
+    },
+}
+
+pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult<()> {
+    let client = IpcClient::new(paths.ipc_endpoint());
+    let pretty = args.pretty && !global_json;
+
+    match args.action {
+        AiAction::Overview { refresh } => {
+            let res: AiFleetOverview = client
+                .call("ai.overview", json!({ "refresh": refresh }))
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::Inspect { host, no_refresh } => {
+            let res: AiHostInspect = client
+                .call("ai.inspect", json!({ "host": host, "refresh": !no_refresh }))
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::Service { host, service } => {
+            let res: AiServiceReport = client
+                .call("ai.service", json!({ "host": host, "service": service }))
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::FsList {
+            host,
+            path,
+            workspace,
+        } => {
+            let res: AiExecResponse = client
+                .call(
+                    "ai.fs_list",
+                    json!({ "host": host, "path": path, "workspace": workspace }),
+                )
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::FsRead {
+            host,
+            path,
+            workspace,
+            start,
+            count,
+        } => {
+            let res: AiExecResponse = client
+                .call(
+                    "ai.fs_read",
+                    json!({ "host": host, "path": path, "workspace": workspace, "start": start, "count": count }),
+                )
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::FsSearch {
+            host,
+            pattern,
+            path,
+            workspace,
+            glob,
+            max_results,
+        } => {
+            let req = AiFsSearchRequest {
+                host,
+                pattern,
+                path,
+                workspace,
+                glob,
+                max_results,
+            };
+            let res: AiFsSearchResponse = client
+                .call("ai.fs_search", serde_json::to_value(req)?)
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::FsPatch {
+            host,
+            path,
+            old_text,
+            new_text,
+            workspace,
+            replace_all,
+            expected_hash,
+            approval_id,
+            source,
+        } => {
+            let req = AiFsPatchRequest {
+                host,
+                path,
+                workspace,
+                old_text,
+                new_text,
+                replace_all,
+                expected_hash,
+                approval_id,
+                source: source.or_else(|| Some("cli-ai".into())),
+            };
+            let res: AiFsPatchResponse = client
+                .call("ai.fs_patch", serde_json::to_value(req)?)
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::FsUndo {
+            host,
+            path,
+            workspace,
+            backup_path,
+            approval_id,
+            source,
+        } => {
+            let req = AiFsUndoRequest {
+                host,
+                path,
+                workspace,
+                backup_path,
+                approval_id,
+                source: source.or_else(|| Some("cli-ai".into())),
+            };
+            let res: AiFsPatchResponse = client
+                .call("ai.fs_undo", serde_json::to_value(req)?)
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::RepoStatus {
+            host,
+            path,
+            workspace,
+        } => {
+            let res: AiRepoStatusResponse = client
+                .call(
+                    "ai.repo_status",
+                    json!({ "host": host, "path": path, "workspace": workspace }),
+                )
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::TunnelOpen {
+            host,
+            remote_port,
+            remote_host,
+            local_port,
+            ttl_secs,
+            label,
+        } => {
+            let req = AiTunnelOpenRequest {
+                host,
+                remote_host,
+                remote_port,
+                local_port,
+                ttl_secs,
+                label,
+            };
+            let res: AiTunnelInfo = client
+                .call("ai.tunnel_open", serde_json::to_value(req)?)
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::TunnelList => {
+            let res: Vec<AiTunnelInfo> = client.call("ai.tunnel_list", json!({})).await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::TunnelClose { id } => {
+            let res: AiTunnelInfo = client
+                .call("ai.tunnel_close", json!({ "id": id }))
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::RunAtomic {
+            host,
+            command,
+            params,
+            approval_id,
+            source,
+        } => {
+            let parsed = parse_kv_params(&params)?;
+            let req = AiRunAtomicRequest {
+                host,
+                command,
+                params: parsed,
+                approval_id,
+                source: source.or_else(|| Some("cli-ai".into())),
+            };
+            let res: AiExecResponse = client
+                .call("ai.run_atomic", serde_json::to_value(req)?)
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::Exec {
+            host,
+            command,
+            cwd,
+            workspace,
+            sample_secs,
+            max_lines,
+            raw,
+            approval_id,
+            source,
+        } => {
+            let req = AiExecRequest {
+                host,
+                command,
+                cwd,
+                workspace,
+                sample_secs,
+                max_lines,
+                raw,
+                approval_id,
+                source: source.or_else(|| Some("cli-ai".into())),
+            };
+            let res: AiExecResponse = client
+                .call("ai.exec", serde_json::to_value(req)?)
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::ReadOutput {
+            output_ref,
+            start,
+            count,
+        } => {
+            let res: AiOutputPage = client
+                .call(
+                    "ai.read_output",
+                    json!({ "output_ref": output_ref, "start_line": start, "count": count }),
+                )
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::OpenTerminal { host, dir } => {
+            let input = LaunchTerminalInput {
+                host,
+                terminal: TerminalApp::Auto,
+                remote_command: None,
+                working_dir: dir,
+            };
+            let res: LaunchTerminalResult = client
+                .call("host.launch_terminal", serde_json::to_value(input)?)
+                .await?;
+            emit_ai(&res, pretty)
+        }
+    }
+}
+
+fn emit_ai<T: Serialize>(value: &T, pretty: bool) -> CliResult<()> {
+    if pretty {
+        println!("{}", serde_json::to_string_pretty(value)?);
+    } else {
+        // Default compact single-line JSON saves 35-50% tokens for LLM callers.
+        println!("{}", serde_json::to_string(value)?);
+    }
+    Ok(())
+}
+
+fn parse_kv_params(items: &[String]) -> CliResult<BTreeMap<String, String>> {
+    let mut map = BTreeMap::new();
+    for item in items {
+        let Some((k, v)) = item.split_once('=') else {
+            return Err(CliError::Message(format!(
+                "invalid --param '{item}', expected key=value"
+            )));
+        };
+        map.insert(k.trim().to_string(), v.to_string());
+    }
+    Ok(map)
+}

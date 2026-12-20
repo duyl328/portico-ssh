@@ -1,0 +1,309 @@
+#![cfg(unix)]
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use portico_core::AppPaths;
+use portico_core::ssh::generate_ed25519_key;
+use portico_daemon::DaemonServer;
+use portico_protocol::{
+    AiExecResponse, AiExecStatus, AiFleetOverview, AiHostInspect, AiOutputPage, AiServiceReport,
+    ApprovalRecord, ApprovalState, CreateAtomicCommandInput, CreateHostInput, Endpoint,
+    EnrollKeyInput, HostProfile, IpcRequest, IpcResponse, ParamSpec, RiskLevel,
+};
+use russh::server::{self, Auth, ChannelOpenHandle, Msg, PublicKeyOffer, Server as _, Session, VerifiedPublicKey};
+use russh::{Channel, ChannelId};
+use serde_json::{Value, json};
+use tempfile::tempdir;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, UnixStream};
+
+#[derive(Clone)]
+struct AiMockServer;
+
+impl server::Server for AiMockServer {
+    type Handler = AiMockHandler;
+    fn new_client(&mut self, _peer: Option<SocketAddr>) -> Self::Handler {
+        AiMockHandler
+    }
+}
+
+struct AiMockHandler;
+
+impl server::Handler for AiMockHandler {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, _u: &str, pw: &str) -> Result<Auth, Self::Error> {
+        Ok(if pw == "init-pass" { Auth::Accept } else { Auth::reject() })
+    }
+
+    async fn auth_publickey_offered(
+        &mut self,
+        _u: &str,
+        _k: PublicKeyOffer<'_>,
+    ) -> Result<Auth, Self::Error> {
+        Ok(Auth::Accept)
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        _u: &str,
+        _k: VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        Ok(Auth::Accept)
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _ch: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let cmd = String::from_utf8_lossy(data).to_string();
+        session.channel_success(channel)?;
+
+        let reply = if cmd.contains("PORTICO_KEY_DEPLOYED") {
+            "PORTICO_KEY_DEPLOYED\n".to_string()
+        } else if cmd.contains("PORTICO_KEY_VERIFIED") {
+            "PORTICO_KEY_VERIFIED\n".to_string()
+        } else if cmd.contains("---PORTICO:CPU---") {
+            "\
+---PORTICO:CPU---
+cpu  1000 0 500 8500 0 0 0 0 0 0
+cpu  1200 0 550 9250 0 0 0 0 0 0
+---PORTICO:MEM---
+MemTotal:        8192000 kB
+MemAvailable:    4096000 kB
+---PORTICO:DISK---
+Filesystem     1B-blocks        Used   Available Use% Mounted on
+/dev/disk3s1   500000000000 300000000000 200000000000  60% /
+---PORTICO:DOCKER_PS---
+aaa111bbb222\tnginx\tnginx:alpine\trunning\tUp 5 days
+"
+            .to_string()
+        } else if cmd.contains("KIND=brew_service") || cmd.contains("SVC=nginx") {
+            let mut out = String::from(
+                "KIND=brew_service\nSTATE=started\nDETAIL=nginx started\n---LOGS---\n",
+            );
+            for _ in 0..8 {
+                out.push_str("\x1b[31mERROR\x1b[0m upstream 127.0.0.1:8080 connection refused\n");
+            }
+            for i in 1..=50 {
+                out.push_str(&format!("access log entry {i}\n"));
+            }
+            out
+        } else if cmd.contains("cat /var/log/long.log") {
+            (1..=90)
+                .map(|i| format!("log-line-{i}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else if cmd.contains("systemctl restart nginx") {
+            "restarted nginx ok\n".to_string()
+        } else {
+            format!("ok:{cmd}\n")
+        };
+
+        session.data(channel, reply.into_bytes())?;
+        session.exit_status_request(channel, 0)?;
+        session.eof(channel)?;
+        session.close(channel)?;
+        Ok(())
+    }
+}
+
+async fn start_mock_ssh() -> u16 {
+    let host_key = generate_ed25519_key("ai-mock").unwrap();
+    let mut cfg = server::Config::default();
+    cfg.keys.push((*host_key.private_key).clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut srv = AiMockServer;
+    tokio::spawn(async move {
+        let _ = srv.run_on_socket(Arc::new(cfg), &listener).await;
+    });
+    port
+}
+
+async fn rpc(sock: &str, id: u64, method: &str, params: Value) -> IpcResponse {
+    let stream = UnixStream::connect(sock).await.unwrap();
+    let (r, mut w) = tokio::io::split(stream);
+    let mut bytes = serde_json::to_vec(&IpcRequest {
+        id,
+        method: method.into(),
+        params,
+    })
+    .unwrap();
+    bytes.push(b'\n');
+    w.write_all(&bytes).await.unwrap();
+    w.flush().await.unwrap();
+    let mut reader = BufReader::new(r);
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+#[tokio::test]
+async fn full_phase2_ai_overview_service_compaction_and_approval_flow() {
+    let port = start_mock_ssh().await;
+    let dir = tempdir().unwrap();
+    let sock = dir.path().join("ai.sock").to_string_lossy().to_string();
+    let paths = AppPaths::from_data_dir(dir.path()).with_ipc_override(sock.clone());
+    let daemon = DaemonServer::new(paths).unwrap();
+    let task = tokio::spawn(async move { daemon.run().await.unwrap() });
+
+    for _ in 0..30 {
+        if std::path::Path::new(&sock).exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // Setup vault + host (macmini) + enrolled key + custom atomic command
+    rpc(&sock, 1, "vault.init", json!({ "passphrase": "pass" })).await;
+    let host_in = CreateHostInput {
+        name: "MacMini-Home".into(),
+        alias: Some("macmini".into()),
+        group: Some("home".into()),
+        tags: vec!["macos".into(), "docker".into()],
+        profile: HostProfile {
+            purpose: Some("Home gateway & reverse proxy".into()),
+            hardware: Some("Mac mini M4".into()),
+            work_dir: Some("/Users/ops/srv".into()),
+            key_services: vec!["nginx".into()],
+            cautions: vec!["Do not reboot during daytime backup".into()],
+            ..Default::default()
+        },
+        endpoints: vec![Endpoint::new("LAN", "127.0.0.1", port, 0)],
+        username: "ops".into(),
+        auth: Default::default(),
+        proxy_jump: None,
+        probe_policy: Default::default(),
+    };
+    assert!(rpc(&sock, 2, "host.add", serde_json::to_value(host_in).unwrap()).await.error.is_none());
+    let enroll = EnrollKeyInput {
+        host: "macmini".into(),
+        password: "init-pass".into(),
+        key_name: None,
+        trust_new_fingerprint: true,
+    };
+    assert!(rpc(&sock, 3, "host.enroll_key", serde_json::to_value(enroll).unwrap()).await.error.is_none());
+
+    let cmd_in = CreateAtomicCommandInput {
+        name: "restart-svc".into(),
+        description: "Restart a system service safely".into(),
+        risk_level: RiskLevel::Controlled,
+        command_template: "systemctl restart {{svc}}".into(),
+        params: vec![ParamSpec {
+            name: "svc".into(),
+            description: "Service name".into(),
+            required: true,
+            default_value: None,
+        }],
+        target_tags: vec!["macos".into()],
+    };
+    assert!(rpc(&sock, 4, "cmd.add", serde_json::to_value(cmd_in).unwrap()).await.error.is_none());
+
+    // 1. User asks AI: "What hosts are online?" -> ai.overview
+    let ov_resp = rpc(&sock, 5, "ai.overview", json!({ "refresh": true })).await;
+    let ov: AiFleetOverview = serde_json::from_value(ov_resp.result.unwrap()).unwrap();
+    assert_eq!(ov.total, 1);
+    assert_eq!(ov.online, 1);
+    assert_eq!(ov.hosts[0].name, "MacMini-Home");
+
+    // 2. AI inspects host -> receives HostProfile cautions + applicable atomic commands
+    let ins_resp = rpc(&sock, 6, "ai.inspect", json!({ "host": "macmini" })).await;
+    let ins: AiHostInspect = serde_json::from_value(ins_resp.result.unwrap()).unwrap();
+    assert_eq!(ins.profile.cautions.len(), 1);
+    assert_eq!(ins.atomic_commands.len(), 1);
+    assert_eq!(ins.atomic_commands[0].name, "restart-svc");
+
+    // 3. User asks AI: "Check nginx service on Mac Mini" -> single-shot compacted service report
+    let svc_resp = rpc(&sock, 7, "ai.service", json!({ "host": "macmini", "service": "nginx" })).await;
+    let svc: AiServiceReport = serde_json::from_value(svc_resp.result.unwrap()).unwrap();
+    assert_eq!(svc.kind, "brew_service");
+    assert_eq!(svc.state, "started");
+    assert!(svc.errors_recent[0].contains("(x8)"));
+    assert!(svc.output_ref.is_some());
+
+    // 4. L1 ReadOnly long output -> auto-compacted + paginated via ai.read_output
+    let exec_ro = rpc(
+        &sock,
+        8,
+        "ai.exec",
+        json!({ "host": "macmini", "command": "cat /var/log/long.log", "max_lines": 15 }),
+    )
+    .await;
+    let ro: AiExecResponse = serde_json::from_value(exec_ro.result.unwrap()).unwrap();
+    assert_eq!(ro.status, AiExecStatus::Ok);
+    assert!(ro.truncated);
+    let out_ref = ro.output_ref.unwrap();
+
+    let page_resp = rpc(
+        &sock,
+        9,
+        "ai.read_output",
+        json!({ "output_ref": out_ref, "start_line": 40, "count": 10 }),
+    )
+    .await;
+    let page: AiOutputPage = serde_json::from_value(page_resp.result.unwrap()).unwrap();
+    assert_eq!(page.lines.len(), 10);
+    assert_eq!(page.lines[0], "log-line-40");
+
+    // 5. L2 Controlled atomic command -> blocked as PendingApproval, then succeeds after approval
+    let run_pending = rpc(
+        &sock,
+        10,
+        "ai.run_atomic",
+        json!({ "host": "macmini", "command": "restart-svc", "params": { "svc": "nginx" } }),
+    )
+    .await;
+    let pending: AiExecResponse = serde_json::from_value(run_pending.result.unwrap()).unwrap();
+    assert_eq!(pending.status, AiExecStatus::PendingApproval);
+    let approval_id = pending.approval_id.unwrap();
+
+    // Verify pending queue includes host cautions for desktop UI display
+    let list_resp = rpc(&sock, 11, "approval.list", json!({ "only_pending": true })).await;
+    let pending_list: Vec<ApprovalRecord> = serde_json::from_value(list_resp.result.unwrap()).unwrap();
+    assert_eq!(pending_list.len(), 1);
+    assert_eq!(pending_list[0].host_cautions[0], "Do not reboot during daytime backup");
+
+    // Human approves -> AI retries with approval_id -> executes cleanly
+    let dec_resp = rpc(
+        &sock,
+        12,
+        "approval.decide",
+        json!({ "id": approval_id, "approve": true }),
+    )
+    .await;
+    let dec: ApprovalRecord = serde_json::from_value(dec_resp.result.unwrap()).unwrap();
+    assert_eq!(dec.state, ApprovalState::Approved);
+
+    let run_ok = rpc(
+        &sock,
+        13,
+        "ai.run_atomic",
+        json!({
+            "host": "macmini",
+            "command": "restart-svc",
+            "params": { "svc": "nginx" },
+            "approval_id": approval_id
+        }),
+    )
+    .await;
+    let ok_res: AiExecResponse = serde_json::from_value(run_ok.result.unwrap()).unwrap();
+    assert_eq!(ok_res.status, AiExecStatus::Ok);
+    assert!(ok_res.lines.iter().any(|l| l.contains("restarted nginx ok")));
+
+    let _ = rpc(&sock, 14, "daemon.stop", json!({})).await;
+    task.await.unwrap();
+}

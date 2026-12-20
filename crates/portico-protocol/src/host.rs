@@ -31,6 +31,18 @@ pub struct Host {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkspaceProfile {
+    pub name: String,
+    pub root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_bootstrap: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_cmd: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HostProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
@@ -46,6 +58,8 @@ pub struct HostProfile {
     pub notes: Option<String>,
     #[serde(default)]
     pub cautions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<WorkspaceProfile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -182,6 +196,8 @@ pub struct UpdateHostProfileInput {
     pub key_services: Option<Vec<String>>,
     pub notes: Option<String>,
     pub cautions: Option<Vec<String>>,
+    #[serde(default)]
+    pub workspaces: Option<Vec<WorkspaceProfile>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -51,6 +51,10 @@ impl AppPaths {
         self.data_dir.join("hosts.json")
     }
 
+    pub fn commands_file(&self) -> PathBuf {
+        self.data_dir.join("commands.json")
+    }
+
     pub fn vault_file(&self) -> PathBuf {
         self.data_dir.join("vault.portico.json")
     }

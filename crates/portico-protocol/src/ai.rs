@@ -1,0 +1,422 @@
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{HostProfile, RiskLevel};
+
+/// Compact host summary optimized for minimal LLM token consumption.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiHostBrief {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub up: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hw: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warn: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiFleetOverview {
+    pub total: usize,
+    pub online: usize,
+    pub hosts: Vec<AiHostBrief>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiAtomicBrief {
+    pub name: String,
+    pub description: String,
+    pub risk: RiskLevel,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiPlaybookBrief {
+    pub name: String,
+    pub description: String,
+    pub step_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiContainerBrief {
+    pub name: String,
+    pub state: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiHostInspect {
+    pub name: String,
+    pub up: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpus: Vec<String>,
+    /// Compact summary e.g. "21/22 running"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub containers_summary: Option<String>,
+    /// Only non-running/unhealthy containers are expanded in full by default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unhealthy_containers: Vec<AiContainerBrief>,
+    /// Healthy running containers compressed to compact strings ("name (cpu%)") to cut ~65% tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub running_containers: Vec<String>,
+    /// Full container objects only populated when caller explicitly requests `full_containers: true`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containers: Vec<AiContainerBrief>,
+    pub profile: HostProfile,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub atomic_commands: Vec<AiAtomicBrief>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playbooks: Vec<AiPlaybookBrief>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiServiceReport {
+    pub host: String,
+    pub service: String,
+    pub kind: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors_recent: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tail: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_ref: Option<String>,
+    pub total_lines: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiExecRequest {
+    pub host: String,
+    pub command: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub sample_secs: Option<u64>,
+    #[serde(default)]
+    pub max_lines: Option<usize>,
+    /// Skip structural folding and return exact cleaned lines (still bounded by budget/pagination).
+    #[serde(default)]
+    pub raw: bool,
+    /// If an approval was already granted, caller can supply its approval_id.
+    #[serde(default)]
+    pub approval_id: Option<Uuid>,
+    /// Optional caller identifier (e.g. "codex", "claude-code", "antigravity", "mcp").
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AiExecStatus {
+    Ok,
+    PendingApproval,
+    Rejected,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiExecResponse {
+    pub status: AiExecStatus,
+    pub host: String,
+    pub risk: RiskLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
+    pub total_lines: usize,
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_ref: Option<String>,
+    /// Optimistic lock hash returned by `ai.fs_read` so callers can pass `expected_hash` to `ai.fs_patch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiOutputPage {
+    pub output_ref: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub total_lines: usize,
+    pub lines: Vec<String>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiRunAtomicRequest {
+    pub host: String,
+    pub command: String,
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
+    #[serde(default)]
+    pub approval_id: Option<Uuid>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalState {
+    Pending,
+    Approved,
+    Rejected,
+    Expired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalRecord {
+    pub id: Uuid,
+    pub host_name: String,
+    pub command: String,
+    pub risk: RiskLevel,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_cautions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub state: ApprovalState,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateAtomicCommandInput {
+    pub name: String,
+    pub description: String,
+    pub risk_level: RiskLevel,
+    pub command_template: String,
+    #[serde(default)]
+    pub params: Vec<crate::ParamSpec>,
+    #[serde(default)]
+    pub target_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatePlaybookInput {
+    pub name: String,
+    pub description: String,
+    /// Step command names or UUIDs.
+    pub steps: Vec<String>,
+    #[serde(default)]
+    pub target_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedAgent {
+    pub id: String,
+    pub display_name: String,
+    pub detected: bool,
+    pub base_dir: String,
+    pub skill_path: String,
+    pub skill_installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_config_path: Option<String>,
+    pub mcp_installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentInstallReport {
+    pub action: String,
+    pub portico_bin: String,
+    pub results: Vec<AgentInstallItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentInstallItem {
+    pub agent_id: String,
+    pub display_name: String,
+    pub skill_updated: bool,
+    pub mcp_updated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_config_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+// --- IDE / Agent Remote Dev Bridge Types ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiTunnelOpenRequest {
+    pub host: String,
+    #[serde(default = "default_loopback")]
+    pub remote_host: String,
+    pub remote_port: u16,
+    #[serde(default)]
+    pub local_port: Option<u16>,
+    #[serde(default)]
+    pub ttl_secs: Option<u64>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiTunnelInfo {
+    pub id: String,
+    pub host: String,
+    pub local_addr: String,
+    pub local_port: u16,
+    pub remote_host: String,
+    pub remote_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub active_connections: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiFsSearchRequest {
+    pub host: String,
+    pub pattern: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub glob: Option<String>,
+    #[serde(default)]
+    pub max_results: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiFsSearchHit {
+    pub path: String,
+    pub line: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiFsSearchResponse {
+    pub host: String,
+    pub root: String,
+    pub tool_used: String,
+    pub total_hits: usize,
+    pub truncated: bool,
+    pub hits: Vec<AiFsSearchHit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiFsPatchRequest {
+    pub host: String,
+    pub path: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    pub old_text: String,
+    pub new_text: String,
+    #[serde(default)]
+    pub replace_all: bool,
+    #[serde(default)]
+    pub expected_hash: Option<String>,
+    #[serde(default)]
+    pub approval_id: Option<Uuid>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiFsPatchResponse {
+    pub status: AiExecStatus,
+    pub host: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_hash: Option<String>,
+    pub replacements: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff_preview: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiFsUndoRequest {
+    pub host: String,
+    pub path: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub backup_path: Option<String>,
+    #[serde(default)]
+    pub approval_id: Option<Uuid>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiRepoStatusResponse {
+    pub host: String,
+    pub root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dirty_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff_stat: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tree: Vec<String>,
+}
+
+fn default_loopback() -> String {
+    "127.0.0.1".to_string()
+}

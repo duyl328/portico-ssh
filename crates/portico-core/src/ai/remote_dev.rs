@@ -1,0 +1,504 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use portico_protocol::{AiFsSearchHit, Host, WorkspaceProfile};
+
+use crate::ssh::terminal::shell_quote;
+use crate::{CoreError, CoreResult};
+
+pub const DEFAULT_TOOL_PATH: &str = "$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin:$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.docker/bin:$HOME/.orbstack/bin:$HOME/.rd/bin:/Applications/Docker.app/Contents/Resources/bin";
+
+const MAX_DIFF_PREVIEW_LINES: usize = 36;
+const MAX_SEARCH_LINE_CHARS: usize = 160;
+
+#[derive(Debug, Clone)]
+pub struct ResolvedContext {
+    pub cwd: Option<String>,
+    pub env_bootstrap: Option<String>,
+    pub target_path: String,
+}
+
+/// Resolves workspace/cwd and optional relative target path against a host's `WorkspaceProfile`
+/// or default `work_dir`. Absolute `path` values are preserved verbatim.
+pub fn resolve_workspace_and_path(
+    host: &Host,
+    workspace_name: Option<&str>,
+    explicit_cwd: Option<&str>,
+    path: Option<&str>,
+) -> CoreResult<ResolvedContext> {
+    let ws: Option<&WorkspaceProfile> = if let Some(name) = workspace_name.filter(|s| !s.trim().is_empty()) {
+        let found = host
+            .profile
+            .workspaces
+            .iter()
+            .find(|w| w.name.eq_ignore_ascii_case(name.trim()))
+            .ok_or_else(|| {
+                CoreError::NotFound(format!(
+                    "workspace '{}' not configured on host '{}'",
+                    name.trim(),
+                    host.name
+                ))
+            })?;
+        Some(found)
+    } else {
+        None
+    };
+
+    let base_dir = explicit_cwd
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| ws.map(|w| w.root.clone()))
+        .or_else(|| host.profile.work_dir.clone());
+
+    let env_bootstrap = ws.and_then(|w| w.env_bootstrap.clone());
+
+    let target_path = match path.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) if p.starts_with('/') || p.starts_with('~') => p.to_string(),
+        Some(rel) => match &base_dir {
+            Some(base) => format!("{}/{}", base.trim_end_matches('/'), rel.trim_start_matches("./")),
+            None => rel.to_string(),
+        },
+        None => base_dir.clone().unwrap_or_else(|| ".".to_string()),
+    };
+
+    Ok(ResolvedContext {
+        cwd: base_dir,
+        env_bootstrap,
+        target_path,
+    })
+}
+
+/// Wraps a remote command with non-interactive PATH bootstrap, optional `cd <cwd>`, and
+/// optional workspace `env_bootstrap` (e.g. ROS2 `setup.bash` or Python venv).
+pub fn wrap_command_with_context(
+    command: &str,
+    cwd: Option<&str>,
+    env_bootstrap: Option<&str>,
+) -> String {
+    let mut prefix = format!("PATH=\"{DEFAULT_TOOL_PATH}\"; export PATH");
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        prefix.push_str(&format!("; cd {} || exit 1", shell_quote(dir)));
+    }
+    if let Some(boot) = env_bootstrap.map(str::trim).filter(|s| !s.is_empty()) {
+        prefix.push_str(&format!("; {boot}"));
+    }
+    format!("{prefix}; {command}")
+}
+
+/// Deterministic fast content hash (`fnv1a64-len`) used for local checks and fallback tests.
+pub fn local_content_hash(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}-{}", bytes.len())
+}
+
+/// Builds a single-shot POSIX read-only command that emits `PORTICO_HASH=<hash>` followed by
+/// the requested 1-based line slice `[start, end]`.
+pub fn build_fs_read_with_hash_command(path: &str, start: usize, end: usize) -> String {
+    let q = shell_quote(path);
+    format!(
+        "F={q}; [ -f \"$F\" ] || {{ echo \"file not found: $F\" >&2; exit 1; }}; \
+         H=$(sha256sum \"$F\" 2>/dev/null || shasum -a 256 \"$F\" 2>/dev/null || cksum \"$F\"); \
+         printf \"PORTICO_HASH=%s\\n\" \"${{H%% *}}\"; \
+         sed -n '{start},{end}p' \"$F\""
+    )
+}
+
+/// Extracts `PORTICO_HASH=...` prefix if present, returning `(optional_short_hash, remaining_body)`.
+pub fn split_hash_prefix(stdout: &str) -> (Option<String>, String) {
+    if let Some(rest) = stdout.strip_prefix("PORTICO_HASH=") {
+        if let Some((h, body)) = rest.split_once('\n') {
+            let trimmed = h.trim();
+            let short = if trimmed.len() > 16 {
+                trimmed[..16].to_string()
+            } else {
+                trimmed.to_string()
+            };
+            return (
+                if short.is_empty() { None } else { Some(short) },
+                body.to_string(),
+            );
+        }
+    }
+    (None, stdout.to_string())
+}
+
+/// Builds a single-shot POSIX command that fetches a file's hash and base64-encoded contents
+/// cleanly without any shell/UTF-8 corruption (capped at 1 MiB for safety).
+pub fn build_fs_fetch_b64_command(path: &str) -> String {
+    let q = shell_quote(path);
+    format!(
+        "F={q}; [ -f \"$F\" ] || {{ echo \"file not found: $F\" >&2; exit 1; }}; \
+         SZ=$(wc -c < \"$F\" | tr -d ' '); \
+         if [ \"$SZ\" -gt 1048576 ]; then echo \"file exceeds 1MiB patch limit ($SZ bytes)\" >&2; exit 2; fi; \
+         H=$(sha256sum \"$F\" 2>/dev/null || shasum -a 256 \"$F\" 2>/dev/null || cksum \"$F\"); \
+         printf \"PORTICO_HASH=%s\\n\" \"${{H%% *}}\"; \
+         base64 < \"$F\" | tr -d '\\r\\n'"
+    )
+}
+
+pub fn decode_fetched_b64(stdout: &str) -> CoreResult<(Option<String>, String)> {
+    let (hash, b64_body) = split_hash_prefix(stdout);
+    let compact: String = b64_body.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = B64
+        .decode(compact.as_bytes())
+        .map_err(|e| CoreError::InvalidInput(format!("failed to decode remote file base64: {e}")))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| CoreError::InvalidInput("target file is not valid UTF-8 text".into()))?;
+    Ok((hash, text))
+}
+
+/// Builds a read-only code search command preferring `rg` and gracefully falling back to `grep`.
+pub fn build_fs_search_command(
+    root: &str,
+    pattern: &str,
+    glob: Option<&str>,
+    max_results: usize,
+) -> String {
+    let q_root = shell_quote(root);
+    let q_pat = shell_quote(pattern);
+    let fetch_cap = max_results.saturating_add(1);
+    let rg_glob = glob
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|g| format!("-g {} ", shell_quote(g)))
+        .unwrap_or_default();
+    let grep_glob = glob
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|g| format!("--include={} ", shell_quote(g)))
+        .unwrap_or_default();
+
+    format!(
+        "PATH=\"{DEFAULT_TOOL_PATH}\"; export PATH; \
+         if command -v rg >/dev/null 2>&1; then \
+           printf \"PORTICO_TOOL=rg\\n\"; \
+           rg -n --no-heading --color never --fixed-strings --max-columns 200 {rg_glob}-- {q_pat} {q_root} 2>/dev/null | head -n {fetch_cap}; \
+         elif grep --help 2>&1 | grep -q 'exclude-dir'; then \
+           printf \"PORTICO_TOOL=grep\\n\"; \
+           grep -rnIF --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target --exclude-dir=build --exclude-dir=__pycache__ {grep_glob}-- {q_pat} {q_root} 2>/dev/null | head -n {fetch_cap}; \
+         else \
+           printf \"PORTICO_TOOL=busybox-grep\\n\"; \
+           grep -rnF -- {q_pat} {q_root} 2>/dev/null | grep -v '/\\.git/' | head -n {fetch_cap}; \
+         fi"
+    )
+}
+
+pub fn parse_fs_search_output(
+    stdout: &str,
+    max_results: usize,
+) -> (String, Vec<AiFsSearchHit>, bool) {
+    let mut tool = "grep".to_string();
+    let mut hits = Vec::new();
+    let mut truncated = false;
+
+    for line in stdout.lines() {
+        if let Some(t) = line.strip_prefix("PORTICO_TOOL=") {
+            tool = t.trim().to_string();
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        // Standard `path:line:snippet` format from both `rg -n` and `grep -rn`.
+        let mut parts = line.splitn(3, ':');
+        let (Some(path), Some(line_str), Some(text)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let Ok(line_no) = line_str.trim().parse::<usize>() else {
+            continue;
+        };
+        if hits.len() >= max_results {
+            truncated = true;
+            break;
+        }
+        let clipped = if text.chars().count() > MAX_SEARCH_LINE_CHARS {
+            let mut s: String = text.chars().take(MAX_SEARCH_LINE_CHARS - 1).collect();
+            s.push('…');
+            s
+        } else {
+            text.to_string()
+        };
+        hits.push(AiFsSearchHit {
+            path: path.to_string(),
+            line: line_no,
+            text: clipped,
+        });
+    }
+
+    (tool, hits, truncated)
+}
+
+/// Applies an exact search-and-replace patch locally with strict ambiguity checks and generates
+/// a compact Unified Diff preview for human approval or audit.
+pub fn apply_text_patch(
+    original: &str,
+    old_text: &str,
+    new_text: &str,
+    replace_all: bool,
+) -> CoreResult<(String, usize, Vec<String>)> {
+    if old_text.is_empty() {
+        return Err(CoreError::InvalidInput("old_text cannot be empty".into()));
+    }
+    if old_text == new_text {
+        return Err(CoreError::InvalidInput(
+            "new_text is identical to old_text; nothing to patch".into(),
+        ));
+    }
+
+    let count = original.matches(old_text).count();
+    if count == 0 {
+        return Err(CoreError::InvalidInput(
+            "old_text not found in remote file; re-read the file to verify exact lines".into(),
+        ));
+    }
+    if count > 1 && !replace_all {
+        return Err(CoreError::InvalidInput(format!(
+            "old_text matched {count} places; include more surrounding context or set replace_all=true"
+        )));
+    }
+
+    let updated = if replace_all {
+        original.replace(old_text, new_text)
+    } else {
+        original.replacen(old_text, new_text, 1)
+    };
+    let applied = if replace_all { count } else { 1 };
+    let diff_preview = build_compact_diff(original, &updated);
+    Ok((updated, applied, diff_preview))
+}
+
+fn build_compact_diff(before: &str, after: &str) -> Vec<String> {
+    let old_lines: Vec<&str> = before.lines().collect();
+    let new_lines: Vec<&str> = after.lines().collect();
+
+    let mut prefix = 0usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+
+    let mut suffix = 0usize;
+    while suffix + prefix < old_lines.len()
+        && suffix + prefix < new_lines.len()
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_end = old_lines.len().saturating_sub(suffix);
+    let new_end = new_lines.len().saturating_sub(suffix);
+    let ctx_start = prefix.saturating_sub(2);
+    let ctx_end_old = (old_end + 2).min(old_lines.len());
+
+    let mut out = vec![format!(
+        "@@ -{},{} +{},{} @@",
+        ctx_start + 1,
+        ctx_end_old.saturating_sub(ctx_start),
+        ctx_start + 1,
+        (new_end + (ctx_end_old - old_end)).saturating_sub(ctx_start)
+    )];
+
+    for line in &old_lines[ctx_start..prefix] {
+        out.push(format!(" {line}"));
+    }
+    for line in &old_lines[prefix..old_end] {
+        out.push(format!("-{line}"));
+    }
+    for line in &new_lines[prefix..new_end] {
+        out.push(format!("+{line}"));
+    }
+    for line in &old_lines[old_end..ctx_end_old] {
+        out.push(format!(" {line}"));
+    }
+
+    if out.len() > MAX_DIFF_PREVIEW_LINES {
+        let extra = out.len() - (MAX_DIFF_PREVIEW_LINES - 1);
+        out.truncate(MAX_DIFF_PREVIEW_LINES - 1);
+        out.push(format!("... ({extra} more diff lines omitted)"));
+    }
+    out
+}
+
+/// Builds an atomic base64 write command that saves `<path>.portico.bak` first, writes to a
+/// sibling temp file, preserves file mode when possible, and atomically `mv`s into place.
+pub fn build_atomic_write_b64_command(path: &str, new_content: &[u8], backup_path: &str) -> String {
+    let encoded = B64.encode(new_content);
+    let q_path = shell_quote(path);
+    let q_bak = shell_quote(backup_path);
+    format!(
+        "F={q_path}; BAK={q_bak}; TMP=\"$F.portico.tmp.$$\"; \
+         cp -p \"$F\" \"$BAK\" 2>/dev/null || cp \"$F\" \"$BAK\" || exit 1; \
+         printf '%s' '{encoded}' | (base64 -d 2>/dev/null || base64 -D) > \"$TMP\" || {{ rm -f \"$TMP\"; exit 1; }}; \
+         chmod --reference=\"$F\" \"$TMP\" 2>/dev/null || true; \
+         mv -f \"$TMP\" \"$F\" || {{ rm -f \"$TMP\"; exit 1; }}; \
+         H=$(sha256sum \"$F\" 2>/dev/null || shasum -a 256 \"$F\" 2>/dev/null || cksum \"$F\"); \
+         printf \"PORTICO_HASH=%s\\n\" \"${{H%% *}}\""
+    )
+}
+
+pub fn build_fs_undo_command(path: &str, backup_path: &str) -> String {
+    let q_path = shell_quote(path);
+    let q_bak = shell_quote(backup_path);
+    format!(
+        "F={q_path}; BAK={q_bak}; \
+         [ -f \"$BAK\" ] || {{ echo \"backup not found: $BAK\" >&2; exit 1; }}; \
+         mv -f \"$BAK\" \"$F\" || exit 1; \
+         H=$(sha256sum \"$F\" 2>/dev/null || shasum -a 256 \"$F\" 2>/dev/null || cksum \"$F\"); \
+         printf \"PORTICO_HASH=%s\\n\" \"${{H%% *}}\""
+    )
+}
+
+/// Builds a single-shot read-only project map command: git branch + short status + diff stat +
+/// compact 2-level directory tree excluding build/VCS noise.
+pub fn build_repo_status_command(root: &str) -> String {
+    let q_root = shell_quote(root);
+    format!(
+        "PATH=\"{DEFAULT_TOOL_PATH}\"; export PATH; \
+         cd {q_root} || exit 1; \
+         printf '%s\\n' '---BRANCH---'; \
+         git rev-parse --abbrev-ref HEAD 2>/dev/null || true; \
+         printf '%s\\n' '---STATUS---'; \
+         git status --short 2>/dev/null | head -n 40 || true; \
+         printf '%s\\n' '---DIFF---'; \
+         git diff --stat 2>/dev/null | head -n 25 || true; \
+         printf '%s\\n' '---TREE---'; \
+         find . -maxdepth 2 \\( -name .git -o -name node_modules -o -name target -o -name build -o -name __pycache__ -o -name .venv \\) -prune -o -print 2>/dev/null | sed 's|^\\./||' | grep -v '^\\.$' | sort | head -n 60"
+    )
+}
+
+pub fn parse_repo_status_output(raw: &str) -> (Option<String>, Vec<String>, Vec<String>, Vec<String>) {
+    let mut section = "";
+    let mut branch = None;
+    let mut dirty = Vec::new();
+    let mut diff_stat = Vec::new();
+    let mut tree = Vec::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        match trimmed {
+            "---BRANCH---" => {
+                section = "BRANCH";
+                continue;
+            }
+            "---STATUS---" => {
+                section = "STATUS";
+                continue;
+            }
+            "---DIFF---" => {
+                section = "DIFF";
+                continue;
+            }
+            "---TREE---" => {
+                section = "TREE";
+                continue;
+            }
+            _ => {}
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        match section {
+            "BRANCH" if branch.is_none() => branch = Some(trimmed.to_string()),
+            "STATUS" => dirty.push(line.trim_end().to_string()),
+            "DIFF" => diff_stat.push(line.trim_end().to_string()),
+            "TREE" => tree.push(trimmed.to_string()),
+            _ => {}
+        }
+    }
+
+    (branch, dirty, diff_stat, tree)
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use portico_protocol::{Endpoint, HostProfile};
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn sample_host() -> Host {
+        Host {
+            id: Uuid::new_v4(),
+            name: "jetson-1".into(),
+            alias: None,
+            group: None,
+            tags: Vec::new(),
+            profile: HostProfile {
+                work_dir: Some("/home/dev".into()),
+                workspaces: vec![WorkspaceProfile {
+                    name: "nav2".into(),
+                    root: "/home/dev/ros2_ws".into(),
+                    env_bootstrap: Some("source /opt/ros/humble/setup.bash".into()),
+                    build_cmd: Some("colcon build".into()),
+                    test_cmd: Some("colcon test".into()),
+                }],
+                ..Default::default()
+            },
+            endpoints: vec![Endpoint::new("LAN", "10.0.0.5", 22, 0)],
+            username: "dev".into(),
+            auth: Default::default(),
+            proxy_jump: None,
+            fingerprint: None,
+            probe_policy: Default::default(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn resolves_workspace_relative_and_absolute_paths() {
+        let host = sample_host();
+        let ctx = resolve_workspace_and_path(&host, Some("nav2"), None, Some("src/main.cpp")).unwrap();
+        assert_eq!(ctx.cwd.as_deref(), Some("/home/dev/ros2_ws"));
+        assert_eq!(ctx.target_path, "/home/dev/ros2_ws/src/main.cpp");
+        assert_eq!(
+            ctx.env_bootstrap.as_deref(),
+            Some("source /opt/ros/humble/setup.bash")
+        );
+
+        let abs = resolve_workspace_and_path(&host, Some("nav2"), None, Some("/etc/hosts")).unwrap();
+        assert_eq!(abs.target_path, "/etc/hosts");
+    }
+
+    #[test]
+    fn applies_exact_patch_rejects_ambiguous_and_builds_diff() {
+        let orig = "fn main() {\n    let port = 8080;\n    println!(\"{port}\");\n}\n";
+        let (updated, count, diff) =
+            apply_text_patch(orig, "let port = 8080;", "let port = 9090;", false).unwrap();
+        assert_eq!(count, 1);
+        assert!(updated.contains("let port = 9090;"));
+        assert!(diff.iter().any(|l| l == "-    let port = 8080;"));
+        assert!(diff.iter().any(|l| l == "+    let port = 9090;"));
+
+        let dup = "a=1\na=1\n";
+        assert!(apply_text_patch(dup, "a=1", "a=2", false).is_err());
+        let (all_fixed, c2, _) = apply_text_patch(dup, "a=1", "a=2", true).unwrap();
+        assert_eq!(c2, 2);
+        assert_eq!(all_fixed, "a=2\na=2\n");
+    }
+
+    #[test]
+    fn parses_fs_search_and_repo_status_cleanly() {
+        let search_raw = "PORTICO_TOOL=rg\nsrc/app.rs:12:let x = 42;\nsrc/lib.rs:5:pub fn run() {}\n";
+        let (tool, hits, trunc) = parse_fs_search_output(search_raw, 1);
+        assert_eq!(tool, "rg");
+        assert_eq!(hits.len(), 1);
+        assert!(trunc);
+        assert_eq!(hits[0].path, "src/app.rs");
+        assert_eq!(hits[0].line, 12);
+
+        let repo_raw = "---BRANCH---\nmain\n---STATUS---\n M src/app.rs\n---DIFF---\n src/app.rs | 2 +-\n---TREE---\nCargo.toml\nsrc\nsrc/app.rs\n";
+        let (br, dirty, diff, tree) = parse_repo_status_output(repo_raw);
+        assert_eq!(br.as_deref(), Some("main"));
+        assert_eq!(dirty, vec![" M src/app.rs"]);
+        assert_eq!(diff, vec![" src/app.rs | 2 +-"]);
+        assert_eq!(tree.len(), 3);
+    }
+}
