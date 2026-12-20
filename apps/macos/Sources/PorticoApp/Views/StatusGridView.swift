@@ -5,6 +5,8 @@ import SwiftUI
 /// sidebar quick-device list, and Host Detail pane can never fall out of sync.
 struct StatusGridView: View {
     @ObservedObject var store: AppStore
+    @ObservedObject var nav: WindowNavigationState
+    @Environment(\.openWindow) private var openWindow
 
     private let columns = [
         GridItem(.adaptive(minimum: 360, maximum: 540), spacing: 16)
@@ -37,7 +39,14 @@ struct StatusGridView: View {
                                     snapshot: store.snapshots[host.id],
                                     isProbing: store.probingHostIds.contains(host.id),
                                     mergeTargets: store.hosts.filter { $0.id != host.id },
-                                    onSelect: { store.openInspector(for: host) },
+                                    onSelect: { nav.openInspector(for: host, tab: .overview) },
+                                    onOpenFiles: { nav.openInspector(for: host, tab: .files) },
+                                    onOpenFilesNewWindow: {
+                                        openWindow(
+                                            id: "portico-window",
+                                            value: PorticoWindowRequest(section: .status, hostId: host.id, hostTab: .files)
+                                        )
+                                    },
                                     onConnect: {
                                         Task { await store.launchTerminal(for: host, workingDir: host.profile.work_dir) }
                                     },
@@ -87,7 +96,14 @@ struct StatusGridView: View {
                                     snapshot: store.snapshots[host.id],
                                     isProbing: store.probingHostIds.contains(host.id),
                                     mergeTargets: store.hosts.filter { $0.id != host.id },
-                                    onSelect: { store.openInspector(for: host) },
+                                    onSelect: { nav.openInspector(for: host, tab: .overview) },
+                                    onOpenFiles: { nav.openInspector(for: host, tab: .files) },
+                                    onOpenFilesNewWindow: {
+                                        openWindow(
+                                            id: "portico-window",
+                                            value: PorticoWindowRequest(section: .status, hostId: host.id, hostTab: .files)
+                                        )
+                                    },
                                     onConnect: {
                                         Task { await store.launchTerminal(for: host, workingDir: host.profile.work_dir) }
                                     },
@@ -280,6 +296,8 @@ struct StatusHostCard: View {
     let isProbing: Bool
     var mergeTargets: [Host] = []
     let onSelect: () -> Void
+    let onOpenFiles: () -> Void
+    let onOpenFilesNewWindow: () -> Void
     let onConnect: () -> Void
     let onExternalConnect: () -> Void
     let onProbe: () -> Void
@@ -390,6 +408,20 @@ struct StatusHostCard: View {
                             .background(PorticoTheme.warnSoft, in: Capsule())
                     }
 
+                    Button(action: onOpenFiles) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 12))
+                            .foregroundStyle(isFailed ? PorticoTheme.textTertiary : PorticoTheme.textPrimary)
+                            .frame(width: 28, height: 28)
+                            .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("浏览 \(host.name) 远程文件")
+
                     Button(action: onConnect) {
                         Image(systemName: "apple.terminal")
                             .font(.system(size: 12.5))
@@ -445,6 +477,8 @@ struct StatusHostCard: View {
                 onConnect: onConnect,
                 onExternalConnect: onExternalConnect,
                 onSelect: onSelect,
+                onOpenFiles: onOpenFiles,
+                onOpenFilesNewWindow: onOpenFilesNewWindow,
                 onEdit: onEdit,
                 onCopyAddress: onCopyAddress,
                 onCopySshCommand: onCopySshCommand,
@@ -524,6 +558,8 @@ private struct StatusHostListRow: View {
     let isProbing: Bool
     var mergeTargets: [Host] = []
     let onSelect: () -> Void
+    let onOpenFiles: () -> Void
+    let onOpenFilesNewWindow: () -> Void
     let onConnect: () -> Void
     let onExternalConnect: () -> Void
     let onEdit: () -> Void
@@ -641,6 +677,30 @@ private struct StatusHostListRow: View {
             }
 
             HStack(spacing: 6) {
+                Button(action: onOpenFiles) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 11))
+                        Text("文件")
+                    }
+                }
+                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                .help("浏览 \(host.name) 远程文件")
+
+                Button(action: onOpenFilesNewWindow) {
+                    Image(systemName: "macwindow.badge.plus")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                        .frame(width: 26, height: 26)
+                        .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("在独立新窗口中打开 \(host.name) 文件")
+
                 Button("编辑", action: onEdit)
                     .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
 
@@ -670,6 +730,8 @@ private struct StatusHostListRow: View {
                 onConnect: onConnect,
                 onExternalConnect: onExternalConnect,
                 onSelect: onSelect,
+                onOpenFiles: onOpenFiles,
+                onOpenFilesNewWindow: onOpenFilesNewWindow,
                 onEdit: onEdit,
                 onCopyAddress: onCopyAddress,
                 onCopySshCommand: onCopySshCommand,

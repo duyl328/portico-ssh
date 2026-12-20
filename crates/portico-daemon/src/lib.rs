@@ -3,6 +3,7 @@ pub mod ai_dispatch;
 pub mod auth_dispatch;
 pub mod bridge_dispatch;
 pub mod dispatch;
+pub mod sftp_dispatch;
 pub mod state;
 pub mod telemetry_dispatch;
 pub mod transport;

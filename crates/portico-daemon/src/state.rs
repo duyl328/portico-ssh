@@ -5,7 +5,9 @@ use chrono::{DateTime, Utc};
 use portico_core::ai::{AiActivityTracker, ApprovalQueue, OutputBufferStore};
 use portico_core::paths::atomic_write_file;
 use portico_core::ssh::{AskpassStore, IsolatedAgentRegistry, SshSessionPool, TunnelManager};
-use portico_core::{AppPaths, CommandStore, CoreResult, HostStore, TelemetryHub, VaultManager};
+use portico_core::{
+    AppPaths, CommandStore, CoreResult, HostStore, TelemetryHub, TransferManager, VaultManager,
+};
 use portico_protocol::{
     AiApprovalMode, AiApprovalPolicyConfig, DaemonStatus, HostId, HostSnapshot, NetworkPolicy,
     PROTOCOL_VERSION,
@@ -21,6 +23,7 @@ pub struct DaemonState {
     pub ai_approval_mode: RwLock<AiApprovalMode>,
     pub ssh_pool: Arc<SshSessionPool>,
     pub tunnels: TunnelManager,
+    pub transfers: TransferManager,
     pub agents: IsolatedAgentRegistry,
     pub askpass: AskpassStore,
     pub output_buffer: OutputBufferStore,
@@ -59,6 +62,7 @@ impl DaemonState {
             ai_approval_mode: RwLock::new(ai_approval_mode),
             ssh_pool,
             tunnels: TunnelManager::new(),
+            transfers: TransferManager::new(),
             agents: IsolatedAgentRegistry::new(),
             askpass: AskpassStore::new(),
             output_buffer: OutputBufferStore::new(),

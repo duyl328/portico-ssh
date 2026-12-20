@@ -43,6 +43,7 @@ final class AppStore: ObservableObject {
     @Published var activeSection: SidebarSection = .status
     @Published var selectedHostId: String?
     @Published var inspectingHostId: String?
+    @Published var hostDetailTab: HostDetailTab = .overview
     @Published var searchQuery: String = ""
     @Published var vaultStatus: VaultStatus?
     @Published var vaultAutoManaged: Bool = false
@@ -507,9 +508,12 @@ final class AppStore: ObservableObject {
             try await client.ensureRunning()
             await reloadAll()
 
-            // Silently unlock/initialize the local encrypted vault in the background
+            // Silently unlock/initialize the local encrypted vault in the background, then preload remote file listings
             Task { [weak self] in
-                await self?.ensureVaultAutoReady()
+                guard let self else { return }
+                await self.ensureVaultAutoReady()
+                RemoteFilesCoordinator.shared.preloadHosts(self.hosts, snapshots: self.snapshots, client: self.client)
+                await RemoteFilesCoordinator.shared.syncTransfers(client: self.client, hostsHint: self.hosts)
             }
 
             // Gently request macOS Local Network privacy access from the GUI process if any LAN hosts exist
@@ -746,6 +750,7 @@ final class AppStore: ObservableObject {
                 await MainActor.run {
                     self.showToast("已完成 \(completedCount) 台主机实时状态刷新")
                 }
+                RemoteFilesCoordinator.shared.preloadHosts(self.hosts, snapshots: self.snapshots, client: self.client)
             }
         }
     }
@@ -918,9 +923,10 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func openInspector(for host: Host) {
+    func openInspector(for host: Host, tab: HostDetailTab = .overview) {
         selectedHostId = host.id
         fullScreenTerminalSessionId = nil
+        hostDetailTab = tab
         withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
             inspectingHostId = host.id
         }

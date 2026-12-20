@@ -115,10 +115,11 @@ struct TitlebarDragArea: NSViewRepresentable {
 /// (x = 16, center Y = 22 inside a 44pt overlay titlebar) while restricting the native
 /// titlebar hit region strictly to the leading 76pt traffic-light zone.
 struct NornWindowConfigurator: NSViewRepresentable {
+    var hideOnClosePreference: Bool = true
     var onWindowAttached: ((NSWindow) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onWindowAttached: onWindowAttached)
+        Coordinator(hideOnClosePreference: hideOnClosePreference, onWindowAttached: onWindowAttached)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -145,9 +146,11 @@ struct NornWindowConfigurator: NSViewRepresentable {
     final class Coordinator: NSObject, NSWindowDelegate {
         private weak var configuredWindow: NSWindow?
         private var observers: [NSObjectProtocol] = []
+        let hideOnClosePreference: Bool
         var onWindowAttached: ((NSWindow) -> Void)?
 
-        init(onWindowAttached: ((NSWindow) -> Void)?) {
+        init(hideOnClosePreference: Bool, onWindowAttached: ((NSWindow) -> Void)?) {
+            self.hideOnClosePreference = hideOnClosePreference
             self.onWindowAttached = onWindowAttached
         }
 
@@ -193,8 +196,10 @@ struct NornWindowConfigurator: NSViewRepresentable {
             }
         }
 
-        /// Decouple window close from terminal session lifetime when `hideWindowOnClose` is enabled.
+        /// Decouple window close from terminal session lifetime when `hideWindowOnClose` is enabled
+        /// on the primary window (secondary multi-windows close normally).
         func windowShouldClose(_ sender: NSWindow) -> Bool {
+            guard hideOnClosePreference else { return true }
             let hideOnClose = UserDefaults.standard.object(forKey: "portico.hideWindowOnClose") as? Bool ?? true
             if hideOnClose {
                 sender.orderOut(nil)
@@ -250,13 +255,14 @@ struct NornWindowConfigurator: NSViewRepresentable {
 struct PorticoApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = AppStore()
+    @StateObject private var primaryNav = WindowNavigationState(isPrimaryWindow: true)
 
     var body: some Scene {
         WindowGroup("Portico") {
-            MainView(store: store)
+            MainView(store: store, nav: primaryNav)
                 .preferredColorScheme(store.appearanceMode.colorScheme)
                 .background(
-                    NornWindowConfigurator { window in
+                    NornWindowConfigurator(hideOnClosePreference: true) { window in
                         appDelegate.mainWindow = window
                     }
                 )
@@ -288,5 +294,55 @@ struct PorticoApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 740)
+        .commands {
+            PorticoWindowCommands(store: store, primaryNav: primaryNav)
+        }
+
+        // Independent full-featured Portico windows opened via `⌘N` or "在新窗口中打开"
+        WindowGroup("Portico", id: "portico-window", for: PorticoWindowRequest.self) { $request in
+            PorticoSecondaryWindowRoot(store: store, initialRequest: request)
+                .preferredColorScheme(store.appearanceMode.colorScheme)
+                .background(NornWindowConfigurator(hideOnClosePreference: false))
+                .frame(minWidth: 900, minHeight: 580)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1120, height: 720)
+    }
+}
+
+private struct PorticoSecondaryWindowRoot: View {
+    @ObservedObject var store: AppStore
+    @StateObject private var nav: WindowNavigationState
+
+    init(store: AppStore, initialRequest: PorticoWindowRequest?) {
+        self.store = store
+        _nav = StateObject(wrappedValue: WindowNavigationState(isPrimaryWindow: false, request: initialRequest))
+    }
+
+    var body: some View {
+        MainView(store: store, nav: nav)
+    }
+}
+
+private struct PorticoWindowCommands: Commands {
+    @ObservedObject var store: AppStore
+    @ObservedObject var primaryNav: WindowNavigationState
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("新建窗口") {
+                openWindow(
+                    id: "portico-window",
+                    value: PorticoWindowRequest(section: .status)
+                )
+            }
+            .keyboardShortcut("n", modifiers: [.command])
+
+            Button("添加主机…") {
+                store.showAddHostSheet = true
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+        }
     }
 }

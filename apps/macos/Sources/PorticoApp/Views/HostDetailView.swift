@@ -7,6 +7,8 @@ import SwiftUI
 /// - Styled destructive Delete button with native confirmation dialog
 struct HostDetailPaneView: View {
     @ObservedObject var store: AppStore
+    @ObservedObject var nav: WindowNavigationState
+    @Environment(\.openWindow) private var openWindow
     let host: Host
     var leadingTopInset: CGFloat = 0
 
@@ -47,137 +49,163 @@ struct HostDetailPaneView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Pane Header (integrated draggable & double-click-zoomable top band)
-            ZStack {
-                TitlebarDragArea()
+            HStack(alignment: .center, spacing: 12) {
+                if leadingTopInset > 0 {
+                    Spacer().frame(width: leadingTopInset)
+                }
 
-                HStack(alignment: .center, spacing: 12) {
-                    if leadingTopInset > 0 {
-                        Spacer().frame(width: leadingTopInset)
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 8) {
-                            OsBadgeIcon(kind: DetectedOsKind.detect(host: host, snapshot: snapshot), size: 16)
-
-                            Text(host.name)
-                                .font(.system(size: 15.5, weight: .semibold))
-                                .foregroundStyle(PorticoTheme.textPrimary)
-                                .textSelection(.enabled)
-
-                            if let group = host.displayGroup {
-                                Text(group)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(PorticoTheme.textSecondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 2)
-                                    .background(PorticoTheme.subBg, in: Capsule())
-                            }
-
-                            ForEach(host.tags.filter { $0.lowercased() != "ssh-config" }, id: \.self) { tag in
-                                Text("#\(tag)")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(PorticoTheme.textTertiary)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(PorticoTheme.subBg, in: Capsule())
-                            }
-                        }
-
-                        HStack(spacing: 4) {
-                            Text("\(host.username)@\(primaryAddress.isEmpty ? "-" : primaryAddress):\(String(primaryPort)) · \(host.auth.displayLabel)")
-                                .font(PorticoTheme.monoSmall)
-                                .foregroundStyle(PorticoTheme.textTertiary)
-                                .lineLimit(1)
-                                .textSelection(.enabled)
-
-                            if !primaryAddress.isEmpty {
-                                InlineCopyButton(
-                                    text: primaryAddress,
-                                    helpText: "复制地址 \(primaryAddress)（右键可复制完整 SSH 命令）",
-                                    onCopied: { store.showToast("已复制地址 \(primaryAddress)") }
-                                )
-                            }
-                        }
-                        .nativeContextMenu {
-                            guard !primaryAddress.isEmpty else { return [] }
-                            return [
-                                .section("复制"),
-                                .action(title: "复制 IP / 地址", symbol: "doc.on.doc") {
-                                    store.copyText(primaryAddress, toast: "已复制地址 \(primaryAddress)")
-                                },
-                                .action(title: "复制完整 SSH 命令", symbol: "terminal") {
-                                    let cmd = store.sshCommand(for: host)
-                                    store.copyText(cmd, toast: "已复制 \(cmd)")
-                                }
-                            ]
-                        }
-                    }
-
-                    Spacer(minLength: 8)
-
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
-                        Button {
-                            store.editingHost = host
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "slider.horizontal.3").font(.system(size: 11))
-                                Text("编辑")
-                            }
-                        }
-                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                        OsBadgeIcon(kind: DetectedOsKind.detect(host: host, snapshot: snapshot), size: 16)
 
-                        Button {
-                            Task { await store.probeHost(host) }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 11))
-                                Text(isProbing ? "刷新中" : "刷新")
-                            }
-                        }
-                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                        .disabled(isProbing)
+                        Text(host.name)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundStyle(PorticoTheme.textPrimary)
+                            .lineLimit(1)
+                            .textSelection(.enabled)
 
-                        Button {
-                            store.portForwardDraft = PortForwardDraft(
-                                sourceHost: host,
-                                remoteTargetHost: "127.0.0.1",
-                                remotePort: nil,
-                                serviceLabel: host.name
+                        if let group = host.displayGroup {
+                            Text(group)
+                                .font(.system(size: 11))
+                                .foregroundStyle(PorticoTheme.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(PorticoTheme.subBg, in: Capsule())
+                                .fixedSize()
+                        }
+
+                        ForEach(host.tags.filter { $0.lowercased() != "ssh-config" }, id: \.self) { tag in
+                            Text("#\(tag)")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(PorticoTheme.textTertiary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(PorticoTheme.subBg, in: Capsule())
+                                .fixedSize()
+                        }
+                    }
+
+                    HStack(spacing: 4) {
+                        Text("\(host.username)@\(primaryAddress.isEmpty ? "-" : primaryAddress):\(String(primaryPort)) · \(host.auth.displayLabel)")
+                            .font(PorticoTheme.monoSmall)
+                            .foregroundStyle(PorticoTheme.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+
+                        if !primaryAddress.isEmpty {
+                            InlineCopyButton(
+                                text: primaryAddress,
+                                helpText: "复制地址 \(primaryAddress)（右键可复制完整 SSH 命令）",
+                                onCopied: { store.showToast("已复制地址 \(primaryAddress)") }
                             )
-                        } label: {
-                            let activeCount = store.portForwards.filter { $0.sourceHost.id == host.id }.count
-                            HStack(spacing: 4) {
-                                Image(systemName: "network")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(activeCount > 0 ? PorticoTheme.healthy : PorticoTheme.textSecondary)
-                                Text(activeCount > 0 ? "端口 (\(activeCount))" : "端口映射")
-                            }
                         }
-                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                        .help("扫描「\(host.name)」正在监听的服务端口并一键映射到本地或局域网")
+                    }
+                    .nativeContextMenu {
+                        guard !primaryAddress.isEmpty else { return [] }
+                        return [
+                            .section("复制"),
+                            .action(title: "复制 IP / 地址", symbol: "doc.on.doc") {
+                                store.copyText(primaryAddress, toast: "已复制地址 \(primaryAddress)")
+                            },
+                            .action(title: "复制完整 SSH 命令", symbol: "terminal") {
+                                let cmd = store.sshCommand(for: host)
+                                store.copyText(cmd, toast: "已复制 \(cmd)")
+                            }
+                        ]
+                    }
+                }
+                .layoutPriority(0)
 
-                        Button {
-                            Task {
-                                await store.launchTerminal(
-                                    for: host,
-                                    workingDir: host.profile.work_dir,
-                                    docked: true
+                Spacer(minLength: 8)
+
+                HStack(spacing: 8) {
+                    // Crisp single-click Overview | Files segmented switcher (never truncates!)
+                    HStack(spacing: 2) {
+                        ForEach(HostDetailTab.allCases) { tab in
+                            let active = nav.hostDetailTab == tab
+                            Button {
+                                guard nav.hostDetailTab != tab else { return }
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                    nav.hostDetailTab = tab
+                                    store.hostDetailTab = tab
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: tab == .overview ? "chart.bar.xaxis" : "folder")
+                                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                                    Text(tab == .overview ? "性能概览" : "文件管理")
+                                        .font(.system(size: 12, weight: active ? .semibold : .regular))
+                                        .fixedSize()
+                                }
+                                .foregroundStyle(active ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                                .padding(.horizontal, 10)
+                                .frame(height: 26)
+                                .background(
+                                    active ? PorticoTheme.cardBg : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 )
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                             }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "apple.terminal")
-                                    .font(.system(size: 11.5))
-                                Text(
-                                    activeDockedTerminal != nil
-                                        ? "聚焦终端"
-                                        : (hostTerminalSessions.isEmpty ? "打开终端" : "展开终端")
-                                )
-                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
                         }
-                        .buttonStyle(TahoePrimaryButtonStyle(compact: true))
-                        .keyboardShortcut(.return, modifiers: [.command])
+                    }
+                    .padding(2)
+                    .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
+                    )
+                    .fixedSize()
+
+                    Button {
+                        store.editingHost = host
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "slider.horizontal.3").font(.system(size: 11))
+                            Text("编辑").fixedSize()
+                        }
+                    }
+                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                    .fixedSize()
+
+                    Button {
+                        Task { await store.probeHost(host) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11))
+                            Text(isProbing ? "刷新中" : "刷新").fixedSize()
+                        }
+                    }
+                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                    .fixedSize()
+                    .disabled(isProbing)
+
+                    Button {
+                        Task {
+                            await store.launchTerminal(
+                                for: host,
+                                workingDir: host.profile.work_dir,
+                                docked: true
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "apple.terminal")
+                                .font(.system(size: 11.5))
+                            Text(
+                                activeDockedTerminal != nil
+                                    ? "聚焦终端"
+                                    : (hostTerminalSessions.isEmpty ? "打开终端" : "展开终端")
+                            )
+                            .fixedSize()
+                        }
+                    }
+                    .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+                    .fixedSize()
+                    .keyboardShortcut(.return, modifiers: [.command])
 
                         Button {
                             showMoreMenu.toggle()
@@ -263,27 +291,29 @@ struct HostDetailPaneView: View {
                             .background(PorticoTheme.modalBg)
                         }
 
-                        Button {
-                            store.closeInspector()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(PorticoTheme.textSecondary)
-                                .frame(width: 28, height: 28)
-                                .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .focusEffectDisabled()
-                        .help("关闭详情并返回主机列表 (Esc)")
+                    Button {
+                        nav.closeInspector()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(PorticoTheme.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .help("关闭详情并返回主机列表 (Esc)")
                 }
-                .padding(.horizontal, 22)
+                .layoutPriority(1)
             }
+            .padding(.horizontal, 22)
             .frame(height: 54)
+            .background(TitlebarDragArea())
 
             Rectangle().fill(PorticoTheme.divider).frame(height: 1)
 
@@ -299,45 +329,71 @@ struct HostDetailPaneView: View {
                 )
 
                 VStack(spacing: 0) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            if let guidance = snapshot?.auth_guidance {
-                                AuthGuidanceCard(store: store, host: host, guidance: guidance)
-                            } else if let err = snapshot?.error, !err.isEmpty {
-                                connectionDiagnosticCard(err)
-                            } else if snapshot?.reachable == true,
-                                      let upgradeReason = store.nonDedicatedAuthReason(for: host),
-                                      !store.isUpgradeBannerDismissed(for: host)
-                            {
-                                DedicatedKeyUpgradeBanner(
-                                    store: store,
-                                    host: host,
-                                    reason: upgradeReason
-                                )
-                            }
-
-                            if let snap = snapshot {
-                                HostSystemSpecsCard(snapshot: snap) { text, toast in
-                                    store.copyText(text, toast: toast)
+                    ZStack {
+                        if nav.hostDetailTab == .files {
+                            RemoteFilesView(
+                                store: store,
+                                coordinator: RemoteFilesCoordinator.shared,
+                                host: host,
+                                initialPath: nav.initialFilePath,
+                                onOpenNewWindow: { hostId, dir in
+                                    openWindow(
+                                        id: "portico-window",
+                                        value: PorticoWindowRequest(
+                                            section: .status,
+                                            hostId: hostId,
+                                            hostTab: .files,
+                                            initialFilePath: dir
+                                        )
+                                    )
                                 }
-                                HostTelemetrySection(snapshot: snap)
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .transition(.opacity.combined(with: .offset(y: 4)))
+                        } else {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 16) {
+                                    if let guidance = snapshot?.auth_guidance {
+                                        AuthGuidanceCard(store: store, host: host, guidance: guidance)
+                                    } else if let err = snapshot?.error, !err.isEmpty {
+                                        connectionDiagnosticCard(err)
+                                    } else if snapshot?.reachable == true,
+                                              let upgradeReason = store.nonDedicatedAuthReason(for: host),
+                                              !store.isUpgradeBannerDismissed(for: host)
+                                    {
+                                        DedicatedKeyUpgradeBanner(
+                                            store: store,
+                                            host: host,
+                                            reason: upgradeReason
+                                        )
+                                    }
+
+                                    if let snap = snapshot {
+                                        HostSystemSpecsCard(snapshot: snap) { text, toast in
+                                            store.copyText(text, toast: toast)
+                                        }
+                                        HostTelemetrySection(snapshot: snap)
+                                    }
+
+                                    profileSection
+
+                                    endpointsSection
+
+                                    ActivePortForwardsStrip(store: store, filterHostId: host.id)
+
+                                    if let containers = snapshot?.containers, !containers.isEmpty {
+                                        containersSection(containers)
+                                    } else if let dockerErr = snapshot?.docker_error, !dockerErr.isEmpty {
+                                        dockerDiagnosticSection(dockerErr)
+                                    }
+                                }
+                                .padding(22)
                             }
-
-                            profileSection
-
-                            endpointsSection
-
-                            ActivePortForwardsStrip(store: store, filterHostId: host.id)
-
-                            if let containers = snapshot?.containers, !containers.isEmpty {
-                                containersSection(containers)
-                            } else if let dockerErr = snapshot?.docker_error, !dockerErr.isEmpty {
-                                dockerDiagnosticSection(dockerErr)
-                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .transition(.opacity.combined(with: .offset(y: 4)))
                         }
-                        .padding(22)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(.spring(response: 0.28, dampingFraction: 0.88), value: nav.hostDetailTab)
 
                     if let dockedSession = activeDockedTerminal, store.fullScreenTerminalSessionId == nil {
                         DockedHostTerminalView(

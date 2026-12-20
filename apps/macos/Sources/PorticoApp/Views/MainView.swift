@@ -9,8 +9,11 @@ import SwiftUI
 ///   Master-Detail focused host view, or the overview dashboard
 struct MainView: View {
     @ObservedObject var store: AppStore
+    @ObservedObject var nav: WindowNavigationState
+    @Environment(\.openWindow) private var openWindow
     @State private var sidebarOpen = true
     @State private var escKeyMonitor: Any?
+    @State private var hostingWindow: NSWindow?
 
     private let sidebarWidth: CGFloat = 212
     private let titlebarHeight: CGFloat = 44
@@ -20,8 +23,8 @@ struct MainView: View {
     }
 
     private var activeInspectedHost: Host? {
-        guard !isShowingTerminal, store.activeSection == .status else { return nil }
-        return store.inspectingHost
+        guard !isShowingTerminal, nav.activeSection == .status, let id = nav.inspectingHostId else { return nil }
+        return store.hosts.first(where: { $0.id == id })
     }
 
     private var isShowingMasterDetail: Bool {
@@ -34,7 +37,7 @@ struct MainView: View {
     private var shouldShowSidebarDevices: Bool {
         guard !store.hosts.isEmpty else { return false }
         if isShowingTerminal { return true }
-        if store.activeSection != .status { return true }
+        if nav.activeSection != .status { return true }
         return activeInspectedHost != nil
     }
 
@@ -71,6 +74,7 @@ struct MainView: View {
                         if let inspected = activeInspectedHost {
                             HostDetailPaneView(
                                 store: store,
+                                nav: nav,
                                 host: inspected,
                                 leadingTopInset: collapsedHeaderLeadingInset
                             )
@@ -85,12 +89,16 @@ struct MainView: View {
                                 workspaceHeader
                                 ZStack {
                                     activeContent
+                                        .id(nav.activeSection)
                                         .transition(.opacity.combined(with: .offset(y: 4)))
                                 }
+                                .animation(.spring(response: 0.26, dampingFraction: 0.88), value: nav.activeSection)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                             }
+                            .transition(.opacity)
                         }
                     }
+                    .animation(.spring(response: 0.28, dampingFraction: 0.88), value: nav.inspectingHostId)
                     .opacity(isShowingTerminal ? 0 : 1)
                     .allowsHitTesting(!isShowingTerminal)
 
@@ -254,8 +262,19 @@ struct MainView: View {
         .sheet(item: $store.authGuideContext) { ctx in
             SmartAuthGuideSheet(store: store, context: ctx)
         }
+        .background(MainWindowAccessorView { win in
+            self.hostingWindow = win
+        })
         .task {
-            await store.bootstrap()
+            if nav.isPrimaryWindow || store.daemonStatus == nil {
+                await store.bootstrap()
+            }
+        }
+        .onChange(of: nav.activeSection) { _, newSec in
+            store.activeSection = newSec
+        }
+        .onChange(of: nav.inspectingHostId) { _, newId in
+            store.inspectingHostId = newId
         }
         .onAppear {
             installKeyboardShortcutMonitor()
@@ -295,6 +314,10 @@ struct MainView: View {
     private func installKeyboardShortcutMonitor() {
         guard escKeyMonitor == nil else { return }
         escKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // Only handle shortcuts for the currently focused Portico window
+            if let myWin = hostingWindow, NSApp.keyWindow !== myWin {
+                return event
+            }
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
             let keyChar = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
@@ -306,14 +329,18 @@ struct MainView: View {
             // 1. Shift+Esc -> Hide window globally without killing any terminal sessions
             if event.keyCode == 53 && mods == [.shift] {
                 DispatchQueue.main.async {
-                    store.hideMainWindow()
+                    if nav.isPrimaryWindow {
+                        store.hideMainWindow()
+                    } else {
+                        hostingWindow?.orderOut(nil)
+                    }
                 }
                 return nil
             }
 
             // 2. Esc (no modifiers) -> Close Host Detail inspector when not in sheet/input/terminal
             if event.keyCode == 53 && mods.isEmpty {
-                guard store.inspectingHostId != nil,
+                guard nav.inspectingHostId != nil,
                       store.fullScreenTerminalSessionId == nil,
                       !hasPresentedSheet,
                       !isInTextInput,
@@ -322,7 +349,7 @@ struct MainView: View {
                     return event
                 }
                 DispatchQueue.main.async {
-                    store.closeInspector()
+                    nav.closeInspector()
                 }
                 return nil
             }
@@ -341,7 +368,7 @@ struct MainView: View {
                         )
                     }
                     return nil
-                } else if let host = store.inspectingHost {
+                } else if let host = activeInspectedHost {
                     Task {
                         await store.launchTerminal(
                             for: host,
@@ -357,7 +384,7 @@ struct MainView: View {
                 }
             }
 
-            // 4. ⌘W -> Guarded close of active terminal tab (prompts if running), else close detail / hide window
+            // 4. ⌘W -> Guarded close of active terminal tab (prompts if running), else close detail / window
             if keyChar == "w" && mods == [.command] {
                 guard !hasPresentedSheet else { return event }
                 if let activeTerm = store.activeFocusedTerminalSession {
@@ -365,9 +392,14 @@ struct MainView: View {
                         store.requestCloseTerminalSession(activeTerm, confirmIfRunning: true)
                     }
                     return nil
-                } else if store.inspectingHostId != nil {
+                } else if !nav.isPrimaryWindow {
                     DispatchQueue.main.async {
-                        store.closeInspector()
+                        hostingWindow?.performClose(nil)
+                    }
+                    return nil
+                } else if nav.inspectingHostId != nil {
+                    DispatchQueue.main.async {
+                        nav.closeInspector()
                     }
                     return nil
                 } else {
@@ -384,19 +416,20 @@ struct MainView: View {
                     DispatchQueue.main.async {
                         if store.containerDrawerSessionIds.contains(fs.id) {
                             store.selectContainerDrawerSession(fs.id)
-                            store.activeSection = .containers
+                            nav.activeSection = .containers
                         } else {
                             store.dockTerminalToDetail(fs)
+                            nav.openInspector(for: fs.host, tab: nav.hostDetailTab)
                         }
                     }
                     return nil
-                } else if store.activeSection == .containers,
+                } else if nav.activeSection == .containers,
                           let ct = store.activeContainerDrawerSession {
                     DispatchQueue.main.async {
                         store.expandTerminalToFullWorkspace(ct)
                     }
                     return nil
-                } else if let host = store.inspectingHost,
+                } else if let host = activeInspectedHost,
                           let docked = store.activeDockedTerminal(for: host.id) {
                     DispatchQueue.main.async {
                         store.expandTerminalToFullWorkspace(docked)
@@ -417,16 +450,16 @@ struct MainView: View {
                     SidebarRowButton(
                         title: item.title,
                         symbol: item.symbol,
-                        isSelected: !isShowingTerminal && store.activeSection == item,
+                        isSelected: !isShowingTerminal && nav.activeSection == item,
                         badge: item == .containers && store.totalContainerCount > 0 ? "\(store.totalContainerCount)" : nil,
                         dotColor: nil
                     ) {
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
                             store.fullScreenTerminalSessionId = nil
                             if item == .status {
-                                store.inspectingHostId = nil
+                                nav.inspectingHostId = nil
                             }
-                            store.activeSection = item
+                            nav.activeSection = item
                         }
                     }
                 }
@@ -464,9 +497,9 @@ struct MainView: View {
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(PorticoTheme.textTertiary)
                                 Spacer()
-                                if store.inspectingHost != nil {
+                                if activeInspectedHost != nil {
                                     Button {
-                                        store.closeInspector()
+                                        nav.closeInspector()
                                     } label: {
                                         Image(systemName: "square.grid.2x2")
                                             .font(.system(size: 11))
@@ -488,12 +521,11 @@ struct MainView: View {
                                     QuickDeviceRow(
                                         host: host,
                                         snapshot: store.snapshots[host.id],
-                                        isSelected: !isShowingTerminal && store.inspectingHostId == host.id,
+                                        isSelected: !isShowingTerminal && nav.inspectingHostId == host.id,
                                         hasActiveTerminal: !store.dockedSessions(for: host.id).isEmpty,
                                         mergeTargets: store.hosts.filter { $0.id != host.id },
                                         onInspect: {
-                                            store.activeSection = .status
-                                            store.openInspector(for: host)
+                                            nav.openInspector(for: host, tab: nav.hostDetailTab)
                                         },
                                         onConnect: {
                                             Task { await store.launchTerminal(for: host, workingDir: host.profile.work_dir) }
@@ -539,15 +571,15 @@ struct MainView: View {
                     SidebarRowButton(
                         title: item.title,
                         symbol: item.symbol,
-                        isSelected: !isShowingTerminal && store.activeSection == item,
+                        isSelected: !isShowingTerminal && nav.activeSection == item,
                         badge: nil,
                         dotColor: item == .keys
                             ? ((store.vaultStatus?.unlocked == true) ? PorticoTheme.healthy : PorticoTheme.warn)
                             : nil
                     ) {
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
                             store.fullScreenTerminalSessionId = nil
-                            store.activeSection = item
+                            nav.activeSection = item
                         }
                     }
                 }
@@ -558,92 +590,102 @@ struct MainView: View {
     }
 
     private var workspaceHeader: some View {
-        ZStack {
-            TitlebarDragArea()
-
-            HStack(alignment: .center, spacing: 10) {
-                if collapsedHeaderLeadingInset > 0 {
-                    Spacer().frame(width: collapsedHeaderLeadingInset)
-                }
-
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(store.activeSection.title)
-                        .font(.system(size: 15.5, weight: .semibold))
-                        .foregroundStyle(PorticoTheme.textPrimary)
-
-                    Text(sectionSubtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(PorticoTheme.textTertiary)
-                }
-
-                Spacer()
-
-                HStack(spacing: 6) {
-                    if store.activeSection == .status && !store.hosts.isEmpty {
-                        HStack(spacing: 2) {
-                            ForEach(HostsDisplayMode.allCases) { mode in
-                                let active = store.hostsDisplayMode == mode
-                                Button {
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        store.hostsDisplayMode = mode
-                                    }
-                                } label: {
-                                    Image(systemName: mode == .card ? "square.grid.2x2" : "list.bullet")
-                                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                                        .foregroundStyle(active ? PorticoTheme.textPrimary : PorticoTheme.textTertiary)
-                                        .frame(width: 26, height: 22)
-                                        .background(
-                                            active ? PorticoTheme.cardBg : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                                .focusEffectDisabled()
-                                .help(mode == .card ? "状态卡片视图" : "紧凑列表视图")
-                            }
-                        }
-                        .padding(2)
-                        .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
-                        )
-                        .padding(.trailing, 4)
-
-                        GhostTitlebarIconButton(
-                            systemName: "square.and.arrow.down",
-                            helpText: "无损导入 ~/.ssh/config"
-                        ) {
-                            Task { await store.importDefaultSshConfig() }
-                        }
-                    }
-
-                    GhostTitlebarIconButton(
-                        systemName: "arrow.clockwise",
-                        helpText: "刷新全部主机状态 (⌘R)",
-                        isSpinning: store.isProbingAll
-                    ) {
-                        Task { await store.probeAllHosts() }
-                    }
-                    .keyboardShortcut("r", modifiers: [.command])
-
-                    GhostTitlebarIconButton(
-                        systemName: "plus",
-                        helpText: "添加主机 (⌘N)"
-                    ) {
-                        store.showAddHostSheet = true
-                    }
-                    .keyboardShortcut("n", modifiers: [.command])
-                }
+        HStack(alignment: .center, spacing: 10) {
+            if collapsedHeaderLeadingInset > 0 {
+                Spacer().frame(width: collapsedHeaderLeadingInset)
             }
-            .padding(.leading, collapsedHeaderLeadingInset > 0 ? 12 : 22)
-            .padding(.trailing, 14)
+
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(nav.activeSection.title)
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(PorticoTheme.textPrimary)
+                    .fixedSize()
+
+                Text(sectionSubtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            HStack(spacing: 6) {
+                if nav.activeSection == .status && !store.hosts.isEmpty {
+                    HStack(spacing: 2) {
+                        ForEach(HostsDisplayMode.allCases) { mode in
+                            let active = store.hostsDisplayMode == mode
+                            Button {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                                    store.hostsDisplayMode = mode
+                                }
+                            } label: {
+                                Image(systemName: mode == .card ? "square.grid.2x2" : "list.bullet")
+                                    .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                                    .foregroundStyle(active ? PorticoTheme.textPrimary : PorticoTheme.textTertiary)
+                                    .frame(width: 26, height: 22)
+                                    .background(
+                                        active ? PorticoTheme.cardBg : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                            .help(mode == .card ? "状态卡片视图" : "紧凑列表视图")
+                        }
+                    }
+                    .padding(2)
+                    .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
+                    )
+                    .padding(.trailing, 4)
+
+                    GhostTitlebarIconButton(
+                        systemName: "square.and.arrow.down",
+                        helpText: "无损导入 ~/.ssh/config"
+                    ) {
+                        Task { await store.importDefaultSshConfig() }
+                    }
+                }
+
+                GhostTitlebarIconButton(
+                    systemName: "arrow.clockwise",
+                    helpText: "刷新全部主机状态 (⌘R)",
+                    isSpinning: store.isProbingAll
+                ) {
+                    Task { await store.probeAllHosts() }
+                }
+                .keyboardShortcut("r", modifiers: [.command])
+
+                GhostTitlebarIconButton(
+                    systemName: "macwindow.badge.plus",
+                    helpText: "新建 Portico 窗口 (⌘N)"
+                ) {
+                    openWindow(
+                        id: "portico-window",
+                        value: PorticoWindowRequest(section: nav.activeSection)
+                    )
+                }
+
+                GhostTitlebarIconButton(
+                    systemName: "plus",
+                    helpText: "添加主机 (⇧⌘N)"
+                ) {
+                    store.showAddHostSheet = true
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+            }
         }
+        .padding(.leading, collapsedHeaderLeadingInset > 0 ? 12 : 22)
+        .padding(.trailing, 14)
         .frame(height: 46)
+        .background(TitlebarDragArea())
     }
 
     private var sectionSubtitle: String {
-        switch store.activeSection {
+        switch nav.activeSection {
         case .status:
             return store.hosts.isEmpty ? "实时设备状态与连接入口" : "\(store.onlineHostCount)/\(store.hosts.count) 在线"
         case .containers:
@@ -661,9 +703,9 @@ struct MainView: View {
 
     @ViewBuilder
     private var activeContent: some View {
-        switch store.activeSection {
+        switch nav.activeSection {
         case .status:
-            StatusGridView(store: store)
+            StatusGridView(store: store, nav: nav)
         case .containers:
             ContainersView(store: store)
         case .keys:
@@ -671,7 +713,7 @@ struct MainView: View {
         case .settings:
             SettingsView(store: store)
         case .snippets, .ai:
-            SecondarySectionView(store: store, section: store.activeSection)
+            SecondarySectionView(store: store, section: nav.activeSection)
         }
     }
 }
@@ -863,6 +905,26 @@ private struct QuickDeviceRow: View {
                 mergeTargets: mergeTargets,
                 onMergeInto: onMergeInto
             )
+        }
+    }
+}
+
+private struct MainWindowAccessorView: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { [weak view] in
+            onWindow(view?.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let w = nsView.window {
+            DispatchQueue.main.async {
+                onWindow(w)
+            }
         }
     }
 }

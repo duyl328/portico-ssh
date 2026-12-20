@@ -8,6 +8,21 @@ BUNDLE_DIR="$ROOT_DIR/dist/${APP_NAME}.app"
 echo "==> Building Rust workspace (porticod + portico)..."
 (cd "$ROOT_DIR" && cargo build --release --workspace)
 
+echo "==> Building static Linux SFTP helpers (aarch64 + x86_64)..."
+RUST_LLD="$(find "$(rustc --print sysroot)" -name rust-lld 2>/dev/null | head -n 1 || true)"
+mkdir -p "$ROOT_DIR/dist/helpers"
+if [ -n "$RUST_LLD" ]; then
+    for target_pair in "aarch64-unknown-linux-musl:aarch64" "x86_64-unknown-linux-musl:x86_64"; do
+        target="${target_pair%%:*}"
+        arch="${target_pair##*:}"
+        if rustup target list --installed | grep -qx "$target"; then
+            (cd "$ROOT_DIR" && RUSTFLAGS="-C linker=$RUST_LLD -C linker-flavor=ld.lld -C target-feature=+crt-static -C opt-level=z -C strip=symbols -C panic=abort" \
+                cargo build --release -p portico-sftp-helper --target "$target")
+            cp "$ROOT_DIR/target/$target/release/portico-sftp-helper" "$ROOT_DIR/dist/helpers/portico-sftp-helper-linux-$arch"
+        fi
+    done
+fi
+
 echo "==> Building native macOS SwiftUI app..."
 (cd "$ROOT_DIR/apps/macos" && swift build -c release)
 
@@ -16,11 +31,14 @@ echo "==> Assembling ${BUNDLE_DIR}..."
 # preventing macOS Local Network privacy from blocking an orphaned stale-signature process.
 pkill -f "${BUNDLE_DIR}/Contents/MacOS/porticod" 2>/dev/null || true
 rm -rf "$BUNDLE_DIR"
-mkdir -p "$BUNDLE_DIR/Contents/MacOS" "$BUNDLE_DIR/Contents/Resources"
+mkdir -p "$BUNDLE_DIR/Contents/MacOS" "$BUNDLE_DIR/Contents/Resources/helpers"
 
 cp "$ROOT_DIR/apps/macos/.build/release/PorticoApp" "$BUNDLE_DIR/Contents/MacOS/PorticoApp"
 cp "$ROOT_DIR/target/release/porticod" "$BUNDLE_DIR/Contents/MacOS/porticod"
 cp "$ROOT_DIR/target/release/portico" "$BUNDLE_DIR/Contents/MacOS/portico"
+if [ -d "$ROOT_DIR/dist/helpers" ]; then
+    cp "$ROOT_DIR/dist/helpers"/portico-sftp-helper-* "$BUNDLE_DIR/Contents/Resources/helpers/" 2>/dev/null || true
+fi
 
 cat > "$BUNDLE_DIR/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>

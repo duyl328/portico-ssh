@@ -143,6 +143,9 @@ async fn dispatch_inner(
         return res;
     }
 
+    if let Some(res) = crate::sftp_dispatch::dispatch_sftp_or_transfer(state, method, params.clone()).await {
+        return res;
+    }
     match method {
         "daemon.status" => Ok(serde_json::to_value(state.status().await)?),
         "daemon.reset_pool" => {

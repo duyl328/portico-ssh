@@ -114,9 +114,29 @@ struct PooledSession {
     handle: Arc<Mutex<Handle<PorticoClientHandler>>>,
 }
 
-/// Maintains reusable persistent SSH sessions per host for zero-overhead probe/exec/tunnel channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SftpTransportMode {
+    NativeSftp,
+    InjectedHelper,
+    ShellFallback,
+}
+
+impl SftpTransportMode {
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::NativeSftp => "native_sftp",
+            Self::InjectedHelper => "injected_sftp",
+            Self::ShellFallback => "shell_fallback",
+        }
+    }
+}
+
+/// Maintains reusable persistent SSH sessions and warm SFTP channels per host
+/// for zero-overhead probe/exec/tunnel channels and low-latency directory browsing.
 pub struct SshSessionPool {
     sessions: Mutex<HashMap<HostId, Arc<PooledSession>>>,
+    sftp_slots: Mutex<HashMap<HostId, Arc<Mutex<Option<crate::sftp::client::SftpClient>>>>>,
+    sftp_modes: Mutex<HashMap<HostId, SftpTransportMode>>,
     keepalive: std::sync::RwLock<(u64, u32)>,
     idle_timeout_secs: AtomicU64,
     reuse_hits: AtomicU64,
@@ -128,6 +148,8 @@ impl Default for SshSessionPool {
     fn default() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            sftp_slots: Mutex::new(HashMap::new()),
+            sftp_modes: Mutex::new(HashMap::new()),
             keepalive: std::sync::RwLock::new((20, 3)),
             // 5-minute idle TTL keeps multi-turn AI/IDE sessions feeling local without hogging sockets.
             idle_timeout_secs: AtomicU64::new(300),
@@ -358,12 +380,148 @@ impl SshSessionPool {
         None
     }
 
+    pub async fn open_session_channel(
+        &self,
+        host: &Host,
+        endpoint_id: Uuid,
+        address: &str,
+        port: u16,
+        auth: &ResolvedAuth,
+        timeout: Duration,
+    ) -> CoreResult<(russh::Channel<client::Msg>, String)> {
+        // First attempt: multiplex a new channel over the cached SSH connection.
+        if let Some(pooled) = self.get_cached(host.id, endpoint_id).await {
+            let open_res = {
+                let handle = pooled.handle.lock().await;
+                tokio::time::timeout(timeout, handle.channel_open_session()).await
+            };
+            if let Ok(Ok(channel)) = open_res {
+                return Ok((channel, pooled.fingerprint.clone()));
+            }
+            self.evict(host.id).await;
+        }
+
+        let (ka_interval, ka_max) = self
+            .keepalive
+            .read()
+            .map(|g| *g)
+            .unwrap_or((20, 3));
+
+        let (handle, fingerprint) = connect_ssh(
+            &host.name,
+            address,
+            port,
+            &host.username,
+            auth,
+            host.fingerprint.clone(),
+            true,
+            timeout,
+            ka_interval,
+            ka_max,
+            self.idle_timeout_secs(),
+        )
+        .await?;
+
+        let channel = tokio::time::timeout(timeout, handle.channel_open_session())
+            .await
+            .map_err(|_| CoreError::Ssh("opening SSH session channel timed out".into()))?
+            .map_err(|e| CoreError::Ssh(format!("channel open failed: {e}")))?;
+
+        let pooled = Arc::new(PooledSession {
+            endpoint_id,
+            fingerprint: fingerprint.clone(),
+            handle: Arc::new(Mutex::new(handle)),
+        });
+        self.sessions.lock().await.insert(host.id, pooled);
+        Ok((channel, fingerprint))
+    }
+
+    /// Zero-probe fast path: if an authenticated SSH session is already warm for `host_id`,
+    /// multiplex a new session channel immediately without re-running `select_endpoint`.
+    pub async fn try_open_cached_session_channel(
+        &self,
+        host_id: HostId,
+        timeout: Duration,
+    ) -> Option<russh::Channel<client::Msg>> {
+        let pooled = { self.sessions.lock().await.get(&host_id).cloned() }?;
+        let open_res = {
+            let handle = pooled.handle.lock().await;
+            tokio::time::timeout(timeout, handle.channel_open_session()).await
+        };
+        if let Ok(Ok(channel)) = open_res {
+            return Some(channel);
+        }
+        self.evict(host_id).await;
+        None
+    }
+
+    /// Zero-probe fast path for remote shell commands (`du`, `find`, `tar`, `zip`) on any warm session.
+    pub async fn try_exec_cached_any_endpoint(
+        &self,
+        host_id: HostId,
+        command: &str,
+        timeout: Duration,
+    ) -> Option<ExecOutput> {
+        let pooled = { self.sessions.lock().await.get(&host_id).cloned() }?;
+        let attempt = {
+            let handle = pooled.handle.lock().await;
+            run_exec_on_handle(&handle, command, timeout).await
+        };
+        if let Ok(out) = attempt {
+            return Some(out);
+        }
+        self.evict(host_id).await;
+        None
+    }
+
+    /// Returns the per-host warm SFTP channel slot so repeated directory listings reuse a single
+    /// initialized SFTP subsystem channel (zero TCP probes, zero channel/subsystem setup RTTs).
+    pub async fn sftp_slot(
+        &self,
+        host_id: HostId,
+    ) -> Arc<Mutex<Option<crate::sftp::client::SftpClient>>> {
+        let mut guard = self.sftp_slots.lock().await;
+        guard
+            .entry(host_id)
+            .or_insert_with(|| Arc::new(Mutex::new(None)))
+            .clone()
+    }
+
+    pub async fn sftp_transport_mode(&self, host_id: HostId) -> Option<SftpTransportMode> {
+        self.sftp_modes.lock().await.get(&host_id).copied()
+    }
+
+    pub async fn set_sftp_transport_mode(&self, host_id: HostId, mode: SftpTransportMode) {
+        self.sftp_modes.lock().await.insert(host_id, mode);
+        if mode == SftpTransportMode::ShellFallback {
+            self.sftp_slots.lock().await.remove(&host_id);
+        }
+    }
+
+    pub async fn reset_sftp_transport(&self, host_id: HostId) {
+        self.sftp_modes.lock().await.remove(&host_id);
+        self.sftp_slots.lock().await.remove(&host_id);
+    }
+
+    pub async fn is_sftp_unsupported(&self, host_id: HostId) -> bool {
+        self.sftp_modes.lock().await.get(&host_id) == Some(&SftpTransportMode::ShellFallback)
+    }
+
+    pub async fn mark_sftp_unsupported(&self, host_id: HostId) {
+        self.set_sftp_transport_mode(host_id, SftpTransportMode::ShellFallback)
+            .await;
+    }
+
     pub async fn evict(&self, host_id: HostId) {
         self.sessions.lock().await.remove(&host_id);
+        self.sftp_slots.lock().await.remove(&host_id);
+        self.sftp_modes.lock().await.remove(&host_id);
     }
 
     pub async fn evict_all(&self) {
         self.sessions.lock().await.clear();
+        self.sftp_slots.lock().await.clear();
+        self.sftp_modes.lock().await.clear();
     }
 
     async fn get_cached(&self, host_id: HostId, endpoint_id: Uuid) -> Option<Arc<PooledSession>> {

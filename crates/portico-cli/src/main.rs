@@ -60,6 +60,12 @@ pub enum Command {
     Stats(commands::stats::StatsArgs),
     /// Inspect sanitized local structured logs or export a diagnostic bundle
     Diag(commands::stats::DiagArgs),
+    /// Remote SFTP file operations (ls, stat, mkdir, mv, rm, chmod, ln, find, du, pack, unpack)
+    Fs(commands::fs::FsArgs),
+    /// Copy or move files between local and remote hosts, or directly server-to-server
+    Cp(commands::cp::CpArgs),
+    /// Inspect, pause, resume, or cancel background resumable transfers
+    Transfer(commands::cp::TransferArgs),
     /// Internal SSH_ASKPASS callback helper (reads PORTICO_ASKPASS_TOKEN)
     #[command(hide = true)]
     Askpass,
@@ -99,6 +105,9 @@ async fn main() {
             Command::Agent(args) => commands::agent::run(args, json).await,
             Command::Stats(args) => commands::stats::run_stats(args, &paths, json).await,
             Command::Diag(args) => commands::stats::run_diag(args, &paths, json).await,
+            Command::Fs(args) => commands::fs::run(args, &paths, json).await,
+            Command::Cp(args) => commands::cp::run_cp(args, &paths, json).await,
+            Command::Transfer(args) => commands::cp::run_transfer(args, &paths, json).await,
             Command::Askpass => commands::connect::run_askpass(&paths).await,
         }
     }

@@ -15,7 +15,10 @@ pub use auth_discovery::{
     AuthCandidatePlan, AuthCascadeOptions, MatchedCredential, build_auth_candidate_plan,
     discover_agent_sockets, score_key_relevance,
 };
-pub use client::{ExecOutput, ResolvedAuth, SshSessionPool, connect_and_exec, resolve_host_auth};
+pub use client::{
+    ExecOutput, ResolvedAuth, SftpTransportMode, SshSessionPool, connect_and_exec,
+    resolve_host_auth,
+};
 pub use endpoint::{probe_endpoint, select_endpoint};
 pub use enroll::{
     GeneratedKeyPair, enroll_ed25519_key, enroll_ed25519_key_on_handle, generate_ed25519_key,

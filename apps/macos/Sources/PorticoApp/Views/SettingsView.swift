@@ -10,6 +10,7 @@ import SwiftUI
 /// 6. Local daemon & data directory utilities
 struct SettingsView: View {
     @ObservedObject var store: AppStore
+    @ObservedObject private var filesCoordinator = RemoteFilesCoordinator.shared
 
     var body: some View {
         ScrollView {
@@ -17,6 +18,7 @@ struct SettingsView: View {
                 appearanceAndHotkeyCard
                 terminalCard
                 networkPolicyCard
+                sftpHelperPolicyCard
                 vaultSecurityCard
                 autoRefreshAndThresholdsCard
                 daemonAndDataCard
@@ -27,7 +29,80 @@ struct SettingsView: View {
         }
         .onAppear {
             store.refreshDeviceKeyStorageKind()
+            Task { await filesCoordinator.refreshBundledHelpers(client: store.client) }
         }
+    }
+
+    // MARK: - 3.5 Remote Files & Bundled SFTP Helper Policy
+    private var sftpHelperPolicyCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("远程文件与 SFTP 组件")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(PorticoTheme.textPrimary)
+
+            optionRow(
+                title: "目标主机缺少 SFTP 服务时的处理策略",
+                subtitle: filesCoordinator.sftpMissingPolicy.descriptionText
+            ) {
+                HStack(spacing: 4) {
+                    ForEach(SftpMissingPolicy.allCases) { policy in
+                        let selected = filesCoordinator.sftpMissingPolicy == policy
+                        Button(policy.title) {
+                            filesCoordinator.sftpMissingPolicy = policy
+                            store.showToast("缺 SFTP 策略已切换为「\(policy.title)」")
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            selected ? PorticoTheme.cardBg : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(selected ? PorticoTheme.cardBorder : Color.clear, lineWidth: 1)
+                        )
+                    }
+                }
+                .padding(2.5)
+                .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("安装包内置静态 SFTP 组件")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(PorticoTheme.textPrimary)
+                    Text("按需部署至远端 ~/.portico/bin/portico-sftp-server，不改动系统目录、无需 root 且支持离线设备")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                }
+                Spacer(minLength: 8)
+                if filesCoordinator.bundledHelpers.isEmpty {
+                    Text("未检测到内置二进制")
+                        .font(PorticoTheme.monoSmall)
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                } else {
+                    HStack(spacing: 6) {
+                        ForEach(filesCoordinator.bundledHelpers) { helper in
+                            Text("\(helper.os)-\(helper.arch) · \(formatFileSize(helper.size_bytes))")
+                                .font(PorticoTheme.monoSmall)
+                                .foregroundStyle(PorticoTheme.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(PorticoTheme.subBg, in: Capsule())
+                                .overlay(Capsule().strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .porticoCard()
     }
 
     // MARK: - 1. Appearance & Global Hotkey

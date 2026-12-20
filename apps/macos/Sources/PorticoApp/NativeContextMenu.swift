@@ -11,6 +11,9 @@ enum NativeMenuEntry {
         symbol: String,
         color: NSColor? = nil,
         isDestructive: Bool = false,
+        isChecked: Bool = false,
+        isEnabled: Bool = true,
+        customImage: NSImage? = nil,
         handler: () -> Void
     )
     case submenu(
@@ -28,6 +31,8 @@ enum HostContextMenuBuilder {
         onConnect: @escaping () -> Void,
         onExternalConnect: @escaping () -> Void,
         onSelect: @escaping () -> Void,
+        onOpenFiles: (() -> Void)? = nil,
+        onOpenFilesNewWindow: (() -> Void)? = nil,
         onEdit: (() -> Void)? = nil,
         onCopyAddress: (() -> Void)? = nil,
         onCopySshCommand: (() -> Void)? = nil,
@@ -48,6 +53,13 @@ enum HostContextMenuBuilder {
             ),
             .action(title: "查看详情与设备画像", symbol: "info.circle", handler: onSelect),
         ]
+
+        if let onOpenFiles {
+            items.append(.action(title: "浏览远程文件", symbol: "folder", handler: onOpenFiles))
+        }
+        if let onOpenFilesNewWindow {
+            items.append(.action(title: "在新窗口中打开文件", symbol: "macwindow.badge.plus", handler: onOpenFilesNewWindow))
+        }
 
         if let onEdit {
             items.append(.action(title: "编辑主机配置", symbol: "slider.horizontal.3", handler: onEdit))
@@ -175,17 +187,25 @@ private final class RightClickCatcherView: NSView {
             case .divider:
                 menu.addItem(NSMenuItem.separator())
 
-            case .action(let title, let symbol, let color, let isDestructive, let handler):
+            case .action(let title, let symbol, let color, let isDestructive, let isChecked, let isEnabled, let customImage, let handler):
                 let trampoline = MenuActionTrampoline(handler)
                 retainedTargets.append(trampoline)
                 let item = NSMenuItem(
                     title: title,
-                    action: #selector(MenuActionTrampoline.invoke(_:)),
+                    action: isEnabled ? #selector(MenuActionTrampoline.invoke(_:)) : nil,
                     keyEquivalent: ""
                 )
-                item.target = trampoline
-                item.image = symbolImage(named: symbol, color: isDestructive ? .systemRed : color)
-                if isDestructive {
+                item.target = isEnabled ? trampoline : nil
+                item.isEnabled = isEnabled
+                item.state = isChecked ? .on : .off
+                if let customImage {
+                    let resized = (customImage.copy() as? NSImage) ?? customImage
+                    resized.size = NSSize(width: 16, height: 16)
+                    item.image = resized
+                } else if !symbol.isEmpty {
+                    item.image = symbolImage(named: symbol, color: isDestructive ? .systemRed : color)
+                }
+                if isDestructive && isEnabled {
                     item.attributedTitle = NSAttributedString(
                         string: title,
                         attributes: [

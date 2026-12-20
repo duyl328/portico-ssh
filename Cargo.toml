@@ -5,6 +5,7 @@ members = [
     "crates/portico-core",
     "crates/portico-daemon",
     "crates/portico-cli",
+    "crates/portico-sftp-helper",
 ]
 
 [workspace.package]
