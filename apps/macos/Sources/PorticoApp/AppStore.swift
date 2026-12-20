@@ -144,7 +144,7 @@ final class AppStore: ObservableObject {
         }
     }
     @Published var requireBiometricForSensitiveActions: Bool = {
-        UserDefaults.standard.bool(forKey: "portico.requireBiometricForSensitiveActions")
+        UserDefaults.standard.object(forKey: "portico.requireBiometricForSensitiveActions") as? Bool ?? true
     }() {
         didSet {
             UserDefaults.standard.set(requireBiometricForSensitiveActions, forKey: "portico.requireBiometricForSensitiveActions")
@@ -228,6 +228,21 @@ final class AppStore: ObservableObject {
     @Published var discovery: LocalDiscoveryReport = .empty
     @Published var dismissedDiscoveryBanner = false
     @Published var dismissedMergeBanner = false
+    @Published var rememberedGroupPresets: [String] = {
+        let defaults = ["实验室", "个人 VPS", "公司内网", "家里"]
+        let saved = UserDefaults.standard.stringArray(forKey: "portico.groupPresets") ?? []
+        var merged = defaults
+        for g in saved where !merged.contains(where: { $0.caseInsensitiveCompare(g) == .orderedSame }) {
+            merged.append(g)
+        }
+        return merged
+    }()
+    @Published var rememberedHostTags: [String] = {
+        UserDefaults.standard.stringArray(forKey: "portico.hostTags") ?? []
+    }()
+    @Published var dismissedUpgradeKeys: Set<String> = {
+        Set(UserDefaults.standard.stringArray(forKey: "portico.dismissedUpgradeKeys") ?? [])
+    }()
     @Published var rememberedEndpointLabels: [String] = {
         let defaults = ["LAN", "EasyTier", "Tailscale", "VPN", "公网", "Wi-Fi"]
         let saved = UserDefaults.standard.stringArray(forKey: "portico.endpointLabels") ?? []
@@ -249,6 +264,7 @@ final class AppStore: ObservableObject {
     @Published var showImportKeySheet = false
     @Published var showExportBackupSheet = false
     @Published var showImportBackupSheet = false
+    @Published var authGuideContext: AuthGuideContext?
 
     let client = DaemonClient()
     var mainWindowProvider: (() -> NSWindow?)?
@@ -591,6 +607,7 @@ final class AppStore: ObservableObject {
 
             self.daemonStatus = try await statusReq
             self.hosts = try await hostsReq
+            self.syncRememberedLabelsFromHosts()
             self.vaultStatus = try await vaultReq
             self.vaultAutoManaged = LocalDeviceKeyStore.loadExistingKey(dataDir: client.dataDir) != nil
             self.refreshDeviceKeyStorageKind()
@@ -651,6 +668,7 @@ final class AppStore: ObservableObject {
         let daemonClient = self.client
         probeAllTask = Task { [weak self] in
             var completedCount = 0
+            var autoBoundMatches: [(hostName: String, label: String)] = []
             let maxConcurrent = 6
 
             await withTaskGroup(of: (String, HostSnapshot?).self) { group in
@@ -673,11 +691,22 @@ final class AppStore: ObservableObject {
 
                 for await (hostId, maybeSnap) in group {
                     completedCount += 1
-                    await MainActor.run { [weak self] in
-                        guard let self else { return }
+                    let boundHostName: String? = await MainActor.run { [weak self] in
+                        guard let self else { return nil }
                         self.probingHostIds.remove(hostId)
                         if let snap = maybeSnap {
                             self.snapshots[hostId] = snap
+                            if let label = snap.auto_bound_label, !label.isEmpty {
+                                let name = self.hosts.first(where: { $0.id == hostId })?.name ?? hostId
+                                return "\(name)\u{001F}\(label)"
+                            }
+                        }
+                        return nil
+                    }
+                    if let packed = boundHostName {
+                        let parts = packed.split(separator: "\u{001F}", maxSplits: 1).map(String.init)
+                        if parts.count == 2 {
+                            autoBoundMatches.append((hostName: parts[0], label: parts[1]))
                         }
                     }
 
@@ -702,14 +731,31 @@ final class AppStore: ObservableObject {
                     self.isProbingAll = false
                     self.probingHostIds.removeAll()
                 }
-                if showCompletionToast {
+            }
+
+            if !autoBoundMatches.isEmpty, let self {
+                await self.reloadAll()
+                await MainActor.run {
+                    if autoBoundMatches.count == 1, let first = autoBoundMatches.first {
+                        self.showToast("已自动为「\(first.hostName)」匹配并绑定密钥「\(first.label)」")
+                    } else {
+                        self.showToast("已自动为 \(autoBoundMatches.count) 台主机匹配并绑定密钥")
+                    }
+                }
+            } else if showCompletionToast, let self {
+                await MainActor.run {
                     self.showToast("已完成 \(completedCount) 台主机实时状态刷新")
                 }
             }
         }
     }
 
-    func probeHost(_ host: Host, includeDockerStats: Bool = false, silent: Bool = false) async {
+    func probeHost(
+        _ host: Host,
+        includeDockerStats: Bool = false,
+        silent: Bool = false,
+        promptAuthIfNeeded: Bool = false
+    ) async {
         if !silent {
             probingHostIds.insert(host.id)
         }
@@ -723,8 +769,9 @@ final class AppStore: ObservableObject {
                 "host": host.id,
                 "include_docker_stats": includeDockerStats
             ]
+            let snap: HostSnapshot
             if silent {
-                let snap: HostSnapshot = try await client.call("host.snapshot", params: snapParams)
+                snap = try await client.call("host.snapshot", params: snapParams)
                 snapshots[host.id] = snap
             } else {
                 async let epReq: EndpointSelection = client.call(
@@ -733,8 +780,14 @@ final class AppStore: ObservableObject {
                 )
                 async let snapReq: HostSnapshot = client.call("host.snapshot", params: snapParams)
                 endpointSelections[host.id] = try await epReq
-                snapshots[host.id] = try await snapReq
+                snap = try await snapReq
+                snapshots[host.id] = snap
             }
+            await handlePostProbeAuthEffects(
+                host: host,
+                snapshot: snap,
+                promptIfNeeded: promptAuthIfNeeded
+            )
         } catch {
             if !silent {
                 errorMessage = error.localizedDescription
@@ -806,6 +859,7 @@ final class AppStore: ObservableObject {
                     || self.showEnrollKeySheet
                     || self.showOnePasswordSheet
                     || self.showImportKeySheet
+                    || self.authGuideContext != nil
 
                 guard isWindowFocused, !hasModal, self.fullScreenTerminalSessionId == nil else {
                     continue
@@ -1381,6 +1435,7 @@ final class AppStore: ObservableObject {
     func addHost(
         name: String,
         group: String,
+        tags: [String] = [],
         username: String,
         endpoints: [EndpointDraft],
         authDict initialAuthDict: [String: Any],
@@ -1454,7 +1509,7 @@ final class AppStore: ObservableObject {
             "username": username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "root" : username.trimmingCharacters(in: .whitespacesAndNewlines),
             "endpoints": validEndpoints,
             "auth": authDict,
-            "tags": [] as [String],
+            "tags": tags,
             "profile": profileDict,
             "probe_policy": probePolicyDict
         ]
@@ -1467,6 +1522,8 @@ final class AppStore: ObservableObject {
 
         do {
             let created: Host = try await client.call("host.add", params: params)
+            rememberGroup(created.displayGroup ?? "")
+            rememberHostTags(created.tags)
             rememberEndpointLabels(created.endpoints.map(\.label))
             await reloadAll()
             selectedHostId = created.id
@@ -1481,7 +1538,8 @@ final class AppStore: ObservableObject {
 
             showToast("已添加主机「\(created.name)」")
             if showInStatus {
-                Task { await probeHost(created) }
+                let shouldGuide = created.auth.type == "agent_or_default"
+                Task { await probeHost(created, promptAuthIfNeeded: shouldGuide) }
             }
             return true
         } catch {
@@ -1494,6 +1552,7 @@ final class AppStore: ObservableObject {
         host: Host,
         name: String,
         group: String,
+        tags: [String] = [],
         username: String,
         endpoints: [EndpointDraft],
         authDict initialAuthDict: [String: Any],
@@ -1551,6 +1610,7 @@ final class AppStore: ObservableObject {
             "host": host.id,
             "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
             "group": group.trimmingCharacters(in: .whitespacesAndNewlines),
+            "tags": tags,
             "username": username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "root" : username.trimmingCharacters(in: .whitespacesAndNewlines),
             "endpoints": validEndpoints,
             "auth": authDict,
@@ -1561,6 +1621,8 @@ final class AppStore: ObservableObject {
 
         do {
             let updated: Host = try await client.call("host.update", params: params)
+            rememberGroup(updated.displayGroup ?? "")
+            rememberHostTags(updated.tags)
             rememberEndpointLabels(updated.endpoints.map(\.label))
             if hardware.trimmingCharacters(in: .whitespacesAndNewlines) != (host.profile.hardware ?? "") {
                 let _: Host? = try? await client.call(
@@ -1590,13 +1652,20 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func revealVaultSecret(_ secret: VaultSecretMeta) async -> RevealedVaultSecret? {
-        if requireBiometricForSensitiveActions {
-            let ok = await LocalDeviceKeyStore.authenticateOwner(reason: "验证身份以查看「\(secret.name)」私钥或密码")
-            if !ok {
-                showToast("身份验证已取消")
-                return nil
-            }
+    func revealVaultSecret(
+        _ secret: VaultSecretMeta,
+        ownerAuthenticator: ((String) async -> Bool)? = nil
+    ) async -> RevealedVaultSecret? {
+        let authReason = secret.kind == "ssh_private_key"
+            ? "验证本机身份（Touch ID 或系统密码）以查看「\(secret.name)」的明文私钥"
+            : "验证本机身份（Touch ID 或系统密码）以查看「\(secret.name)」的明文密码"
+        let authenticate = ownerAuthenticator ?? { reason in
+            await LocalDeviceKeyStore.authenticateOwner(reason: reason)
+        }
+        let ok = await authenticate(authReason)
+        if !ok {
+            showToast("未通过系统身份验证，已取消查看")
+            return nil
         }
         if vaultStatus?.unlocked != true {
             await ensureVaultAutoReady()

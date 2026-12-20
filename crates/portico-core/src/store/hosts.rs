@@ -272,6 +272,16 @@ impl HostStore {
         if let Some(group) = input.group {
             host.group = non_empty_opt(group);
         }
+        if let Some(tags) = input.tags {
+            let mut cleaned = Vec::new();
+            for raw in tags {
+                let t = raw.trim();
+                if !t.is_empty() && !cleaned.iter().any(|x: &String| x.eq_ignore_ascii_case(t)) {
+                    cleaned.push(t.to_string());
+                }
+            }
+            host.tags = cleaned;
+        }
         if let Some(username) = input.username {
             let trimmed = username.trim();
             if !trimmed.is_empty() {
@@ -647,6 +657,7 @@ mod tests {
                 host: created.id.to_string(),
                 name: Some("Go2-03-Lab".into()),
                 group: Some("robots".into()),
+                tags: Some(vec!["gpu".into(), " GPU ".into(), "lab".into()]),
                 username: Some("nvidia".into()),
                 endpoints: Some(vec![
                     Endpoint::new("LAN", "192.168.123.20", 2222, 0),
@@ -659,6 +670,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(updated.name, "Go2-03-Lab");
+        assert_eq!(updated.tags, vec!["gpu", "lab"]);
         assert_eq!(updated.username, "nvidia");
         assert_eq!(updated.endpoints.len(), 2);
         assert_eq!(updated.endpoints[0].port, 2222);

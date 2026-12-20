@@ -29,7 +29,7 @@ pub struct ExecOutput {
     pub exit_code: Option<u32>,
 }
 
-struct PorticoClientHandler {
+pub struct PorticoClientHandler {
     host_name: String,
     expected_fingerprint: Option<String>,
     observed_fingerprint: Arc<std::sync::Mutex<Option<String>>>,
@@ -312,6 +312,52 @@ impl SshSessionPool {
         Ok((output, pooled.fingerprint.clone()))
     }
 
+    pub fn keepalive_settings(&self) -> (u64, u32, u64) {
+        let (ka_interval, ka_max) = self
+            .keepalive
+            .read()
+            .map(|g| *g)
+            .unwrap_or((20, 3));
+        (ka_interval, ka_max, self.idle_timeout_secs())
+    }
+
+    pub async fn insert_authenticated_session(
+        &self,
+        host_id: HostId,
+        endpoint_id: Uuid,
+        fingerprint: String,
+        handle: Handle<PorticoClientHandler>,
+    ) {
+        let pooled = Arc::new(PooledSession {
+            endpoint_id,
+            fingerprint,
+            handle: Arc::new(Mutex::new(handle)),
+        });
+        self.new_handshakes.fetch_add(1, Ordering::Relaxed);
+        self.sessions.lock().await.insert(host_id, pooled);
+    }
+
+    pub async fn try_exec_cached(
+        &self,
+        host_id: HostId,
+        endpoint_id: Uuid,
+        command: &str,
+        timeout: Duration,
+    ) -> Option<(ExecOutput, String)> {
+        let pooled = self.get_cached(host_id, endpoint_id).await?;
+        let attempt = {
+            let handle = pooled.handle.lock().await;
+            run_exec_on_handle(&handle, command, timeout).await
+        };
+        if let Ok(output) = attempt {
+            self.reuse_hits.fetch_add(1, Ordering::Relaxed);
+            return Some((output, pooled.fingerprint.clone()));
+        }
+        self.reconnects.fetch_add(1, Ordering::Relaxed);
+        self.evict(host_id).await;
+        None
+    }
+
     pub async fn evict(&self, host_id: HostId) {
         self.sessions.lock().await.remove(&host_id);
     }
@@ -361,19 +407,21 @@ pub async fn connect_and_exec(
     Ok((output, fp))
 }
 
-async fn connect_ssh(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn open_ssh_handshake(
     host_name: &str,
     address: &str,
     port: u16,
-    username: &str,
-    auth: &ResolvedAuth,
     expected_fingerprint: Option<String>,
     trust_new_fingerprint: bool,
     timeout: Duration,
     keepalive_interval_secs: u64,
     keepalive_count_max: u32,
     idle_timeout_secs: u64,
-) -> CoreResult<(Handle<PorticoClientHandler>, String)> {
+) -> CoreResult<(
+    Handle<PorticoClientHandler>,
+    Arc<std::sync::Mutex<Option<String>>>,
+)> {
     let mut config = client::Config::default();
     config.inactivity_timeout = Some(Duration::from_secs(idle_timeout_secs.clamp(30, 3600)));
     if keepalive_interval_secs > 0 {
@@ -392,9 +440,14 @@ async fn connect_ssh(
     };
 
     let addr = format_host_port(address, port);
-    let mut handle = tokio::time::timeout(timeout, client::connect(Arc::new(config), addr, handler))
+    let handle = tokio::time::timeout(timeout, client::connect(Arc::new(config), addr, handler))
         .await
-        .map_err(|_| CoreError::Ssh(format!("SSH handshake timed out after {}ms", timeout.as_millis())))?
+        .map_err(|_| {
+            CoreError::Ssh(format!(
+                "SSH handshake timed out after {}ms",
+                timeout.as_millis()
+            ))
+        })?
         .map_err(|err| {
             if let (Some(expected), Some(actual)) = (
                 expected_fingerprint.clone(),
@@ -410,6 +463,36 @@ async fn connect_ssh(
             }
             CoreError::Ssh(format!("SSH connection failed: {err}"))
         })?;
+
+    Ok((handle, observed))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn connect_ssh(
+    host_name: &str,
+    address: &str,
+    port: u16,
+    username: &str,
+    auth: &ResolvedAuth,
+    expected_fingerprint: Option<String>,
+    trust_new_fingerprint: bool,
+    timeout: Duration,
+    keepalive_interval_secs: u64,
+    keepalive_count_max: u32,
+    idle_timeout_secs: u64,
+) -> CoreResult<(Handle<PorticoClientHandler>, String)> {
+    let (mut handle, observed) = open_ssh_handshake(
+        host_name,
+        address,
+        port,
+        expected_fingerprint,
+        trust_new_fingerprint,
+        timeout,
+        keepalive_interval_secs,
+        keepalive_count_max,
+        idle_timeout_secs,
+    )
+    .await?;
 
     let auth_res = match auth {
         ResolvedAuth::Password(pw) => tokio::time::timeout(
@@ -454,7 +537,7 @@ async fn connect_ssh(
     Ok((handle, fp))
 }
 
-async fn run_exec_on_handle(
+pub(crate) async fn run_exec_on_handle(
     handle: &Handle<PorticoClientHandler>,
     command: &str,
     timeout: Duration,

@@ -45,8 +45,13 @@ pub fn build_ssh_args_with_policy(
         args.push(format!("ServerAliveCountMax={}", policy.keepalive_count_max));
     }
 
-    args.push("-o".into());
-    args.push("IdentitiesOnly=yes".into());
+    // Restrict to the explicit identity file when one is provided; when relying on an SSH
+    // agent (either Portico's isolated single-key agent or the user's 1Password / system agent),
+    // omitting `IdentitiesOnly=yes` allows OpenSSH to offer keys from `SSH_AUTH_SOCK`/`IdentityAgent`.
+    if identity_file.is_some() {
+        args.push("-o".into());
+        args.push("IdentitiesOnly=yes".into());
+    }
 
     // Only apply a shared logical HostKeyAlias when a host has multiple distinct endpoints
     // (e.g. LAN + VPN switching) so single-endpoint hosts reuse existing ~/.ssh/known_hosts cleanly.
@@ -310,7 +315,16 @@ mod tests {
             Some("docker logs --tail 100 -f termix"),
         );
         assert_eq!(args.first().map(String::as_str), Some("-t"));
-        assert!(args.iter().any(|a| a == "IdentitiesOnly=yes"));
+        // Without an explicit identity file, allow system / 1Password SSH agents to authenticate.
+        assert!(!args.iter().any(|a| a == "IdentitiesOnly=yes"));
+        let args_with_key = build_ssh_args(
+            &host,
+            &probe,
+            Some("/tmp/id_ed25519"),
+            None,
+            None,
+        );
+        assert!(args_with_key.iter().any(|a| a == "IdentitiesOnly=yes"));
         let remote = args.last().expect("remote command");
         assert!(remote.starts_with("sh -c "));
         assert!(remote.contains("/opt/homebrew/bin"));

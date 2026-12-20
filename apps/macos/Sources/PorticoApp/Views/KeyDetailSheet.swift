@@ -12,9 +12,17 @@ struct KeyDetailSheet: View {
 
     @State private var revealed: RevealedVaultSecret?
     @State private var loadingReveal = false
-    @State private var showRevealConfirm = false
+    @State private var revealNotice: String?
+    @State private var remainingHideSeconds = 0
+    @State private var autoHideTask: Task<Void, Never>?
     @State private var showDeleteConfirm = false
     @State private var deleting = false
+
+    private static let autoHideDurationSeconds = 60
+
+    private var biometricIcon: String {
+        LocalDeviceKeyStore.biometricDescriptor().icon
+    }
 
     private var boundHosts: [Host] {
         store.hosts.filter { $0.auth.secret_id == secret.id }
@@ -148,7 +156,7 @@ struct KeyDetailSheet: View {
                                     }
 
                                     Button("隐藏") {
-                                        revealed = nil
+                                        hideRevealedSecret()
                                     }
                                     .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
                                 }
@@ -169,32 +177,57 @@ struct KeyDetailSheet: View {
                             .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.warn.opacity(0.35), lineWidth: 1))
 
-                            Text("提示：私钥仅在当前窗口临时展示，关闭窗口后自动清除；导出文件将以 0600 权限写入。")
-                                .font(.system(size: 11))
-                                .foregroundStyle(PorticoTheme.warn)
-                        } else {
-                            HStack(spacing: 12) {
-                                Image(systemName: "eye.slash")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(PorticoTheme.textTertiary)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(isPrivateKey ? "私钥已隐藏保护" : "密码已隐藏保护")
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .foregroundStyle(PorticoTheme.textPrimary)
-                                    Text("点击右侧按钮确认后可临时查看、复制或导出")
-                                        .font(.system(size: 11))
+                            HStack(spacing: 8) {
+                                Text("提示：明文仅在当前窗口临时展示，关闭窗口自动清除；导出文件以 0600 权限写入。")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(PorticoTheme.warn)
+                                Spacer()
+                                if remainingHideSeconds > 0 {
+                                    Text("\(remainingHideSeconds) 秒后自动隐藏")
+                                        .font(PorticoTheme.monoSmall)
                                         .foregroundStyle(PorticoTheme.textTertiary)
                                 }
-                                Spacer()
-                                Button(loadingReveal ? "读取中..." : (isPrivateKey ? "查看私钥" : "查看密码")) {
-                                    showRevealConfirm = true
-                                }
-                                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                                .disabled(loadingReveal)
                             }
-                            .padding(14)
-                            .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.divider, lineWidth: 1))
+                        } else {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: biometricIcon)
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(PorticoTheme.gpuRingFill)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(isPrivateKey ? "私钥已加密隐藏" : "密码已加密隐藏")
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(PorticoTheme.textPrimary)
+                                        Text("需通过 Touch ID 或 macOS 系统密码验证后才可临时查看、复制或导出")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(PorticoTheme.textTertiary)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        authenticateAndReveal()
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if loadingReveal {
+                                                ProgressView().controlSize(.small)
+                                            } else {
+                                                Image(systemName: biometricIcon).font(.system(size: 11.5))
+                                            }
+                                            Text(loadingReveal ? "验证中..." : (isPrivateKey ? "验证并查看私钥" : "验证并查看密码"))
+                                        }
+                                    }
+                                    .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+                                    .disabled(loadingReveal)
+                                }
+                                .padding(14)
+                                .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.divider, lineWidth: 1))
+
+                                if let notice = revealNotice {
+                                    Text(notice)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(PorticoTheme.warn)
+                                }
+                            }
                         }
                     }
                 }
@@ -231,23 +264,7 @@ struct KeyDetailSheet: View {
         .background(PorticoTheme.modalBg)
         .frame(width: 560, height: 500)
         .onDisappear {
-            revealed = nil
-        }
-        .confirmationDialog(
-            isPrivateKey ? "确认在屏幕上显示明文私钥？" : "确认在屏幕上显示明文密码？",
-            isPresented: $showRevealConfirm,
-            titleVisibility: .visible
-        ) {
-            Button(isPrivateKey ? "确认显示私钥" : "确认显示密码") {
-                loadingReveal = true
-                Task {
-                    revealed = await store.revealVaultSecret(secret)
-                    loadingReveal = false
-                }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("请确认周围环境安全，切勿将私钥分享给他人。关闭详情窗后会自动隐藏。")
+            hideRevealedSecret()
         }
         .confirmationDialog(
             "确定从密钥库删除「\(secret.name)」？",
@@ -268,6 +285,46 @@ struct KeyDetailSheet: View {
                 ? "删除后无法恢复，请确保已做好备份。"
                 : "当前有 \(boundHosts.count) 台主机（\(boundHosts.map(\.name).joined(separator: "、"))）正绑定此凭证，删除后这些主机需重新配置认证方式。")
         }
+    }
+
+    private func authenticateAndReveal() {
+        guard !loadingReveal else { return }
+        loadingReveal = true
+        revealNotice = nil
+        Task {
+            let result = await store.revealVaultSecret(secret)
+            loadingReveal = false
+            if let result {
+                revealed = result
+                startAutoHideCountdown()
+            } else {
+                revealNotice = isPrivateKey
+                    ? "未通过系统身份验证，私钥保持加密隐藏"
+                    : "未通过系统身份验证，密码保持加密隐藏"
+            }
+        }
+    }
+
+    private func startAutoHideCountdown() {
+        autoHideTask?.cancel()
+        remainingHideSeconds = Self.autoHideDurationSeconds
+        autoHideTask = Task {
+            while !Task.isCancelled && remainingHideSeconds > 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+                remainingHideSeconds -= 1
+            }
+            if !Task.isCancelled {
+                hideRevealedSecret()
+            }
+        }
+    }
+
+    private func hideRevealedSecret() {
+        autoHideTask?.cancel()
+        autoHideTask = nil
+        remainingHideSeconds = 0
+        revealed = nil
     }
 
     private func exportPemFile(pem: String) {

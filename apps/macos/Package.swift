@@ -22,6 +22,14 @@ let package = Package(
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]
+        ),
+        .testTarget(
+            name: "PorticoAppTests",
+            dependencies: ["PorticoApp"],
+            path: "Tests/PorticoAppTests",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
         )
     ]
 )

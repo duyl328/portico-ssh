@@ -72,6 +72,15 @@ struct HostDetailPaneView: View {
                                     .padding(.vertical, 2)
                                     .background(PorticoTheme.subBg, in: Capsule())
                             }
+
+                            ForEach(host.tags.filter { $0.lowercased() != "ssh-config" }, id: \.self) { tag in
+                                Text("#\(tag)")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(PorticoTheme.textTertiary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(PorticoTheme.subBg, in: Capsule())
+                            }
                         }
 
                         HStack(spacing: 4) {
@@ -292,8 +301,19 @@ struct HostDetailPaneView: View {
                 VStack(spacing: 0) {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
-                            if let err = snapshot?.error, !err.isEmpty {
+                            if let guidance = snapshot?.auth_guidance {
+                                AuthGuidanceCard(store: store, host: host, guidance: guidance)
+                            } else if let err = snapshot?.error, !err.isEmpty {
                                 connectionDiagnosticCard(err)
+                            } else if snapshot?.reachable == true,
+                                      let upgradeReason = store.nonDedicatedAuthReason(for: host),
+                                      !store.isUpgradeBannerDismissed(for: host)
+                            {
+                                DedicatedKeyUpgradeBanner(
+                                    store: store,
+                                    host: host,
+                                    reason: upgradeReason
+                                )
                             }
 
                             if let snap = snapshot {

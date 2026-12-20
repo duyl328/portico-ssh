@@ -12,7 +12,78 @@ struct RawBlock {
     user: Option<String>,
     port: Option<u16>,
     identity_file: Option<String>,
+    identity_agent: Option<String>,
     proxy_jump: Option<String>,
+}
+
+/// Discovers configured `IdentityAgent` socket paths from an OpenSSH config file (including `Include`s).
+pub fn discover_identity_agents_from_ssh_config(path: &Path) -> Vec<String> {
+    let mut visited = HashSet::new();
+    let mut blocks = Vec::new();
+    if parse_file_recursive(path, &mut visited, &mut blocks).is_err() {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for block in blocks {
+        if let Some(agent) = block.identity_agent {
+            let trimmed = agent.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("none")
+                || trimmed.eq_ignore_ascii_case("SSH_AUTH_SOCK")
+            {
+                continue;
+            }
+            if seen.insert(trimmed.to_string()) {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Discovers `IdentityFile` paths matching a host's name, alias, or endpoint addresses in OpenSSH config.
+pub fn discover_identity_files_for_host(
+    path: &Path,
+    host_name: &str,
+    alias: Option<&str>,
+    addresses: &[&str],
+) -> Vec<String> {
+    let mut visited = HashSet::new();
+    let mut blocks = Vec::new();
+    if parse_file_recursive(path, &mut visited, &mut blocks).is_err() {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut needles: Vec<String> = vec![host_name.to_ascii_lowercase()];
+    if let Some(a) = alias {
+        needles.push(a.to_ascii_lowercase());
+    }
+    for addr in addresses {
+        needles.push(addr.to_ascii_lowercase());
+    }
+    for block in blocks {
+        let Some(id_file) = block.identity_file else {
+            continue;
+        };
+        let matches_pattern = block.patterns.iter().any(|p| {
+            let pl = p.to_ascii_lowercase();
+            pl == "*" || needles.iter().any(|n| n == &pl)
+        });
+        let matches_hostname = block
+            .hostname
+            .as_deref()
+            .map(|hn| {
+                let hnl = hn.to_ascii_lowercase();
+                needles.iter().any(|n| n == &hnl)
+            })
+            .unwrap_or(false);
+        if (matches_pattern || matches_hostname) && seen.insert(id_file.clone()) {
+            out.push(id_file);
+        }
+    }
+    out
 }
 
 /// Parses an OpenSSH config file (recursively resolving `Include` directives without cycles).
@@ -104,6 +175,9 @@ fn parse_lines(content: &str, blocks: &mut Vec<RawBlock>, includes: &mut Vec<Str
                         }
                         "identityfile" if block.identity_file.is_none() => {
                             block.identity_file = Some(expand_tilde(&unquote(value)));
+                        }
+                        "identityagent" if block.identity_agent.is_none() => {
+                            block.identity_agent = Some(expand_tilde(&unquote(value)));
                         }
                         "proxyjump" if block.proxy_jump.is_none() => {
                             block.proxy_jump = Some(unquote(value));

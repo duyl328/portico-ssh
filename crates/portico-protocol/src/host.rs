@@ -173,6 +173,8 @@ pub struct UpdateHostInput {
     #[serde(default)]
     pub group: Option<String>,
     #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
     pub username: Option<String>,
     #[serde(default)]
     pub endpoints: Option<Vec<Endpoint>>,

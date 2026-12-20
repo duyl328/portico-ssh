@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::HostId;
+use crate::{AuthFailureGuidance, HostId};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SystemInfo {
@@ -46,6 +46,10 @@ pub struct HostSnapshot {
     pub docker_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_guidance: Option<AuthFailureGuidance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_bound_label: Option<String>,
     pub sampled_at: DateTime<Utc>,
 }
 

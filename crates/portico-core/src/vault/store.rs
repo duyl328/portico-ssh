@@ -185,6 +185,28 @@ impl VaultManager {
         Ok(state.data.secrets.iter().map(StoredSecret::to_meta).collect())
     }
 
+    /// Returns all decrypted SSH private key entries currently held in the unlocked vault.
+    /// Returns an empty list if the vault is locked so callers can inspect `is_unlocked()`
+    /// separately without failing.
+    pub fn list_ssh_private_keys(&self) -> Vec<(VaultSecretMeta, String, Option<String>)> {
+        let Some(state) = &self.unlocked else {
+            return Vec::new();
+        };
+        state
+            .data
+            .secrets
+            .iter()
+            .filter_map(|s| match &s.payload {
+                SecretPayload::SshPrivateKey {
+                    private_key_pem,
+                    passphrase,
+                    ..
+                } => Some((s.to_meta(), private_key_pem.clone(), passphrase.clone())),
+                SecretPayload::Password { .. } => None,
+            })
+            .collect()
+    }
+
     pub fn put_secret(
         &mut self,
         name: impl Into<String>,

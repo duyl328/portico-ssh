@@ -4,19 +4,20 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use portico_core::probe::{
-    DockerAction, ProbeRuntimeHint, inspect_container_with_auth, probe_host_snapshot_with_hint,
+    DockerAction, ProbeRuntimeHint, inspect_container_with_auth, probe_host_snapshot_with_cascade,
     probe_listening_ports_with_auth, run_docker_action_with_auth,
 };
 use portico_core::ssh::{
-    ResolvedAuth, build_ssh_args_with_policy, enroll_ed25519_key, launch_external_terminal,
-    resolve_host_auth, select_endpoint,
+    AuthCascadeOptions, CascadeOutcome, ResolvedAuth, build_auth_candidate_plan,
+    build_ssh_args_with_policy, connect_ssh_with_cascade, enroll_ed25519_key,
+    launch_external_terminal, resolve_host_auth, select_endpoint,
 };
 use portico_core::{CoreError, SecretPayload, parse_ssh_config_file};
 use portico_protocol::{
-    AiApprovalPolicyConfig, AuthRef, ConnectPlan, CreateHostInput, EnrollKeyInput, EnrollKeyResult,
-    Host, HostSnapshot, ImportSshConfigResult, IpcRequest, IpcResponse, LaunchTerminalInput,
-    LaunchTerminalResult, NetworkPolicy, ProbeMode, UpdateHostInput, UpdateHostProfileInput,
-    VaultBackupImportResult,
+    AiApprovalPolicyConfig, AuthRef, AutoAuthInput, ConnectPlan, ConnectWithPasswordInput,
+    CreateHostInput, EnrollKeyInput, EnrollKeyResult, Host, HostSnapshot, ImportSshConfigResult,
+    IpcRequest, IpcResponse, LaunchTerminalInput, LaunchTerminalResult, NetworkPolicy, ProbeMode,
+    UpdateHostInput, UpdateHostProfileInput, UpgradeToDedicatedKeyInput, VaultBackupImportResult,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -390,6 +391,21 @@ async fn dispatch_inner(
             let result = handle_enroll_key(state, input).await?;
             Ok(serde_json::to_value(result)?)
         }
+        "host.auto_auth" => {
+            let input: AutoAuthInput = parse_params(params)?;
+            let result = crate::auth_dispatch::handle_auto_auth(state, input).await?;
+            Ok(serde_json::to_value(result)?)
+        }
+        "host.connect_with_password" => {
+            let input: ConnectWithPasswordInput = parse_params(params)?;
+            let result = crate::auth_dispatch::handle_connect_with_password(state, input).await?;
+            Ok(serde_json::to_value(result)?)
+        }
+        "host.upgrade_to_dedicated_key" => {
+            let input: UpgradeToDedicatedKeyInput = parse_params(params)?;
+            let result = crate::auth_dispatch::handle_upgrade_to_dedicated_key(state, input).await?;
+            Ok(serde_json::to_value(result)?)
+        }
         "host.listening_ports" => {
             #[derive(Deserialize)]
             struct Params {
@@ -612,21 +628,21 @@ pub(crate) async fn run_and_cache_probe(
     include_docker_stats: bool,
     refresh_static_hw: bool,
 ) -> HostSnapshot {
-    // Resolve credentials & read cached hints quickly BEFORE any network I/O
+    // Build candidate credential plan & read cached hints quickly BEFORE any network I/O
     // so concurrent vault/snapshot writes are never starved by SSH probes.
-    let resolved_auth = {
+    let auth_plan = {
         let vault = state.vault.read().await;
-        resolve_host_auth(host, &vault)
+        build_auth_candidate_plan(host, &vault)
     };
     let prev_cpu = state.cpu_samples.read().await.get(&host.id).copied();
     let prev_snap = state.snapshots.read().await.get(&host.id).cloned();
     let policy = *state.network_policy.read().await;
 
     let probe_started = std::time::Instant::now();
-    let (snap, observed_fp, next_cpu) = probe_host_snapshot_with_hint(
+    let (snap, observed_fp, next_cpu, auto_bind) = probe_host_snapshot_with_cascade(
         host,
         &state.ssh_pool,
-        resolved_auth,
+        &auth_plan,
         ProbeRuntimeHint {
             prev_cpu_sample: prev_cpu,
             cached_system_info: prev_snap.as_ref().and_then(|s| s.system_info.as_ref()),
@@ -644,12 +660,16 @@ pub(crate) async fn run_and_cache_probe(
         snap.error.as_deref(),
     );
 
-    // Pin initial host fingerprint on first successful probe (TOFU).
-    if host.fingerprint.is_none() {
-        if let Some(fp) = observed_fp {
-            let mut hosts = state.hosts.write().await;
-            let _ = hosts.update_auth_and_fingerprint(host.id, None, Some(fp));
-        }
+    // Persist auto-matched credential binding and/or initial TOFU fingerprint.
+    let fp_to_pin = if host.fingerprint.is_none() {
+        observed_fp
+    } else {
+        None
+    };
+    let auth_to_bind = auto_bind.map(|b| b.auth_ref);
+    if auth_to_bind.is_some() || fp_to_pin.is_some() {
+        let mut hosts = state.hosts.write().await;
+        let _ = hosts.update_auth_and_fingerprint(host.id, auth_to_bind, fp_to_pin);
     }
 
     if let Some(cpu_sample) = next_cpu {
@@ -665,13 +685,69 @@ async fn build_connect_plan(
     working_dir: Option<&str>,
     remote_command: Option<&str>,
 ) -> Result<ConnectPlan, CoreError> {
-    let host = lookup_host(state, host_query).await?;
+    let mut host = lookup_host(state, host_query).await?;
     let policy = *state.network_policy.read().await;
     let probe_ms = policy.probe_timeout_ms.max(2000);
     let selection = select_endpoint(&host, Some(Duration::from_millis(probe_ms))).await;
     let endpoint = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
+
+    // If the host is still in automatic mode (`AgentOrDefault`), run a fast silent cascade
+    // against Portico Vault & local keys so opening a terminal immediately reuses any imported
+    // Vault key (and remembers the binding) instead of forcing manual selection.
+    if matches!(host.auth, AuthRef::AgentOrDefault) {
+        let plan = {
+            let vault = state.vault.read().await;
+            build_auth_candidate_plan(&host, &vault)
+        };
+        if !plan.vault_keys.is_empty() || !plan.local_keys.is_empty() {
+            let (ka_interval, ka_max, idle_secs) = state.ssh_pool.keepalive_settings();
+            let cascade_opts = AuthCascadeOptions {
+                allow_interactive_agent: false,
+                probe_one_password_silently: false,
+                max_handshakes: 3,
+                timeout: Duration::from_secs(policy.connect_timeout_secs.clamp(3, 15)),
+                trust_new_fingerprint: true,
+            };
+            if let CascadeOutcome::Authenticated(authed) = connect_ssh_with_cascade(
+                &host,
+                &endpoint.address,
+                endpoint.port,
+                &plan,
+                cascade_opts,
+                ka_interval,
+                ka_max,
+                idle_secs,
+            )
+            .await
+            {
+                let fp_opt = if host.fingerprint.is_none() && !authed.fingerprint.is_empty() {
+                    Some(authed.fingerprint.clone())
+                } else {
+                    None
+                };
+                if let Some(auth_ref) = authed.should_auto_bind {
+                    let mut hosts = state.hosts.write().await;
+                    let _ = hosts.update_auth_and_fingerprint(
+                        host.id,
+                        Some(auth_ref.clone()),
+                        fp_opt,
+                    );
+                    host.auth = auth_ref;
+                }
+                state
+                    .ssh_pool
+                    .insert_authenticated_session(
+                        host.id,
+                        endpoint.endpoint_id,
+                        authed.fingerprint,
+                        authed.handle,
+                    )
+                    .await;
+            }
+        }
+    }
 
     let mut agent_socket = None;
     let mut askpass_token = None;

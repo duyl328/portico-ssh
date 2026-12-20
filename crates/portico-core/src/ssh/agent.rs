@@ -187,6 +187,10 @@ impl IsolatedAgentRegistry {
         ))
     }
 
+    pub async fn remove_slot(&self, slot_id: &str) {
+        self.agents.lock().await.remove(slot_id);
+    }
+
     pub async fn clear_all(&self) {
         self.agents.lock().await.clear();
     }

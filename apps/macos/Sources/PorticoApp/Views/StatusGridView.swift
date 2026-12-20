@@ -570,6 +570,15 @@ private struct StatusHostListRow: View {
                             .background(PorticoTheme.subBg, in: Capsule())
                     }
 
+                    ForEach(host.tags.filter { $0.lowercased() != "ssh-config" }.prefix(3), id: \.self) { tag in
+                        Text("#\(tag)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(PorticoTheme.subBg, in: Capsule())
+                    }
+
                     Text(host.auth.displayLabel)
                         .font(.system(size: 11))
                         .foregroundStyle(PorticoTheme.textTertiary)

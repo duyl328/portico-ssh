@@ -251,6 +251,9 @@ struct MainView: View {
         .sheet(isPresented: $store.showImportBackupSheet) {
             VaultImportBackupSheet(store: store)
         }
+        .sheet(item: $store.authGuideContext) { ctx in
+            SmartAuthGuideSheet(store: store, context: ctx)
+        }
         .task {
             await store.bootstrap()
         }
@@ -280,6 +283,7 @@ struct MainView: View {
             || store.showImportKeySheet
             || store.errorMessage != nil
             || store.pendingCloseTerminalSession != nil
+            || store.authGuideContext != nil
     }
 
     /// Unified macOS keyboard shortcut layer:
@@ -835,7 +839,7 @@ private struct QuickDeviceRow: View {
                         .font(PorticoTheme.monoSmall)
                         .foregroundStyle(PorticoTheme.latencyColor(for: rtt))
                 } else if snapshot != nil && !online {
-                    Text("离线")
+                    Text(snapshot?.auth_guidance != nil ? "待认证" : "离线")
                         .font(.system(size: 10.5))
                         .foregroundStyle(PorticoTheme.warn)
                 }

@@ -13,7 +13,7 @@ struct HostFormSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     enum AuthMode: String, CaseIterable, Identifiable {
-        case agent = "系统默认 Agent"
+        case agent = "自动匹配（推荐）"
         case vaultSecret = "密钥库托管"
         case keyFile = "本地私钥"
         case password = "密码登录"
@@ -27,20 +27,22 @@ struct HostFormSheet: View {
         case failed(String)
     }
 
-    private let groupPresets = ["实验室", "个人 VPS", "公司内网", "家里"]
     private let hardwarePresets = ["Jetson Nano", "Jetson Orin", "树莓派", "GPU 工作站"]
 
     @State private var quickPaste = ""
     @State private var name: String
     @State private var group: String
+    @State private var tags: [String]
+    @State private var tagDraft = ""
     @State private var username: String
     @State private var endpoints: [EndpointDraft]
+    @State private var activeEndpointId: UUID?
     @State private var authMode: AuthMode
     @State private var selectedSecretId: String
     @State private var identityFile: String
     @State private var password = ""
     @State private var showPassword = false
-    @State private var autoEnrollKey = false
+    @State private var autoEnrollKey: Bool
     @State private var workDir: String
     @State private var proxyJump: String
     @State private var showInStatus: Bool
@@ -60,7 +62,9 @@ struct HostFormSheet: View {
         if let h = editingHost {
             _name = State(initialValue: h.name)
             _group = State(initialValue: h.displayGroup ?? "")
+            _tags = State(initialValue: h.tags.filter { $0.lowercased() != "ssh-config" })
             _username = State(initialValue: h.username)
+            _autoEnrollKey = State(initialValue: true)
             _endpoints = State(initialValue: h.endpoints.isEmpty
                 ? [EndpointDraft(label: "LAN", address: "", port: "22")]
                 : h.endpoints.map {
@@ -97,7 +101,9 @@ struct HostFormSheet: View {
         } else {
             _name = State(initialValue: "")
             _group = State(initialValue: "实验室")
+            _tags = State(initialValue: [])
             _username = State(initialValue: "root")
+            _autoEnrollKey = State(initialValue: true)
             _endpoints = State(initialValue: [EndpointDraft(label: "LAN", address: "", port: "22")])
             _authMode = State(initialValue: .agent)
             _selectedSecretId = State(initialValue: store.vaultSecrets.first?.id ?? "")
@@ -204,28 +210,138 @@ struct HostFormSheet: View {
 
                         VStack(alignment: .leading, spacing: 6) {
                             fieldLabel("分组")
-                            TextField("实验室 / 个人 VPS", text: $group)
+                            TextField("输入分组，回车存为标签", text: $group)
                                 .porticoInputField()
                                 .frame(width: 185)
+                                .onSubmit {
+                                    commitCustomGroup()
+                                }
                         }
                     }
 
-                    // Group Presets
-                    HStack(spacing: 6) {
-                        Text("常用分组")
-                            .font(.system(size: 11))
-                            .foregroundStyle(PorticoTheme.textTertiary)
-                        ForEach(groupPresets, id: \.self) { preset in
-                            Button(preset) { group = preset }
-                                .buttonStyle(.plain)
+                    // Dynamic Remembered Group Presets (auto-saves custom groups)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            Text("常用分组")
                                 .font(.system(size: 11))
-                                .foregroundStyle(group == preset ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(group == preset ? PorticoTheme.navActive : PorticoTheme.subBg, in: Capsule())
+                                .foregroundStyle(PorticoTheme.textTertiary)
+                            ForEach(store.rememberedGroupPresets, id: \.self) { preset in
+                                let isSelected = group.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    .caseInsensitiveCompare(preset) == .orderedSame
+                                Button(preset) { group = preset }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(isSelected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(isSelected ? PorticoTheme.navActive : PorticoTheme.subBg, in: Capsule())
+                                    .contextMenu {
+                                        if !AppStore.defaultGroupPresets.contains(preset) {
+                                            Button("移除自定义分组「\(preset)」", role: .destructive) {
+                                                store.removeCustomGroup(preset)
+                                            }
+                                        }
+                                    }
+                            }
+                            let trimmedGroup = group.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmedGroup.isEmpty
+                                && !store.rememberedGroupPresets.contains(where: { $0.caseInsensitiveCompare(trimmedGroup) == .orderedSame })
+                            {
+                                Button {
+                                    commitCustomGroup()
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "plus").font(.system(size: 9.5, weight: .semibold))
+                                        Text("记为标签「\(trimmedGroup)」")
+                                    }
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(PorticoTheme.healthy)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(PorticoTheme.healthy.opacity(0.14), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                     .padding(.top, -10)
+
+                    // Row 1b: Host Tags (type + Enter/comma -> capsule chip & remembered for reuse)
+                    VStack(alignment: .leading, spacing: 6) {
+                        fieldLabel("标签（可选 · 回车生成标签并自动记忆）")
+
+                        HStack(spacing: 6) {
+                            TextField("输入如 日本、生产、GPU，按回车生成标签...", text: $tagDraft)
+                                .porticoInputField()
+                                .onSubmit {
+                                    commitTagDraft()
+                                }
+                                .onChange(of: tagDraft) { _, newValue in
+                                    if newValue.contains(",") || newValue.contains("，") {
+                                        commitTagDraft()
+                                    }
+                                }
+
+                            Button("添加标签") {
+                                commitTagDraft()
+                            }
+                            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                            .disabled(tagDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+
+                        if !tags.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(tags, id: \.self) { tag in
+                                        HStack(spacing: 4) {
+                                            Text("#\(tag)")
+                                                .font(.system(size: 11, weight: .medium))
+                                            Button {
+                                                tags.removeAll { $0 == tag }
+                                            } label: {
+                                                Image(systemName: "xmark")
+                                                    .font(.system(size: 8.5, weight: .bold))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        .foregroundStyle(PorticoTheme.textPrimary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3.5)
+                                        .background(PorticoTheme.navActive, in: Capsule())
+                                    }
+                                }
+                            }
+                        }
+
+                        let reusableTags = store.rememberedHostTags.filter { remembered in
+                            !tags.contains(where: { $0.caseInsensitiveCompare(remembered) == .orderedSame })
+                        }
+                        if !reusableTags.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 5) {
+                                    Text("常用标签")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(PorticoTheme.textTertiary)
+                                    ForEach(reusableTags, id: \.self) { remembered in
+                                        Button("+ \(remembered)") {
+                                            addTag(remembered)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(PorticoTheme.textSecondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(PorticoTheme.subBg, in: Capsule())
+                                        .contextMenu {
+                                            Button("移除常用标签「\(remembered)」", role: .destructive) {
+                                                store.removeCustomHostTag(remembered)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     // Row 2: Username @ Endpoints (Label + IP : Port)
                     VStack(alignment: .leading, spacing: 8) {
@@ -279,6 +395,15 @@ struct HostFormSheet: View {
                                             TextField("LAN", text: $ep.label)
                                                 .porticoInputField()
                                                 .frame(width: 72)
+                                                .onTapGesture {
+                                                    activeEndpointId = ep.id
+                                                }
+                                                .onChange(of: ep.label) { _, _ in
+                                                    activeEndpointId = ep.id
+                                                }
+                                                .onSubmit {
+                                                    store.rememberEndpointLabels([ep.label])
+                                                }
 
                                             TextField("192.168.x.x 或域名", text: $ep.address)
                                                 .porticoInputField()
@@ -316,24 +441,50 @@ struct HostFormSheet: View {
                                         }
                                     }
 
-                                    // Remembered network label quick chips (applies to the last endpoint row)
+                                    // Remembered network label quick chips (applies to active or last endpoint row)
                                     ScrollView(.horizontal, showsIndicators: false) {
+                                        let targetIndex = endpoints.firstIndex(where: { $0.id == activeEndpointId }) ?? max(0, endpoints.count - 1)
+                                        let currentLabel = endpoints.indices.contains(targetIndex)
+                                            ? endpoints[targetIndex].label.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            : ""
                                         HStack(spacing: 5) {
                                             Text("常用网络")
                                                 .font(.system(size: 10.5))
                                                 .foregroundStyle(PorticoTheme.textTertiary)
                                             ForEach(store.rememberedEndpointLabels, id: \.self) { lbl in
+                                                let active = !currentLabel.isEmpty
+                                                    && currentLabel.caseInsensitiveCompare(lbl) == .orderedSame
                                                 Button(lbl) {
-                                                    if !endpoints.isEmpty {
-                                                        endpoints[endpoints.count - 1].label = lbl
+                                                    if endpoints.indices.contains(targetIndex) {
+                                                        endpoints[targetIndex].label = lbl
                                                     }
                                                 }
                                                 .buttonStyle(.plain)
                                                 .font(.system(size: 10.5))
-                                                .foregroundStyle(PorticoTheme.textSecondary)
+                                                .foregroundStyle(active ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
                                                 .padding(.horizontal, 7)
                                                 .padding(.vertical, 2.5)
-                                                .background(PorticoTheme.subBg, in: Capsule())
+                                                .background(active ? PorticoTheme.navActive : PorticoTheme.subBg, in: Capsule())
+                                                .contextMenu {
+                                                    if !AppStore.defaultEndpointLabels.contains(lbl) {
+                                                        Button("移除常用网络「\(lbl)」", role: .destructive) {
+                                                            store.removeCustomEndpointLabel(lbl)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if !currentLabel.isEmpty
+                                                && !store.rememberedEndpointLabels.contains(where: { $0.caseInsensitiveCompare(currentLabel) == .orderedSame })
+                                            {
+                                                Button("+ 记住「\(currentLabel)」") {
+                                                    store.rememberEndpointLabels([currentLabel])
+                                                }
+                                                .buttonStyle(.plain)
+                                                .font(.system(size: 10.5, weight: .medium))
+                                                .foregroundStyle(PorticoTheme.healthy)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2.5)
+                                                .background(PorticoTheme.healthy.opacity(0.14), in: Capsule())
                                             }
                                         }
                                     }
@@ -366,9 +517,10 @@ struct HostFormSheet: View {
 
                         switch authMode {
                         case .agent:
-                            Text("连接时直接使用系统默认 SSH Agent 或 ~/.ssh 默认私钥。")
+                            Text("保存后按顺序自动尝试：Portico 密钥库 → 本机 ~/.ssh 密钥与系统 Agent → 1Password 授权；若都未匹配则直接引导输入密码或一键接管免密。")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(PorticoTheme.textTertiary)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 2)
 
                         case .vaultSecret:
@@ -436,8 +588,8 @@ struct HostFormSheet: View {
 
                                 Text(
                                     autoEnrollKey
-                                        ? "将向远端 ~/.ssh/authorized_keys 追加独立公钥并验证免密登录（绝不关闭原密码）。可在「设置」更改默认开关。"
-                                        : "默认关闭：仅将密码加密保存在本地密钥库，不修改远端服务器配置。"
+                                        ? "推荐默认开启：将向远端 ~/.ssh/authorized_keys 追加 Portico 专属 Ed25519 公钥并验证免密登录（绝不关闭原密码）。"
+                                        : "已关闭自动建钥：仅将密码加密保存在本地密钥库，不修改远端服务器配置（连上后仍可随时一键升级）。"
                                 )
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(PorticoTheme.textTertiary)
@@ -655,7 +807,37 @@ struct HostFormSheet: View {
         }
     }
 
+    private func commitCustomGroup() {
+        let trimmed = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        group = trimmed
+        store.rememberGroup(trimmed)
+    }
+
+    private func commitTagDraft() {
+        let parts = tagDraft
+            .replacingOccurrences(of: "，", with: ",")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        for part in parts {
+            addTag(part)
+        }
+        tagDraft = ""
+    }
+
+    private func addTag(_ raw: String) {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        if !tags.contains(where: { $0.caseInsensitiveCompare(cleaned) == .orderedSame }) {
+            tags.append(cleaned)
+        }
+        store.rememberHostTags([cleaned])
+    }
+
     private func submit() {
+        commitTagDraft()
+        commitCustomGroup()
         submitting = true
         let authDict: [String: Any]
         switch authMode {
@@ -680,6 +862,7 @@ struct HostFormSheet: View {
                     host: existing,
                     name: name,
                     group: group,
+                    tags: tags,
                     username: username,
                     endpoints: endpoints,
                     authDict: authDict,
@@ -694,6 +877,7 @@ struct HostFormSheet: View {
                 ok = await store.addHost(
                     name: name,
                     group: group,
+                    tags: tags,
                     username: username,
                     endpoints: endpoints,
                     authDict: authDict,

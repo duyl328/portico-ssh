@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod auth;
 pub mod command;
 pub mod connect;
 pub mod host;
@@ -8,6 +9,7 @@ pub mod telemetry;
 pub mod vault;
 
 pub use ai::*;
+pub use auth::*;
 pub use command::*;
 pub use connect::*;
 pub use host::*;

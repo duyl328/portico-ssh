@@ -129,6 +129,8 @@ pub fn parse_probe_output_with_state(
             containers,
             docker_error,
             error: None,
+            auth_guidance: None,
+            auto_bound_label: None,
             sampled_at: Utc::now(),
         },
         latest_cpu_sample,

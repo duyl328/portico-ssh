@@ -1,5 +1,7 @@
 import Foundation
 
+typealias PorticoHost = Host
+
 struct Host: Codable, Identifiable, Equatable, Hashable {
     let id: String
     var name: String
@@ -70,9 +72,9 @@ struct AuthRef: Codable, Equatable, Hashable {
 
     var displayLabel: String {
         switch type {
-        case "vault_secret": return "Vault Managed"
-        case "external_key_file": return "Key File"
-        default: return "Default / Agent"
+        case "vault_secret": return "密钥库托管"
+        case "external_key_file": return "本地私钥"
+        default: return "自动匹配"
         }
     }
 }
@@ -107,7 +109,53 @@ struct HostSnapshot: Codable, Equatable {
     let containers: [ContainerSummary]
     let docker_error: String?
     let error: String?
+    let auth_guidance: AuthFailureGuidance?
+    let auto_bound_label: String?
     let sampled_at: String
+}
+
+struct AuthFailureGuidance: Codable, Equatable {
+    let tried_sources: [String]
+    let vault_locked: Bool
+    let vault_key_count: Int
+    let local_key_count: Int
+    let system_agent_available: Bool
+    let one_password_agent_available: Bool
+    let one_password_key_matched: Bool
+    let remote_allows_password: Bool
+    let recommended_action: String
+    let summary: String
+}
+
+struct AutoAuthResult: Codable, Equatable {
+    let host_id: String
+    let host_name: String
+    let authenticated: Bool
+    let matched_source: String?
+    let matched_label: String?
+    let bound_auth: AuthRef?
+    let enrolled_secret_id: String?
+    let enrolled_secret_name: String?
+    let host_fingerprint: String?
+    let guidance: AuthFailureGuidance?
+    let error: String?
+}
+
+struct ConnectWithPasswordResult: Codable, Equatable {
+    let host_id: String
+    let host_name: String
+    let save_mode: String
+    let secret_id: String
+    let secret_name: String
+    let public_key: String?
+    let host_fingerprint: String
+    let verified: Bool
+}
+
+struct AuthGuideContext: Identifiable, Equatable {
+    var id: String { host.id }
+    let host: Host
+    var guidance: AuthFailureGuidance
 }
 
 struct EndpointHit: Codable, Equatable {
