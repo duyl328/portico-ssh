@@ -545,6 +545,7 @@ struct AiActivitySheet: View {
         switch item.status {
         case "ok": return PorticoTheme.healthy
         case "pending_approval": return PorticoTheme.warn
+        case "handed_over": return PorticoTheme.gpuRingFill
         default: return PorticoTheme.danger
         }
     }

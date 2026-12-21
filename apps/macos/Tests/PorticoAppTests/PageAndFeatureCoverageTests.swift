@@ -211,7 +211,7 @@ final class PageAndFeatureCoverageTests: XCTestCase {
                 "reason": "privilege escalation via sudo",
                 "host_cautions": [],
                 "source": "antigravity",
-                "state": "rejected",
+                "state": "handed_over",
                 "created_at": "2026-12-21T01:50:00Z"
               },
               "launched": true,
@@ -223,6 +223,7 @@ final class PageAndFeatureCoverageTests: XCTestCase {
             """.data(using: .utf8)!
         )
         XCTAssertTrue(handover.launched)
+        XCTAssertEqual(handover.approval.state, "handed_over")
         XCTAssertEqual(handover.terminal_used, "Terminal.app")
         XCTAssertEqual(handover.host_name, "5090")
 

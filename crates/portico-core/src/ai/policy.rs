@@ -519,6 +519,7 @@ const APPROVAL_TTL: Duration = Duration::from_secs(300);
 #[derive(Debug, Clone)]
 pub enum ApprovalWaitOutcome {
     Approved(ApprovalRecord),
+    HandedOver(ApprovalRecord),
     Rejected(ApprovalRecord),
     TimedOut(ApprovalRecord),
 }
@@ -612,6 +613,27 @@ impl ApprovalQueue {
         Ok(out)
     }
 
+    /// Marks a pending approval as handed over to the human user's native SSH terminal so waiting
+    /// AI callers distinguish terminal takeover from an outright rejection.
+    pub async fn handover(&self, id: Uuid) -> CoreResult<ApprovalRecord> {
+        let mut guard = self.records.lock().await;
+        expire_old(&mut guard);
+        let rec = guard
+            .get_mut(&id)
+            .ok_or_else(|| CoreError::NotFound(format!("approval '{id}'")))?;
+        if rec.state != ApprovalState::Pending {
+            return Err(CoreError::InvalidInput(format!(
+                "approval '{id}' is already {:?}",
+                rec.state
+            )));
+        }
+        rec.state = ApprovalState::HandedOver;
+        let out = rec.clone();
+        drop(guard);
+        self.notify.notify_waiters();
+        Ok(out)
+    }
+
     /// Creates a pending approval and, when `wait_timeout > 0`, blocks asynchronously until the
     /// user approves/rejects or the timeout elapses. If approved, atomically consumes the approval
     /// so the caller can immediately execute the operation in the same RPC/MCP call.
@@ -644,6 +666,9 @@ impl ApprovalQueue {
                         guard.remove(&rec.id);
                         return ApprovalWaitOutcome::Approved(curr);
                     }
+                    Some(curr) if curr.state == ApprovalState::HandedOver => {
+                        return ApprovalWaitOutcome::HandedOver(curr);
+                    }
                     Some(curr) if curr.state == ApprovalState::Rejected => {
                         return ApprovalWaitOutcome::Rejected(curr);
                     }
@@ -661,6 +686,7 @@ impl ApprovalQueue {
                         self.records.lock().await.remove(&latest.id);
                         ApprovalWaitOutcome::Approved(latest)
                     }
+                    ApprovalState::HandedOver => ApprovalWaitOutcome::HandedOver(latest),
                     ApprovalState::Rejected => ApprovalWaitOutcome::Rejected(latest),
                     _ => ApprovalWaitOutcome::TimedOut(latest),
                 };
@@ -796,6 +822,52 @@ mod tests {
             other => panic!("expected Approved, got {other:?}"),
         }
         assert!(queue.get(id).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn approval_queue_create_and_wait_distinguishes_terminal_handover() {
+        let queue = std::sync::Arc::new(ApprovalQueue::new());
+        let q_wait = queue.clone();
+        let waiter = tokio::spawn(async move {
+            q_wait
+                .create_and_wait(
+                    "5090".into(),
+                    "sudo useradd -m gexb".into(),
+                    RiskLevel::HighRisk,
+                    "high-risk command 'sudo'".into(),
+                    vec![],
+                    Some("antigravity".into()),
+                    Duration::from_secs(5),
+                )
+                .await
+        });
+
+        let mut pending_id = None;
+        for _ in 0..40 {
+            if let Some(p) = queue.latest_pending().await {
+                pending_id = Some(p.id);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let id = pending_id.expect("pending approval should exist");
+        let handed = queue.handover(id).await.unwrap();
+        assert_eq!(handed.state, ApprovalState::HandedOver);
+
+        match waiter.await.unwrap() {
+            ApprovalWaitOutcome::HandedOver(rec) => {
+                assert_eq!(rec.id, id);
+                assert_eq!(rec.state, ApprovalState::HandedOver);
+            }
+            other => panic!("expected HandedOver, got {other:?}"),
+        }
+        assert_eq!(
+            queue
+                .verify_and_consume(id, "5090", "sudo useradd -m gexb")
+                .await
+                .unwrap(),
+            ApprovalState::HandedOver
+        );
     }
 
     #[test]

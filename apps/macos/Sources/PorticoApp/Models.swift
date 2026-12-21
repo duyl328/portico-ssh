@@ -732,6 +732,7 @@ struct AiActivityEntryModel: Codable, Identifiable, Equatable {
         switch status {
         case "ok": return "成功"
         case "pending_approval": return "待审批"
+        case "handed_over": return "终端接管"
         case "rejected": return "已拒绝"
         default: return "失败"
         }

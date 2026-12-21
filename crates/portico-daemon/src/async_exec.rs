@@ -129,6 +129,27 @@ async fn handle_start(
                 .await?
             {
                 ApprovalState::Approved => {}
+                ApprovalState::HandedOver => {
+                    return Ok(AiAsyncJobStatus {
+                        job_id: String::new(),
+                        host: host.name,
+                        status: AiExecStatus::HandedOver,
+                        risk: eval.risk,
+                        running: false,
+                        exit_code: None,
+                        elapsed_ms: 0,
+                        cursor: 0,
+                        next_cursor: 0,
+                        total_lines: 0,
+                        lines: Vec::new(),
+                        approval_id: Some(approval_id),
+                        reason: Some("User took over this command in an interactive terminal.".into()),
+                        action_hint: Some(
+                            "Wait for the user to finish in their terminal, then verify read-only; do not re-run."
+                                .into(),
+                        ),
+                    });
+                }
                 ApprovalState::Rejected => {
                     return Ok(AiAsyncJobStatus {
                         job_id: String::new(),
@@ -185,6 +206,27 @@ async fn handle_start(
                 .await
             {
                 ApprovalWaitOutcome::Approved(_) => {}
+                ApprovalWaitOutcome::HandedOver(rec) => {
+                    return Ok(AiAsyncJobStatus {
+                        job_id: String::new(),
+                        host: host.name,
+                        status: AiExecStatus::HandedOver,
+                        risk: eval.risk,
+                        running: false,
+                        exit_code: None,
+                        elapsed_ms: 0,
+                        cursor: 0,
+                        next_cursor: 0,
+                        total_lines: 0,
+                        lines: Vec::new(),
+                        approval_id: Some(rec.id),
+                        reason: Some("User took over this command in an interactive terminal.".into()),
+                        action_hint: Some(
+                            "Wait for the user to finish in their terminal, then verify read-only; do not re-run."
+                                .into(),
+                        ),
+                    });
+                }
                 ApprovalWaitOutcome::Rejected(rec) => {
                     return Ok(AiAsyncJobStatus {
                         job_id: String::new(),
@@ -201,7 +243,7 @@ async fn handle_start(
                         approval_id: Some(rec.id),
                         reason: Some("Command was rejected by user.".into()),
                         action_hint: Some(
-                            "User rejected or took over in terminal; do not retry without asking."
+                            "User rejected this command; do not retry without asking."
                                 .into(),
                         ),
                     });

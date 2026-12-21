@@ -330,6 +330,21 @@ async fn handle_fs_patch(
                 .await?
             {
                 ApprovalState::Approved => {}
+                ApprovalState::HandedOver => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::HandedOver,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: None,
+                        old_hash,
+                        new_hash: None,
+                        replacements,
+                        diff_preview,
+                        approval_id: Some(approval_id),
+                        reason: Some("User took over this action in an interactive terminal.".into()),
+                        action_hint: Some("Wait for the user to finish in their terminal, then verify read-only.".into()),
+                    });
+                }
                 ApprovalState::Rejected => {
                     return Ok(AiFsPatchResponse {
                         status: AiExecStatus::Rejected,
@@ -394,6 +409,21 @@ async fn handle_fs_patch(
                 .await
             {
                 ApprovalWaitOutcome::Approved(_) => {}
+                ApprovalWaitOutcome::HandedOver(rec) => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::HandedOver,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: None,
+                        old_hash,
+                        new_hash: None,
+                        replacements,
+                        diff_preview,
+                        approval_id: Some(rec.id),
+                        reason: Some("User took over this action in an interactive terminal.".into()),
+                        action_hint: Some("Wait for the user to finish in their terminal, then verify read-only.".into()),
+                    });
+                }
                 ApprovalWaitOutcome::Rejected(rec) => {
                     return Ok(AiFsPatchResponse {
                         status: AiExecStatus::Rejected,
@@ -497,6 +527,21 @@ async fn handle_fs_undo(
                 .await?
             {
                 ApprovalState::Approved => {}
+                ApprovalState::HandedOver => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::HandedOver,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: Some(backup_path),
+                        old_hash: None,
+                        new_hash: None,
+                        replacements: 0,
+                        diff_preview: Vec::new(),
+                        approval_id: Some(approval_id),
+                        reason: Some("User took over this undo in an interactive terminal.".into()),
+                        action_hint: Some("Wait for the user to finish in their terminal, then verify read-only.".into()),
+                    });
+                }
                 ApprovalState::Rejected => {
                     return Ok(AiFsPatchResponse {
                         status: AiExecStatus::Rejected,
@@ -561,6 +606,21 @@ async fn handle_fs_undo(
                 .await
             {
                 ApprovalWaitOutcome::Approved(_) => {}
+                ApprovalWaitOutcome::HandedOver(rec) => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::HandedOver,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: Some(backup_path),
+                        old_hash: None,
+                        new_hash: None,
+                        replacements: 0,
+                        diff_preview: Vec::new(),
+                        approval_id: Some(rec.id),
+                        reason: Some("User took over this undo in an interactive terminal.".into()),
+                        action_hint: Some("Wait for the user to finish in their terminal, then verify read-only.".into()),
+                    });
+                }
                 ApprovalWaitOutcome::Rejected(rec) => {
                     return Ok(AiFsPatchResponse {
                         status: AiExecStatus::Rejected,

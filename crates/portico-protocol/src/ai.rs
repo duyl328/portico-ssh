@@ -159,6 +159,7 @@ pub struct AiExecRequest {
 pub enum AiExecStatus {
     Ok,
     PendingApproval,
+    HandedOver,
     Rejected,
     Error,
 }
@@ -247,6 +248,7 @@ pub struct AiApprovalPolicyConfig {
 pub enum ApprovalState {
     Pending,
     Approved,
+    HandedOver,
     Rejected,
     Expired,
 }

@@ -338,10 +338,10 @@ pub async fn dispatch(
                     .await
                     .ok_or_else(|| CoreError::NotFound("no pending approvals".into()))?,
             };
-            // Mark pending request as rejected for AI execution so the AI does not double-run it
-            // after the human takes over interactively in their own SSH terminal.
+            // Mark pending request as handed over to the human's interactive SSH terminal so waiting
+            // AI callers receive `status=handed_over` instead of `rejected` and avoid double-running it.
             let final_rec = if rec.state == ApprovalState::Pending {
-                state.approvals.decide(rec.id, false).await?
+                state.approvals.handover(rec.id).await?
             } else {
                 rec
             };
@@ -756,6 +756,17 @@ async fn execute_controlled(
                 .await?
             {
                 ApprovalState::Approved => {}
+                ApprovalState::HandedOver => {
+                    return Ok(exec_gate_response(
+                        AiExecStatus::HandedOver,
+                        host.name,
+                        effective_risk,
+                        "User took over this command in an interactive terminal.".into(),
+                        approval_id,
+                        eval.reason,
+                        "User is running this command interactively in their terminal (e.g. for sudo/password). Wait for them to finish, then verify with a read-only check; do not re-run the mutating command.".into(),
+                    ));
+                }
                 ApprovalState::Rejected => {
                     return Ok(exec_gate_response(
                         AiExecStatus::Rejected,
@@ -809,15 +820,26 @@ async fn execute_controlled(
                 .await
             {
                 ApprovalWaitOutcome::Approved(_) => {}
+                ApprovalWaitOutcome::HandedOver(rec) => {
+                    return Ok(exec_gate_response(
+                        AiExecStatus::HandedOver,
+                        host.name,
+                        effective_risk,
+                        "User took over this command in an interactive terminal.".into(),
+                        rec.id,
+                        eval.reason,
+                        "User is running this command interactively in their terminal (e.g. for sudo/password). Wait for them to finish, then verify with a read-only check; do not re-run the mutating command.".into(),
+                    ));
+                }
                 ApprovalWaitOutcome::Rejected(rec) => {
                     return Ok(exec_gate_response(
                         AiExecStatus::Rejected,
                         host.name,
                         effective_risk,
-                        "User rejected AI execution (or took over in terminal).".into(),
+                        "User rejected AI execution.".into(),
                         rec.id,
                         eval.reason,
-                        "User rejected this operation or ran it manually in their terminal; do not retry without asking.".into(),
+                        "User rejected this operation; do not retry or attempt workarounds.".into(),
                     ));
                 }
                 ApprovalWaitOutcome::TimedOut(rec) => {

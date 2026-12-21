@@ -15,7 +15,9 @@ const MCP_INSTRUCTIONS: &str = "\
 Portico SSH & Remote Dev Bridge: Start with portico_overview. Call portico_inspect before mutations and strictly obey profile.cautions & workspaces. \
 For remote code prefer portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch, and portico_tunnel_open. \
 Use portico_save_command to bookmark genuinely reusable ops/diagnostic commands (Portico also auto-promotes repeated safe commands). \
-Self-review every mutating/high-risk command before calling (ask the user in chat when uncertain or destructive); Portico delegates routine approvals to your host Agent and acts as an optional L3 safety fuse. If status=pending_approval, wait for user confirmation and never bypass rejections.";
+Self-review every mutating/high-risk command before calling (ask the user in chat when uncertain or destructive); Portico delegates routine approvals to your host Agent and acts as an optional L3 safety fuse. \
+For sudo/password commands on Portico hosts, still call portico_exec directly (do not fall back to raw ssh or interactive-ssh/tmux, and avoid extra sudo -n probes): Portico's approval popup offers a one-click 'Run in Terminal' handover button. \
+If status=pending_approval, wait for user confirmation; if status=handed_over, wait for the user to finish in their terminal and verify read-only without re-running; if status=rejected, never retry or bypass.";
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcReq {

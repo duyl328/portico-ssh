@@ -10,7 +10,7 @@ use crate::{CoreError, CoreResult};
 const TOML_BEGIN_MARKER: &str = "# >>> portico mcp (managed by portico, do not edit block) >>>";
 const TOML_END_MARKER: &str = "# <<< portico mcp <<<";
 
-/// Ultra-compact `agentskills.io` SKILL.md (~310 tokens) to minimize activation overhead.
+/// Ultra-compact `agentskills.io` SKILL.md (~350 tokens) to minimize activation overhead.
 pub fn render_skill_markdown(portico_bin: &str) -> String {
     format!(
         r#"---
@@ -18,7 +18,8 @@ name: portico
 description: >-
   Inspect, debug, and develop on remote servers, VPS, Mac Mini, Jetson,
   Raspberry Pi, robots, and Docker/system services via local Portico SSH
-  Remote Dev Bridge. Always prefer Portico over raw `ssh`.
+  Remote Dev Bridge. Always prefer Portico over raw `ssh` or `interactive-ssh`/tmux
+  wrappers—including `sudo` and password-prompted tasks on Portico-managed hosts.
 ---
 
 # Portico SSH & Remote Dev Bridge
@@ -40,9 +41,10 @@ Prefer registered `portico` MCP tools when available; otherwise run `{portico_bi
    - Code search & bounded read: `portico_fs_search`, `portico_fs_list`, `portico_fs_read` (returns `content_hash`)
    - Safe patch & rollback: `portico_fs_patch` (with `expected_hash`, atomic `.bak`), `portico_fs_undo`
    - Loopback preview tunnel: `portico_tunnel_open` (`127.0.0.1` + TTL), `portico_tunnel_list`, `portico_tunnel_close`
-5. **Agent-First Review & Safety Fuse**:
-   - Portico delegates routine review to YOU (the user's host Agent). Before any mutating, destructive, `sudo`, or physical-hardware (`ros2`) action, check `profile.cautions`, assess blast radius, and confirm with the user if risky or ambiguous.
-   - If Portico's local safety fuse returns `pending_approval` + `approval_id`, wait for user approval (Touch ID / Desktop / CLI) and never bypass rejections.
+5. **Agent-First Review, `sudo` Handover & Safety Fuse**:
+   - Portico delegates routine review to YOU. Before mutating, destructive, `sudo`, or hardware (`ros2`) actions, check `profile.cautions` and confirm if risky/ambiguous.
+   - **Keep `sudo`/password tasks in Portico**: never fall back to raw `ssh` or `interactive-ssh`/`issh`, and skip `sudo -n` probes. Send the `sudo` command directly to `portico_exec` — its popup offers one-click **"Run in Terminal"** (`approval.handover`) on the verified route.
+   - Gate statuses: `pending_approval` -> wait; `handed_over` -> user took over in terminal, wait and verify read-only (don't re-run); `rejected` -> stop and never bypass.
    - If `truncated: true`, paginate only what you need via `portico_read_output(output_ref)` / `ai read-output <output_ref>`.
 "#
     )
@@ -623,5 +625,14 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&mcp_cfg).unwrap()).unwrap();
         assert!(final_json["mcpServers"].get("portico").is_none());
         assert!(final_json["mcpServers"]["other"].is_object());
+    }
+
+    #[test]
+    fn rendered_skill_guides_sudo_handover_and_stays_compact() {
+        let md = render_skill_markdown("/usr/local/bin/portico");
+        assert!(md.contains("interactive-ssh"));
+        assert!(md.contains("approval.handover"));
+        assert!(md.contains("handed_over"));
+        assert!(md.len() < 2800, "SKILL.md grew too large: {} bytes", md.len());
     }
 }
