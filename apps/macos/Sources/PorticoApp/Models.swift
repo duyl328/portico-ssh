@@ -396,9 +396,15 @@ struct DaemonStatus: Codable, Equatable {
     let vault_unlocked: Bool
     let capabilities: [String]?
     let binary_path: String?
+    let active_async_jobs: Int?
+    let active_transfers: Int?
 
     func supports(_ capability: String) -> Bool {
         capabilities?.contains(capability) ?? false
+    }
+
+    var hasActiveBackgroundWork: Bool {
+        (active_async_jobs ?? 0) > 0 || (active_transfers ?? 0) > 0
     }
 }
 

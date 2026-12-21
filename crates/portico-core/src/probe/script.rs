@@ -197,5 +197,5 @@ pub fn build_windows_probe_script(opts: ProbeScriptOptions) -> String {
     let ps = lines.join("; ");
     let utf16_bytes: Vec<u8> = ps.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     let encoded = base64::engine::general_purpose::STANDARD.encode(utf16_bytes);
-    format!("powershell -NoProfile -NonInteractive -EncodedCommand {encoded}")
+    format!("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand {encoded}")
 }

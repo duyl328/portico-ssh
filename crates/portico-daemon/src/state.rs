@@ -111,6 +111,8 @@ impl DaemonState {
     pub async fn status(&self) -> DaemonStatus {
         let hosts = self.hosts.read().await;
         let vault = self.vault.read().await;
+        let active_async_jobs = self.async_jobs.active_count().await;
+        let active_transfers = self.transfers.active_count().await;
         DaemonStatus {
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_version: PROTOCOL_VERSION.to_string(),
@@ -125,6 +127,8 @@ impl DaemonState {
             binary_path: std::env::current_exe()
                 .ok()
                 .map(|p| p.to_string_lossy().to_string()),
+            active_async_jobs,
+            active_transfers,
         }
     }
 }

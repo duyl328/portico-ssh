@@ -559,7 +559,7 @@ aihot-web-1|127.0.0.1:3000->3000/tcp, 192.168.1.100:3000->3000/tcp
         assert_eq!(ports[4].port, 445);
 
         let script = build_windows_listening_ports_script();
-        assert!(script.starts_with("powershell -NoProfile -NonInteractive -EncodedCommand "));
+        assert!(script.starts_with("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand "));
         assert!(script.is_ascii());
     }
 }

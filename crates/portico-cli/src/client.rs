@@ -23,6 +23,9 @@ pub enum CliError {
 
     #[error("{0}")]
     Message(String),
+
+    #[error("")]
+    SilentExit(i32),
 }
 
 pub type CliResult<T> = Result<T, CliError>;

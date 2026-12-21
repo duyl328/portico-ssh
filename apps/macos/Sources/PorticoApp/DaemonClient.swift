@@ -117,6 +117,11 @@ final class DaemonClient {
         if !status.supports("ai_async_exec") || !status.supports("sftp_pipelined") {
             return true
         }
+        // Never kill a healthy daemon that currently owns in-flight async jobs or active transfers,
+        // otherwise in-memory async exec handles and output buffers would be wiped mid-session.
+        if status.hasActiveBackgroundWork {
+            return false
+        }
         guard let startedAt = Self.parseIso8601(status.started_at) else {
             return false
         }

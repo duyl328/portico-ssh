@@ -161,6 +161,9 @@ pub enum AiAction {
         /// Disable structural/spike folding and return exact cleaned lines
         #[arg(long)]
         raw: bool,
+        /// Exit with the remote command's non-zero exit code (or 1 on error/timeout) after printing JSON
+        #[arg(long)]
+        propagate_exit_code: bool,
         #[arg(long)]
         approval_id: Option<Uuid>,
         /// If approval is required, immediately show a lightweight native OS dialog (no Desktop GUI required)
@@ -189,7 +192,7 @@ pub enum AiAction {
         job_id: String,
         #[arg(long, default_value_t = 0)]
         cursor: usize,
-        #[arg(long, default_value_t = 80)]
+        #[arg(long, aliases = ["count", "limit", "lines"], default_value_t = 80)]
         max_lines: usize,
     },
     /// Cancel a running async remote job
@@ -199,7 +202,7 @@ pub enum AiAction {
         output_ref: String,
         #[arg(long, alias = "start-line", default_value_t = 1)]
         start: usize,
-        #[arg(long, default_value_t = 60)]
+        #[arg(long, aliases = ["max-lines", "limit", "lines"], default_value_t = 60)]
         count: usize,
     },
     /// Open an interactive external native terminal for the human user
@@ -423,6 +426,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
             sample_secs,
             max_lines,
             raw,
+            propagate_exit_code,
             approval_id,
             prompt,
             source,
@@ -464,7 +468,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                             let final_res: AiExecResponse = client
                                 .call("ai.exec", serde_json::to_value(&req)?)
                                 .await?;
-                            return emit_ai(&final_res, pretty);
+                            return emit_exec_result(&final_res, pretty, propagate_exit_code);
                         }
                         NativePromptDecision::Handover => {
                             let handover: ApprovalHandoverResult = client
@@ -488,7 +492,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                     }
                 }
             }
-            emit_ai(&res, pretty)
+            emit_exec_result(&res, pretty, propagate_exit_code)
         }
         AiAction::ExecStart {
             host,
@@ -588,6 +592,28 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
     }
 }
 
+fn emit_exec_result(
+    res: &AiExecResponse,
+    pretty: bool,
+    propagate_exit_code: bool,
+) -> CliResult<()> {
+    emit_ai(res, pretty)?;
+    if propagate_exit_code {
+        if res.status != AiExecStatus::Ok {
+            let code = res
+                .exit_code
+                .filter(|&c| c != 0)
+                .map(|c| (c as i32).clamp(1, 255))
+                .unwrap_or(1);
+            return Err(CliError::SilentExit(code));
+        }
+        if let Some(code) = res.exit_code.filter(|&c| c != 0) {
+            return Err(CliError::SilentExit((code as i32).clamp(1, 255)));
+        }
+    }
+    Ok(())
+}
+
 fn emit_ai<T: Serialize>(value: &T, pretty: bool) -> CliResult<()> {
     if pretty {
         println!("{}", serde_json::to_string_pretty(value)?);
@@ -641,6 +667,61 @@ mod tests {
                     assert!(no_refresh);
                     assert!(full_containers);
                 }
+                other => panic!("unexpected ai action: {other:?}"),
+            },
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_output_accepts_count_max_lines_limit_and_lines_aliases() {
+        for flag in ["--count", "--max-lines", "--limit", "--lines"] {
+            let parsed = Cli::try_parse_from([
+                "portico",
+                "ai",
+                "read-output",
+                "out_deadbeef",
+                "--start",
+                "10",
+                flag,
+                "120",
+            ])
+            .unwrap_or_else(|e| panic!("failed to parse {flag}: {e}"));
+            match parsed.command {
+                Command::Ai(ai) => match ai.action {
+                    AiAction::ReadOutput {
+                        output_ref,
+                        start,
+                        count,
+                    } => {
+                        assert_eq!(output_ref, "out_deadbeef");
+                        assert_eq!(start, 10);
+                        assert_eq!(count, 120);
+                    }
+                    other => panic!("unexpected ai action: {other:?}"),
+                },
+                other => panic!("unexpected command: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn exec_parses_propagate_exit_code_flag() {
+        let parsed = Cli::try_parse_from([
+            "portico",
+            "ai",
+            "exec",
+            "win-box",
+            "cargo test",
+            "--propagate-exit-code",
+        ])
+        .unwrap();
+        match parsed.command {
+            Command::Ai(ai) => match ai.action {
+                AiAction::Exec {
+                    propagate_exit_code,
+                    ..
+                } => assert!(propagate_exit_code),
                 other => panic!("unexpected ai action: {other:?}"),
             },
             other => panic!("unexpected command: {other:?}"),
