@@ -1,11 +1,10 @@
 import AppKit
-import Darwin
 import SwiftUI
 
 /// Clean Apple-HIG Add / Edit Host sheet with progressive disclosure:
-/// - Default view focuses purely on Name, `user @ host : port`, and Auth Mode (zero clutter)
-/// - Optional Group / Tags / Multi-Endpoint routing & Advanced / Device Profile stay neatly collapsed
-/// - Supports 1-click clipboard `ssh user@host -p 22` parsing and live TCP+SSH banner test
+/// - Core connection card surfaces Name, Username, and all Network Endpoints as a single source of truth
+/// - Optional Group & Tags and Advanced / Device Profile stay neatly collapsed
+/// - Supports 1-click clipboard `ssh user@host -p 22` parsing and concurrent multi-endpoint TCP+SSH test
 struct HostFormSheet: View {
     @ObservedObject var store: AppStore
     let editingHost: Host?
@@ -19,13 +18,6 @@ struct HostFormSheet: View {
         var id: String { rawValue }
     }
 
-    enum ConnectionTestState: Equatable {
-        case idle
-        case testing
-        case success(rttMs: Int, banner: String?)
-        case failed(String)
-    }
-
     private let hardwarePresets = ["Jetson Orin", "树莓派", "GPU 工作站", "路由器"]
 
     @State private var name: String
@@ -34,7 +26,6 @@ struct HostFormSheet: View {
     @State private var tagDraft = ""
     @State private var username: String
     @State private var endpoints: [EndpointDraft]
-    @State private var activeEndpointId: UUID?
     @State private var authMode: AuthMode
     @State private var selectedSecretId: String
     @State private var identityFile: String
@@ -50,7 +41,7 @@ struct HostFormSheet: View {
 
     @State private var showOrganizationSection: Bool
     @State private var showAdvancedSection = false
-    @State private var testState: ConnectionTestState = .idle
+    @State private var testState: HostConnectionTestState = .idle
     @State private var submitting = false
 
     init(store: AppStore, editingHost: Host? = nil) {
@@ -82,7 +73,7 @@ struct HostFormSheet: View {
             _hardware = State(initialValue: h.profile.hardware ?? "")
             _purpose = State(initialValue: h.profile.purpose ?? "")
             _caution = State(initialValue: h.profile.cautions.first ?? "")
-            _showOrganizationSection = State(initialValue: drafts.count > 1 || !cleanTags.isEmpty)
+            _showOrganizationSection = State(initialValue: !cleanTags.isEmpty)
 
             switch h.auth.type {
             case "vault_secret":
@@ -120,20 +111,14 @@ struct HostFormSheet: View {
 
     private var isEditing: Bool { editingHost != nil }
 
-    private var firstValidEndpoint: (address: String, port: UInt16)? {
-        guard let ep = endpoints.first(where: { !$0.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
-            return nil
-        }
-        return (
-            ep.address.trimmingCharacters(in: .whitespacesAndNewlines),
-            UInt16(ep.port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22
-        )
+    private var validProbeTargets: [HostProbeTarget] {
+        EndpointDraftHelper.validTargets(from: endpoints)
     }
 
     private var canSubmit: Bool {
         guard !submitting else { return false }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        guard firstValidEndpoint != nil else { return false }
+        guard !validProbeTargets.isEmpty else { return false }
         if authMode == .vaultSecret && selectedSecretId.isEmpty { return false }
         if authMode == .keyFile && identityFile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
         return true
@@ -144,15 +129,23 @@ struct HostFormSheet: View {
         let g = group.trimmingCharacters(in: .whitespacesAndNewlines)
         if !g.isEmpty { parts.append(g) }
         if !tags.isEmpty { parts.append("\(tags.count) 标签") }
-        if endpoints.count > 1 { parts.append("\(endpoints.count) 入口") }
-        return parts.isEmpty ? "默认分组 · 单入口" : parts.joined(separator: " · ")
+        return parts.isEmpty ? "默认分组" : parts.joined(separator: " · ")
     }
 
     private var computedHeight: CGFloat {
-        var h: CGFloat = authMode == .password ? 545 : 465
-        if showOrganizationSection { h += 165 }
-        if showAdvancedSection { h += 165 }
-        return min(720, h)
+        var h: CGFloat
+        switch authMode {
+        case .password:
+            h = 560
+        case .keyFile, .vaultSecret:
+            h = 508
+        case .agent:
+            h = 486
+        }
+        h += CGFloat(max(0, endpoints.count - 1)) * 40
+        if showOrganizationSection { h += 148 }
+        if showAdvancedSection { h += 168 }
+        return min(740, h)
     }
 
     var body: some View {
@@ -176,6 +169,7 @@ struct HostFormSheet: View {
         }
         .background(PorticoTheme.modalBg)
         .frame(width: 540, height: computedHeight)
+        .animation(.easeOut(duration: 0.18), value: endpoints.count)
         .animation(.easeOut(duration: 0.18), value: showOrganizationSection)
         .animation(.easeOut(duration: 0.18), value: showAdvancedSection)
         .onAppear {
@@ -197,9 +191,13 @@ struct HostFormSheet: View {
             Spacer()
             if !isEditing {
                 Button {
-                    if let clip = NSPasteboard.general.string(forType: .string) {
-                        parseQuickSsh(clip)
+                    if let clip = NSPasteboard.general.string(forType: .string),
+                       let firstId = endpoints.first?.id,
+                       applyQuickSsh(clip, toEndpointId: firstId)
+                    {
                         store.showToast("已解析剪贴板 SSH 命令")
+                    } else {
+                        store.showToast("剪贴板中未检测到有效的 SSH 地址")
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -228,58 +226,48 @@ struct HostFormSheet: View {
     // MARK: - Core Connection Section
     private var connectionSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                fieldLabel("主机名称", required: true)
-                TextField("如 5090 工作站、公司 MT6000、杭州 VPS", text: $name)
-                    .porticoInputField()
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    fieldLabel("主机名称", required: true)
+                    TextField("如 5090 工作站、公司 MT6000", text: $name)
+                        .porticoInputField()
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    fieldLabel("用户名", required: true)
+                    TextField("root", text: $username)
+                        .porticoInputField()
+                        .font(PorticoTheme.monoSmall)
+                }
+                .frame(width: 144)
             }
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
                     fieldLabel("SSH 连接地址", required: true)
-                    Spacer()
                     if endpoints.count > 1 {
-                        Text("主入口 · 共 \(endpoints.count) 个入口")
+                        Text("\(endpoints.count) 个入口 · 按顺序自动选路")
                             .font(.system(size: 11))
                             .foregroundStyle(PorticoTheme.textTertiary)
                     }
+                    Spacer()
+                    Button("+ 添加备用入口") {
+                        let nextLabel = EndpointDraftHelper.nextLabel(
+                            existing: endpoints,
+                            remembered: store.rememberedEndpointLabels
+                        )
+                        endpoints.append(EndpointDraft(label: nextLabel, address: "", port: "22"))
+                        if testState != .idle { testState = .idle }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(PorticoTheme.gpuRingFill)
                 }
 
-                if !endpoints.isEmpty {
-                    HStack(spacing: 6) {
-                        TextField("root", text: $username)
-                            .porticoInputField()
-                            .font(PorticoTheme.monoSmall)
-                            .frame(width: 108)
-
-                        Text("@")
-                            .font(.system(size: 13, weight: .medium, design: .monospaced))
-                            .foregroundStyle(PorticoTheme.textTertiary)
-
-                        TextField("192.168.x.x 或域名（可直接粘贴 ssh 命令）", text: $endpoints[0].address)
-                            .porticoInputField()
-                            .font(PorticoTheme.monoSmall)
-                            .onChange(of: endpoints[0].address) { _, newValue in
-                                if testState != .idle { testState = .idle }
-                                let singleColonHostPort = newValue.filter({ $0 == ":" }).count == 1
-                                    && newValue.split(separator: ":").last.map({ $0.allSatisfy(\.isNumber) && !$0.isEmpty }) == true
-                                if newValue.contains(" ") || newValue.contains("@") || singleColonHostPort {
-                                    parseQuickSsh(newValue)
-                                }
-                            }
-
-                        Text(":")
-                            .font(.system(size: 13, weight: .medium, design: .monospaced))
-                            .foregroundStyle(PorticoTheme.textTertiary)
-
-                        TextField("22", text: $endpoints[0].port)
-                            .multilineTextAlignment(.center)
-                            .porticoInputField()
-                            .font(PorticoTheme.monoSmall)
-                            .frame(width: 60)
-                            .onChange(of: endpoints[0].port) { _, _ in
-                                if testState != .idle { testState = .idle }
-                            }
+                VStack(spacing: 6) {
+                    ForEach($endpoints) { $ep in
+                        let idx = endpoints.firstIndex(where: { $0.id == ep.id }) ?? 0
+                        endpointRow(endpoint: $ep, index: idx)
                     }
                 }
             }
@@ -287,6 +275,92 @@ struct HostFormSheet: View {
         .padding(14)
         .background(PorticoTheme.subBg.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.divider, lineWidth: 1))
+    }
+
+    private func endpointRow(endpoint: Binding<EndpointDraft>, index: Int) -> some View {
+        let epId = endpoint.wrappedValue.id
+        let isLocked = endpoint.wrappedValue.locked
+        let isMultiple = endpoints.count > 1
+
+        return HStack(spacing: 6) {
+            TextField("LAN", text: endpoint.label)
+                .porticoInputField()
+                .frame(width: 78)
+                .onSubmit { store.rememberEndpointLabels([endpoint.wrappedValue.label]) }
+
+            TextField(
+                index == 0 ? "192.168.x.x 或域名（可粘贴 ssh 命令）" : "备用 IP 或域名（如 Tailscale / 公网）",
+                text: endpoint.address
+            )
+            .porticoInputField()
+            .font(PorticoTheme.monoSmall)
+            .onChange(of: endpoint.wrappedValue.address) { _, newValue in
+                if testState != .idle { testState = .idle }
+                if QuickSshCommandParser.shouldAutoParseOnEdit(newValue) {
+                    _ = applyQuickSsh(newValue, toEndpointId: epId)
+                }
+            }
+
+            Text(":")
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .foregroundStyle(PorticoTheme.textTertiary)
+
+            TextField("22", text: endpoint.port)
+                .multilineTextAlignment(.center)
+                .porticoInputField()
+                .font(PorticoTheme.monoSmall)
+                .frame(width: 54)
+                .onChange(of: endpoint.wrappedValue.port) { _, _ in
+                    if testState != .idle { testState = .idle }
+                }
+
+            if isLocked {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+                    .help("该入口当前在主机详情页已锁定")
+            }
+
+            if isMultiple {
+                if index == 0 {
+                    Text("主")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                        .frame(width: 26, height: 32)
+                        .background(PorticoTheme.navActive.opacity(0.65), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .help("默认优先连接的主入口")
+                } else {
+                    Button {
+                        if EndpointDraftHelper.moveUp(id: epId, in: &endpoints), testState != .idle {
+                            testState = .idle
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(PorticoTheme.textSecondary)
+                            .frame(width: 26, height: 32)
+                            .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help("上移以提高选路优先级")
+                }
+
+                Button {
+                    endpoints.removeAll { $0.id == epId }
+                    if testState != .idle { testState = .idle }
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                        .frame(width: 26, height: 32)
+                        .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("移除此入口")
+            }
+        }
     }
 
     // MARK: - Auth Section
@@ -387,10 +461,10 @@ struct HostFormSheet: View {
         }
     }
 
-    // MARK: - Collapsible Group, Tags & Multi-Endpoint Section
+    // MARK: - Collapsible Group & Tags Section
     private var organizationDisclosure: some View {
         collapsibleCard(
-            title: "分组、标签与多网络入口",
+            title: "分组与标签",
             summary: organizationSummary,
             isExpanded: $showOrganizationSection
         ) {
@@ -456,53 +530,6 @@ struct HostFormSheet: View {
                                     .padding(.vertical, 3)
                                     .background(PorticoTheme.navActive, in: Capsule())
                                 }
-                            }
-                        }
-                    }
-                }
-
-                // Multi-endpoint routing (LAN / Tailscale / EasyTier / Public)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("多入口自动选路（LAN / Tailscale / EasyTier / 公网）")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(PorticoTheme.textSecondary)
-                        Spacer()
-                        Button("+ 添加备用入口") {
-                            let labels = store.rememberedEndpointLabels
-                            let nextLabel = labels[endpoints.count % max(1, labels.count)]
-                            endpoints.append(EndpointDraft(label: nextLabel, address: "", port: "22"))
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(PorticoTheme.gpuRingFill)
-                    }
-
-                    ForEach($endpoints) { $ep in
-                        HStack(spacing: 6) {
-                            TextField("LAN", text: $ep.label)
-                                .porticoInputField()
-                                .frame(width: 78)
-                                .onSubmit { store.rememberEndpointLabels([ep.label]) }
-                            TextField("IP 或域名", text: $ep.address)
-                                .porticoInputField()
-                                .font(PorticoTheme.monoSmall)
-                            TextField("22", text: $ep.port)
-                                .multilineTextAlignment(.center)
-                                .porticoInputField()
-                                .font(PorticoTheme.monoSmall)
-                                .frame(width: 56)
-                            if endpoints.count > 1 {
-                                Button {
-                                    endpoints.removeAll { $0.id == ep.id }
-                                } label: {
-                                    Image(systemName: "minus")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(PorticoTheme.textSecondary)
-                                        .frame(width: 28, height: 32)
-                                        .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -577,18 +604,19 @@ struct HostFormSheet: View {
                         Text("测试连接")
                     case .testing:
                         Text("探测中…")
-                    case .success(let rtt, _):
+                    case .success(let summary, _):
                         Circle().fill(PorticoTheme.healthy).frame(width: 6, height: 6)
-                        Text("可达 · \(String(rtt))ms").foregroundStyle(PorticoTheme.healthy)
-                    case .failed(let msg):
+                        Text(summary).foregroundStyle(PorticoTheme.healthy).lineLimit(1)
+                    case .failed(let summary, _):
                         Circle().fill(PorticoTheme.warn).frame(width: 6, height: 6)
-                        Text(msg).foregroundStyle(PorticoTheme.warn)
+                        Text(summary).foregroundStyle(PorticoTheme.warn).lineLimit(1)
                     }
                 }
             }
             .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-            .disabled(firstValidEndpoint == nil || testState == .testing)
-            .opacity(firstValidEndpoint == nil ? 0.5 : 1)
+            .disabled(validProbeTargets.isEmpty || testState == .testing)
+            .opacity(validProbeTargets.isEmpty ? 0.5 : 1)
+            .help(testHelpText)
 
             if !isEditing {
                 Button("导入 ~/.ssh/config") {
@@ -769,126 +797,50 @@ struct HostFormSheet: View {
         }
     }
 
-    private func parseQuickSsh(_ raw: String) {
-        let trimmed = raw
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "ssh://", with: "")
-        guard !trimmed.isEmpty else { return }
-        let tokens = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        var parsedPort: String?
-        var idx = 0
-        while idx < tokens.count {
-            let tok = tokens[idx]
-            if tok == "-p", idx + 1 < tokens.count {
-                parsedPort = tokens[idx + 1]
-                idx += 2
-                continue
-            }
-            if tok.hasPrefix("-p"), tok.count > 2, tok.dropFirst(2).allSatisfy(\.isNumber) {
-                parsedPort = String(tok.dropFirst(2))
-                idx += 1
-                continue
-            }
-            if tok == "-i", idx + 1 < tokens.count {
-                authMode = .keyFile
-                identityFile = tokens[idx + 1]
-                idx += 2
-                continue
-            }
-            if !tok.hasPrefix("-") && tok != "ssh" {
-                var hostPart = tok
-                if tok.contains("@") {
-                    let parts = tok.split(separator: "@", maxSplits: 1).map(String.init)
-                    if parts.count == 2 {
-                        username = parts[0]
-                        hostPart = parts[1]
-                    }
-                }
-                // Split `host:port` (excluding bare IPv6 literals with >1 colons)
-                if hostPart.filter({ $0 == ":" }).count == 1 {
-                    let hp = hostPart.split(separator: ":", maxSplits: 1).map(String.init)
-                    if hp.count == 2, !hp[1].isEmpty, hp[1].allSatisfy(\.isNumber) {
-                        hostPart = hp[0]
-                        parsedPort = hp[1]
-                    }
-                }
-                if !endpoints.isEmpty && (tok.contains("@") || parsedPort != nil || tokens.count == 1) {
-                    endpoints[0].address = hostPart
-                    if name.trimmingCharacters(in: .whitespaces).isEmpty { name = hostPart }
-                }
-            }
-            idx += 1
+    private var testHelpText: String {
+        switch testState {
+        case .success(_, let detail), .failed(_, let detail):
+            return detail ?? "测试已填写的 SSH 网络入口"
+        case .idle, .testing:
+            return validProbeTargets.count > 1
+                ? "并发测试全部 \(validProbeTargets.count) 个网络入口的 TCP 与 SSH 连通性"
+                : "测试当前 SSH 地址的 TCP 与 SSH 连通性"
         }
-        if let port = parsedPort, !endpoints.isEmpty {
-            endpoints[0].port = port
+    }
+
+    @discardableResult
+    private func applyQuickSsh(_ raw: String, toEndpointId endpointId: UUID) -> Bool {
+        guard let parsed = QuickSshCommandParser.parse(raw) else { return false }
+        if let user = parsed.username {
+            username = user
         }
+        if let keyFile = parsed.identityFile {
+            authMode = .keyFile
+            identityFile = keyFile
+        }
+        if let idx = endpoints.firstIndex(where: { $0.id == endpointId }) {
+            if let address = parsed.address {
+                endpoints[idx].address = address
+            }
+            if let port = parsed.port {
+                endpoints[idx].port = port
+            }
+        }
+        if let suggested = parsed.suggestedName,
+           name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            name = suggested
+        }
+        return true
     }
 
     private func runConnectionTest() {
-        guard let target = firstValidEndpoint else { return }
+        let targets = validProbeTargets
+        guard !targets.isEmpty else { return }
         testState = .testing
         Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                Self.probeTcpSsh(host: target.address, port: target.port, timeoutMs: 1800)
-            }.value
-            self.testState = result
+            let outcomes = await HostEndpointProbe.probeAll(targets, timeoutMs: 1800)
+            self.testState = HostEndpointProbe.summarize(outcomes)
         }
-    }
-
-    private nonisolated static func probeTcpSsh(host: String, port: UInt16, timeoutMs: Int32) -> ConnectionTestState {
-        var hints = addrinfo()
-        hints.ai_socktype = SOCK_STREAM
-        hints.ai_family = AF_UNSPEC
-        var resPtr: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(host, String(port), &hints, &resPtr) == 0, let first = resPtr else {
-            return .failed("无法解析主机名")
-        }
-        defer { freeaddrinfo(first) }
-
-        let start = CFAbsoluteTimeGetCurrent()
-        var lastError = "连接超时"
-        var curr: UnsafeMutablePointer<addrinfo>? = first
-        while let info = curr {
-            let fd = socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
-            if fd < 0 { curr = info.pointee.ai_next; continue }
-            defer { close(fd) }
-
-            let flags = fcntl(fd, F_GETFL, 0)
-            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
-            let rc = connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen)
-            var connected = (rc == 0)
-            if !connected && errno == EINPROGRESS {
-                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                if poll(&pfd, 1, timeoutMs) > 0 {
-                    var soErr: Int32 = 0
-                    var len = socklen_t(MemoryLayout<Int32>.size)
-                    getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len)
-                    connected = (soErr == 0)
-                    if !connected { lastError = (soErr == ECONNREFUSED) ? "端口拒绝连接" : "无法连接主机" }
-                } else {
-                    lastError = "连接超时"
-                }
-            } else if !connected {
-                lastError = (errno == ECONNREFUSED) ? "端口拒绝连接" : "网络不可达"
-            }
-
-            if connected {
-                let rttMs = max(1, Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
-                var readPfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-                var banner: String?
-                if poll(&readPfd, 1, 600) > 0 {
-                    var buf = [UInt8](repeating: 0, count: 128)
-                    let n = recv(fd, &buf, buf.count, 0)
-                    if n > 0 {
-                        banner = String(decoding: buf[0..<n], as: UTF8.self)
-                            .components(separatedBy: .newlines).first?
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                }
-                return .success(rttMs: rttMs, banner: banner)
-            }
-            curr = info.pointee.ai_next
-        }
-        return .failed(lastError)
     }
 }
