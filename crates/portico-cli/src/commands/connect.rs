@@ -3,13 +3,16 @@ use std::process::Command;
 use clap::{Args, ValueEnum};
 use portico_core::AppPaths;
 use portico_protocol::{
-    ConnectPlan, EndpointSelection, EnrollKeyInput, EnrollKeyResult, HostSnapshot,
-    LaunchTerminalInput, LaunchTerminalResult, TerminalApp,
+    ConnectPlan, EndpointSelection, EnrollKeyInput, EnrollKeyResult, HostServicesFilter,
+    HostServicesReport, HostSnapshot, LaunchTerminalInput, LaunchTerminalResult, TerminalApp,
 };
 use serde_json::json;
 
 use crate::client::{CliError, CliResult, IpcClient};
-use crate::output::{print_endpoint_selection, print_json, print_snapshot, print_snapshots_table};
+use crate::output::{
+    print_endpoint_selection, print_json, print_services_report, print_snapshot,
+    print_snapshots_table,
+};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum TerminalChoice {
@@ -64,6 +67,46 @@ pub struct ProbeArgs {
 pub struct StatusArgs {
     /// Optional host UUID, name, or alias (omit to probe all enabled hosts)
     pub host: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ServiceModeChoice {
+    All,
+    Active,
+    Starting,
+    Autostart,
+}
+
+impl From<ServiceModeChoice> for HostServicesFilter {
+    fn from(value: ServiceModeChoice) -> Self {
+        match value {
+            ServiceModeChoice::All => HostServicesFilter::All,
+            ServiceModeChoice::Active => HostServicesFilter::Active,
+            ServiceModeChoice::Starting => HostServicesFilter::Starting,
+            ServiceModeChoice::Autostart => HostServicesFilter::Autostart,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct ServicesArgs {
+    /// Host UUID, name, or alias
+    pub host: String,
+    /// Filter mode: all, active (running/starting/failed), starting (starting/failed), autostart
+    #[arg(long, value_enum, default_value_t = ServiceModeChoice::All)]
+    pub mode: ServiceModeChoice,
+    /// Shorthand for --mode starting (detect services currently starting / activating / failed)
+    #[arg(long)]
+    pub starting: bool,
+    /// Shorthand for --mode autostart (list boot/login auto-start services)
+    #[arg(long)]
+    pub autostart: bool,
+    /// Include low-level OS built-in services (systemd-*, com.apple.*, core Windows)
+    #[arg(long)]
+    pub include_system: bool,
+    /// Optional substring filter on service name, description, or command
+    #[arg(long, short = 'q')]
+    pub query: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -188,6 +231,34 @@ pub async fn run_status(args: StatusArgs, paths: &AppPaths, json_out: bool) -> C
         } else {
             print_snapshots_table(&snaps);
         }
+    }
+    Ok(())
+}
+
+pub async fn run_services(args: ServicesArgs, paths: &AppPaths, json_out: bool) -> CliResult<()> {
+    let client = IpcClient::new(paths.ipc_endpoint());
+    let mode: HostServicesFilter = if args.starting {
+        HostServicesFilter::Starting
+    } else if args.autostart {
+        HostServicesFilter::Autostart
+    } else {
+        args.mode.into()
+    };
+    let report: HostServicesReport = client
+        .call(
+            "host.services",
+            json!({
+                "host": args.host,
+                "mode": mode,
+                "include_system": args.include_system,
+                "query": args.query,
+            }),
+        )
+        .await?;
+    if json_out {
+        print_json(&report)?;
+    } else {
+        print_services_report(&report, mode);
     }
     Ok(())
 }

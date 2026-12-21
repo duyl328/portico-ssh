@@ -101,6 +101,95 @@ extension AppStore {
         try await client.call("host.listening_ports", params: ["host": host.id])
     }
 
+    func fetchHostServices(for host: Host, silent: Bool = false) async {
+        guard !loadingServicesHostIds.contains(host.id) else { return }
+        loadingServicesHostIds.insert(host.id)
+        hostServicesErrors[host.id] = nil
+        defer { loadingServicesHostIds.remove(host.id) }
+
+        do {
+            let report: HostServicesReportModel = try await client.call(
+                "host.services",
+                params: [
+                    "host": host.id,
+                    "mode": "all",
+                    "include_system": true
+                ]
+            )
+            hostServices[host.id] = report
+        } catch {
+            let msg = error.localizedDescription
+            hostServicesErrors[host.id] = msg
+            if !silent {
+                showToast("服务检测失败：\(msg)")
+            }
+        }
+    }
+
+    func serviceStateKey(hostId: String, service: HostServiceEntryModel) -> String {
+        "\(hostId)::\(service.id)"
+    }
+
+    func inspectHostService(host: Host, service: HostServiceEntryModel, force: Bool = false) async {
+        let key = serviceStateKey(hostId: host.id, service: service)
+        if !force, serviceInspects[key] != nil { return }
+        guard !inspectingServiceKeys.contains(key) else { return }
+        inspectingServiceKeys.insert(key)
+        defer { inspectingServiceKeys.remove(key) }
+
+        do {
+            let info: ServiceInspectInfoModel = try await client.call(
+                "host.service_inspect",
+                params: [
+                    "host": host.id,
+                    "service": service.name,
+                    "manager": service.manager,
+                    "scope": service.scope
+                ]
+            )
+            serviceInspects[key] = info
+        } catch {
+            showToast("获取服务详情失败：\(error.localizedDescription)")
+        }
+    }
+
+    func runHostServiceAction(
+        host: Host,
+        service: HostServiceEntryModel,
+        action: HostServiceActionKind
+    ) async {
+        let key = serviceStateKey(hostId: host.id, service: service)
+        guard !busyServiceKeys.contains(key) else { return }
+        busyServiceKeys.insert(key)
+        servicePrivilegePrompts[key] = nil
+        defer { busyServiceKeys.remove(key) }
+
+        do {
+            let res: ServiceActionResultModel = try await client.call(
+                "host.service_action",
+                params: [
+                    "host": host.id,
+                    "service": service.name,
+                    "manager": service.manager,
+                    "scope": service.scope,
+                    "action": action.rawValue
+                ]
+            )
+            if res.ok {
+                showToast("已对 \(service.name) 执行「\(action.title)」")
+                await fetchHostServices(for: host, silent: true)
+                await inspectHostService(host: host, service: service, force: true)
+            } else if res.requires_privilege {
+                servicePrivilegePrompts[key] = res
+                showToast("需要管理员权限，可在展开面板中一键转交终端执行")
+            } else {
+                showToast("\(action.title)失败：\(res.message)")
+            }
+        } catch {
+            showToast("\(action.title)失败：\(error.localizedDescription)")
+        }
+    }
+
     func handleSystemDidWake() async {
         // Evict stale pooled SSH connections immediately so probes don't hang on dead sockets
         let _: SimpleOkResult? = try? await client.call("daemon.reset_pool")

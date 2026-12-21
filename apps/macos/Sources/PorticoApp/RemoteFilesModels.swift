@@ -13,6 +13,27 @@ enum HostDetailTab: String, CaseIterable, Identifiable, Codable, Hashable {
         case .files: return "文件"
         }
     }
+
+    var symbol: String {
+        switch self {
+        case .overview: return "chart.bar.xaxis"
+        case .files: return "folder"
+        }
+    }
+}
+
+enum HostServicesSubTab: String, CaseIterable, Identifiable, Hashable {
+    case hostServices
+    case containers
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .hostServices: return "主机服务"
+        case .containers: return "Docker 容器"
+        }
+    }
 }
 
 /// macOS Finder-aligned 3 display modes:

@@ -17,12 +17,14 @@ if str(APP_ROOT) not in sys.path:
 
 from portico_linux.daemon import DaemonClient, DaemonError, resolve_default_socket  # noqa: E402
 from portico_linux.models import (  # noqa: E402
+    filter_host_services,
     format_bytes,
     format_uptime,
     host_display_group,
     host_matches_query,
     primary_endpoint_label,
     rtt_badge_css_class,
+    service_state_badge,
     sort_remote_entries,
 )
 from portico_linux.secrets import LinuxKeyStore  # noqa: E402
@@ -71,6 +73,22 @@ class ModelsTest(unittest.TestCase):
             [e["name"] for e in all_items],
             ["alpha", "Beta", ".env", "apple.py", "zebra.txt"],
         )
+
+    def test_filter_host_services_and_badges(self) -> None:
+        services = [
+            {"name": "ai-worker.service", "state": "starting", "auto_start": True, "is_system": False},
+            {"name": "nginx.service", "state": "running", "auto_start": True, "is_system": False},
+            {"name": "systemd-journald.service", "state": "running", "auto_start": False, "is_system": True},
+            {"name": "caddy.service", "state": "stopped", "auto_start": True, "is_system": False},
+        ]
+        active = filter_host_services(services, mode="active", include_system=False)
+        self.assertEqual([s["name"] for s in active], ["ai-worker.service", "nginx.service"])
+        starting = filter_host_services(services, mode="starting", include_system=False)
+        self.assertEqual([s["name"] for s in starting], ["ai-worker.service"])
+        autostart = filter_host_services(services, mode="autostart", include_system=False)
+        self.assertEqual([s["name"] for s in autostart], ["ai-worker.service", "nginx.service", "caddy.service"])
+        self.assertEqual(service_state_badge("starting"), ("Starting", "portico-pill-warn"))
+        self.assertEqual(service_state_badge("failed"), ("Failed", "portico-pill-danger"))
 
 
 class KeyStoreTest(unittest.TestCase):

@@ -7,9 +7,9 @@ use portico_protocol::{
     AiActivitySnapshot, AiApprovalMode, AiApprovalPolicyConfig, AiAsyncJobStartRequest,
     AiAsyncJobStatus, AiExecRequest, AiExecResponse, AiExecStatus, AiFleetOverview,
     AiFsPatchRequest, AiFsPatchResponse, AiFsSearchRequest, AiFsSearchResponse, AiFsUndoRequest,
-    AiHostInspect, AiOutputPage, AiRepoStatusResponse, AiRunAtomicRequest, AiServiceReport,
-    AiTunnelInfo, AiTunnelOpenRequest, ApprovalHandoverResult, ApprovalRecord, LaunchTerminalInput,
-    LaunchTerminalResult, TerminalApp,
+    AiHostInspect, AiHostServicesReport, AiOutputPage, AiRepoStatusResponse, AiRunAtomicRequest,
+    AiServiceReport, AiTunnelInfo, AiTunnelOpenRequest, ApprovalHandoverResult, ApprovalRecord,
+    LaunchTerminalInput, LaunchTerminalResult, TerminalApp,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -46,6 +46,22 @@ pub enum AiAction {
     },
     /// Intent-level remote service check (Docker -> systemd -> brew -> launchd -> process + errors)
     Service { host: String, service: String },
+    /// List running/starting services and boot/login auto-start services on a host
+    Services {
+        host: String,
+        /// Filter mode: all, active, starting, autostart
+        #[arg(long, default_value = "all")]
+        mode: String,
+        /// Include OS built-in services
+        #[arg(long)]
+        include_system: bool,
+        /// Optional substring filter
+        #[arg(long)]
+        query: Option<String>,
+        /// Maximum entries to return
+        #[arg(long)]
+        max_items: Option<usize>,
+    },
     /// Read-only remote directory listing
     FsList {
         host: String,
@@ -257,6 +273,27 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
         AiAction::Service { host, service } => {
             let res: AiServiceReport = client
                 .call("ai.service", json!({ "host": host, "service": service }))
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::Services {
+            host,
+            mode,
+            include_system,
+            query,
+            max_items,
+        } => {
+            let res: AiHostServicesReport = client
+                .call(
+                    "ai.services",
+                    json!({
+                        "host": host,
+                        "mode": mode,
+                        "include_system": include_system,
+                        "query": query,
+                        "max_items": max_items,
+                    }),
+                )
                 .await?;
             emit_ai(&res, pretty)
         }

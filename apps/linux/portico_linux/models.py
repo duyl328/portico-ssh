@@ -123,3 +123,52 @@ def sort_remote_entries(
         filtered,
         key=lambda e: (not bool(e.get("is_dir")), (e.get("name") or "").lower()),
     )
+
+
+def filter_host_services(
+    services: list[dict[str, Any]],
+    mode: str = "active",
+    include_system: bool = False,
+    query: str = "",
+) -> list[dict[str, Any]]:
+    """Filter host services for active/starting/autostart/all views, always surfacing starting/failed."""
+    q = query.strip().lower()
+    out: list[dict[str, Any]] = []
+    for svc in services:
+        state = (svc.get("state") or "unknown").lower()
+        is_starting_or_failed = state in ("starting", "failed")
+        if not include_system and bool(svc.get("is_system")) and not is_starting_or_failed:
+            continue
+        if mode == "active" and state not in ("starting", "running", "stopping", "failed"):
+            continue
+        if mode == "starting" and state not in ("starting", "failed", "stopping"):
+            continue
+        if mode == "autostart" and not bool(svc.get("auto_start")):
+            continue
+        if q:
+            hay = " ".join(
+                str(svc.get(k) or "")
+                for k in ("name", "description", "manager", "command_or_path")
+            ).lower()
+            if q not in hay:
+                continue
+        out.append(svc)
+    return out
+
+
+def service_state_badge(state: str) -> tuple[str, str]:
+    """Returns (display_label, css_class) for a normalized HostServiceEntry state."""
+    st = (state or "unknown").lower()
+    if st == "starting":
+        return ("Starting", "portico-pill-warn")
+    if st == "running":
+        return ("Running", "portico-pill-ok")
+    if st == "failed":
+        return ("Failed", "portico-pill-danger")
+    if st == "stopping":
+        return ("Stopping", "portico-pill-warn")
+    if st == "exited":
+        return ("Exited", "dim-label")
+    if st == "stopped":
+        return ("Stopped", "dim-label")
+    return ("Unknown", "dim-label")

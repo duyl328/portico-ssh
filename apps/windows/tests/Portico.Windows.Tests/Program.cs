@@ -364,5 +364,33 @@ await RunTest("Real Rust daemon JSON schema parity: RemoteFileEntry, TransferJob
     return Task.CompletedTask;
 });
 
+await RunTest("HostServicesReport decodes Rust JSON and filters starting/active/autostart services", () =>
+{
+    const string json = """
+    {
+      "host_id": "h1",
+      "host_name": "gpu-5090",
+      "managers": ["systemd", "cron"],
+      "platform": "linux",
+      "summary": { "total": 4, "running": 2, "starting": 1, "failed": 0, "stopped": 1, "auto_start_enabled": 3, "auto_start_inactive": 1 },
+      "services": [
+        { "name": "ai-worker.service", "manager": "systemd", "scope": "system", "state": "starting", "auto_start": true, "auto_start_state": "enabled", "is_system": false },
+        { "name": "nginx.service", "manager": "systemd", "scope": "system", "state": "running", "auto_start": true, "auto_start_state": "enabled", "is_system": false },
+        { "name": "systemd-journald.service", "manager": "systemd", "scope": "system", "state": "running", "auto_start": false, "auto_start_state": "static", "is_system": true },
+        { "name": "caddy.service", "manager": "systemd", "scope": "system", "state": "stopped", "auto_start": true, "auto_start_state": "enabled", "is_system": false }
+      ],
+      "warnings": [],
+      "sampled_at": "2026-12-21T08:00:00Z"
+    }
+    """;
+    var report = JsonSerializer.Deserialize<HostServicesReport>(json, PorticoJson.Options)!;
+    Assert(report.Summary.Starting == 1 && report.Summary.AutoStartEnabled == 3, "summary decode");
+    var active = report.Filter("active", includeSystem: false);
+    Assert(active.Count == 2 && active[0].Name == "ai-worker.service", "active filter hides system");
+    var autostart = report.Filter("autostart", includeSystem: false);
+    Assert(autostart.Count == 3 && autostart[2].IsAutoStartInactive, "autostart filter + inactive flag");
+    return Task.CompletedTask;
+});
+
 Console.WriteLine($"\nResult: {passed} passed, {failed} failed.");
 Environment.Exit(failed == 0 ? 0 : 1);

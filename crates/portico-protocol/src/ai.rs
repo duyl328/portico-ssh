@@ -4,7 +4,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{HostProfile, RiskLevel};
+use crate::{
+    HostProfile, HostServicesSummary, RiskLevel, ServiceAutoStartState, ServiceRuntimeState,
+};
 
 /// Compact host summary optimized for minimal LLM token consumption.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,6 +127,42 @@ pub struct AiServiceReport {
     pub total_lines: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_hint: Option<String>,
+}
+
+/// Compact per-service item for token-efficient AI reporting.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiServiceBrief {
+    pub name: String,
+    pub state: ServiceRuntimeState,
+    pub auto_start: bool,
+    pub auto_start_state: ServiceAutoStartState,
+    pub manager: String,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Compact token-efficient report of running/starting & auto-start services on a host.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiHostServicesReport {
+    pub host: String,
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub managers: Vec<String>,
+    pub summary: HostServicesSummary,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starting: Vec<AiServiceBrief>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<AiServiceBrief>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<AiServiceBrief>,
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

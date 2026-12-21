@@ -7,9 +7,11 @@ use portico_core::AppPaths;
 use portico_core::ssh::generate_ed25519_key;
 use portico_daemon::DaemonServer;
 use portico_protocol::{
-    AiExecResponse, AiExecStatus, AiFleetOverview, AiHostInspect, AiOutputPage, AiServiceReport,
-    ApprovalRecord, ApprovalState, CreateAtomicCommandInput, CreateHostInput, Endpoint,
-    EnrollKeyInput, HostProfile, IpcRequest, IpcResponse, ParamSpec, RiskLevel,
+    AiExecResponse, AiExecStatus, AiFleetOverview, AiHostInspect, AiHostServicesReport,
+    AiOutputPage, AiServiceReport, ApprovalRecord, ApprovalState, CreateAtomicCommandInput,
+    CreateHostInput, Endpoint, EnrollKeyInput, HostProfile, HostServicesReport, IpcRequest,
+    IpcResponse, ParamSpec, RiskLevel, ServiceActionResult, ServiceInspectInfo,
+    ServiceRuntimeState,
 };
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, PublicKeyOffer, Server as _, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId};
@@ -89,6 +91,43 @@ Filesystem     1B-blocks        Used   Available Use% Mounted on
 /dev/disk3s1   500000000000 300000000000 200000000000  60% /
 ---PORTICO:DOCKER_PS---
 aaa111bbb222\tnginx\tnginx:alpine\trunning\tUp 5 days
+"
+            .to_string()
+        } else if cmd.contains("---PORTICO:INSPECT_SHOW---") {
+            "\
+---PORTICO:INSPECT_SHOW---
+LoadState=loaded
+ActiveState=active
+SubState=running
+WorkingDirectory=/srv/nginx
+MainPID=2048
+MemoryCurrent=10485760
+---PORTICO:INSPECT_BLAME---
+820ms nginx.service
+---PORTICO:INSPECT_PORTS---
+LISTEN 0 511 0.0.0.0:8080 0.0.0.0:* users:((\"nginx\",pid=2048,fd=6))
+"
+            .to_string()
+        } else if cmd.contains("PORTICO_SVC_OK") {
+            "PORTICO_SVC_OK\n".to_string()
+        } else if cmd.contains("---PORTICO:SVC_META---") {
+            "\
+---PORTICO:SVC_META---
+OS=Linux
+MGR=systemd
+---PORTICO:SYSTEMD_UNITS---
+nginx.service loaded active running Nginx HTTP Server
+deploy-worker.service loaded activating start-pre Deploy Worker
+broken-job.service loaded failed failed Broken Job
+systemd-udevd.service loaded active running Rule-based Manager
+---PORTICO:SYSTEMD_FILES---
+nginx.service enabled enabled
+deploy-worker.service enabled enabled
+broken-job.service enabled enabled
+caddy.service enabled enabled
+systemd-udevd.service static -
+---PORTICO:CRON_REBOOT---
+@reboot /usr/local/bin/warm-cache.sh
 "
             .to_string()
         } else if cmd.contains("KIND=brew_service") || cmd.contains("SVC=nginx") {
@@ -234,6 +273,54 @@ async fn full_phase2_ai_overview_service_compaction_and_approval_flow() {
     assert_eq!(svc.state, "started");
     assert!(svc.errors_recent[0].contains("(x8)"));
     assert!(svc.output_ref.is_some());
+
+    // 3b. Host running/starting services & auto-start list inspection (`host.services` & `ai.services`)
+    let host_svcs_resp = rpc(&sock, 70, "host.services", json!({ "host": "macmini" })).await;
+    let host_svcs: HostServicesReport = serde_json::from_value(host_svcs_resp.result.unwrap()).unwrap();
+    assert_eq!(host_svcs.summary.starting, 1);
+    assert_eq!(host_svcs.summary.failed, 1);
+    assert_eq!(host_svcs.summary.auto_start_enabled, 5);
+    assert_eq!(host_svcs.services[0].name, "deploy-worker.service");
+    assert_eq!(host_svcs.services[0].state, ServiceRuntimeState::Starting);
+
+    let ai_autostart_resp = rpc(
+        &sock,
+        71,
+        "ai.services",
+        json!({ "host": "macmini", "mode": "autostart", "include_system": false }),
+    )
+    .await;
+    let ai_autostart: AiHostServicesReport =
+        serde_json::from_value(ai_autostart_resp.result.unwrap()).unwrap();
+    assert_eq!(ai_autostart.starting.len(), 1);
+    assert_eq!(ai_autostart.failed.len(), 1);
+    assert!(ai_autostart.services.iter().all(|s| s.auto_start));
+    assert!(ai_autostart.services.iter().any(|s| s.name == "caddy.service"));
+    assert!(ai_autostart.services.iter().any(|s| s.name == "cron:@reboot#1"));
+
+    let svc_inspect_resp = rpc(
+        &sock,
+        72,
+        "host.service_inspect",
+        json!({ "host": "macmini", "service": "nginx.service", "manager": "systemd", "scope": "system" }),
+    )
+    .await;
+    let svc_inspect: ServiceInspectInfo =
+        serde_json::from_value(svc_inspect_resp.result.unwrap()).unwrap();
+    assert_eq!(svc_inspect.main_pid, Some(2048));
+    assert_eq!(svc_inspect.startup_duration_ms, Some(820));
+    assert_eq!(svc_inspect.listening_ports, vec![8080]);
+
+    let svc_act_resp = rpc(
+        &sock,
+        73,
+        "host.service_action",
+        json!({ "host": "macmini", "service": "nginx.service", "manager": "systemd", "scope": "system", "action": "restart" }),
+    )
+    .await;
+    let svc_act: ServiceActionResult =
+        serde_json::from_value(svc_act_resp.result.unwrap()).unwrap();
+    assert!(svc_act.ok);
 
     // 4. L1 ReadOnly long output -> auto-compacted + paginated via ai.read_output
     let exec_ro = rpc(

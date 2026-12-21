@@ -44,6 +44,8 @@ pub enum Command {
     Probe(commands::connect::ProbeArgs),
     /// Fetch live read-only hardware, GPU/Jetson, and Docker status snapshots
     Status(commands::connect::StatusArgs),
+    /// Inspect running/starting services and boot/login auto-start service lists on a host
+    Services(commands::connect::ServicesArgs),
     /// First-time password login -> auto-generate, deploy, and verify a per-host Ed25519 key
     EnrollKey(commands::connect::EnrollKeyArgs),
     /// Token-efficient AI agent workflow commands (overview, inspect, service, exec, pagination)
@@ -99,6 +101,7 @@ async fn main() {
             Command::Connect(args) => commands::connect::run_connect(args, &paths, json).await,
             Command::Probe(args) => commands::connect::run_probe(args, &paths, json).await,
             Command::Status(args) => commands::connect::run_status(args, &paths, json).await,
+            Command::Services(args) => commands::connect::run_services(args, &paths, json).await,
             Command::EnrollKey(args) => commands::connect::run_enroll_key(args, &paths, json).await,
             Command::Ai(args) => commands::ai::run(args, &paths, json).await,
             Command::Mcp => commands::mcp::run(&paths).await,

@@ -114,7 +114,11 @@ final class DaemonClient {
 
     private func shouldRestartStaleDaemon(status: DaemonStatus) -> Bool {
         // Require modern protocol capabilities so older daemons from other worktrees are cleanly upgraded.
-        if !status.supports("ai_async_exec") || !status.supports("sftp_pipelined") {
+        if !status.supports("ai_async_exec")
+            || !status.supports("sftp_pipelined")
+            || !status.supports("host_services")
+            || !status.supports("host_services_ops")
+        {
             return true
         }
         // Never kill a healthy daemon that currently owns in-flight async jobs or active transfers,

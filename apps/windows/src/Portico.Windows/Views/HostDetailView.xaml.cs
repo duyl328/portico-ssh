@@ -18,6 +18,9 @@ public partial class HostDetailView : UserControl
     private FingerprintMismatchInfo? _mismatch;
     private HostItem? _matchedSibling;
     private bool _specsExpanded;
+    private readonly Dictionary<string, HostServicesReport> _servicesCache = new();
+    private readonly HashSet<string> _servicesLoading = new();
+    private readonly Dictionary<string, string> _servicesErrors = new();
 
     public event Action<HostItem>? AuthRequested;
     public event Action<HostItem>? AuthResolvedRequested;
@@ -60,6 +63,11 @@ public partial class HostDetailView : UserControl
         RenderDisks(snap);
         RenderProfileAndWorkspaces(host);
         RenderEndpoints(host, snap);
+        RenderServices(host, snap);
+        if (snap?.Reachable == true && !_servicesCache.ContainsKey(host.Id) && !_servicesLoading.Contains(host.Id))
+        {
+            _ = FetchHostServicesAsync(host, silent: true);
+        }
     }
 
     private void RenderAlerts(HostItem host, HostSnapshot? snap)
@@ -627,5 +635,190 @@ public partial class HostDetailView : UserControl
         var rootDlg = new Dialogs.TextPromptDialog("工作区路径", "远端项目根目录路径:", "/home/dev/app");
         if (rootDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(rootDlg.Value)) return;
         AddWorkspaceRequested?.Invoke(_host, nameDlg.Value.Trim(), rootDlg.Value.Trim());
+    }
+
+    private string CurrentServicesFilterMode()
+    {
+        if (SvcTabAutostart?.IsChecked == true) return "autostart";
+        if (SvcTabStarting?.IsChecked == true) return "starting";
+        if (SvcTabAll?.IsChecked == true) return "all";
+        return "active";
+    }
+
+    private async void OnRefreshServicesClick(object sender, RoutedEventArgs e)
+    {
+        if (_host is not null)
+            await FetchHostServicesAsync(_host, silent: false);
+    }
+
+    private void OnServicesFilterChanged(object sender, RoutedEventArgs e)
+    {
+        if (_host is not null)
+            RenderServices(_host, null);
+    }
+
+    private void OnServicesSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_host is not null)
+            RenderServices(_host, null);
+    }
+
+    private async Task FetchHostServicesAsync(HostItem host, bool silent)
+    {
+        if (_client is null || _servicesLoading.Contains(host.Id)) return;
+        _servicesLoading.Add(host.Id);
+        _servicesErrors.Remove(host.Id);
+        if (_host?.Id == host.Id) RenderServices(host, null);
+
+        try
+        {
+            var report = await _client.CallAsync<HostServicesReport>("host.services", new Dictionary<string, object?>
+            {
+                ["host"] = host.Id,
+                ["mode"] = "all",
+                ["include_system"] = true
+            }, TimeSpan.FromSeconds(25));
+            _servicesCache[host.Id] = report;
+        }
+        catch (Exception ex)
+        {
+            _servicesErrors[host.Id] = ex.Message;
+            if (!silent)
+                ToastRequested?.Invoke($"服务检测失败：{ex.Message}");
+        }
+        finally
+        {
+            _servicesLoading.Remove(host.Id);
+            if (_host?.Id == host.Id) RenderServices(host, null);
+        }
+    }
+
+    private void RenderServices(HostItem host, HostSnapshot? snap)
+    {
+        if (ServicesListPanel is null) return;
+        ServicesListPanel.Children.Clear();
+
+        bool isLoading = _servicesLoading.Contains(host.Id);
+        _servicesCache.TryGetValue(host.Id, out var report);
+        _servicesErrors.TryGetValue(host.Id, out var err);
+
+        BtnRefreshServices.IsEnabled = !isLoading && (snap is null || snap.Reachable);
+        BtnRefreshServices.Content = isLoading ? "检测中…" : (report is null ? "检测服务" : "刷新");
+
+        if (report is null)
+        {
+            TxtServicesSummary.Text = "";
+            TxtServicesAlert.Visibility = Visibility.Collapsed;
+            ServicesListPanel.Children.Add(new TextBlock
+            {
+                Text = isLoading
+                    ? "正在检测主机运行服务与开机自启动列表…"
+                    : (!string.IsNullOrEmpty(err)
+                        ? $"服务检测失败：{err}"
+                        : "点击右上角「检测服务」拉取正在启动/运行的服务及自启动列表。"),
+                FontSize = 12,
+                Foreground = (Brush)FindResource("TextMutedBrush"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 4)
+            });
+            return;
+        }
+
+        var s = report.Summary;
+        TxtServicesSummary.Text = $"运行 {s.Running} · 启动中 {s.Starting} · 异常 {s.Failed} · 自启动 {s.AutoStartEnabled}";
+        if (s.Starting > 0 || s.Failed > 0 || s.AutoStartInactive > 0)
+        {
+            var parts = new List<string>();
+            if (s.Starting > 0) parts.Add($"{s.Starting} 个服务正在启动");
+            if (s.Failed > 0) parts.Add($"{s.Failed} 个服务启动失败");
+            if (s.AutoStartInactive > 0) parts.Add($"{s.AutoStartInactive} 个自启动服务当前未运行");
+            TxtServicesAlert.Text = string.Join(" · ", parts);
+            TxtServicesAlert.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            TxtServicesAlert.Visibility = Visibility.Collapsed;
+        }
+
+        string mode = CurrentServicesFilterMode();
+        bool includeSystem = ChkServicesIncludeSystem?.IsChecked == true;
+        var filtered = report.Filter(mode, includeSystem, ServicesSearchBox?.Text);
+        if (filtered.Count == 0)
+        {
+            ServicesListPanel.Children.Add(new TextBlock
+            {
+                Text = mode == "starting"
+                    ? $"当前没有正在启动或失败的服务（共检测 {s.Total} 项）"
+                    : "无匹配服务，可切换筛选页签或勾选「含系统服务」。",
+                FontSize = 12,
+                Foreground = (Brush)FindResource("TextMutedBrush"),
+                Margin = new Thickness(0, 6, 0, 6)
+            });
+            return;
+        }
+
+        foreach (var svc in filtered.Take(35))
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
+            var rightBadges = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(rightBadges, Dock.Right);
+
+            string stateBrushKey = svc.State switch
+            {
+                "running" => "SuccessBrush",
+                "starting" or "stopping" => "WarningBrush",
+                "failed" => "DangerBrush",
+                _ => "TextMutedBrush"
+            };
+            rightBadges.Children.Add(new TextBlock
+            {
+                Text = svc.StateLabel,
+                FontSize = 11,
+                FontWeight = FontWeights.Medium,
+                Foreground = (Brush)FindResource(stateBrushKey),
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            rightBadges.Children.Add(new TextBlock
+            {
+                Text = svc.IsAutoStartInactive ? "自启未运行" : svc.AutoStartLabel,
+                FontSize = 11,
+                Foreground = (Brush)FindResource(svc.IsAutoStartInactive ? "WarningBrush" : "TextSecondaryBrush"),
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            rightBadges.Children.Add(new TextBlock
+            {
+                Text = svc.Scope == "user" ? $"{svc.Manager}(u)" : svc.Manager,
+                FontSize = 10.5,
+                FontFamily = (FontFamily)FindResource("MonoFont"),
+                Foreground = (Brush)FindResource("TextMutedBrush"),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            row.Children.Add(rightBadges);
+
+            var leftCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            leftCol.Children.Add(new TextBlock
+            {
+                Text = svc.Pid is not null ? $"{svc.Name}  (PID {svc.Pid})" : svc.Name,
+                FontSize = 12,
+                FontFamily = (FontFamily)FindResource("MonoFont"),
+                Foreground = (Brush)FindResource("TextPrimaryBrush"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            string? sub = svc.Description ?? svc.CommandOrPath;
+            if (!string.IsNullOrWhiteSpace(sub))
+            {
+                leftCol.Children.Add(new TextBlock
+                {
+                    Text = sub,
+                    FontSize = 11,
+                    Foreground = (Brush)FindResource("TextMutedBrush"),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+            }
+            row.Children.Add(leftCol);
+            ServicesListPanel.Children.Add(row);
+        }
     }
 }

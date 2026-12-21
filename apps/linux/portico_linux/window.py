@@ -160,6 +160,7 @@ class PorticoMainWindow(Adw.ApplicationWindow):
             on_open_files=lambda _h: self._view_stack.set_visible_child_name("files"),
             on_open_auth=lambda h: self.open_auth_assistant(h),
             on_lock_endpoint=lambda h, lbl: self._lock_endpoint(h, lbl),
+            on_refresh_services=lambda h: self._probe_host_services(h),
         )
         self._terminal_view = TerminalView(self._client, on_toast=self.show_toast)
         self._containers_view = ContainersView(
@@ -421,6 +422,22 @@ class PorticoMainWindow(Adw.ApplicationWindow):
             )
         else:
             self.show_toast(f"{host_name}: no reachable endpoints")
+
+    def _probe_host_services(self, host: dict[str, Any]) -> None:
+        hid = host["id"]
+        self._detail_view.set_services_state(hid, loading=True)
+        self._client.call_async(
+            "host.services",
+            {"host": hid, "mode": "all", "include_system": True},
+            on_success=lambda report: self._detail_view.set_services_state(
+                hid, report=report, loading=False
+            ),
+            on_error=lambda err: (
+                self._detail_view.set_services_state(hid, loading=False, error=str(err)),
+                self.show_toast(f"Service check failed: {err}"),
+            ),
+            timeout=25.0,
+        )
 
     def probe_all_hosts(self) -> None:
         self.show_toast("Probing all hosts…")

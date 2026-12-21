@@ -1,5 +1,6 @@
 use portico_protocol::{
-    DaemonStatus, EndpointSelection, Host, HostSnapshot, ImportSshConfigResult, VaultSecretMeta,
+    DaemonStatus, EndpointSelection, Host, HostServicesFilter, HostServicesReport, HostSnapshot,
+    ImportSshConfigResult, ServiceAutoStartState, ServiceRuntimeState, VaultSecretMeta,
     VaultStatus,
 };
 use serde::Serialize;
@@ -315,6 +316,86 @@ pub fn print_snapshots_table(snaps: &[HostSnapshot]) {
         println!(
             "{:<36} {:<16} {:<8} {:<14} {:<14} {}",
             s.host_id, ep, cpu, mem, disk, extra
+        );
+    }
+}
+
+pub fn print_services_report(report: &HostServicesReport, mode: HostServicesFilter) {
+    let mgrs = if report.managers.is_empty() {
+        "-".to_string()
+    } else {
+        report.managers.join(", ")
+    };
+    println!(
+        "Host Services: {} (managers: {}, filter: {})",
+        report.host_name,
+        mgrs,
+        mode.as_str()
+    );
+    println!(
+        "  Summary: total={}  running={}  starting={}  failed={}  auto-start={} (inactive={})",
+        report.summary.total,
+        report.summary.running,
+        report.summary.starting,
+        report.summary.failed,
+        report.summary.auto_start_enabled,
+        report.summary.auto_start_inactive
+    );
+    for w in &report.warnings {
+        println!("  Warning: {w}");
+    }
+    if report.services.is_empty() {
+        println!("  No matching services.");
+        return;
+    }
+    println!(
+        "\n{:<32} {:<10} {:<10} {:<14} {:<8} {}",
+        "SERVICE", "STATE", "AUTOSTART", "MANAGER", "PID", "DETAIL"
+    );
+    println!("{}", "-".repeat(108));
+    for svc in &report.services {
+        let st = match svc.state {
+            ServiceRuntimeState::Starting => "starting",
+            ServiceRuntimeState::Running => "running",
+            ServiceRuntimeState::Exited => "exited",
+            ServiceRuntimeState::Stopping => "stopping",
+            ServiceRuntimeState::Failed => "failed",
+            ServiceRuntimeState::Stopped => "stopped",
+            ServiceRuntimeState::Unknown => "unknown",
+        };
+        let auto = match svc.auto_start_state {
+            ServiceAutoStartState::Enabled => "enabled",
+            ServiceAutoStartState::EnabledRuntime => "runtime",
+            ServiceAutoStartState::Static => "static",
+            ServiceAutoStartState::Disabled => "disabled",
+            ServiceAutoStartState::Masked => "masked",
+            ServiceAutoStartState::Indirect => "indirect",
+            ServiceAutoStartState::Manual => "manual",
+            ServiceAutoStartState::Unknown => "-",
+        };
+        let mgr = if svc.scope == "user" {
+            format!("{}(u)", svc.manager)
+        } else {
+            svc.manager.clone()
+        };
+        let pid = svc
+            .pid
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "-".into());
+        let detail = svc
+            .description
+            .as_deref()
+            .or(svc.command_or_path.as_deref())
+            .or(svc.raw_state.as_deref())
+            .unwrap_or("-");
+        println!(
+            "{:<32} {:<10} {:<10} {:<14} {:<8} {}",
+            truncate(&svc.name, 31),
+            st,
+            auto,
+            truncate(&mgr, 13),
+            pid,
+            truncate(detail, 42)
         );
     }
 }

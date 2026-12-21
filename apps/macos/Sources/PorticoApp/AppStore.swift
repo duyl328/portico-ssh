@@ -38,6 +38,13 @@ struct HostMergeSuggestion: Identifiable, Equatable {
 final class AppStore: ObservableObject {
     @Published var hosts: [Host] = []
     @Published var snapshots: [String: HostSnapshot] = [:]
+    @Published var hostServices: [String: HostServicesReportModel] = [:]
+    @Published var loadingServicesHostIds: Set<String> = []
+    @Published var hostServicesErrors: [String: String] = [:]
+    @Published var serviceInspects: [String: ServiceInspectInfoModel] = [:]
+    @Published var inspectingServiceKeys: Set<String> = []
+    @Published var busyServiceKeys: Set<String> = []
+    @Published var servicePrivilegePrompts: [String: ServiceActionResultModel] = [:]
     @Published var endpointSelections: [String: EndpointSelection] = [:]
     @Published var vaultSecrets: [VaultSecretMeta] = []
     @Published var activeSection: SidebarSection = .status
@@ -540,10 +547,12 @@ final class AppStore: ObservableObject {
             try await client.ensureRunning()
             await reloadAll()
 
-            // Silently unlock/initialize the local encrypted vault in the background, then preload remote file listings
+            // Silently unlock/initialize the local encrypted vault BEFORE starting background probes
+            // so vault-backed hosts never race ahead of `vault.unlock` and cache a stale `vault_locked` card.
+            await ensureVaultAutoReady()
+
             Task { [weak self] in
                 guard let self else { return }
-                await self.ensureVaultAutoReady()
                 RemoteFilesCoordinator.shared.preloadHosts(self.hosts, snapshots: self.snapshots, client: self.client)
                 await RemoteFilesCoordinator.shared.syncTransfers(client: self.client, hostsHint: self.hosts)
             }
@@ -615,6 +624,17 @@ final class AppStore: ObservableObject {
                 self.vaultStatus = newStatus
                 self.vaultAutoManaged = true
                 self.vaultSecrets = (try? await client.call("vault.list")) ?? []
+            }
+        }
+
+        // If any hosts previously cached a `vault_locked` auth card (e.g. from daemon warm cache),
+        // immediately re-probe them once the vault unlocks so their live telemetry recovers automatically.
+        if self.vaultStatus?.unlocked == true {
+            let staleLockedHosts = self.hosts.filter { self.snapshots[$0.id]?.auth_guidance?.vault_locked == true }
+            for host in staleLockedHosts {
+                Task { [weak self] in
+                    await self?.probeHost(host)
+                }
             }
         }
     }

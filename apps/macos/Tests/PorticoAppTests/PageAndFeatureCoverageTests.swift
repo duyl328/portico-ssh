@@ -145,9 +145,15 @@ final class PageAndFeatureCoverageTests: XCTestCase {
         XCTAssertEqual(nav.activeSection, .status)
         XCTAssertNil(nav.inspectingHostId)
 
-        // Transition into Host Detail
+        // Transition into Host Detail & verify split-pane right services inspector state
         nav.inspectingHostId = "host-5090"
         XCTAssertEqual(nav.inspectingHostId, "host-5090")
+        XCTAssertEqual(HostDetailTab.allCases, [.overview, .files])
+        XCTAssertFalse(nav.isServicesInspectorOpen)
+        nav.isServicesInspectorOpen = true
+        nav.servicesSubTab = .containers
+        XCTAssertTrue(nav.isServicesInspectorOpen)
+        XCTAssertEqual(nav.servicesSubTab, .containers)
 
         // Verify every sidebar section can be selected cleanly
         for section in SidebarSection.allCases {
@@ -307,5 +313,125 @@ final class PageAndFeatureCoverageTests: XCTestCase {
         let policy = try JSONDecoder().decode(PolicyRuleModel.self, from: policyJson)
         XCTAssertEqual(policy.pattern, "reset_motor_bus")
         XCTAssertEqual(policy.risk_level, "high_risk")
+    }
+
+    func testHostServicesReportDecodesAndFiltersRunningStartingAndAutostart() throws {
+        let json = """
+        {
+          "host_id": "11111111-1111-1111-1111-111111111111",
+          "host_name": "gpu-5090",
+          "managers": ["systemd", "systemd_user", "cron"],
+          "platform": "linux",
+          "summary": {
+            "total": 4,
+            "running": 2,
+            "starting": 1,
+            "failed": 0,
+            "stopped": 1,
+            "auto_start_enabled": 3,
+            "auto_start_inactive": 1
+          },
+          "services": [
+            {
+              "name": "ai-worker.service",
+              "description": "AI Worker",
+              "manager": "systemd",
+              "scope": "system",
+              "state": "starting",
+              "raw_state": "activating/start",
+              "auto_start": true,
+              "auto_start_state": "enabled",
+              "is_system": false
+            },
+            {
+              "name": "nginx.service",
+              "description": "Nginx Web Server",
+              "manager": "systemd",
+              "scope": "system",
+              "state": "running",
+              "raw_state": "active/running",
+              "auto_start": true,
+              "auto_start_state": "enabled",
+              "is_system": false
+            },
+            {
+              "name": "systemd-journald.service",
+              "description": "Journal",
+              "manager": "systemd",
+              "scope": "system",
+              "state": "running",
+              "raw_state": "active/running",
+              "auto_start": false,
+              "auto_start_state": "static",
+              "is_system": true
+            },
+            {
+              "name": "caddy.service",
+              "description": "Caddy",
+              "manager": "systemd",
+              "scope": "system",
+              "state": "stopped",
+              "raw_state": "inactive/dead",
+              "auto_start": true,
+              "auto_start_state": "enabled",
+              "is_system": false
+            }
+          ],
+          "warnings": [],
+          "sampled_at": "2026-12-21T08:00:00Z"
+        }
+        """.data(using: .utf8)!
+
+        let report = try JSONDecoder().decode(HostServicesReportModel.self, from: json)
+        XCTAssertEqual(report.summary.starting, 1)
+        XCTAssertEqual(report.summary.auto_start_enabled, 3)
+        XCTAssertEqual(report.summary.auto_start_inactive, 1)
+
+        // Default hide-system excludes systemd-journald
+        let active = report.filtered(mode: .active, includeSystem: false, query: "")
+        XCTAssertEqual(active.map(\.name), ["ai-worker.service", "nginx.service"])
+
+        let starting = report.filtered(mode: .starting, includeSystem: false, query: "")
+        XCTAssertEqual(starting.map(\.name), ["ai-worker.service"])
+
+        let autostart = report.filtered(mode: .autostart, includeSystem: false, query: "")
+        XCTAssertEqual(autostart.map(\.name), ["ai-worker.service", "nginx.service", "caddy.service"])
+        XCTAssertTrue(autostart.last?.isAutoStartInactive == true)
+        XCTAssertTrue(autostart.first?.suggestedLogCommand?.contains("journalctl -u") == true)
+
+        let inspectJson = """
+        {
+          "name": "nginx.service",
+          "manager": "systemd",
+          "scope": "system",
+          "active_state": "active",
+          "working_dir": "/etc/nginx",
+          "main_pid": 1234,
+          "memory_bytes": 52428800,
+          "startup_duration_ms": 1250,
+          "recent_errors": ["upstream timeout"],
+          "listening_ports": [80, 443]
+        }
+        """.data(using: .utf8)!
+        let inspect = try JSONDecoder().decode(ServiceInspectInfoModel.self, from: inspectJson)
+        XCTAssertEqual(inspect.main_pid, 1234)
+        XCTAssertEqual(inspect.listening_ports, [80, 443])
+        XCTAssertEqual(inspect.working_dir, "/etc/nginx")
+
+        let actionJson = """
+        {
+          "ok": false,
+          "service": "nginx.service",
+          "manager": "systemd",
+          "action": "restart",
+          "requires_privilege": true,
+          "suggested_terminal_command": "sudo systemctl restart 'nginx.service'",
+          "message": "需要管理员权限"
+        }
+        """.data(using: .utf8)!
+        let act = try JSONDecoder().decode(ServiceActionResultModel.self, from: actionJson)
+        XCTAssertFalse(act.ok)
+        XCTAssertTrue(act.requires_privilege)
+        XCTAssertEqual(act.suggested_terminal_command, "sudo systemctl restart 'nginx.service'")
     }
 }

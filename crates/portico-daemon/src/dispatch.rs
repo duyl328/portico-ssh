@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use portico_core::probe::{
-    DockerAction, ProbeRuntimeHint, inspect_container_with_auth, probe_host_snapshot_with_cascade,
-    probe_listening_ports_with_auth, run_docker_action_with_auth,
+    DockerAction, ProbeRuntimeHint, filter_services, inspect_container_with_auth,
+    inspect_host_service_with_auth, probe_host_services_with_auth,
+    probe_host_snapshot_with_cascade, probe_listening_ports_with_auth, run_docker_action_with_auth,
+    run_host_service_action_with_auth,
 };
 use portico_core::ssh::{
     AuthCascadeOptions, CascadeOutcome, ResolvedAuth, build_auth_candidate_plan,
@@ -15,9 +17,10 @@ use portico_core::ssh::{
 use portico_core::{CoreError, SecretPayload, parse_ssh_config_file};
 use portico_protocol::{
     AiApprovalPolicyConfig, AuthRef, AutoAuthInput, ConnectPlan, ConnectWithPasswordInput,
-    CreateHostInput, EnrollKeyInput, EnrollKeyResult, Host, HostSnapshot, ImportSshConfigResult,
-    IpcRequest, IpcResponse, LaunchTerminalInput, LaunchTerminalResult, NetworkPolicy, ProbeMode,
-    UpdateHostInput, UpdateHostProfileInput, UpgradeToDedicatedKeyInput, VaultBackupImportResult,
+    CreateHostInput, EnrollKeyInput, EnrollKeyResult, Host, HostServicesFilter, HostSnapshot,
+    ImportSshConfigResult, IpcRequest, IpcResponse, LaunchTerminalInput, LaunchTerminalResult,
+    NetworkPolicy, ProbeMode, ServiceAction, UpdateHostInput, UpdateHostProfileInput,
+    UpgradeToDedicatedKeyInput, VaultBackupImportResult,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -481,6 +484,105 @@ async fn dispatch_inner(
             )
             .await?;
             Ok(serde_json::to_value(ports)?)
+        }
+        "host.services" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                #[serde(default)]
+                mode: HostServicesFilter,
+                #[serde(default = "default_true")]
+                include_system: bool,
+                #[serde(default)]
+                query: Option<String>,
+            }
+            let p: Params = parse_params(params)?;
+            let host = lookup_host(state, &p.host).await?;
+            let resolved_auth = {
+                let vault = state.vault.read().await;
+                resolve_host_auth(&host, &vault)
+            };
+            let policy = *state.network_policy.read().await;
+            let mut report = probe_host_services_with_auth(
+                &host,
+                &state.ssh_pool,
+                resolved_auth,
+                policy.probe_timeout_ms,
+                policy.connect_timeout_secs,
+            )
+            .await?;
+            if p.mode != HostServicesFilter::All
+                || !p.include_system
+                || p.query.as_deref().map(|q| !q.trim().is_empty()).unwrap_or(false)
+            {
+                report.services = filter_services(
+                    &report.services,
+                    p.mode,
+                    p.include_system,
+                    p.query.as_deref(),
+                );
+            }
+            Ok(serde_json::to_value(report)?)
+        }
+        "host.service_inspect" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                service: String,
+                manager: String,
+                #[serde(default = "default_system_scope")]
+                scope: String,
+            }
+            let p: Params = parse_params(params)?;
+            let host = lookup_host(state, &p.host).await?;
+            let resolved_auth = {
+                let vault = state.vault.read().await;
+                resolve_host_auth(&host, &vault)
+            };
+            let policy = *state.network_policy.read().await;
+            let info = inspect_host_service_with_auth(
+                &host,
+                &p.service,
+                &p.manager,
+                &p.scope,
+                &state.ssh_pool,
+                resolved_auth,
+                policy.probe_timeout_ms,
+                policy.connect_timeout_secs,
+            )
+            .await?;
+            Ok(serde_json::to_value(info)?)
+        }
+        "host.service_action" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                service: String,
+                manager: String,
+                #[serde(default = "default_system_scope")]
+                scope: String,
+                action: ServiceAction,
+            }
+            let p: Params = parse_params(params)?;
+            let host = lookup_host(state, &p.host).await?;
+            let resolved_auth = {
+                let vault = state.vault.read().await;
+                resolve_host_auth(&host, &vault)
+            };
+            let policy = *state.network_policy.read().await;
+            let res = run_host_service_action_with_auth(
+                &host,
+                &p.service,
+                &p.manager,
+                &p.scope,
+                p.action,
+                &state.ssh_pool,
+                resolved_auth,
+                policy.probe_timeout_ms,
+                policy.connect_timeout_secs,
+            )
+            .await?;
+            Ok(serde_json::to_value(res)?)
         }
 
         // --- On-Demand Container Inspect & Lifecycle Actions ---
@@ -963,6 +1065,10 @@ async fn handle_enroll_key(
 
 fn default_true() -> bool {
     true
+}
+
+fn default_system_scope() -> String {
+    "system".to_string()
 }
 
 fn parse_params<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T, CoreError> {

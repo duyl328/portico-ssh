@@ -30,6 +30,8 @@ final class WindowNavigationState: ObservableObject {
     @Published var activeSection: SidebarSection
     @Published var inspectingHostId: String?
     @Published var hostDetailTab: HostDetailTab
+    @Published var isServicesInspectorOpen: Bool = false
+    @Published var servicesSubTab: HostServicesSubTab = .hostServices
     @Published var fullScreenTerminalSessionId: UUID?
     @Published var initialFilePath: String?
 

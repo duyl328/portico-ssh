@@ -227,6 +227,47 @@
                     </StackPanel>
                 </Border>
             </Grid>
+
+            <!-- Host Services & Auto-Start Inspection Card -->
+            <Border x:Name="ServicesCard" Style="{StaticResource CardBorder}" Margin="0,16,0,0">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkServicesIncludeSystem" Content="含系统服务" FontSize="11.5"
+                                      Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"
+                                      Margin="0,0,10,0" Checked="OnServicesFilterChanged" Unchecked="OnServicesFilterChanged"/>
+                            <Button x:Name="BtnRefreshServices" Content="检测服务" Style="{StaticResource SecondaryButton}"
+                                    Padding="9,3" FontSize="11" Click="OnRefreshServicesClick"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="主机服务与自启动" FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtServicesSummary" Text="" FontSize="11" FontFamily="{StaticResource MonoFont}"
+                                       Foreground="{DynamicResource TextMutedBrush}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <DockPanel Margin="0,0,0,10">
+                        <TextBox x:Name="ServicesSearchBox" DockPanel.Dock="Right" Style="{StaticResource ModernTextBox}"
+                                 Width="160" Height="28" Padding="8,3" FontSize="11.5" VerticalContentAlignment="Center"
+                                 TextChanged="OnServicesSearchChanged"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <RadioButton x:Name="SvcTabActive" GroupName="HostSvcFilter" Content="运行与启动" IsChecked="True"
+                                         Style="{StaticResource SegmentedButton}" Margin="0,0,4,0" Checked="OnServicesFilterChanged"/>
+                            <RadioButton x:Name="SvcTabAutostart" GroupName="HostSvcFilter" Content="自启动列表"
+                                         Style="{StaticResource SegmentedButton}" Margin="0,0,4,0" Checked="OnServicesFilterChanged"/>
+                            <RadioButton x:Name="SvcTabStarting" GroupName="HostSvcFilter" Content="启动中 / 异常"
+                                         Style="{StaticResource SegmentedButton}" Margin="0,0,4,0" Checked="OnServicesFilterChanged"/>
+                            <RadioButton x:Name="SvcTabAll" GroupName="HostSvcFilter" Content="全部服务"
+                                         Style="{StaticResource SegmentedButton}" Checked="OnServicesFilterChanged"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <TextBlock x:Name="TxtServicesAlert" Visibility="Collapsed" FontSize="11.5" FontWeight="Medium"
+                               Foreground="{DynamicResource WarningBrush}" Margin="0,0,0,8" TextWrapping="Wrap"/>
+                    <StackPanel x:Name="ServicesListPanel"/>
+                </StackPanel>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

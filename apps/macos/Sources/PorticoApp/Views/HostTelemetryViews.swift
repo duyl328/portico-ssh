@@ -4,6 +4,7 @@ import SwiftUI
 /// Collapsible auto-detected Server Hardware & OS Spec Card (default collapsed, click any item to copy).
 struct HostSystemSpecsCard: View {
     let snapshot: HostSnapshot
+    var compact: Bool = false
     let onCopy: (String, String) -> Void
 
     @State private var isExpanded = false
@@ -39,7 +40,7 @@ struct HostSystemSpecsCard: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(PorticoTheme.textPrimary)
 
-                        if !isExpanded && !summaryChips.isEmpty {
+                        if !isExpanded && !compact && !summaryChips.isEmpty {
                             Text(summaryChips.joined(separator: " · "))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(PorticoTheme.textTertiary)
@@ -184,6 +185,7 @@ struct CopyableSpecRow: View {
 /// using Portico's 3-tier semantic color scale (green/teal → amber → red).
 struct HostTelemetrySection: View {
     let snapshot: HostSnapshot
+    var compactColumn: Bool = false
 
     private var realDisks: [DiskUsage] {
         snapshot.disks.filter {
@@ -209,7 +211,7 @@ struct HostTelemetrySection: View {
         let freeDiskBytes = totalDiskBytes > usedDiskBytes ? totalDiskBytes - usedDiskBytes : 0
         let totalDiskRatio: Double? = totalDiskBytes > 0 ? usageRatio(used: usedDiskBytes, total: totalDiskBytes) : nil
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
                 Text("实时资源采样")
                     .font(.system(size: 12, weight: .semibold))
@@ -245,126 +247,144 @@ struct HostTelemetrySection: View {
                 }
             }
 
-            // Horizontal Ring-Left / Details-Right 3-card layout
-            HStack(spacing: 12) {
-                // Card 1: Compute Load (CPU outer + GPU inner)
-                HStack(spacing: 14) {
-                    MetricRingView(
-                        progress: cpuRatio,
-                        caption: "",
-                        secondaryProgress: gpuUtilRatio,
-                        showCaption: false,
-                        size: 54
-                    )
+            // Adaptive 3-card layout: horizontal 3-column in full Overview, vertical 1-column stack in split left pane
+            let ringSize: CGFloat = compactColumn ? 42 : 50
+            let cardMinHeight: CGFloat = compactColumn ? 64 : 78
+            let cardVPad: CGFloat = compactColumn ? 10 : 12
+            let computeCard = HStack(spacing: 12) {
+                MetricRingView(
+                    progress: cpuRatio,
+                    caption: "",
+                    secondaryProgress: gpuUtilRatio,
+                    showCaption: false,
+                    size: ringSize
+                )
 
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(primaryGpu != nil ? "CPU / GPU" : "CPU 负载")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(PorticoTheme.textPrimary)
+                VStack(alignment: .leading, spacing: 3.5) {
+                    Text(primaryGpu != nil ? "CPU / GPU" : "CPU 负载")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(PorticoTheme.textPrimary)
 
-                        if let cpu = snapshot.cpu_percent, let r = cpuRatio {
-                            let coresHint = snapshot.system_info?.cpu_cores.map { " · \($0)核" } ?? ""
-                            ringLegendLine(
-                                color: PorticoTheme.usageColor(for: r, isSecondary: false),
-                                text: String(format: "CPU %.1f%%%@", cpu, coresHint)
-                            )
-                        } else {
-                            ringLegendLine(color: PorticoTheme.ringTrack, text: "CPU -")
-                        }
-
-                        if let gpu = primaryGpu {
-                            let utilStr = gpu.utilization_percent.map { String(format: "%.0f%%", $0) } ?? "-"
-                            let tempStr = gpu.temperature_celsius.map { String(format: " · %.0f°C", $0) } ?? ""
-                            let gpuColor: Color = {
-                                if (gpu.temperature_celsius ?? 0) >= 85 { return PorticoTheme.danger }
-                                if (gpu.temperature_celsius ?? 0) >= 75 { return PorticoTheme.warn }
-                                return PorticoTheme.usageColor(for: gpuUtilRatio ?? 0, isSecondary: true)
-                            }()
-                            ringLegendLine(color: gpuColor, text: "GPU \(utilStr)\(tempStr)")
-                        }
+                    if let cpu = snapshot.cpu_percent, let r = cpuRatio {
+                        let coresHint = snapshot.system_info?.cpu_cores.map { " · \($0)核" } ?? ""
+                        ringLegendLine(
+                            color: PorticoTheme.usageColor(for: r, isSecondary: false),
+                            text: String(format: "CPU %.1f%%%@", cpu, coresHint)
+                        )
+                    } else {
+                        ringLegendLine(color: PorticoTheme.ringTrack, text: "CPU -")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
-                .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
 
-                // Card 2: Memory & VRAM (RAM outer + VRAM inner)
-                HStack(spacing: 14) {
-                    MetricRingView(
-                        progress: ramRatio,
-                        caption: "",
-                        secondaryProgress: vramRatio,
-                        showCaption: false,
-                        size: 54
-                    )
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(vramRatio != nil ? "内存 / 显存" : "内存")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(PorticoTheme.textPrimary)
-
-                        if let m = mem, let r = ramRatio {
-                            ringLegendLine(
-                                color: PorticoTheme.usageColor(for: r, isSecondary: false),
-                                text: "内存 \(formatBytes(m.used_bytes)) / \(formatBytes(m.total_bytes))"
-                            )
-                        } else {
-                            ringLegendLine(color: PorticoTheme.ringTrack, text: "内存 -")
-                        }
-
-                        if let usedMb = primaryGpu?.memory_used_mb, let totalMb = primaryGpu?.memory_total_mb, totalMb > 0, let vr = vramRatio {
-                            ringLegendLine(
-                                color: PorticoTheme.usageColor(for: vr, isSecondary: true),
-                                text: "显存 \(formatMegabytes(usedMb)) / \(formatMegabytes(totalMb))"
-                            )
-                        }
+                    if let gpu = primaryGpu {
+                        let utilStr = gpu.utilization_percent.map { String(format: "%.0f%%", $0) } ?? "-"
+                        let tempStr = gpu.temperature_celsius.map { String(format: " · %.0f°C", $0) } ?? ""
+                        let gpuColor: Color = {
+                            if (gpu.temperature_celsius ?? 0) >= 85 { return PorticoTheme.danger }
+                            if (gpu.temperature_celsius ?? 0) >= 75 { return PorticoTheme.warn }
+                            return PorticoTheme.usageColor(for: gpuUtilRatio ?? 0, isSecondary: true)
+                        }()
+                        ringLegendLine(color: gpuColor, text: "GPU \(utilStr)\(tempStr)")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
-                .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, cardVPad)
+            .frame(maxWidth: .infinity, minHeight: cardMinHeight, alignment: .leading)
+            .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
 
-                // Card 3: Total Storage
-                HStack(spacing: 14) {
-                    MetricRingView(
-                        progress: totalDiskRatio,
-                        caption: "",
-                        showCaption: false,
-                        size: 54,
-                        isDisk: true
-                    )
+            let memoryCard = HStack(spacing: 12) {
+                MetricRingView(
+                    progress: ramRatio,
+                    caption: "",
+                    secondaryProgress: vramRatio,
+                    showCaption: false,
+                    size: ringSize
+                )
 
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(disks.count > 1 ? "总存储（\(disks.count) 盘）" : "存储空间")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(PorticoTheme.textPrimary)
+                VStack(alignment: .leading, spacing: 3.5) {
+                    Text(vramRatio != nil ? "内存 / 显存" : "内存")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(PorticoTheme.textPrimary)
 
-                        if totalDiskBytes > 0, let dr = totalDiskRatio {
-                            ringLegendLine(
-                                color: PorticoTheme.diskUsageColor(for: dr),
-                                text: "已用 \(formatBytes(usedDiskBytes)) / \(formatBytes(totalDiskBytes))"
-                            )
-                            ringLegendLine(
-                                color: PorticoTheme.ringTrack,
-                                text: "可用 \(formatBytes(freeDiskBytes))"
-                            )
-                        } else {
-                            ringLegendLine(color: PorticoTheme.ringTrack, text: "磁盘 -")
-                        }
+                    if let m = mem, let r = ramRatio {
+                        ringLegendLine(
+                            color: PorticoTheme.usageColor(for: r, isSecondary: false),
+                            text: "内存 \(formatBytes(m.used_bytes)) / \(formatBytes(m.total_bytes))"
+                        )
+                    } else {
+                        ringLegendLine(color: PorticoTheme.ringTrack, text: "内存 -")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let usedMb = primaryGpu?.memory_used_mb, let totalMb = primaryGpu?.memory_total_mb, totalMb > 0, let vr = vramRatio {
+                        ringLegendLine(
+                            color: PorticoTheme.usageColor(for: vr, isSecondary: true),
+                            text: "显存 \(formatMegabytes(usedMb)) / \(formatMegabytes(totalMb))"
+                        )
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
-                .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, cardVPad)
+            .frame(maxWidth: .infinity, minHeight: cardMinHeight, alignment: .leading)
+            .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+
+            let storageTitle: String = {
+                if disks.count > 1 { return "总存储（\(disks.count) 盘）" }
+                if let only = disks.first { return "存储 · \(only.mount_point)" }
+                return "存储空间"
+            }()
+            let storageCard = HStack(spacing: 12) {
+                MetricRingView(
+                    progress: totalDiskRatio,
+                    caption: "",
+                    showCaption: false,
+                    size: ringSize,
+                    isDisk: true
+                )
+
+                VStack(alignment: .leading, spacing: 3.5) {
+                    Text(storageTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(PorticoTheme.textPrimary)
+                        .lineLimit(1)
+
+                    if totalDiskBytes > 0, let dr = totalDiskRatio {
+                        ringLegendLine(
+                            color: PorticoTheme.diskUsageColor(for: dr),
+                            text: "已用 \(formatBytes(usedDiskBytes)) / \(formatBytes(totalDiskBytes))"
+                        )
+                        ringLegendLine(
+                            color: PorticoTheme.ringTrack,
+                            text: "可用 \(formatBytes(freeDiskBytes))"
+                        )
+                    } else {
+                        ringLegendLine(color: PorticoTheme.ringTrack, text: "磁盘 -")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, cardVPad)
+            .frame(maxWidth: .infinity, minHeight: cardMinHeight, alignment: .leading)
+            .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+
+            if compactColumn {
+                VStack(spacing: 8) {
+                    computeCard
+                    memoryCard
+                    storageCard
+                }
+            } else {
+                HStack(spacing: 10) {
+                    computeCard
+                    memoryCard
+                    storageCard
+                }
             }
 
             // Multi-GPU breakdown ONLY when a workstation has 2+ GPUs
@@ -405,49 +425,58 @@ struct HostTelemetrySection: View {
                 }
             }
 
-            // All Mounted Disks & External Drives (with semantic 3-tier fill colors)
-            if !disks.isEmpty {
+            // Compact 2-column Disks breakdown ONLY when 2+ volumes are mounted
+            // (single-disk hosts already show full occupancy right in the Storage ring card above)
+            if disks.count > 1 {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("磁盘与外置存储（\(disks.count)）")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(PorticoTheme.textSecondary)
 
-                    VStack(spacing: 10) {
+                    LazyVGrid(
+                        columns: compactColumn
+                            ? [GridItem(.flexible())]
+                            : [
+                                GridItem(.flexible(), spacing: 14),
+                                GridItem(.flexible(), spacing: 14)
+                            ],
+                        spacing: 10
+                    ) {
                         ForEach(disks) { disk in
                             let ratio = usageRatio(used: disk.used_bytes, total: disk.total_bytes)
-                            let freeBytes = disk.total_bytes > disk.used_bytes ? disk.total_bytes - disk.used_bytes : 0
                             let barColor = PorticoTheme.diskUsageColor(for: ratio)
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
                                     Text(disk.mount_point)
-                                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                                         .foregroundStyle(PorticoTheme.textPrimary)
                                         .lineLimit(1)
-                                    Spacer()
-                                    HStack(spacing: 4) {
-                                        Text("\(formatBytes(disk.used_bytes)) / \(formatBytes(disk.total_bytes)) · 可用 \(formatBytes(freeBytes))")
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundStyle(PorticoTheme.textSecondary)
-                                        Text("(\(Int((ratio * 100).rounded()))%)")
-                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(ratio >= 0.80 ? barColor : PorticoTheme.textSecondary)
-                                    }
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                    Text("\(formatBytes(disk.used_bytes))/\(formatBytes(disk.total_bytes))")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(PorticoTheme.textSecondary)
+                                        .fixedSize()
+                                    Text("\(Int((ratio * 100).rounded()))%")
+                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(ratio >= 0.80 ? barColor : PorticoTheme.textTertiary)
+                                        .fixedSize()
                                 }
 
                                 GeometryReader { geo in
                                     ZStack(alignment: .leading) {
-                                        Capsule()
-                                            .fill(PorticoTheme.ringTrack)
+                                        Capsule().fill(PorticoTheme.ringTrack)
                                         Capsule()
                                             .fill(barColor)
                                             .frame(width: max(3, geo.size.width * ratio))
                                     }
                                 }
-                                .frame(height: 5.5)
+                                .frame(height: 5)
                             }
                         }
                     }
-                    .padding(14)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
                     .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
                 }

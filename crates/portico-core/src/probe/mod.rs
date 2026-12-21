@@ -14,6 +14,7 @@ pub mod net;
 pub mod parser;
 pub mod ports;
 pub mod script;
+pub mod services;
 
 pub use docker::{
     DockerAction, inspect_container_with_auth, run_docker_action_with_auth,
@@ -26,6 +27,11 @@ pub use ports::{
 pub use script::{
     ProbeScriptOptions, build_probe_script, build_probe_script_with_options,
     build_windows_probe_script,
+};
+pub use services::{
+    build_services_probe_script, build_windows_services_probe_script, filter_services,
+    inspect_host_service_with_auth, parse_services_probe_output, probe_host_services_with_auth,
+    run_host_service_action_with_auth,
 };
 
 /// Cached runtime hints passed from daemon memory to enable 0ms CPU delta sampling,

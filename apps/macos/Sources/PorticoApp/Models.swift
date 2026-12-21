@@ -903,3 +903,283 @@ struct ApprovalHandoverResultModel: Codable, Equatable {
     let endpoint_label: String
     let endpoint_address: String
 }
+
+enum HostServicesViewFilter: String, CaseIterable, Identifiable {
+    case active
+    case autostart
+    case starting
+    case all
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .active: return "运行与启动"
+        case .autostart: return "自启动列表"
+        case .starting: return "启动中 / 异常"
+        case .all: return "全部服务"
+        }
+    }
+}
+
+struct HostServiceEntryModel: Codable, Identifiable, Equatable {
+    let name: String
+    let description: String?
+    let manager: String
+    let scope: String
+    let state: String
+    let raw_state: String?
+    let auto_start: Bool
+    let auto_start_state: String
+    let pid: UInt32?
+    let command_or_path: String?
+    let startup_duration_ms: UInt64?
+    let is_system: Bool
+
+    var id: String { "\(manager):\(scope):\(name)" }
+
+    var formattedStartupDuration: String? {
+        guard let ms = startup_duration_ms, ms > 0 else { return nil }
+        if ms >= 60_000 {
+            let mins = ms / 60_000
+            let secs = Double(ms % 60_000) / 1000.0
+            return String(format: "%dm%.1fs", mins, secs)
+        }
+        if ms >= 1000 {
+            return String(format: "%.2fs", Double(ms) / 1000.0)
+        }
+        return "\(ms)ms"
+    }
+
+    var supportsLifecycleActions: Bool {
+        ["systemd", "systemd_user", "brew", "launchd", "openwrt", "openrc", "sysv", "windows_service"].contains(manager)
+    }
+
+    var supportsReload: Bool {
+        ["systemd", "systemd_user", "openwrt", "openrc", "sysv"].contains(manager)
+    }
+
+    var supportsResetFailed: Bool {
+        manager == "systemd" || manager == "systemd_user"
+    }
+
+    var isStarting: Bool { state == "starting" }
+    var isFailed: Bool { state == "failed" }
+    var isRunning: Bool { state == "running" }
+    var isStartingOrFailed: Bool { state == "starting" || state == "failed" }
+    var isActiveOrStarting: Bool {
+        state == "starting" || state == "running" || state == "stopping" || state == "failed"
+    }
+    var isAutoStartInactive: Bool {
+        auto_start && (state == "stopped" || state == "failed")
+    }
+
+    var stateDisplayLabel: String {
+        switch state {
+        case "starting": return "正在启动"
+        case "running": return "运行中"
+        case "exited": return "已执行"
+        case "stopping": return "停止中"
+        case "failed": return "启动失败"
+        case "stopped": return "已停止"
+        default: return "未知"
+        }
+    }
+
+    var autoStartDisplayLabel: String {
+        switch auto_start_state {
+        case "enabled": return "开机自启"
+        case "enabled_runtime": return "临时自启"
+        case "static": return "静态依赖"
+        case "disabled": return "未自启"
+        case "masked": return "已屏蔽"
+        case "indirect": return "间接启动"
+        case "manual": return "手动"
+        default: return auto_start ? "开机自启" : "未知"
+        }
+    }
+
+    var managerDisplayLabel: String {
+        switch manager {
+        case "systemd": return "systemd"
+        case "systemd_user": return "systemd·用户"
+        case "launchd": return scope == "system" ? "launchd·系统" : "launchd"
+        case "brew": return "Homebrew"
+        case "openwrt": return "OpenWrt"
+        case "openrc": return "OpenRC"
+        case "sysv": return "SysV"
+        case "cron": return "cron @reboot"
+        case "rc_local": return "rc.local"
+        case "windows_service": return "Windows 服务"
+        case "windows_startup": return scope == "system" ? "Win 公共启动" : "Win 用户启动"
+        default: return manager
+        }
+    }
+
+    var suggestedLogCommand: String? {
+        let safe = name.replacingOccurrences(of: "'", with: "'\\''")
+        switch manager {
+        case "systemd":
+            return "journalctl -u '\(safe)' -n 100 -f --no-pager || systemctl status '\(safe)' --no-pager"
+        case "systemd_user":
+            return "journalctl --user -u '\(safe)' -n 100 -f --no-pager || systemctl --user status '\(safe)' --no-pager"
+        case "brew":
+            return "brew services info '\(safe)'"
+        case "launchd":
+            return "launchctl list '\(safe)' 2>/dev/null || log show --last 15m --predicate 'process CONTAINS[c] \"\(safe)\"' --style compact | tail -n 80"
+        case "windows_service":
+            return "Get-Service -Name '\(name)' | Format-List *; Get-EventLog -LogName Application -Newest 30 | Where-Object { $_.Source -like '*\(name)*' }"
+        default:
+            return nil
+        }
+    }
+
+    var suggestedErrorLogCommand: String? {
+        let safe = name.replacingOccurrences(of: "'", with: "'\\''")
+        switch manager {
+        case "systemd":
+            return "journalctl -u '\(safe)' -p warning..emerg -n 80 --no-pager"
+        case "systemd_user":
+            return "journalctl --user -u '\(safe)' -p warning..emerg -n 80 --no-pager"
+        case "windows_service":
+            return "Get-EventLog -LogName System,Application -EntryType Error,Warning -Newest 50 | Where-Object { $_.Source -like '*\(name)*' -or $_.Message -like '*\(name)*' }"
+        default:
+            return nil
+        }
+    }
+}
+
+enum HostServiceActionKind: String, Identifiable {
+    case start
+    case stop
+    case restart
+    case reload
+    case enable
+    case disable
+    case resetFailed = "reset_failed"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .start: return "启动"
+        case .stop: return "停止"
+        case .restart: return "重启"
+        case .reload: return "重载配置"
+        case .enable: return "启用自启"
+        case .disable: return "禁用自启"
+        case .resetFailed: return "重置失败"
+        }
+    }
+
+    var requiresConfirm: Bool {
+        switch self {
+        case .stop, .restart, .disable: return true
+        default: return false
+        }
+    }
+}
+
+struct ServiceInspectInfoModel: Codable, Equatable {
+    let name: String
+    let manager: String
+    let scope: String
+    let load_state: String?
+    let active_state: String?
+    let sub_state: String?
+    let active_enter_timestamp: String?
+    let exec_start: String?
+    let working_dir: String?
+    let unit_file_path: String?
+    let main_pid: UInt32?
+    let memory_bytes: UInt64?
+    let tasks_current: UInt64?
+    let exit_code: String?
+    let startup_duration_ms: UInt64?
+    let unit_file_content: String?
+    let recent_errors: [String]
+    let listening_ports: [UInt16]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        manager = try c.decode(String.self, forKey: .manager)
+        scope = try c.decode(String.self, forKey: .scope)
+        load_state = try c.decodeIfPresent(String.self, forKey: .load_state)
+        active_state = try c.decodeIfPresent(String.self, forKey: .active_state)
+        sub_state = try c.decodeIfPresent(String.self, forKey: .sub_state)
+        active_enter_timestamp = try c.decodeIfPresent(String.self, forKey: .active_enter_timestamp)
+        exec_start = try c.decodeIfPresent(String.self, forKey: .exec_start)
+        working_dir = try c.decodeIfPresent(String.self, forKey: .working_dir)
+        unit_file_path = try c.decodeIfPresent(String.self, forKey: .unit_file_path)
+        main_pid = try c.decodeIfPresent(UInt32.self, forKey: .main_pid)
+        memory_bytes = try c.decodeIfPresent(UInt64.self, forKey: .memory_bytes)
+        tasks_current = try c.decodeIfPresent(UInt64.self, forKey: .tasks_current)
+        exit_code = try c.decodeIfPresent(String.self, forKey: .exit_code)
+        startup_duration_ms = try c.decodeIfPresent(UInt64.self, forKey: .startup_duration_ms)
+        unit_file_content = try c.decodeIfPresent(String.self, forKey: .unit_file_content)
+        recent_errors = try c.decodeIfPresent([String].self, forKey: .recent_errors) ?? []
+        listening_ports = try c.decodeIfPresent([UInt16].self, forKey: .listening_ports) ?? []
+    }
+}
+
+struct ServiceActionResultModel: Codable, Equatable {
+    let ok: Bool
+    let service: String
+    let manager: String
+    let action: String
+    let requires_privilege: Bool
+    let suggested_terminal_command: String?
+    let message: String
+}
+
+struct HostServicesSummaryModel: Codable, Equatable {
+    let total: Int
+    let running: Int
+    let starting: Int
+    let failed: Int
+    let stopped: Int
+    let auto_start_enabled: Int
+    let auto_start_inactive: Int
+}
+
+struct HostServicesReportModel: Codable, Equatable {
+    let host_id: String
+    let host_name: String
+    let managers: [String]
+    let platform: String?
+    let summary: HostServicesSummaryModel
+    let services: [HostServiceEntryModel]
+    let warnings: [String]
+    let sampled_at: String
+
+    func filtered(
+        mode: HostServicesViewFilter,
+        includeSystem: Bool,
+        query: String
+    ) -> [HostServiceEntryModel] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return services.filter { svc in
+            if !includeSystem && svc.is_system && !svc.isStartingOrFailed {
+                return false
+            }
+            let modeOk: Bool
+            switch mode {
+            case .all:
+                modeOk = true
+            case .active:
+                modeOk = svc.isActiveOrStarting
+            case .starting:
+                modeOk = svc.state == "starting" || svc.state == "failed" || svc.state == "stopping"
+            case .autostart:
+                modeOk = svc.auto_start
+            }
+            guard modeOk else { return false }
+            guard !q.isEmpty else { return true }
+            return svc.name.lowercased().contains(q)
+                || (svc.description?.lowercased().contains(q) ?? false)
+                || svc.manager.lowercased().contains(q)
+                || (svc.command_or_path?.lowercased().contains(q) ?? false)
+        }
+    }
+}

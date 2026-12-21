@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Full-width Host Detail pane with:
@@ -13,22 +14,48 @@ struct HostDetailPaneView: View {
     var leadingTopInset: CGFloat = 0
 
     private static let savedTerminalHeightKey = "portico.dockedTerminalHeight"
+    private static let savedLeftTelemetryWidthKey = "portico.detailLeftTelemetryWidth"
+    private static let defaultLeftTelemetryWidth: CGFloat = 340
 
     @State private var dockedTerminalHeight: CGFloat = {
         let saved = UserDefaults.standard.double(forKey: "portico.dockedTerminalHeight")
         return saved > 100 ? CGFloat(saved) : 320
     }()
+    @State private var leftTelemetryWidth: CGFloat = {
+        let saved = UserDefaults.standard.double(forKey: "portico.detailLeftTelemetryWidth")
+        return saved >= 280 ? min(460, max(280, CGFloat(saved))) : 340
+    }()
+    @State private var splitDragStartWidth: CGFloat?
+    @State private var splitDividerHovered = false
     @State private var showMoreMenu = false
     @State private var showDeleteConfirm = false
     @State private var runningDiagnostic = false
     @State private var diagnosticReport: HostDiagnosticReport?
     @State private var expandedContainerKey: String?
-    @State private var containersCollapsed = false
     @State private var containerSearchQuery = ""
 
     private var snapshot: HostSnapshot? { store.snapshots[host.id] }
     private var selection: EndpointSelection? { store.endpointSelections[host.id] }
     private var isProbing: Bool { store.probingHostIds.contains(host.id) }
+
+    private var isAuthenticatedOnline: Bool {
+        guard let snap = snapshot else { return false }
+        return snap.reachable && snap.auth_guidance == nil && (snap.error?.isEmpty ?? true)
+    }
+
+    private var hasServiceOrContainerAlert: Bool {
+        if let s = store.hostServices[host.id]?.summary, s.starting > 0 || s.failed > 0 || s.auto_start_inactive > 0 {
+            return true
+        }
+        if let containers = snapshot?.containers, containers.contains(where: { $0.state != "running" }) {
+            return true
+        }
+        return false
+    }
+
+    private var hasDockerInfo: Bool {
+        !(snapshot?.containers.isEmpty ?? true) || !(snapshot?.docker_error?.isEmpty ?? true)
+    }
 
     private var primaryAddress: String {
         snapshot?.active_endpoint?.address ?? host.endpoints.first?.address ?? ""
@@ -120,7 +147,7 @@ struct HostDetailPaneView: View {
                 Spacer(minLength: 8)
 
                 HStack(spacing: 8) {
-                    // Crisp single-click Overview | Files segmented switcher (never truncates!)
+                    // Primary 2-mode switcher: Overview | Files
                     HStack(spacing: 2) {
                         ForEach(HostDetailTab.allCases) { tab in
                             let active = nav.hostDetailTab == tab
@@ -132,9 +159,9 @@ struct HostDetailPaneView: View {
                                 }
                             } label: {
                                 HStack(spacing: 5) {
-                                    Image(systemName: tab == .overview ? "chart.bar.xaxis" : "folder")
+                                    Image(systemName: tab.symbol)
                                         .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                                    Text(tab == .overview ? "性能概览" : "文件管理")
+                                    Text(tab.title)
                                         .font(.system(size: 12, weight: active ? .semibold : .regular))
                                         .fixedSize()
                                 }
@@ -158,6 +185,56 @@ struct HostDetailPaneView: View {
                             .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
                     )
                     .fixedSize()
+
+                    // Right-side Services & Containers split-pane inspector toggle
+                    let servicesOpen = nav.hostDetailTab == .overview && nav.isServicesInspectorOpen
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            if nav.hostDetailTab != .overview {
+                                nav.hostDetailTab = .overview
+                                store.hostDetailTab = .overview
+                                nav.isServicesInspectorOpen = true
+                            } else {
+                                nav.isServicesInspectorOpen.toggle()
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sidebar.trailing")
+                                .font(.system(size: 11.5, weight: servicesOpen ? .semibold : .regular))
+                            Text("服务")
+                                .font(.system(size: 12, weight: servicesOpen ? .semibold : .regular))
+                                .fixedSize()
+                            if hasServiceOrContainerAlert {
+                                Circle()
+                                    .fill(
+                                        (store.hostServices[host.id]?.summary.failed ?? 0) > 0
+                                            ? PorticoTheme.danger
+                                            : PorticoTheme.warn
+                                    )
+                                    .frame(width: 5.5, height: 5.5)
+                            }
+                        }
+                        .foregroundStyle(servicesOpen ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(
+                            servicesOpen ? PorticoTheme.cardBg : PorticoTheme.secondaryBtnBg,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(
+                                    servicesOpen ? PorticoTheme.textTertiary.opacity(0.45) : PorticoTheme.secondaryBtnBorder,
+                                    lineWidth: 1
+                                )
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .fixedSize()
+                    .help(servicesOpen ? "收起右侧服务面板" : "在右侧展开服务与容器面板（左侧保留实时资源）")
 
                     Button {
                         store.editingHost = host
@@ -350,35 +427,88 @@ struct HostDetailPaneView: View {
                             )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .transition(.opacity.combined(with: .offset(y: 4)))
-                        } else {
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: 16) {
-                                    if let guidance = snapshot?.auth_guidance {
-                                        AuthGuidanceCard(store: store, host: host, guidance: guidance)
-                                            .id(host.id)
-                                    } else if let err = snapshot?.error, !err.isEmpty {
-                                        if let mismatch = FingerprintMismatchInfo.parse(from: err) {
-                                            FingerprintConflictCard(
-                                                store: store,
-                                                nav: nav,
-                                                host: host,
-                                                primaryAddress: primaryAddress,
-                                                mismatch: mismatch
-                                            )
-                                            .id(host.id)
-                                        } else {
-                                            connectionDiagnosticCard(err)
+                        } else if nav.isServicesInspectorOpen && bodyGeo.size.width >= 680 {
+                            // Split-pane live mode: LEFT = real-time telemetry & host context, RIGHT = full-height services & containers
+                            let maxLeft = min(460, max(280, bodyGeo.size.width - 390))
+                            let clampedLeft = min(maxLeft, max(280, leftTelemetryWidth))
+
+                            HStack(spacing: 0) {
+                                ScrollView {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        alertBanners
+
+                                        if let snap = snapshot {
+                                            HostSystemSpecsCard(snapshot: snap, compact: true) { text, toast in
+                                                store.copyText(text, toast: toast)
+                                            }
+                                            HostTelemetrySection(snapshot: snap, compactColumn: true)
                                         }
-                                    } else if snapshot?.reachable == true,
-                                              let upgradeReason = store.nonDedicatedAuthReason(for: host),
-                                              !store.isUpgradeBannerDismissed(for: host)
-                                    {
-                                        DedicatedKeyUpgradeBanner(
-                                            store: store,
-                                            host: host,
-                                            reason: upgradeReason
-                                        )
+
+                                        ActivePortForwardsStrip(store: store, filterHostId: host.id)
+                                        endpointsSection
+                                        profileSection
                                     }
+                                    .padding(14)
+                                }
+                                .frame(width: clampedLeft)
+                                .frame(maxHeight: .infinity)
+
+                                // Subtle resizable split divider (drag to adjust, double-click resets)
+                                ZStack {
+                                    Rectangle()
+                                        .fill(splitDividerHovered || splitDragStartWidth != nil
+                                            ? PorticoTheme.textTertiary.opacity(0.45)
+                                            : PorticoTheme.divider)
+                                        .frame(width: splitDividerHovered || splitDragStartWidth != nil ? 2 : 1)
+                                }
+                                .frame(width: 7)
+                                .frame(maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                                .onHover { hovering in
+                                    splitDividerHovered = hovering
+                                    if hovering {
+                                        NSCursor.resizeLeftRight.push()
+                                    } else {
+                                        NSCursor.pop()
+                                    }
+                                }
+                                .gesture(
+                                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                        .onChanged { value in
+                                            let start = splitDragStartWidth ?? clampedLeft
+                                            if splitDragStartWidth == nil {
+                                                splitDragStartWidth = start
+                                            }
+                                            leftTelemetryWidth = min(maxLeft, max(280, start + value.translation.width))
+                                        }
+                                        .onEnded { _ in
+                                            splitDragStartWidth = nil
+                                            UserDefaults.standard.set(Double(leftTelemetryWidth), forKey: Self.savedLeftTelemetryWidthKey)
+                                        }
+                                )
+                                .onTapGesture(count: 2) {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        leftTelemetryWidth = Self.defaultLeftTelemetryWidth
+                                    }
+                                    UserDefaults.standard.set(Double(Self.defaultLeftTelemetryWidth), forKey: Self.savedLeftTelemetryWidthKey)
+                                }
+                                .help("拖动调整左右栏宽度（双击恢复默认）")
+
+                                servicesWorkspaceTab(showCloseButton: true)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if nav.isServicesInspectorOpen {
+                            // Narrow window fallback: show services full-width with return button
+                            servicesWorkspaceTab(showCloseButton: true)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .transition(.opacity)
+                        } else {
+                            // Full-width Overview mode (when right Services pane is closed)
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    alertBanners
 
                                     if let snap = snapshot {
                                         HostSystemSpecsCard(snapshot: snap) { text, toast in
@@ -387,20 +517,37 @@ struct HostDetailPaneView: View {
                                         HostTelemetrySection(snapshot: snap)
                                     }
 
-                                    profileSection
-
-                                    endpointsSection
-
                                     ActivePortForwardsStrip(store: store, filterHostId: host.id)
 
-                                    if let containers = snapshot?.containers, !containers.isEmpty {
-                                        containersSection(containers)
-                                    } else if let dockerErr = snapshot?.docker_error, !dockerErr.isEmpty {
-                                        dockerDiagnosticSection(dockerErr)
+                                    if bodyGeo.size.width >= 720 {
+                                        HStack(alignment: .top, spacing: 12) {
+                                            profileSection
+                                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                                            endpointsSection
+                                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                                        }
+                                    } else {
+                                        profileSection
+                                        endpointsSection
                                     }
+
+                                    // Rich bottom 2-column live preview (Services & Auto-Start / Docker Containers)
+                                    HostOverviewServicesPreviewSection(
+                                        store: store,
+                                        host: host,
+                                        snapshot: snapshot,
+                                        isWide: bodyGeo.size.width >= 720,
+                                        onOpenServices: { sub in
+                                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                                nav.servicesSubTab = sub
+                                                nav.isServicesInspectorOpen = true
+                                            }
+                                        }
+                                    )
                                 }
-                                .frame(maxWidth: 980, alignment: .leading)
-                                .padding(22)
+                                .frame(maxWidth: 1020, alignment: .leading)
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 16)
                                 .frame(maxWidth: .infinity, alignment: .center)
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -408,6 +555,7 @@ struct HostDetailPaneView: View {
                         }
                     }
                     .animation(.spring(response: 0.28, dampingFraction: 0.88), value: nav.hostDetailTab)
+                    .animation(.spring(response: 0.28, dampingFraction: 0.88), value: nav.isServicesInspectorOpen)
 
                     if let dockedSession = activeDockedTerminal, store.fullScreenTerminalSessionId == nil {
                         DockedHostTerminalView(
@@ -545,25 +693,31 @@ struct HostDetailPaneView: View {
 
     private var profileSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("设备画像（人与 AI 共享上下文）")
+            HStack(spacing: 6) {
+                Text("设备画像")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(PorticoTheme.textPrimary)
+                Text("AI 共享")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(PorticoTheme.subBg, in: Capsule())
                 Spacer()
                 Button("编辑") {
                     store.selectedHostId = host.id
                     store.showProfileSheet = true
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(PorticoTheme.textSecondary)
                 .underline()
             }
 
             let p = host.profile
             if p.purpose == nil && p.hardware == nil && p.work_dir == nil && p.notes == nil && p.cautions.isEmpty && p.workspaces.isEmpty {
-                Text("点击“编辑”补充硬件型号、工作目录与安全禁忌，AI 接入该主机时会自动读取这些背景信息。")
-                    .font(.system(size: 12))
+                Text("点“编辑”补充硬件、工作目录与安全禁忌，供人与 AI 共享。")
+                    .font(.system(size: 11.5))
                     .foregroundStyle(PorticoTheme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
                     .lineSpacing(2)
@@ -702,20 +856,186 @@ struct HostDetailPaneView: View {
         }
     }
 
+    @ViewBuilder
+    private var alertBanners: some View {
+        if let guidance = snapshot?.auth_guidance {
+            AuthGuidanceCard(store: store, host: host, guidance: guidance)
+                .id(host.id)
+        } else if let err = snapshot?.error, !err.isEmpty {
+            if let mismatch = FingerprintMismatchInfo.parse(from: err) {
+                FingerprintConflictCard(
+                    store: store,
+                    nav: nav,
+                    host: host,
+                    primaryAddress: primaryAddress,
+                    mismatch: mismatch
+                )
+                .id(host.id)
+            } else {
+                connectionDiagnosticCard(err)
+            }
+        } else if snapshot?.reachable == true,
+                  let upgradeReason = store.nonDedicatedAuthReason(for: host),
+                  !store.isUpgradeBannerDismissed(for: host)
+        {
+            DedicatedKeyUpgradeBanner(
+                store: store,
+                host: host,
+                reason: upgradeReason
+            )
+        }
+    }
+
+    private func servicesWorkspaceTab(showCloseButton: Bool) -> some View {
+        let activeSub: HostServicesSubTab = hasDockerInfo ? nav.servicesSubTab : .hostServices
+        let svcSummary = store.hostServices[host.id]?.summary
+        let svcLoading = store.loadingServicesHostIds.contains(host.id)
+        let containers = snapshot?.containers ?? []
+        let runningContainers = containers.filter { $0.state == "running" }.count
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(spacing: 8) {
+                    if hasDockerInfo {
+                        HStack(spacing: 2) {
+                            ForEach(HostServicesSubTab.allCases) { sub in
+                                let selected = activeSub == sub
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        nav.servicesSubTab = sub
+                                    }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: sub == .hostServices ? "server.rack" : "shippingbox")
+                                            .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                        Text(sub.title)
+                                            .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                                        if sub == .hostServices, let s = svcSummary {
+                                            Text("\(s.running)/\(s.auto_start_enabled)自启")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(PorticoTheme.textTertiary)
+                                        } else if sub == .containers && !containers.isEmpty {
+                                            Text("\(runningContainers)/\(containers.count)")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(PorticoTheme.textTertiary)
+                                        }
+                                    }
+                                    .foregroundStyle(selected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 26)
+                                    .background(
+                                        selected ? PorticoTheme.cardBg : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .focusEffectDisabled()
+                            }
+                        }
+                        .padding(2)
+                        .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                    } else {
+                        HStack(spacing: 8) {
+                            Text("主机服务与自启动")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(PorticoTheme.textPrimary)
+                            if let mgrs = store.hostServices[host.id]?.managers, !mgrs.isEmpty {
+                                Text(mgrs.joined(separator: " · "))
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(PorticoTheme.textTertiary)
+                            }
+                        }
+                    }
+
+                    Spacer(minLength: 6)
+
+                    if activeSub == .hostServices {
+                        Button {
+                            Task { await store.fetchHostServices(for: host) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if svcLoading {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.clockwise").font(.system(size: 10.5))
+                                }
+                                Text(store.hostServices[host.id] == nil ? "检测" : "刷新")
+                            }
+                        }
+                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                        .disabled(svcLoading || !isAuthenticatedOnline)
+                    } else {
+                        Button {
+                            Task { await store.probeHost(host, includeDockerStats: true) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.clockwise").font(.system(size: 10.5))
+                                Text("刷新统计")
+                            }
+                        }
+                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                        .disabled(isProbing)
+                    }
+
+                    if showCloseButton {
+                        Button {
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                                nav.isServicesInspectorOpen = false
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(PorticoTheme.textSecondary)
+                                .frame(width: 24, height: 24)
+                                .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .help("收起右侧服务面板")
+                    }
+                }
+
+                if activeSub == .hostServices {
+                    HostServicesPaneView(
+                        store: store,
+                        host: host,
+                        isReachable: isAuthenticatedOnline,
+                        needsAuth: snapshot?.auth_guidance != nil,
+                        onOpenDirectory: { dir in
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                nav.initialFilePath = dir
+                                nav.hostDetailTab = .files
+                                store.hostDetailTab = .files
+                            }
+                        }
+                    )
+                } else if !containers.isEmpty {
+                    containersSection(containers)
+                } else if let dockerErr = snapshot?.docker_error, !dockerErr.isEmpty {
+                    dockerDiagnosticSection(dockerErr)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     private var endpointsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("多入口智能选路")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(PorticoTheme.textSecondary)
+                    .foregroundStyle(PorticoTheme.textPrimary)
                 Spacer()
                 if let fp = host.fingerprint {
                     Text(fp)
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(PorticoTheme.textTertiary)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                         .textSelection(.enabled)
-                        .frame(maxWidth: 260, alignment: .trailing)
+                        .frame(maxWidth: 190, alignment: .trailing)
                 }
             }
 
@@ -723,18 +1043,21 @@ struct HostDetailPaneView: View {
                 ForEach(host.endpoints) { ep in
                     let probe = selection?.candidates.first(where: { $0.endpoint_id == ep.id })
                     let isActive = snapshot?.active_endpoint?.endpoint_id == ep.id
-                    HStack(spacing: 8) {
+                    HStack(spacing: 7) {
                         Circle()
                             .fill(probe == nil ? PorticoTheme.textTertiary.opacity(0.4) : (probe!.reachable ? PorticoTheme.healthy : PorticoTheme.warn))
                             .frame(width: 6, height: 6)
 
                         Text(ep.label)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(PorticoTheme.textPrimary)
+                            .fixedSize()
 
                         Text("\(ep.address):\(String(ep.port))")
                             .font(PorticoTheme.monoSmall)
                             .foregroundStyle(PorticoTheme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                             .textSelection(.enabled)
 
                         InlineCopyButton(
@@ -743,15 +1066,16 @@ struct HostDetailPaneView: View {
                             onCopied: { store.showToast("已复制地址 \(ep.address)") }
                         )
 
-                        Spacer()
+                        Spacer(minLength: 4)
 
                         if isActive, let rtt = snapshot?.active_endpoint?.rtt_ms {
                             Text("已命中 · \(rtt)ms")
-                                .font(.system(size: 10.5, weight: .medium))
+                                .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(PorticoTheme.latencyColor(for: rtt))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2.5)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
                                 .background(PorticoTheme.subBg, in: Capsule())
+                                .fixedSize()
                                 .help("延迟评级：\(PorticoTheme.latencyLevelLabel(for: rtt))")
                         } else if let p = probe {
                             if p.reachable {
@@ -760,7 +1084,7 @@ struct HostDetailPaneView: View {
                                     .foregroundStyle(PorticoTheme.textTertiary)
                             } else {
                                 Text(p.error ?? "不可达")
-                                    .font(.system(size: 11))
+                                    .font(.system(size: 10.5))
                                     .foregroundStyle(PorticoTheme.warn)
                                     .lineLimit(1)
                             }
@@ -774,14 +1098,20 @@ struct HostDetailPaneView: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 11))
                         .foregroundStyle(PorticoTheme.textTertiary)
+                        .fixedSize()
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(PorticoTheme.subBg.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
         }
+        .padding(14)
+        .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
+        )
     }
 
     private func containersSection(_ containers: [ContainerSummary]) -> some View {
@@ -792,133 +1122,97 @@ struct HostDetailPaneView: View {
                 || c.status.lowercased().contains(q)
                 || (c.ports?.lowercased().contains(q) ?? false)
         }
-        let runningCount = containers.filter { $0.state == "running" }.count
-        let isCollapsed = q.isEmpty && containersCollapsed
 
-        return VStack(alignment: .leading, spacing: isCollapsed ? 0 : 10) {
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        containersCollapsed.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(PorticoTheme.textTertiary)
-                        Text("Docker 容器（\(runningCount)/\(containers.count)）")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(PorticoTheme.textSecondary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-
-                Spacer()
-
-                if containers.count > 5 && !isCollapsed {
-                    HStack(spacing: 5) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 10))
-                            .foregroundStyle(PorticoTheme.textTertiary)
-                        TextField("筛选容器…", text: $containerSearchQuery)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(PorticoTheme.textPrimary)
-                            .frame(width: 130)
-                        if !containerSearchQuery.isEmpty {
-                            Button { containerSearchQuery = "" } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(PorticoTheme.textTertiary)
-                            }
-                            .buttonStyle(.plain)
+        return VStack(alignment: .leading, spacing: 10) {
+            if containers.count > 4 {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                    TextField("筛选容器名、镜像或端口…", text: $containerSearchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PorticoTheme.textPrimary)
+                        .frame(maxWidth: 240)
+                    if !containerSearchQuery.isEmpty {
+                        Button { containerSearchQuery = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(PorticoTheme.textTertiary)
                         }
+                        .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(PorticoTheme.inputBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(PorticoTheme.inputBorder, lineWidth: 1))
+                    Spacer()
                 }
-
-                Button {
-                    Task { await store.probeHost(host, includeDockerStats: true) }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.clockwise").font(.system(size: 10))
-                        Text("刷新统计")
-                    }
-                }
-                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                .help("拉取实时容器 CPU / 内存占比 / 网络与磁盘 I/O")
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(PorticoTheme.inputBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(PorticoTheme.inputBorder, lineWidth: 1))
             }
 
-            if !isCollapsed {
-                if filtered.isEmpty {
-                    Text("未找到匹配「\(containerSearchQuery)」的容器")
-                        .font(.system(size: 12))
-                        .foregroundStyle(PorticoTheme.textTertiary)
-                        .padding(.vertical, 14)
-                        .frame(maxWidth: .infinity)
-                        .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, c in
-                            let rowKey = "\(host.id):\(c.id)"
-                            let isExpanded = expandedContainerKey == rowKey
-                            if idx > 0 {
-                                Rectangle().fill(PorticoTheme.divider).frame(height: 1)
-                            }
-                            ContainerExpandableRow(
-                                store: store,
-                                host: host,
-                                hostAddress: primaryAddress,
-                                container: c,
-                                highlightQuery: containerSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines),
-                                isExpanded: isExpanded,
-                                inspectInfo: store.containerInspects[rowKey],
-                                isInspecting: store.inspectingContainerKeys.contains(rowKey),
-                                isBusy: store.busyContainerKeys.contains(rowKey),
-                                onToggleExpand: {
-                                    withAnimation(.easeOut(duration: 0.14)) {
-                                        expandedContainerKey = isExpanded ? nil : rowKey
-                                    }
-                                    if !isExpanded {
-                                        Task { await store.inspectContainer(host: host, containerId: c.id) }
-                                    }
-                                },
-                                onLaunchLogs: {
-                                    Task {
-                                        await store.launchTerminal(
-                                            for: host,
-                                            remoteCommand: "docker logs --tail 100 -f \(c.id)",
-                                            titleOverride: "\(c.name) · 日志",
-                                            docked: true,
-                                            forceNew: true
-                                        )
-                                    }
-                                },
-                                onLaunchShell: {
-                                    Task {
-                                        await store.launchTerminal(
-                                            for: host,
-                                            remoteCommand: "docker exec -it \(c.id) sh -c 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'",
-                                            titleOverride: "\(c.name) · Shell",
-                                            docked: true,
-                                            forceNew: true
-                                        )
-                                    }
-                                }
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+            if filtered.isEmpty {
+                Text("未找到匹配「\(containerSearchQuery)」的容器")
+                    .font(.system(size: 12))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+                    .padding(.vertical, 20)
+                    .frame(maxWidth: .infinity)
                     .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, c in
+                        let rowKey = "\(host.id):\(c.id)"
+                        let isExpanded = expandedContainerKey == rowKey
+                        if idx > 0 {
+                            Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+                        }
+                        ContainerExpandableRow(
+                            store: store,
+                            host: host,
+                            hostAddress: primaryAddress,
+                            container: c,
+                            highlightQuery: containerSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines),
+                            isExpanded: isExpanded,
+                            inspectInfo: store.containerInspects[rowKey],
+                            isInspecting: store.inspectingContainerKeys.contains(rowKey),
+                            isBusy: store.busyContainerKeys.contains(rowKey),
+                            onToggleExpand: {
+                                withAnimation(.easeOut(duration: 0.14)) {
+                                    expandedContainerKey = isExpanded ? nil : rowKey
+                                }
+                                if !isExpanded {
+                                    Task { await store.inspectContainer(host: host, containerId: c.id) }
+                                }
+                            },
+                            onLaunchLogs: {
+                                Task {
+                                    await store.launchTerminal(
+                                        for: host,
+                                        remoteCommand: "docker logs --tail 100 -f \(c.id)",
+                                        titleOverride: "\(c.name) · 日志",
+                                        docked: true,
+                                        forceNew: true
+                                    )
+                                }
+                            },
+                            onLaunchShell: {
+                                Task {
+                                    await store.launchTerminal(
+                                        for: host,
+                                        remoteCommand: "docker exec -it \(c.id) sh -c 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'",
+                                        titleOverride: "\(c.name) · Shell",
+                                        docked: true,
+                                        forceNew: true
+                                    )
+                                }
+                            }
+                        )
+                    }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
             }
         }
     }

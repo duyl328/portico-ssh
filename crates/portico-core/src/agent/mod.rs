@@ -30,9 +30,9 @@ Prefer registered `portico` MCP tools when available; otherwise run `{portico_bi
 1. **Fleet status first**: `portico_overview` / `ai overview` (online status, RTT, CPU/Mem/Disk/GPU/Docker, alerts).
 2. **Host context before actions**: `portico_inspect` / `ai inspect <host> [--full-containers]` (reads `profile.cautions`, `workspaces`, and `atomic_commands`).
 3. **Remote Ops & Diagnostics**:
-   - Service/container + compacted logs: `portico_service` / `ai service <host> <svc>`
+   - Services & logs: `portico_service` / `ai service <host> <svc>`; running/autostart list: `portico_services` / `ai services <host> [--mode starting|autostart]`
    - Saved user recipes: `portico_run_atomic` / `ai run-atomic <host> <name> -p k=v`
-   - Bookmark reusable commands: `portico_save_command` (repeated safe commands also auto-promote)
+   - Bookmark commands: `portico_save_command` (repeated safe cmds auto-promote)
    - Remote shell (`workspace`/`cwd`/`raw`): `portico_exec` / `ai exec <host> "<cmd>"`
    - Long builds/tests (incremental cursor stream): `portico_exec_start` -> `portico_exec_poll(job_id, cursor)` / `ai exec-start` + `ai exec-poll`
    - Native terminal handover: `portico_open_terminal` / `ai open-terminal <host>`

@@ -14,14 +14,16 @@ use portico_core::ai::{
     ApprovalWaitOutcome, build_handover_remote_command, classify_command, compact_output,
     compact_output_with_options,
 };
+use portico_core::probe::{filter_services, probe_host_services_with_auth};
 use portico_core::ssh::terminal::{launch_external_terminal, shell_quote};
 use portico_core::ssh::resolve_host_auth;
 use portico_core::{CommandStore, CoreError};
 use portico_protocol::{
     AiAtomicBrief, AiContainerBrief, AiExecRequest, AiExecResponse, AiExecStatus, AiFleetOverview,
-    AiHostBrief, AiHostInspect, AiPlaybookBrief, AiRunAtomicRequest, AiServiceReport,
-    ApprovalHandoverResult, ApprovalState, CreateAtomicCommandInput, CreatePlaybookInput, Host,
-    HostSnapshot, ProbeMode, RiskLevel, TerminalApp,
+    AiHostBrief, AiHostInspect, AiHostServicesReport, AiPlaybookBrief, AiRunAtomicRequest,
+    AiServiceBrief, AiServiceReport, ApprovalHandoverResult, ApprovalState,
+    CreateAtomicCommandInput, CreatePlaybookInput, Host, HostServiceEntry, HostServicesFilter,
+    HostSnapshot, ProbeMode, RiskLevel, ServiceRuntimeState, TerminalApp,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -68,6 +70,31 @@ pub async fn dispatch(
             }
             let p: Params = parse_params(params)?;
             let report = handle_ai_service(state, &p.host, &p.service).await?;
+            Ok(serde_json::to_value(report)?)
+        }
+        "ai.services" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                #[serde(default)]
+                mode: HostServicesFilter,
+                #[serde(default)]
+                include_system: bool,
+                #[serde(default)]
+                query: Option<String>,
+                #[serde(default)]
+                max_items: Option<usize>,
+            }
+            let p: Params = parse_params(params)?;
+            let report = handle_ai_services(
+                state,
+                &p.host,
+                p.mode,
+                p.include_system,
+                p.query.as_deref(),
+                p.max_items.unwrap_or(80).clamp(1, 300),
+            )
+            .await?;
             Ok(serde_json::to_value(report)?)
         }
         "ai.fs_list" => {
@@ -677,6 +704,79 @@ async fn handle_ai_service(
         output_ref,
         total_lines: compacted.total_lines,
         action_hint,
+    })
+}
+
+fn to_ai_service_brief(e: &HostServiceEntry) -> AiServiceBrief {
+    AiServiceBrief {
+        name: e.name.clone(),
+        state: e.state,
+        auto_start: e.auto_start,
+        auto_start_state: e.auto_start_state,
+        manager: e.manager.clone(),
+        scope: e.scope.clone(),
+        raw_state: e.raw_state.clone(),
+        pid: e.pid,
+        description: e.description.clone(),
+    }
+}
+
+async fn handle_ai_services(
+    state: &Arc<DaemonState>,
+    host_query: &str,
+    mode: HostServicesFilter,
+    include_system: bool,
+    query: Option<&str>,
+    max_items: usize,
+) -> Result<AiHostServicesReport, CoreError> {
+    let host = resolve_host_fuzzy(state, host_query).await?;
+    let resolved_auth = {
+        let vault = state.vault.read().await;
+        resolve_host_auth(&host, &vault)
+    };
+    let policy = *state.network_policy.read().await;
+    let report = probe_host_services_with_auth(
+        &host,
+        &state.ssh_pool,
+        resolved_auth,
+        policy.probe_timeout_ms,
+        policy.connect_timeout_secs,
+    )
+    .await?;
+
+    let starting: Vec<AiServiceBrief> = report
+        .services
+        .iter()
+        .filter(|s| s.state == ServiceRuntimeState::Starting)
+        .take(25)
+        .map(to_ai_service_brief)
+        .collect();
+    let failed: Vec<AiServiceBrief> = report
+        .services
+        .iter()
+        .filter(|s| s.state == ServiceRuntimeState::Failed)
+        .take(25)
+        .map(to_ai_service_brief)
+        .collect();
+
+    let filtered = filter_services(&report.services, mode, include_system, query);
+    let truncated = filtered.len() > max_items;
+    let services = filtered
+        .iter()
+        .take(max_items)
+        .map(to_ai_service_brief)
+        .collect();
+
+    Ok(AiHostServicesReport {
+        host: report.host_name,
+        mode: mode.as_str().to_string(),
+        managers: report.managers,
+        summary: report.summary,
+        starting,
+        failed,
+        services,
+        truncated,
+        warnings: report.warnings,
     })
 }
 

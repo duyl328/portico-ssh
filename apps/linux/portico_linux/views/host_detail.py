@@ -12,11 +12,13 @@ from gi.repository import Adw, Gtk, Pango  # type: ignore[import-untyped]
 
 from portico_linux.models import (
     auth_display_label,
+    filter_host_services,
     format_bytes,
     format_uptime,
     os_symbolic_icon,
     primary_endpoint_label,
     rtt_badge_css_class,
+    service_state_badge,
 )
 
 
@@ -33,6 +35,7 @@ class HostDetailView(Gtk.ScrolledWindow):
         on_open_files: Callable[[dict[str, Any]], None],
         on_open_auth: Callable[[dict[str, Any]], None] | None = None,
         on_lock_endpoint: Callable[[dict[str, Any], str | None], None] | None = None,
+        on_refresh_services: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         super().__init__()
         self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -47,8 +50,14 @@ class HostDetailView(Gtk.ScrolledWindow):
         self._on_open_files = on_open_files
         self._on_open_auth = on_open_auth
         self._on_lock_endpoint = on_lock_endpoint
+        self._on_refresh_services = on_refresh_services
         self._host: dict[str, Any] | None = None
         self._snapshot: dict[str, Any] | None = None
+        self._services_by_host: dict[str, dict[str, Any]] = {}
+        self._services_loading: set[str] = set()
+        self._services_errors: dict[str, str] = {}
+        self._services_mode: str = "active"
+        self._services_include_system: bool = False
 
         self._clamp = Adw.Clamp()
         self._clamp.set_maximum_size(980)
@@ -72,6 +81,25 @@ class HostDetailView(Gtk.ScrolledWindow):
             self._render_empty()
             return
         self._render_host(host, snapshot)
+
+    def set_services_state(
+        self,
+        host_id: str,
+        report: dict[str, Any] | None = None,
+        loading: bool = False,
+        error: str | None = None,
+    ) -> None:
+        if loading:
+            self._services_loading.add(host_id)
+        else:
+            self._services_loading.discard(host_id)
+        if report is not None:
+            self._services_by_host[host_id] = report
+            self._services_errors.pop(host_id, None)
+        elif error:
+            self._services_errors[host_id] = error
+        if self._host and self._host.get("id") == host_id:
+            self.set_host(self._host, self._snapshot)
 
     def _clear_root(self) -> None:
         while True:
@@ -355,6 +383,9 @@ class HostDetailView(Gtk.ScrolledWindow):
             ep_group.add(row)
         self._root.append(ep_group)
 
+        # --- Host Services & Auto-Start Inspection ---
+        self._render_services_group(host, reachable)
+
         # --- Host Profile, Cautions & Workspaces ---
         prof_group = Adw.PreferencesGroup(
             title="Host Profile & AI Context",
@@ -438,3 +469,112 @@ class HostDetailView(Gtk.ScrolledWindow):
         card.append(lbl_s)
 
         return card
+
+    def _render_services_group(self, host: dict[str, Any], reachable: bool) -> None:
+        hid = host.get("id") or ""
+        report = self._services_by_host.get(hid)
+        is_loading = hid in self._services_loading
+        err = self._services_errors.get(hid)
+
+        desc = "Detect running/starting services and boot/login auto-start lists."
+        if report:
+            s = report.get("summary") or {}
+            desc = (
+                f"Running {s.get('running', 0)} · Starting {s.get('starting', 0)} · "
+                f"Failed {s.get('failed', 0)} · Auto-Start {s.get('auto_start_enabled', 0)}"
+            )
+            if s.get("auto_start_inactive", 0) > 0:
+                desc += f" ({s['auto_start_inactive']} inactive)"
+
+        svc_group = Adw.PreferencesGroup(title="Services & Auto-Start", description=desc)
+        hdr_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+
+        for mode_id, lbl in (
+            ("active", "Active"),
+            ("autostart", "Auto-Start"),
+            ("starting", "Starting/Failed"),
+            ("all", "All"),
+        ):
+            btn = Gtk.Button(label=lbl)
+            btn.add_css_class("suggested-action" if self._services_mode == mode_id else "flat")
+            btn.connect("clicked", lambda _b, m=mode_id: self._switch_services_mode(m))
+            hdr_box.append(btn)
+
+        sys_btn = Gtk.Button(label="System: On" if self._services_include_system else "System: Off")
+        sys_btn.add_css_class("flat")
+        sys_btn.connect("clicked", lambda _b: self._toggle_services_system())
+        hdr_box.append(sys_btn)
+
+        if self._on_refresh_services is not None:
+            ref_btn = Gtk.Button(label="Checking…" if is_loading else "Check")
+            ref_btn.add_css_class("flat")
+            ref_btn.set_sensitive(not is_loading and reachable)
+            ref_btn.connect("clicked", lambda _b: self._on_refresh_services(host))  # type: ignore[misc]
+            hdr_box.append(ref_btn)
+
+        svc_group.set_header_suffix(hdr_box)
+
+        if is_loading and not report:
+            svc_group.add(Adw.ActionRow(title="Checking services…", subtitle="Running read-only service & startup probe"))
+        elif err and not report:
+            svc_group.add(Adw.ActionRow(title="Service check failed", subtitle=err))
+        elif not report:
+            svc_group.add(
+                Adw.ActionRow(
+                    title="Not checked yet",
+                    subtitle="Click Check to inspect running/starting services and boot auto-start lists.",
+                )
+            )
+        else:
+            items = filter_host_services(
+                report.get("services") or [],
+                mode=self._services_mode,
+                include_system=self._services_include_system,
+            )
+            if not items:
+                svc_group.add(
+                    Adw.ActionRow(
+                        title="No matching services",
+                        subtitle="Switch filter tab or toggle System: On to inspect OS services.",
+                    )
+                )
+            else:
+                for svc in items[:30]:
+                    sub_parts = [svc.get("manager") or "service"]
+                    if svc.get("scope") == "user":
+                        sub_parts.append("user")
+                    if svc.get("pid"):
+                        sub_parts.append(f"PID {svc['pid']}")
+                    if svc.get("description"):
+                        sub_parts.append(str(svc["description"]))
+                    row = Adw.ActionRow(title=svc.get("name") or "", subtitle=" · ".join(sub_parts))
+                    st_lbl, st_cls = service_state_badge(svc.get("state") or "unknown")
+                    pill = Gtk.Label(label=st_lbl)
+                    pill.add_css_class("portico-pill")
+                    pill.add_css_class(st_cls)
+                    pill.set_valign(Gtk.Align.CENTER)
+                    row.add_suffix(pill)
+                    if svc.get("auto_start"):
+                        auto_pill = Gtk.Label(
+                            label="Auto-Start (Inactive)"
+                            if (svc.get("state") in ("stopped", "failed"))
+                            else "Auto-Start"
+                        )
+                        auto_pill.add_css_class("portico-pill")
+                        auto_pill.add_css_class(
+                            "portico-pill-warn" if (svc.get("state") in ("stopped", "failed")) else "dim-label"
+                        )
+                        auto_pill.set_valign(Gtk.Align.CENTER)
+                        row.add_suffix(auto_pill)
+                    svc_group.add(row)
+        self._root.append(svc_group)
+
+    def _switch_services_mode(self, mode: str) -> None:
+        self._services_mode = mode
+        if self._host is not None:
+            self.set_host(self._host, self._snapshot)
+
+    def _toggle_services_system(self) -> None:
+        self._services_include_system = not self._services_include_system
+        if self._host is not None:
+            self.set_host(self._host, self._snapshot)
