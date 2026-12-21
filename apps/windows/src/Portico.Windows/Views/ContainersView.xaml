@@ -45,20 +45,24 @@
                 <StackPanel x:Name="ContainersPanel"/>
             </ScrollViewer>
 
-            <!-- On-Demand Container Inspect Drawer -->
-            <Border x:Name="InspectDrawer" Grid.Column="2" Width="340" Margin="14,0,0,0"
+            <!-- On-Demand Structured Container Inspect Drawer -->
+            <Border x:Name="InspectDrawer" Grid.Column="2" Width="370" Margin="14,0,0,0"
                     Style="{StaticResource CardBorder}" Visibility="Collapsed">
                 <DockPanel>
                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-                        <Button DockPanel.Dock="Right" Content="×" Style="{StaticResource SecondaryButton}"
-                                Padding="8,2" Click="OnCloseInspectClick"/>
-                        <TextBlock x:Name="TxtInspectTitle" Text="Container Inspect" FontSize="13.5" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="BtnCopyInspectJson" Content="复制 JSON" Style="{StaticResource SecondaryButton}"
+                                    Padding="8,2.5" FontSize="11" Margin="0,0,6,0" Click="OnCopyInspectJsonClick"/>
+                            <Button Content="×" Style="{StaticResource SecondaryButton}"
+                                    Padding="8,2" Click="OnCloseInspectClick"/>
+                        </StackPanel>
+                        <TextBlock x:Name="TxtInspectTitle" Text="容器详情" FontSize="13.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
                     </DockPanel>
+                    <Border DockPanel.Dock="Top" Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,0,0,10"/>
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <TextBox x:Name="InspectBody" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0"
-                                 Background="Transparent" Foreground="{DynamicResource TextSecondaryBrush}"
-                                 FontFamily="{StaticResource MonoFont}" FontSize="11.5"/>
+                        <StackPanel x:Name="InspectContentPanel"/>
                     </ScrollViewer>
                 </DockPanel>
             </Border>

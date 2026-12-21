@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Portico Terminal</title>
+  <link rel="stylesheet" href="./xterm.css" />
+  <style>
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #15171c;
+    }
+    #terminal {
+      width: 100%;
+      height: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px 6px 12px;
+    }
+    .xterm {
+      height: 100%;
+    }
+    .xterm-viewport::-webkit-scrollbar {
+      width: 8px;
+    }
+    .xterm-viewport::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .xterm-viewport::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 4px;
+    }
+    .xterm-viewport::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.6);
+    }
+  </style>
+</head>
+<body>
+  <div id="terminal"></div>
+  <script src="./xterm.js"></script>
+  <script src="./addon-fit.js"></script>
+  <script>
+    (function () {
+      const container = document.getElementById('terminal');
+      const term = new window.Terminal({
+        cursorBlink: true,
+        cursorStyle: 'block',
+        fontFamily: "'Cascadia Mono', 'Consolas', 'Microsoft YaHei UI', monospace",
+        fontSize: 13,
+        lineHeight: 1.24,
+        scrollback: 6000,
+        convertEol: false,
+        allowTransparency: false,
+        rightClickSelectsWord: false,
+        theme: {
+          background: '#15171C',
+          foreground: '#E7EBF1',
+          cursor: '#73CCC7',
+          selectionBackground: 'rgba(115, 204, 199, 0.28)'
+        }
+      });
+
+      const fitAddon = new window.FitAddon.FitAddon();
+      term.loadAddon(fitAddon);
+      term.open(container);
+
+      function postToHost(payload) {
+        if (window.chrome && window.chrome.webview) {
+          window.chrome.webview.postMessage(payload);
+        }
+      }
+
+      function decodeBase64ToBytes(b64) {
+        if (!b64) return new Uint8Array(0);
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        return bytes;
+      }
+
+      let lastCols = 0;
+      let lastRows = 0;
+      let fitTimer = null;
+
+      function doFit(forceNotify) {
+        try {
+          fitAddon.fit();
+          const cols = Math.max(20, term.cols || 120);
+          const rows = Math.max(6, term.rows || 30);
+          if (forceNotify || cols !== lastCols || rows !== lastRows) {
+            lastCols = cols;
+            lastRows = rows;
+            postToHost({ type: 'resize', cols, rows });
+          }
+        } catch (_) {}
+      }
+
+      function scheduleFit() {
+        if (fitTimer) clearTimeout(fitTimer);
+        fitTimer = setTimeout(() => doFit(false), 35);
+      }
+
+      term.onData(data => {
+        postToHost({ type: 'input', data });
+      });
+
+      term.attachCustomKeyEventHandler(ev => {
+        if (ev.type !== 'keydown') return true;
+        // Ctrl+Shift+C or Ctrl+C with active selection copies instead of sending SIGINT
+        if (ev.ctrlKey && (ev.key === 'C' || (ev.key === 'c' && term.hasSelection()))) {
+          const sel = term.getSelection();
+          if (sel && navigator.clipboard) {
+            navigator.clipboard.writeText(sel).catch(() => {});
+            term.clearSelection();
+            return false;
+          }
+        }
+        // Ctrl+Shift+V or Ctrl+V pastes from clipboard into ConPTY
+        if (ev.ctrlKey && (ev.key === 'V' || ev.key === 'v')) {
+          if (navigator.clipboard && navigator.clipboard.readText) {
+            navigator.clipboard.readText().then(text => {
+              if (text) postToHost({ type: 'input', data: text });
+            }).catch(() => {});
+            return false;
+          }
+        }
+        return true;
+      });
+
+      container.addEventListener('contextmenu', ev => {
+        ev.preventDefault();
+        const sel = term.getSelection();
+        if (sel && navigator.clipboard) {
+          navigator.clipboard.writeText(sel).catch(() => {});
+          term.clearSelection();
+        } else if (navigator.clipboard && navigator.clipboard.readText) {
+          navigator.clipboard.readText().then(text => {
+            if (text) postToHost({ type: 'input', data: text });
+          }).catch(() => {});
+        }
+      });
+
+      const ro = new ResizeObserver(() => scheduleFit());
+      ro.observe(container);
+      window.addEventListener('resize', scheduleFit);
+
+      if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.addEventListener('message', ev => {
+          const msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+          if (!msg || !msg.type) return;
+          switch (msg.type) {
+            case 'write':
+              term.write(decodeBase64ToBytes(msg.data));
+              break;
+            case 'reset_and_write':
+              term.reset();
+              if (msg.data) term.write(decodeBase64ToBytes(msg.data));
+              term.scrollToBottom();
+              break;
+            case 'clear':
+              term.clear();
+              break;
+            case 'theme':
+              if (msg.theme) {
+                term.options.theme = msg.theme;
+                if (msg.theme.background) {
+                  document.documentElement.style.background = msg.theme.background;
+                  document.body.style.background = msg.theme.background;
+                }
+              }
+              if (typeof msg.fontSize === 'number' && msg.fontSize >= 10 && msg.fontSize <= 24) {
+                term.options.fontSize = msg.fontSize;
+              }
+              scheduleFit();
+              break;
+            case 'focus':
+              term.focus();
+              scheduleFit();
+              break;
+            case 'fit':
+              doFit(true);
+              break;
+          }
+        });
+      }
+
+      requestAnimationFrame(() => {
+        doFit(true);
+        postToHost({ type: 'ready', cols: lastCols || 120, rows: lastRows || 30 });
+      });
+    })();
+  </script>
+</body>
+</html>

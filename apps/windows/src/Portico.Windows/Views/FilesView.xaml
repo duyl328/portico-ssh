@@ -136,6 +136,7 @@
                             <ContextMenu>
                                 <MenuItem Header="新建文件夹" Click="OnNewFolderClick"/>
                                 <MenuItem Header="新建空文件" Click="OnNewFileClick"/>
+                                <MenuItem Header="新建符号链接…" Click="OnNewSymlinkClick"/>
                             </ContextMenu>
                         </Button.ContextMenu>
                     </Button>
@@ -219,6 +220,8 @@
                             <ContextMenu>
                                 <MenuItem Header="新建文件夹" Click="OnNewFolderClick"/>
                                 <MenuItem Header="新建空文件" Click="OnNewFileClick"/>
+                                <MenuItem Header="新建符号链接…" Click="OnNewSymlinkClick"/>
+                                <MenuItem x:Name="MenuListPaste" Header="粘贴到此处" Click="OnPasteClipboardClick" IsEnabled="False"/>
                                 <MenuItem Header="上传本地文件…" Click="OnUploadClick"/>
                                 <Separator/>
                                 <MenuItem Header="在此目录打开终端" Click="OnTerminalHereClick"/>
@@ -236,6 +239,8 @@
                         <ContextMenu>
                             <MenuItem Header="新建文件夹" Click="OnNewFolderClick"/>
                             <MenuItem Header="新建空文件" Click="OnNewFileClick"/>
+                            <MenuItem Header="新建符号链接…" Click="OnNewSymlinkClick"/>
+                            <MenuItem x:Name="MenuGridPaste" Header="粘贴到此处" Click="OnPasteClipboardClick" IsEnabled="False"/>
                             <MenuItem Header="上传本地文件…" Click="OnUploadClick"/>
                             <Separator/>
                             <MenuItem Header="在此目录打开终端" Click="OnTerminalHereClick"/>

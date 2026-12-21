@@ -124,6 +124,18 @@ public partial class TunnelsView : UserControl
             };
             btns.Children.Add(btnCopy);
 
+            var btnAuto = new Button
+            {
+                Content = r.AutoStart ? "自启: 开" : "自启: 关",
+                Style = (Style)FindResource("SecondaryButton"),
+                Padding = new Thickness(8, 2.5, 8, 2.5),
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 5, 0),
+                ToolTip = "切换重启或休眠唤醒后是否自动恢复此转发规则"
+            };
+            btnAuto.Click += async (_, _) => await ToggleRuleAutoStartAsync(r.Id, !r.AutoStart);
+            btns.Children.Add(btnAuto);
+
             var btnToggle = new Button
             {
                 Content = item.Active ? "停止" : "启动",
@@ -403,6 +415,22 @@ public partial class TunnelsView : UserControl
             await RefreshAsync();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"创建转发规则失败: {ex.Message}"); }
+    }
+
+    private async Task ToggleRuleAutoStartAsync(string id, bool nextAutoStart)
+    {
+        if (_client is null) return;
+        try
+        {
+            await _client.CallRawAsync("tunnel.rule_update_auto_start", new Dictionary<string, object?>
+            {
+                ["id"] = id,
+                ["auto_start"] = nextAutoStart
+            });
+            ToastRequested?.Invoke(nextAutoStart ? "已开启自动恢复" : "已关闭自动恢复");
+            await RefreshAsync();
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"切换自动恢复失败: {ex.Message}"); }
     }
 
     private async Task ToggleRuleAsync(string id, bool currentlyActive)

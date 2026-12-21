@@ -274,5 +274,95 @@ await RunTest("Multi-monitor PerMonitorV2 text formatting & device-pixel scroll 
     return Task.CompletedTask;
 });
 
+await RunTest("TerminalBridge xterm.js framing, bounded VT buffer & ANSI theme payloads", () =>
+{
+    byte[] sample = Encoding.UTF8.GetBytes("\x1b[32mhello 世界\x1b[0m\r\n");
+    string writeJson = TerminalBridge.BuildWriteMessage(sample);
+    var writeNode = JsonNode.Parse(writeJson)!;
+    Assert(writeNode["type"]!.GetValue<string>() == "write", "write message type");
+    byte[] roundtrip = Convert.FromBase64String(writeNode["data"]!.GetValue<string>());
+    Assert(roundtrip.SequenceEqual(sample), "base64 VT payload exact roundtrip");
+
+    var rawBuf = new List<byte>();
+    TerminalBridge.AppendBoundedBytes(rawBuf, new byte[60], maxBytes: 100, keepBytes: 60);
+    TerminalBridge.AppendBoundedBytes(rawBuf, new byte[60], maxBytes: 100, keepBytes: 60);
+    Assert(rawBuf.Count == 60, $"bounded buffer should trim to 60 bytes, got {rawBuf.Count}");
+
+    var darkPal = TerminalPalettes.Resolve("obsidian", AppThemeMode.Dark);
+    var darkThemeNode = JsonNode.Parse(TerminalBridge.BuildThemeMessage(darkPal, 13.0))!;
+    Assert(darkThemeNode["type"]!.GetValue<string>() == "theme", "theme msg type");
+    Assert(darkThemeNode["theme"]!["background"]!.GetValue<string>() == "#15171C", "obsidian bg");
+    Assert(darkThemeNode["theme"]!["green"]!.GetValue<string>() == "#34D399", "dark ansi green");
+
+    var lightPal = TerminalPalettes.Resolve("paper_light", AppThemeMode.Light);
+    var lightThemeNode = JsonNode.Parse(TerminalBridge.BuildThemeMessage(lightPal, 12.0))!;
+    Assert(lightThemeNode["theme"]!["background"]!.GetValue<string>() == "#F8F9FB", "paper light bg");
+    return Task.CompletedTask;
+});
+
+await RunTest("Real Rust daemon JSON schema parity: RemoteFileEntry, TransferJob, ContainerInspectInfo, SftpDirSize", () =>
+{
+    const string fileJson = """
+    {
+      "name": "model.safetensors",
+      "path": "/data/model.safetensors",
+      "is_dir": false,
+      "is_symlink": true,
+      "symlink_target": "/mnt/nvme/model.safetensors",
+      "permissions": "lrwxrwxrwx",
+      "mode": 41471,
+      "size_bytes": 1048576,
+      "modified_at": "2026-12-21T10:00:00Z",
+      "owner": "jimmy",
+      "group": "users"
+    }
+    """;
+    var entry = JsonSerializer.Deserialize<RemoteFileEntry>(fileJson, PorticoJson.Options)!;
+    Assert(entry.Size == 1048576, $"expected size_bytes 1048576, got {entry.Size}");
+    Assert(entry.SymlinkTarget == "/mnt/nvme/model.safetensors", "symlink_target decode");
+    Assert(entry.Owner == "jimmy" && entry.Group == "users", "owner/group decode");
+
+    const string transferJson = """
+    {
+      "id": "t-1",
+      "file_name": "weights.tar.gz",
+      "source_label": "5090-gpu-lab",
+      "target_label": "gomami-jp",
+      "status": { "state": "failed", "message": "connection reset" },
+      "total_bytes": 2000,
+      "completed_bytes": 500,
+      "speed_bytes_per_sec": 12345.0
+    }
+    """;
+    var job = JsonSerializer.Deserialize<TransferJob>(transferJson, PorticoJson.Options)!;
+    Assert(job.Status == "failed", $"expected failed status, got {job.Status}");
+    Assert(job.EffectiveError == "connection reset", "failed message decode");
+    Assert(job.EffectiveBytesTransferred == 500, "completed_bytes decode");
+    Assert(Math.Abs((job.EffectiveSpeedBps ?? 0) - 12345.0) < 0.01, "speed_bytes_per_sec decode");
+    Assert(job.EffectiveLabel.Contains("weights.tar.gz") && job.EffectiveLabel.Contains("5090-gpu-lab"), "effective label");
+
+    const string inspectJson = """
+    {
+      "container_id": "c1",
+      "image": "vllm/vllm-openai:latest",
+      "restart_policy": "unless-stopped",
+      "gpu_memory_mb": 11240,
+      "port_bindings": [{ "host_ip": "127.0.0.1", "host_port": 8000, "container_port": "8000/tcp" }],
+      "mounts": [{ "mount_type": "bind", "source": "/data", "destination": "/models", "read_write": false }],
+      "network_endpoints": [{ "network": "bridge", "ip_address": "172.17.0.2", "gateway": "172.17.0.1" }]
+    }
+    """;
+    var inspect = JsonSerializer.Deserialize<ContainerInspectInfoModel>(inspectJson, PorticoJson.Options)!;
+    Assert(inspect.GpuMemoryMb == 11240, "gpu_memory_mb decode");
+    Assert(inspect.PortBindings.Count == 1 && inspect.PortBindings[0].HostPort == 8000, "port_bindings decode");
+    Assert(inspect.Mounts.Count == 1 && !inspect.Mounts[0].ReadWrite, "mounts decode");
+    Assert(inspect.NetworkEndpoints.Count == 1 && inspect.NetworkEndpoints[0].IpAddress == "172.17.0.2", "network_endpoints decode");
+
+    const string dirSizeJson = """{"host_id":"h1","path":"/srv","total_bytes":40960,"file_count":12}""";
+    var ds = JsonSerializer.Deserialize<SftpDirSizeResultModel>(dirSizeJson, PorticoJson.Options)!;
+    Assert(ds.TotalBytes == 40960 && ds.FileCount == 12, "dir_size decode");
+    return Task.CompletedTask;
+});
+
 Console.WriteLine($"\nResult: {passed} passed, {failed} failed.");
 Environment.Exit(failed == 0 ? 0 : 1);

@@ -32,6 +32,7 @@ public sealed class ConPtySession : IDisposable
     public bool IsRunning { get; private set; }
 
     public event Action<string>? OutputReceived;
+    public event Action<byte[]>? RawOutputReceived;
     public event Action<int>? Exited;
 
     public ConPtySession(string hostId, string hostName, string subtitle)
@@ -163,12 +164,24 @@ public sealed class ConPtySession : IDisposable
             {
                 using var fs = new FileStream(_outRead!, FileAccess.Read, 4096, isAsync: false);
                 byte[] buf = new byte[4096];
+                Decoder utf8Decoder = Encoding.UTF8.GetDecoder();
+                char[] charBuf = new char[4096];
                 while (!ct.IsCancellationRequested)
                 {
                     int n = await fs.ReadAsync(buf.AsMemory(0, buf.Length), ct);
                     if (n <= 0) break;
-                    string chunk = Encoding.UTF8.GetString(buf, 0, n);
-                    OutputReceived?.Invoke(chunk);
+                    if (RawOutputReceived is not null)
+                    {
+                        byte[] copy = new byte[n];
+                        Buffer.BlockCopy(buf, 0, copy, 0, n);
+                        RawOutputReceived.Invoke(copy);
+                    }
+                    if (OutputReceived is not null)
+                    {
+                        int charCount = utf8Decoder.GetChars(buf, 0, n, charBuf, 0, flush: false);
+                        if (charCount > 0)
+                            OutputReceived.Invoke(new string(charBuf, 0, charCount));
+                    }
                 }
             }
             catch

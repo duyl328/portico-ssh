@@ -6,6 +6,8 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
@@ -20,7 +22,8 @@ public partial class TerminalView : UserControl
         public required string Title { get; init; }
         public required string HostId { get; init; }
         public ConPtySession? Pty { get; init; }
-        public StringBuilder Buffer { get; } = new();
+        public StringBuilder PlainBuffer { get; } = new();
+        public List<byte> RawBuffer { get; } = new();
     }
 
     private DaemonClient? _client;
@@ -29,6 +32,15 @@ public partial class TerminalView : UserControl
     private string? _activeTabId;
     private string _terminalThemeId = "obsidian";
     private double _terminalFontSize = 12.5;
+    private bool _headlessFallback;
+    private bool _quickBarPinned;
+
+    private WebView2? _webView;
+    private bool _webViewInitStarted;
+    private bool _webViewReady;
+    private bool _webViewFailed;
+    private short _termCols = 120;
+    private short _termRows = 32;
 
     public event Action<string>? ToastRequested;
     public event Action? SessionsListChanged;
@@ -42,16 +54,29 @@ public partial class TerminalView : UserControl
     public TerminalView()
     {
         InitializeComponent();
-        OutputBox.Text = "点击「+ 新标签」启动原生 ConPTY 交互式 SSH 会话，或直接在下方输入命令执行。\r\n";
+        OutputBox.Text = "点击「+ 新标签」启动原生 ConPTY + xterm.js 交互式终端（完整支持 vim / htop / tmux / ANSI 色彩）。\r\n";
         RenderTabs();
+        SizeChanged += (_, _) =>
+        {
+            if (_webViewReady)
+                PostToXterm(TerminalBridge.BuildFitMessage());
+        };
     }
 
     public void Attach(DaemonClient client) => _client = client;
+
+    public void SetHeadlessFallbackMode(bool headless)
+    {
+        _headlessFallback = headless;
+        UpdateSurfaceVisibility();
+    }
 
     public void SetDrawerMode(bool isDockedDrawer)
     {
         BtnExpandFull.Visibility = isDockedDrawer ? Visibility.Visible : Visibility.Collapsed;
         BtnCollapseDrawer.Visibility = isDockedDrawer ? Visibility.Visible : Visibility.Collapsed;
+        if (_webViewReady)
+            Dispatcher.BeginInvoke(() => PostToXterm(TerminalBridge.BuildFitMessage()));
     }
 
     public List<SidebarTerminalEntry> GetSidebarEntries()
@@ -87,35 +112,163 @@ public partial class TerminalView : UserControl
         TerminalSurface.Background = new SolidColorBrush(palette.Background);
         OutputBox.Foreground = new SolidColorBrush(palette.Foreground);
         OutputBox.FontSize = _terminalFontSize;
+
+        if (_webView is not null)
+            _webView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(palette.Background.R, palette.Background.G, palette.Background.B);
+        if (_webViewReady)
+            PostToXterm(TerminalBridge.BuildThemeMessage(palette, _terminalFontSize));
     }
 
     public void SetHost(HostItem? host) => _host = host;
 
     public void LoadQaFixture(HostItem host, string themeId)
     {
+        _headlessFallback = true;
         _host = host;
         ApplyTerminalAppearance(themeId, 12.5);
         _tabs.Clear();
         var t1 = new TabEntry { Id = "qa-1", Title = $"{host.Name} · LAN", HostId = host.Id };
-        t1.Buffer.AppendLine("Connected to 5090-gpu-lab via LAN (192.168.8.142:22, 14ms) · Named Pipe SSH Agent");
-        t1.Buffer.AppendLine("Welcome to Ubuntu 26.04.1 LTS (GNU/Linux 7.0.0-14-generic x86_64)");
-        t1.Buffer.AppendLine("");
-        t1.Buffer.AppendLine("jimmy@5090-gpu-lab:~/src/portico-linux$ nvidia-smi --query-gpu=name,utilization.gpu,memory.used --format=csv");
-        t1.Buffer.AppendLine("NVIDIA GeForce RTX 5090, 42 %, 11240 MiB / 32607 MiB");
-        t1.Buffer.AppendLine("jimmy@5090-gpu-lab:~/src/portico-linux$ docker ps --format 'table {{.Names}}\\t{{.Status}}'");
-        t1.Buffer.AppendLine("NAMES            STATUS");
-        t1.Buffer.AppendLine("vllm-inference   Up 6 days");
-        t1.Buffer.AppendLine("caddy-proxy      Up 12 days");
-        t1.Buffer.Append("jimmy@5090-gpu-lab:~/src/portico-linux$ _");
+        t1.PlainBuffer.AppendLine("Connected to 5090-gpu-lab via LAN (192.168.8.142:22, 14ms) · VT100 xterm.js + ConPTY");
+        t1.PlainBuffer.AppendLine("Welcome to Ubuntu 26.04.1 LTS (GNU/Linux 7.0.0-14-generic x86_64)");
+        t1.PlainBuffer.AppendLine("");
+        t1.PlainBuffer.AppendLine("jimmy@5090-gpu-lab:~/src/portico-linux$ nvidia-smi --query-gpu=name,utilization.gpu,memory.used --format=csv");
+        t1.PlainBuffer.AppendLine("NVIDIA GeForce RTX 5090, 42 %, 11240 MiB / 32607 MiB");
+        t1.PlainBuffer.AppendLine("jimmy@5090-gpu-lab:~/src/portico-linux$ docker ps --format 'table {{.Names}}\\t{{.Status}}'");
+        t1.PlainBuffer.AppendLine("NAMES            STATUS");
+        t1.PlainBuffer.AppendLine("vllm-inference   Up 6 days");
+        t1.PlainBuffer.AppendLine("caddy-proxy      Up 12 days");
+        t1.PlainBuffer.Append("jimmy@5090-gpu-lab:~/src/portico-linux$ █");
         var t2 = new TabEntry { Id = "qa-2", Title = "gomami-jp · Public", HostId = "h-jp" };
-        t2.Buffer.AppendLine("Connected to gomami-jp via Public (45.77.21.88:22, 42ms)");
-        t2.Buffer.Append("root@gomami-jp:/srv/gateway# _");
+        t2.PlainBuffer.AppendLine("Connected to gomami-jp via Public (45.77.21.88:22, 42ms)");
+        t2.PlainBuffer.Append("root@gomami-jp:/srv/gateway# █");
         _tabs.Add(t1);
         _tabs.Add(t2);
         _activeTabId = t1.Id;
         RenderTabs();
         SyncActiveTabOutput();
         SessionsListChanged?.Invoke();
+    }
+
+    private async Task EnsureWebViewInitializedAsync()
+    {
+        if (_headlessFallback || _webViewFailed || _webViewInitStarted)
+            return;
+
+        string assetsDir = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "Terminal");
+        if (!File.Exists(System.IO.Path.Combine(assetsDir, "terminal.html")))
+        {
+            _webViewFailed = true;
+            UpdateSurfaceVisibility();
+            return;
+        }
+
+        _webViewInitStarted = true;
+        try
+        {
+            var palette = TerminalPalettes.Resolve(_terminalThemeId, ThemeManager.Current);
+            var wv = new WebView2
+            {
+                DefaultBackgroundColor = System.Drawing.Color.FromArgb(palette.Background.R, palette.Background.G, palette.Background.B)
+            };
+            _webView = wv;
+            WebViewHost.Children.Clear();
+            WebViewHost.Children.Add(wv);
+            WebViewHost.Visibility = Visibility.Visible;
+
+            string userDataDir = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Portico", "webview2");
+            Directory.CreateDirectory(userDataDir);
+
+            var env = await CoreWebView2Environment.CreateAsync(null, userDataDir);
+            await wv.EnsureCoreWebView2Async(env);
+
+            wv.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+            wv.CoreWebView2.Settings.AreDevToolsEnabled = false;
+            wv.CoreWebView2.Settings.IsStatusBarEnabled = false;
+            wv.CoreWebView2.Settings.IsZoomControlEnabled = false;
+
+            wv.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                "portico.local",
+                assetsDir,
+                CoreWebView2HostResourceAccessKind.Allow);
+
+            wv.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+            wv.CoreWebView2.Navigate("https://portico.local/terminal.html");
+        }
+        catch
+        {
+            _webViewFailed = true;
+            _webViewReady = false;
+            UpdateSurfaceVisibility();
+        }
+    }
+
+    private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        try
+        {
+            var msg = JsonNode.Parse(e.WebMessageAsJson);
+            string? type = msg?["type"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(type)) return;
+
+            switch (type)
+            {
+                case "ready":
+                    _webViewReady = true;
+                    _termCols = (short)Math.Clamp(msg?["cols"]?.GetValue<int>() ?? 120, 20, 400);
+                    _termRows = (short)Math.Clamp(msg?["rows"]?.GetValue<int>() ?? 32, 6, 150);
+                    ApplyTerminalAppearance(_terminalThemeId, _terminalFontSize);
+                    UpdateSurfaceVisibility();
+                    SyncActiveTabOutput();
+                    ResizeActivePty(_termCols, _termRows);
+                    PostToXterm(TerminalBridge.BuildFocusMessage());
+                    break;
+
+                case "input":
+                    string? data = msg?["data"]?.GetValue<string>();
+                    if (!string.IsNullOrEmpty(data))
+                    {
+                        var active = _tabs.FirstOrDefault(t => t.Id == _activeTabId);
+                        active?.Pty?.SendInput(data);
+                    }
+                    break;
+
+                case "resize":
+                    _termCols = (short)Math.Clamp(msg?["cols"]?.GetValue<int>() ?? _termCols, 20, 400);
+                    _termRows = (short)Math.Clamp(msg?["rows"]?.GetValue<int>() ?? _termRows, 6, 150);
+                    ResizeActivePty(_termCols, _termRows);
+                    break;
+            }
+        }
+        catch { }
+    }
+
+    private void ResizeActivePty(short cols, short rows)
+    {
+        var active = _tabs.FirstOrDefault(t => t.Id == _activeTabId);
+        active?.Pty?.Resize(cols, rows);
+    }
+
+    private void PostToXterm(string jsonMessage)
+    {
+        if (_webViewReady && _webView?.CoreWebView2 is not null)
+        {
+            try { _webView.CoreWebView2.PostWebMessageAsJson(jsonMessage); }
+            catch { }
+        }
+    }
+
+    private void UpdateSurfaceVisibility()
+    {
+        bool useWebView = !_headlessFallback && !_webViewFailed && _webViewReady && _tabs.Count > 0;
+        WebViewHost.Visibility = useWebView ? Visibility.Visible : Visibility.Collapsed;
+        FallbackSurface.Visibility = useWebView ? Visibility.Collapsed : Visibility.Visible;
+
+        bool hasRunningPty = _tabs.Any(t => t.Id == _activeTabId && t.Pty is { IsRunning: true });
+        bool hideQuickBar = useWebView && hasRunningPty && !_quickBarPinned;
+        QuickExecStrip.Visibility = hideQuickBar ? Visibility.Collapsed : Visibility.Visible;
+        TxtModeBadge.Text = useWebView ? "VT100" : (_tabs.Count > 0 ? "CONPTY" : "QUICK EXEC");
     }
 
     public async Task<string?> StartEmbeddedSessionAsync(HostItem? targetHost = null, string? workingDir = null)
@@ -126,6 +279,8 @@ public partial class TerminalView : UserControl
         BtnNewConPty.IsEnabled = false;
         try
         {
+            _ = EnsureWebViewInitializedAsync();
+
             var payload = new Dictionary<string, object?> { ["host"] = host.Id };
             if (!string.IsNullOrWhiteSpace(workingDir))
                 payload["working_dir"] = workingDir;
@@ -141,20 +296,33 @@ public partial class TerminalView : UserControl
                 HostId = host.Id,
                 Pty = pty
             };
-            entry.Buffer.AppendLine($"[ConPTY] 正在连接 {plan.HostName} ({plan.Endpoint.Address}:{plan.Endpoint.Port}, {plan.Endpoint.RttMs}ms)…");
 
-            pty.OutputReceived += chunk =>
+            string banner = $"\x1b[90m[Portico ConPTY] 正在连接 {plan.HostName} ({plan.Endpoint.Address}:{plan.Endpoint.Port}, {plan.Endpoint.RttMs}ms)…\x1b[0m\r\n";
+            byte[] bannerBytes = Encoding.UTF8.GetBytes(banner);
+            TerminalBridge.AppendBoundedBytes(entry.RawBuffer, bannerBytes);
+            entry.PlainBuffer.Append(DisplayFormatters.StripAnsi(banner));
+
+            pty.RawOutputReceived += rawBytes =>
             {
-                string clean = DisplayFormatters.StripAnsi(chunk);
+                string clean = DisplayFormatters.StripAnsi(Encoding.UTF8.GetString(rawBytes));
                 Dispatcher.Invoke(() =>
                 {
-                    entry.Buffer.Append(clean);
-                    if (entry.Buffer.Length > 120_000)
-                        entry.Buffer.Remove(0, entry.Buffer.Length - 80_000);
+                    TerminalBridge.AppendBoundedBytes(entry.RawBuffer, rawBytes);
+                    entry.PlainBuffer.Append(clean);
+                    if (entry.PlainBuffer.Length > 120_000)
+                        entry.PlainBuffer.Remove(0, entry.PlainBuffer.Length - 80_000);
+
                     if (_activeTabId == entry.Id)
                     {
-                        OutputBox.AppendText(clean);
-                        OutputBox.ScrollToEnd();
+                        if (_webViewReady)
+                        {
+                            PostToXterm(TerminalBridge.BuildWriteMessage(rawBytes));
+                        }
+                        else
+                        {
+                            OutputBox.AppendText(clean);
+                            OutputBox.ScrollToEnd();
+                        }
                     }
                 });
             };
@@ -162,23 +330,34 @@ public partial class TerminalView : UserControl
             {
                 Dispatcher.Invoke(() =>
                 {
-                    string msg = $"\r\n[会话已退出，exit code {code}]\r\n";
-                    entry.Buffer.Append(msg);
+                    string msg = $"\r\n\x1b[33m[会话已退出，exit code {code}]\x1b[0m\r\n";
+                    byte[] msgBytes = Encoding.UTF8.GetBytes(msg);
+                    TerminalBridge.AppendBoundedBytes(entry.RawBuffer, msgBytes);
+                    entry.PlainBuffer.Append(DisplayFormatters.StripAnsi(msg));
                     if (_activeTabId == entry.Id)
                     {
-                        OutputBox.AppendText(msg);
-                        OutputBox.ScrollToEnd();
+                        if (_webViewReady)
+                            PostToXterm(TerminalBridge.BuildWriteMessage(msgBytes));
+                        else
+                        {
+                            OutputBox.AppendText(DisplayFormatters.StripAnsi(msg));
+                            OutputBox.ScrollToEnd();
+                        }
                     }
+                    UpdateSurfaceVisibility();
                 });
             };
 
-            pty.StartSsh(plan, porticoBin, _client.DataDir, _client.PipeEndpoint);
+            pty.StartSsh(plan, porticoBin, _client.DataDir, _client.PipeEndpoint, _termCols, _termRows);
             _tabs.Add(entry);
             _activeTabId = entry.Id;
             RenderTabs();
             SyncActiveTabOutput();
             SessionsListChanged?.Invoke();
-            CmdBox.Focus();
+            if (_webViewReady)
+                PostToXterm(TerminalBridge.BuildFocusMessage());
+            else
+                CmdBox.Focus();
             return entry.Id;
         }
         catch (Exception ex)
@@ -222,6 +401,9 @@ public partial class TerminalView : UserControl
         foreach (var t in _tabs)
             t.Pty?.Dispose();
         _tabs.Clear();
+        try { _webView?.Dispose(); } catch { }
+        _webView = null;
+        _webViewReady = false;
     }
 
     private void RenderTabs()
@@ -236,7 +418,7 @@ public partial class TerminalView : UserControl
                 Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
                 VerticalAlignment = VerticalAlignment.Center
             });
-            TxtModeBadge.Text = "QUICK EXEC";
+            UpdateSurfaceVisibility();
             return;
         }
 
@@ -258,7 +440,7 @@ public partial class TerminalView : UserControl
             {
                 Width = 6,
                 Height = 6,
-                Fill = new SolidColorBrush(Color.FromRgb(52, 211, 153)),
+                Fill = new SolidColorBrush(tab.Pty is { IsRunning: false } ? Color.FromRgb(148, 163, 184) : Color.FromRgb(52, 211, 153)),
                 Margin = new Thickness(0, 0, 6, 0),
                 VerticalAlignment = VerticalAlignment.Center
             });
@@ -296,7 +478,7 @@ public partial class TerminalView : UserControl
             };
             SessionTabsPanel.Children.Add(pill);
         }
-        TxtModeBadge.Text = "CONPTY";
+        UpdateSurfaceVisibility();
     }
 
     private void CloseTab(string tabId)
@@ -314,15 +496,25 @@ public partial class TerminalView : UserControl
 
     private void SyncActiveTabOutput()
     {
+        UpdateSurfaceVisibility();
         var tab = _tabs.FirstOrDefault(t => t.Id == _activeTabId);
         if (tab is not null)
         {
-            OutputBox.Text = tab.Buffer.ToString();
-            OutputBox.ScrollToEnd();
+            if (_webViewReady)
+            {
+                PostToXterm(TerminalBridge.BuildResetAndWriteMessage(tab.RawBuffer.ToArray()));
+                ResizeActivePty(_termCols, _termRows);
+                PostToXterm(TerminalBridge.BuildFocusMessage());
+            }
+            else
+            {
+                OutputBox.Text = tab.PlainBuffer.ToString();
+                OutputBox.ScrollToEnd();
+            }
         }
         else
         {
-            OutputBox.Text = "点击「+ 新标签」启动原生 ConPTY 交互式 SSH 会话，或直接在下方输入命令执行。\r\n";
+            OutputBox.Text = "点击「+ 新标签」启动原生 ConPTY + xterm.js 交互式终端（完整支持 vim / htop / tmux / ANSI 色彩）。\r\n";
         }
     }
 
@@ -332,6 +524,8 @@ public partial class TerminalView : UserControl
         if (activeTab?.Pty is { IsRunning: true })
         {
             activeTab.Pty.SendInput(command + "\r");
+            if (_webViewReady)
+                PostToXterm(TerminalBridge.BuildFocusMessage());
             return;
         }
         await ExecuteQuickCommandAsync(command);
@@ -415,6 +609,14 @@ public partial class TerminalView : UserControl
         activeTab?.Pty?.SendInput("\x03");
     }
 
+    private void OnToggleQuickBarClick(object sender, RoutedEventArgs e)
+    {
+        _quickBarPinned = !_quickBarPinned;
+        UpdateSurfaceVisibility();
+        if (QuickExecStrip.Visibility == Visibility.Visible)
+            CmdBox.Focus();
+    }
+
     private async void OnRunClick(object sender, RoutedEventArgs e)
     {
         string cmd = CmdBox.Text.Trim();
@@ -443,8 +645,11 @@ public partial class TerminalView : UserControl
     private void OnClearClick(object sender, RoutedEventArgs e)
     {
         var tab = _tabs.FirstOrDefault(t => t.Id == _activeTabId);
-        tab?.Buffer.Clear();
+        tab?.PlainBuffer.Clear();
+        tab?.RawBuffer.Clear();
         OutputBox.Clear();
+        if (_webViewReady)
+            PostToXterm(TerminalBridge.BuildClearMessage());
     }
 
     private void OnExpandFullClick(object sender, RoutedEventArgs e)

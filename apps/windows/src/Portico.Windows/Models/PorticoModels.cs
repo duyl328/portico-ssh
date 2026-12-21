@@ -176,6 +176,60 @@ public sealed class ContainerSummary
     [JsonPropertyName("ports")] public string? Ports { get; set; }
     [JsonPropertyName("cpu_percent")] public double? CpuPercent { get; set; }
     [JsonPropertyName("memory_usage")] public string? MemoryUsage { get; set; }
+    [JsonPropertyName("memory_used_bytes")] public ulong? MemoryUsedBytes { get; set; }
+    [JsonPropertyName("memory_limit_bytes")] public ulong? MemoryLimitBytes { get; set; }
+    [JsonPropertyName("memory_percent")] public double? MemoryPercent { get; set; }
+    [JsonPropertyName("net_io")] public string? NetIo { get; set; }
+    [JsonPropertyName("block_io")] public string? BlockIo { get; set; }
+
+    [JsonIgnore]
+    public string? EffectiveMemoryDisplay =>
+        !string.IsNullOrWhiteSpace(MemoryUsage)
+            ? MemoryUsage
+            : MemoryUsedBytes is not null
+                ? DisplayFormatters.FormatBytes(MemoryUsedBytes)
+                : null;
+}
+
+public sealed class ContainerMountModel
+{
+    [JsonPropertyName("mount_type")] public string MountType { get; set; } = "bind";
+    [JsonPropertyName("source")] public string Source { get; set; } = "";
+    [JsonPropertyName("destination")] public string Destination { get; set; } = "";
+    [JsonPropertyName("read_write")] public bool ReadWrite { get; set; } = true;
+}
+
+public sealed class ContainerPortBindingModel
+{
+    [JsonPropertyName("host_ip")] public string HostIp { get; set; } = "";
+    [JsonPropertyName("host_port")] public int HostPort { get; set; }
+    [JsonPropertyName("container_port")] public string ContainerPort { get; set; } = "";
+}
+
+public sealed class ContainerNetworkEndpointModel
+{
+    [JsonPropertyName("network")] public string Network { get; set; } = "";
+    [JsonPropertyName("ip_address")] public string IpAddress { get; set; } = "";
+    [JsonPropertyName("gateway")] public string? Gateway { get; set; }
+}
+
+public sealed class ContainerInspectInfoModel
+{
+    [JsonPropertyName("container_id")] public string ContainerId { get; set; } = "";
+    [JsonPropertyName("full_id")] public string? FullId { get; set; }
+    [JsonPropertyName("image")] public string? Image { get; set; }
+    [JsonPropertyName("working_dir")] public string? WorkingDir { get; set; }
+    [JsonPropertyName("command")] public string? Command { get; set; }
+    [JsonPropertyName("compose_project")] public string? ComposeProject { get; set; }
+    [JsonPropertyName("compose_dir")] public string? ComposeDir { get; set; }
+    [JsonPropertyName("size_display")] public string? SizeDisplay { get; set; }
+    [JsonPropertyName("restart_policy")] public string? RestartPolicy { get; set; }
+    [JsonPropertyName("started_at")] public string? StartedAt { get; set; }
+    [JsonPropertyName("networks")] public List<string> Networks { get; set; } = new();
+    [JsonPropertyName("network_endpoints")] public List<ContainerNetworkEndpointModel> NetworkEndpoints { get; set; } = new();
+    [JsonPropertyName("mounts")] public List<ContainerMountModel> Mounts { get; set; } = new();
+    [JsonPropertyName("port_bindings")] public List<ContainerPortBindingModel> PortBindings { get; set; } = new();
+    [JsonPropertyName("gpu_memory_mb")] public ulong? GpuMemoryMb { get; set; }
 }
 
 public sealed class SystemInfo
@@ -235,22 +289,81 @@ public sealed class RemoteFileEntry
     [JsonPropertyName("path")] public string Path { get; set; } = "";
     [JsonPropertyName("is_dir")] public bool IsDir { get; set; }
     [JsonPropertyName("is_symlink")] public bool IsSymlink { get; set; }
-    [JsonPropertyName("size")] public ulong Size { get; set; }
+    [JsonPropertyName("symlink_target")] public string? SymlinkTarget { get; set; }
+    [JsonPropertyName("size_bytes")] public ulong Size { get; set; }
     [JsonPropertyName("permissions")] public string? Permissions { get; set; }
     [JsonPropertyName("mode")] public uint? Mode { get; set; }
     [JsonPropertyName("modified_at")] public string? ModifiedAt { get; set; }
+    [JsonPropertyName("owner")] public string? Owner { get; set; }
+    [JsonPropertyName("group")] public string? Group { get; set; }
+}
+
+public sealed class SftpDirSizeResultModel
+{
+    [JsonPropertyName("host_id")] public string HostId { get; set; } = "";
+    [JsonPropertyName("path")] public string Path { get; set; } = "";
+    [JsonPropertyName("total_bytes")] public ulong TotalBytes { get; set; }
+    [JsonPropertyName("file_count")] public ulong? FileCount { get; set; }
 }
 
 public sealed class TransferJob
 {
     [JsonPropertyName("id")] public string Id { get; set; } = "";
     [JsonPropertyName("kind")] public string Kind { get; set; } = "";
+    [JsonPropertyName("direction")] public string? Direction { get; set; }
+    [JsonPropertyName("file_name")] public string? FileName { get; set; }
+    [JsonPropertyName("source_label")] public string? SourceLabel { get; set; }
+    [JsonPropertyName("target_label")] public string? TargetLabel { get; set; }
     [JsonPropertyName("label")] public string Label { get; set; } = "";
-    [JsonPropertyName("status")] public string Status { get; set; } = "";
+    [JsonPropertyName("status")] public JsonElement? StatusRaw { get; set; }
+    [JsonPropertyName("completed_bytes")] public ulong? CompletedBytes { get; set; }
     [JsonPropertyName("bytes_transferred")] public ulong BytesTransferred { get; set; }
     [JsonPropertyName("total_bytes")] public ulong TotalBytes { get; set; }
+    [JsonPropertyName("speed_bytes_per_sec")] public double? SpeedBytesPerSec { get; set; }
     [JsonPropertyName("speed_bps")] public double? SpeedBps { get; set; }
     [JsonPropertyName("error")] public string? Error { get; set; }
+
+    [JsonIgnore]
+    public string Status
+    {
+        get
+        {
+            if (StatusRaw is { ValueKind: JsonValueKind.String } s)
+                return s.GetString() ?? "";
+            if (StatusRaw is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("state", out var st))
+                return st.GetString() ?? "";
+            return "";
+        }
+        set => StatusRaw = JsonSerializer.SerializeToElement(value);
+    }
+
+    [JsonIgnore]
+    public string EffectiveLabel
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(Label)) return Label;
+            string name = string.IsNullOrWhiteSpace(FileName) ? "传输任务" : FileName;
+            if (!string.IsNullOrWhiteSpace(SourceLabel) && !string.IsNullOrWhiteSpace(TargetLabel))
+                return $"{name} ({SourceLabel} → {TargetLabel})";
+            return name;
+        }
+    }
+
+    [JsonIgnore] public ulong EffectiveBytesTransferred => CompletedBytes ?? BytesTransferred;
+    [JsonIgnore] public double? EffectiveSpeedBps => SpeedBytesPerSec ?? SpeedBps;
+
+    [JsonIgnore]
+    public string? EffectiveError
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(Error)) return Error;
+            if (StatusRaw is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("message", out var msg))
+                return msg.GetString();
+            return null;
+        }
+    }
 }
 
 public sealed class BundledHelperInfo

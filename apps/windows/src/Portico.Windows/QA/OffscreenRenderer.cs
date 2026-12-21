@@ -347,7 +347,31 @@ public static class OffscreenRenderer
             new() { Level = "info", Category = "ai", Event = "approval.queued", Host = "5090-gpu-lab", Detail = "L3 fuse intercepted sudo command" }
         };
 
-        string dockerInspect = "{\n  \"name\": \"vllm-inference\",\n  \"image\": \"vllm/vllm-openai:latest\",\n  \"state\": \"running\",\n  \"restart_policy\": \"unless-stopped\",\n  \"gpu_vram_mb\": 11240,\n  \"ports\": [\"127.0.0.1:8000->8000/tcp\"],\n  \"mounts\": [\"/data/models:/models:ro\"]\n}";
+        string dockerInspect = """
+        {
+          "container_id": "c1a2b3",
+          "full_id": "c1a2b3d4e5f67890abcdef1234567890",
+          "image": "vllm/vllm-openai:latest",
+          "working_dir": "/workspace",
+          "command": "python3 -m vllm.entrypoints.openai.api_server --model /models/Qwen3-32B",
+          "compose_project": "llm-serving",
+          "compose_dir": "/srv/portico-prod",
+          "size_display": "1.24GB (virtual 14.8GB)",
+          "restart_policy": "unless-stopped",
+          "started_at": "2026-12-15T08:12:04Z",
+          "gpu_memory_mb": 11240,
+          "port_bindings": [
+            { "host_ip": "127.0.0.1", "host_port": 8000, "container_port": "8000/tcp" }
+          ],
+          "mounts": [
+            { "mount_type": "bind", "source": "/data/models", "destination": "/models", "read_write": false },
+            { "mount_type": "volume", "source": "vllm-cache", "destination": "/root/.cache", "read_write": true }
+          ],
+          "network_endpoints": [
+            { "network": "llm-serving_default", "ip_address": "172.22.0.4", "gateway": "172.22.0.1" }
+          ]
+        }
+        """;
 
         var tunnelRules = new List<PortForwardRuleStatusModel>
         {

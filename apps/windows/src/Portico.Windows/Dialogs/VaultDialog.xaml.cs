@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
@@ -14,12 +15,17 @@ public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
     private readonly DaemonClient _client;
     private readonly WindowsKeyStore _keyStore;
     private bool _initialized;
+    private bool _unlocked;
+    private string? _revealedPlaintext;
+    private bool _revealUnmasked;
 
-    public VaultDialog(DaemonClient client, WindowsKeyStore keyStore)
+    public VaultDialog(DaemonClient client, WindowsKeyStore keyStore, bool openAddForm = false)
     {
         InitializeComponent();
         _client = client;
         _keyStore = keyStore;
+        if (openAddForm)
+            AddSecretCard.Visibility = Visibility.Visible;
         Loaded += async (_, _) =>
         {
             ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
@@ -39,15 +45,21 @@ public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
         {
             JsonNode? st = await _client.CallRawAsync("vault.status");
             _initialized = st?["initialized"]?.GetValue<bool>() == true;
-            bool unlocked = st?["unlocked"]?.GetValue<bool>() == true;
+            _unlocked = st?["unlocked"]?.GetValue<bool>() == true;
             int count = st?["secret_count"]?.GetValue<int>() ?? 0;
             TxtVaultState.Text = !_initialized
                 ? "尚未初始化 · 点击「DPAPI 自动」或输入主密码完成初始化"
-                : unlocked
+                : _unlocked
                     ? $"已解锁 · 共保存 {count} 条加密凭据 · Argon2id + XChaCha20-Poly1305 保护"
                     : "已锁定 · 解锁后可管理托管密钥与密码";
             BtnUnlock.Content = _initialized ? "解锁" : "初始化";
-            await RefreshSecretsAsync(unlocked);
+            BtnShowAddForm.IsEnabled = _unlocked;
+            if (!_unlocked)
+            {
+                AddSecretCard.Visibility = Visibility.Collapsed;
+                ClearRevealState();
+            }
+            await RefreshSecretsAsync(_unlocked);
         }
         catch (Exception ex)
         {
@@ -76,7 +88,7 @@ public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
             {
                 SecretsPanel.Children.Add(new TextBlock
                 {
-                    Text = "尚未保存任何密钥或凭据。",
+                    Text = "尚未保存任何密钥或凭据。点击右上角「+ 新增 / 导入凭据」添加。",
                     Foreground = (Brush)FindResource("TextMutedBrush"),
                     FontSize = 12
                 });
@@ -87,7 +99,8 @@ public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
             {
                 string id = item?["id"]?.GetValue<string>() ?? "";
                 string name = item?["name"]?.GetValue<string>() ?? "凭据";
-                string kind = item?["kind"]?.GetValue<string>() ?? "key";
+                string kind = item?["kind"]?.GetValue<string>() ?? "ssh_private_key";
+                string kindLabel = kind == "password" ? "密码" : "SSH 私钥";
 
                 var rowBorder = new Border
                 {
@@ -96,6 +109,19 @@ public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
                     Padding = new Thickness(2, 7, 2, 7)
                 };
                 var dp = new DockPanel();
+                var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+                var btnReveal = new Button
+                {
+                    Content = "查看",
+                    Style = (Style)FindResource("SecondaryButton"),
+                    Padding = new Thickness(9, 2.5, 9, 2.5),
+                    FontSize = 11.5,
+                    Margin = new Thickness(0, 0, 6, 0)
+                };
+                btnReveal.Click += async (_, _) => await RevealSecretAsync(id, name);
+                btns.Children.Add(btnReveal);
+
                 var btnDel = new Button
                 {
                     Content = "删除",
@@ -105,15 +131,26 @@ public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
                 };
                 btnDel.Click += async (_, _) =>
                 {
-                    await _client.CallRawAsync("vault.delete_secret", new Dictionary<string, object?> { ["id"] = id });
-                    await RefreshAsync();
+                    if (!ConfirmDialog.ShowConfirm(this, "删除凭据",
+                            $"确定从加密密钥库永久删除「{name}」？",
+                            confirmLabel: "确认删除", isDestructive: true))
+                        return;
+                    try
+                    {
+                        await _client.CallRawAsync("vault.delete_secret", new Dictionary<string, object?> { ["query"] = id });
+                        ClearRevealState();
+                        await RefreshAsync();
+                    }
+                    catch (Exception ex) { ConfirmDialog.ShowInfo(this, "删除失败", ex.Message); }
                 };
-                DockPanel.SetDock(btnDel, Dock.Right);
-                dp.Children.Add(btnDel);
+                btns.Children.Add(btnDel);
+
+                DockPanel.SetDock(btns, Dock.Right);
+                dp.Children.Add(btns);
 
                 dp.Children.Add(new TextBlock
                 {
-                    Text = $"{name}  ({kind})",
+                    Text = $"{name}  ({kindLabel})",
                     FontSize = 12.5,
                     VerticalAlignment = VerticalAlignment.Center,
                     Foreground = (Brush)FindResource("TextPrimaryBrush")
@@ -123,6 +160,166 @@ public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
             }
         }
         catch { }
+    }
+
+    private async Task RevealSecretAsync(string id, string name)
+    {
+        if (!ConfirmDialog.ShowConfirm(this, "安全查看凭据",
+                $"确定解密并查看「{name}」的敏感内容？\n（默认遮罩显示，关闭窗口后自动清空内存引用）",
+                confirmLabel: "解密查看"))
+            return;
+        try
+        {
+            JsonNode? res = await _client.CallRawAsync("vault.reveal_secret", new Dictionary<string, object?> { ["query"] = id });
+            var payload = res?["payload"];
+            string? kind = payload?["kind"]?.GetValue<string>();
+            _revealedPlaintext = kind == "password"
+                ? payload?["password"]?.GetValue<string>() ?? ""
+                : payload?["private_key_pem"]?.GetValue<string>() ?? "";
+            _revealUnmasked = false;
+            TxtRevealTitle.Text = $"已解密凭据 · {name}（{(kind == "password" ? "登录密码" : "SSH 私钥")}）";
+            UpdateRevealText();
+            RevealCard.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            ConfirmDialog.ShowInfo(this, "查看凭据失败", ex.Message);
+        }
+    }
+
+    private void UpdateRevealText()
+    {
+        if (string.IsNullOrEmpty(_revealedPlaintext))
+        {
+            RevealValueBox.Text = "";
+            return;
+        }
+        RevealValueBox.Text = _revealUnmasked
+            ? _revealedPlaintext
+            : new string('•', Math.Clamp(_revealedPlaintext.Length, 12, 48));
+        BtnRevealToggleMask.Content = _revealUnmasked ? "隐藏明文" : "显示明文";
+    }
+
+    private void ClearRevealState()
+    {
+        _revealedPlaintext = null;
+        _revealUnmasked = false;
+        RevealValueBox.Text = "";
+        RevealCard.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnToggleRevealMaskClick(object sender, RoutedEventArgs e)
+    {
+        _revealUnmasked = !_revealUnmasked;
+        UpdateRevealText();
+    }
+
+    private void OnCopyRevealedClick(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(_revealedPlaintext))
+        {
+            Clipboard.SetText(_revealedPlaintext);
+            ConfirmDialog.ShowInfo(this, "已复制到剪贴板", "凭据明文已复制，请在使用后及时清理剪贴板历史。");
+        }
+    }
+
+    private void OnCloseRevealClick(object sender, RoutedEventArgs e) => ClearRevealState();
+
+    private void OnToggleAddFormClick(object sender, RoutedEventArgs e)
+    {
+        if (!_unlocked && AddSecretCard.Visibility != Visibility.Visible)
+        {
+            ConfirmDialog.ShowInfo(this, "密钥库已锁定", "请先解锁密钥库后再新增或导入凭据。");
+            return;
+        }
+        AddSecretCard.Visibility = AddSecretCard.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnNewSecretKindChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (NewKeyInputs is null || NewPasswordInputs is null) return;
+        string kind = (NewSecretKindCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "ssh_private_key";
+        NewKeyInputs.Visibility = kind == "ssh_private_key" ? Visibility.Visible : Visibility.Collapsed;
+        NewPasswordInputs.Visibility = kind == "password" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnLoadKeyFileClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "选择本地 SSH 私钥文件",
+            InitialDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh")
+        };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            NewKeyPemBox.Text = File.ReadAllText(dlg.FileName);
+            if (string.IsNullOrWhiteSpace(NewSecretNameBox.Text))
+                NewSecretNameBox.Text = Path.GetFileName(dlg.FileName);
+        }
+        catch (Exception ex)
+        {
+            ConfirmDialog.ShowInfo(this, "读取私钥文件失败", ex.Message);
+        }
+    }
+
+    private async void OnSaveSecretClick(object sender, RoutedEventArgs e)
+    {
+        string name = NewSecretNameBox.Text.Trim();
+        if (string.IsNullOrEmpty(name))
+        {
+            ConfirmDialog.ShowInfo(this, "缺少名称", "请先填写凭据名称。");
+            return;
+        }
+
+        string kind = (NewSecretKindCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "ssh_private_key";
+        Dictionary<string, object?> payload;
+        if (kind == "password")
+        {
+            string pwd = NewPasswordBox.Password;
+            if (string.IsNullOrEmpty(pwd))
+            {
+                ConfirmDialog.ShowInfo(this, "缺少密码", "请输入要保存的登录密码。");
+                return;
+            }
+            payload = new Dictionary<string, object?> { ["kind"] = "password", ["password"] = pwd };
+        }
+        else
+        {
+            string pem = NewKeyPemBox.Text.Trim();
+            if (string.IsNullOrEmpty(pem))
+            {
+                ConfirmDialog.ShowInfo(this, "缺少私钥内容", "请粘贴 SSH 私钥 PEM 内容或点击「从私钥文件读取…」。");
+                return;
+            }
+            payload = new Dictionary<string, object?> { ["kind"] = "ssh_private_key", ["private_key_pem"] = pem };
+            if (!string.IsNullOrEmpty(NewKeyPassphraseBox.Password))
+                payload["passphrase"] = NewKeyPassphraseBox.Password;
+        }
+
+        BtnSaveSecret.IsEnabled = false;
+        try
+        {
+            await _client.CallRawAsync("vault.put_secret", new Dictionary<string, object?>
+            {
+                ["name"] = name,
+                ["payload"] = payload
+            });
+            NewSecretNameBox.Clear();
+            NewKeyPemBox.Clear();
+            NewKeyPassphraseBox.Clear();
+            NewPasswordBox.Clear();
+            AddSecretCard.Visibility = Visibility.Collapsed;
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            ConfirmDialog.ShowInfo(this, "保存凭据失败", ex.Message);
+        }
+        finally
+        {
+            BtnSaveSecret.IsEnabled = true;
+        }
     }
 
     private async void OnUnlockClick(object sender, RoutedEventArgs e)

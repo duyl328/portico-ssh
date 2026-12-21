@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
@@ -321,7 +322,7 @@ public partial class SettingsView : UserControl
             || !ulong.TryParse(KeepaliveIntBox.Text, out ulong kaInt)
             || !uint.TryParse(KeepaliveMaxBox.Text, out uint kaMax))
         {
-            ToastRequested?.Invoke("Invalid numeric value in network policy");
+            ToastRequested?.Invoke("网络策略中包含无效数字");
             return;
         }
         try
@@ -333,9 +334,9 @@ public partial class SettingsView : UserControl
                 ["keepalive_interval_secs"] = kaInt,
                 ["keepalive_count_max"] = kaMax
             });
-            ToastRequested?.Invoke("Saved connection & network policy");
+            ToastRequested?.Invoke("已保存连接与网络策略");
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"Save policy failed: {ex.Message}"); }
+        catch (Exception ex) { ToastRequested?.Invoke($"保存网络策略失败: {ex.Message}"); }
     }
 
     private async void OnResetPoolClick(object sender, RoutedEventArgs e)
@@ -344,9 +345,9 @@ public partial class SettingsView : UserControl
         try
         {
             await _client.CallRawAsync("daemon.reset_pool");
-            ToastRequested?.Invoke("Cleared SSH connection pool");
+            ToastRequested?.Invoke("已重置 SSH 连接池");
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"Reset pool failed: {ex.Message}"); }
+        catch (Exception ex) { ToastRequested?.Invoke($"重置连接池失败: {ex.Message}"); }
     }
 
     private async void OnInstallAgentsClick(object sender, RoutedEventArgs e)
@@ -357,10 +358,28 @@ public partial class SettingsView : UserControl
         {
             await _client.CallRawAsync("agent.install", new Dictionary<string, object?> { ["include_mcp"] = true });
             await RefreshAsync();
-            ToastRequested?.Invoke("Installed Portico Skill & MCP into detected AI agents");
+            ToastRequested?.Invoke("已将 Portico Skill 与 MCP 同步至本机 AI Agent");
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"Agent install failed: {ex.Message}"); }
+        catch (Exception ex) { ToastRequested?.Invoke($"同步 AI Agent 失败: {ex.Message}"); }
         finally { BtnInstallAgents.IsEnabled = true; }
+    }
+
+    private async void OnUninstallAgentsClick(object sender, RoutedEventArgs e)
+    {
+        if (_client is null) return;
+        if (!ConfirmDialog.ShowConfirm(Window.GetWindow(this), "卸载 AI Agent 集成",
+                "确定从本机已检测到的 AI Agent 中移除 Portico Skill 与 MCP 配置？",
+                confirmLabel: "确认卸载", isDestructive: true))
+            return;
+        BtnUninstallAgents.IsEnabled = false;
+        try
+        {
+            await _client.CallRawAsync("agent.uninstall", new Dictionary<string, object?>());
+            await RefreshAsync();
+            ToastRequested?.Invoke("已卸载本机 AI Agent 的 Portico 集成");
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"卸载集成失败: {ex.Message}"); }
+        finally { BtnUninstallAgents.IsEnabled = true; }
     }
 
     private async void OnVerboseChanged(object sender, RoutedEventArgs e)
@@ -386,9 +405,9 @@ public partial class SettingsView : UserControl
         {
             string? path = await _telemetry.ExportDiagnosticBundleAsync(DiagNoteBox.Text);
             DiagNoteBox.Clear();
-            ToastRequested?.Invoke(string.IsNullOrWhiteSpace(path) ? "Exported diagnostic bundle" : $"Exported: {System.IO.Path.GetFileName(path)}");
+            ToastRequested?.Invoke(string.IsNullOrWhiteSpace(path) ? "已导出脱敏诊断包" : $"已导出诊断包：{System.IO.Path.GetFileName(path)}");
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"Diag export failed: {ex.Message}"); }
+        catch (Exception ex) { ToastRequested?.Invoke($"导出诊断包失败: {ex.Message}"); }
         finally { BtnExportDiag.IsEnabled = true; }
     }
 

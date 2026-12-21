@@ -3,8 +3,8 @@
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  xmlns:controls="clr-namespace:Portico.Windows.Controls"
-                 Title="凭据密钥库 Vault" Width="560" Height="510"
-                 WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+                 Title="凭据密钥库 Vault" Width="620" Height="640"
+                 WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip" MinWidth="560" MinHeight="520"
                  ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
                  UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled"
                  Background="{DynamicResource WorkspaceBgBrush}">
@@ -37,14 +37,16 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
             <TextBlock Grid.Row="0" x:Name="TxtVaultState" Text="正在检测密钥库状态…" FontSize="12"
-                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,12"/>
+                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,10"/>
 
             <!-- Unlock / Lock controls -->
-            <Border Grid.Row="1" Style="{StaticResource CardBorder}" Padding="14,12" Margin="0,0,0,12">
+            <Border Grid.Row="1" Style="{StaticResource CardBorder}" Padding="14,11" Margin="0,0,0,10">
                 <StackPanel>
                     <TextBlock Text="主密码解锁（或使用 Windows DPAPI 自动解锁）" FontSize="12" FontWeight="SemiBold"
                                Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,8"/>
@@ -59,11 +61,81 @@
                 </StackPanel>
             </Border>
 
+            <!-- Collapsible Add / Import Secret Card -->
+            <Border x:Name="AddSecretCard" Grid.Row="2" Style="{StaticResource CardBorder}" Padding="14,12" Margin="0,0,0,10" Visibility="Collapsed">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <Button DockPanel.Dock="Right" Content="收起" Style="{StaticResource SecondaryButton}" Padding="8,2" FontSize="11" Click="OnToggleAddFormClick"/>
+                        <TextBlock Text="新增 / 导入加密凭据" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="140"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="凭据名称" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                            <TextBox x:Name="NewSecretNameBox" Style="{StaticResource ModernTextBox}" Height="31" VerticalContentAlignment="Center" ToolTip="例如 prod-ed25519 或 router-root-pwd"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="凭据类型" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                            <ComboBox x:Name="NewSecretKindCombo" Height="31" SelectedIndex="0" SelectionChanged="OnNewSecretKindChanged">
+                                <ComboBoxItem Content="SSH 私钥" Tag="ssh_private_key"/>
+                                <ComboBoxItem Content="登录密码" Tag="password"/>
+                            </ComboBox>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- SSH Private Key Inputs -->
+                    <StackPanel x:Name="NewKeyInputs">
+                        <DockPanel Margin="0,0,0,4">
+                            <Button DockPanel.Dock="Right" Content="从私钥文件读取…" Style="{StaticResource SecondaryButton}" Padding="8,2" FontSize="11" Click="OnLoadKeyFileClick"/>
+                            <TextBlock Text="私钥 PEM 内容（仅加密写入 Vault，不落明文）" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <TextBox x:Name="NewKeyPemBox" Style="{StaticResource ModernTextBox}" Height="74" AcceptsReturn="True" TextWrapping="Wrap"
+                                 VerticalScrollBarVisibility="Auto" FontFamily="{StaticResource MonoFont}" FontSize="11" Margin="0,0,0,6"/>
+                        <TextBlock Text="私钥口令 Passphrase（可选）" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                        <PasswordBox x:Name="NewKeyPassphraseBox" Style="{StaticResource ModernPasswordBox}" Height="31" Margin="0,0,0,8"/>
+                    </StackPanel>
+
+                    <!-- Password Input -->
+                    <StackPanel x:Name="NewPasswordInputs" Visibility="Collapsed">
+                        <TextBlock Text="登录密码" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                        <PasswordBox x:Name="NewPasswordBox" Style="{StaticResource ModernPasswordBox}" Height="31" Margin="0,0,0,8"/>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="BtnSaveSecret" Content="加密保存到 Vault" Style="{StaticResource PrimaryButton}" Click="OnSaveSecretClick"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Secure Secret Reveal Strip -->
+            <Border x:Name="RevealCard" Grid.Row="3" Style="{StaticResource CardBorder}" Padding="12,10" Margin="0,0,0,10" Visibility="Collapsed">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,6">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="BtnRevealToggleMask" Content="显示明文" Style="{StaticResource SecondaryButton}" Padding="8,2" FontSize="11" Margin="0,0,5,0" Click="OnToggleRevealMaskClick"/>
+                            <Button Content="复制" Style="{StaticResource SecondaryButton}" Padding="8,2" FontSize="11" Margin="0,0,5,0" Click="OnCopyRevealedClick"/>
+                            <Button Content="关闭" Style="{StaticResource SecondaryButton}" Padding="7,2" FontSize="11" Click="OnCloseRevealClick"/>
+                        </StackPanel>
+                        <TextBlock x:Name="TxtRevealTitle" Text="凭据明文" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <TextBox x:Name="RevealValueBox" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="84" VerticalScrollBarVisibility="Auto"
+                             Style="{StaticResource ModernTextBox}" FontFamily="{StaticResource MonoFont}" FontSize="11"/>
+                </StackPanel>
+            </Border>
+
             <!-- Secrets list -->
-            <Border Grid.Row="2" Style="{StaticResource CardBorder}" Padding="14,12">
+            <Border Grid.Row="4" Style="{StaticResource CardBorder}" Padding="14,12">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Text="已存储的密钥与凭据" FontSize="13" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8"/>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <Button x:Name="BtnShowAddForm" DockPanel.Dock="Right" Content="+ 新增 / 导入凭据" Style="{StaticResource PrimaryButton}"
+                                Padding="10,4" FontSize="11.5" Click="OnToggleAddFormClick"/>
+                        <TextBlock Text="已存储的密钥与凭据" FontSize="13" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                    </DockPanel>
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <StackPanel x:Name="SecretsPanel"/>
                     </ScrollViewer>

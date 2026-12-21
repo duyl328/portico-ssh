@@ -118,8 +118,12 @@
                     <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,0,0,14"/>
 
                     <DockPanel Margin="0,0,0,14">
-                        <Button DockPanel.Dock="Right" x:Name="BtnInstallAgents" Content="一键同步 Skill + MCP"
-                                Style="{StaticResource PrimaryButton}" Height="30" Padding="12,4" VerticalAlignment="Center" Click="OnInstallAgentsClick"/>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="BtnUninstallAgents" Content="卸载集成"
+                                    Style="{StaticResource DangerButton}" Height="30" Padding="10,4" Margin="0,0,8,0" VerticalAlignment="Center" Click="OnUninstallAgentsClick"/>
+                            <Button x:Name="BtnInstallAgents" Content="一键同步 Skill + MCP"
+                                    Style="{StaticResource PrimaryButton}" Height="30" Padding="12,4" VerticalAlignment="Center" Click="OnInstallAgentsClick"/>
+                        </StackPanel>
                         <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
                             <TextBlock Text="本机 AI Agent 集成" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
                             <TextBlock x:Name="TxtAgents" Text="正在扫描本机已安装的 AI Agent…" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0" TextWrapping="Wrap"/>

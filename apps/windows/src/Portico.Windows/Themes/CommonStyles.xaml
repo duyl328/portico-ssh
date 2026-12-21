@@ -1,8 +1,15 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime"
                     xmlns:controls="clr-namespace:Portico.Windows.Controls">
     <FontFamily x:Key="UiFont">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
     <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Courier New</FontFamily>
+
+    <!-- 4-Tier Typography Scale Tokens -->
+    <sys:Double x:Key="FontSizePageTitle">16</sys:Double>
+    <sys:Double x:Key="FontSizeSectionTitle">13.5</sys:Double>
+    <sys:Double x:Key="FontSizeBody">12.5</sys:Double>
+    <sys:Double x:Key="FontSizeCaption">11</sys:Double>
 
     <!-- Sleek Thin Pill ScrollBar (replaces clunky default 17px Win32 scrollbar) -->
     <Style x:Key="ThinScrollThumb" TargetType="Thumb">

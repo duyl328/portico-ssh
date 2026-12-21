@@ -117,9 +117,12 @@ public partial class CommandsView : UserControl
             var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             var btnRun = new Button { Content = "执行", Style = (Style)FindResource("PrimaryButton"), Padding = new Thickness(10, 3.5, 10, 3.5), FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
             btnRun.Click += async (_, _) => await RunAtomicAsync(cmd);
+            var btnEdit = new Button { Content = "编辑", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(8, 3.5, 8, 3.5), FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
+            btnEdit.Click += async (_, _) => await EditCommandAsync(cmd);
             var btnDel = new Button { Content = "删除", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(8, 3.5, 8, 3.5), FontSize = 11 };
             btnDel.Click += async (_, _) => await RemoveCommandAsync(cmd);
             btns.Children.Add(btnRun);
+            btns.Children.Add(btnEdit);
             btns.Children.Add(btnDel);
             DockPanel.SetDock(btns, Dock.Right);
             dock.Children.Add(btns);
@@ -174,10 +177,15 @@ public partial class CommandsView : UserControl
                 Background = (Brush)FindResource("SurfaceAltBgBrush")
             };
             var dock = new DockPanel();
+            var pbBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var btnEditPb = new Button { Content = "编辑", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(8, 3, 8, 3), FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
+            btnEditPb.Click += async (_, _) => await EditPlaybookAsync(pb);
             var btnDel = new Button { Content = "删除", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(8, 3, 8, 3), FontSize = 11 };
             btnDel.Click += async (_, _) => await RemovePlaybookAsync(pb);
-            DockPanel.SetDock(btnDel, Dock.Right);
-            dock.Children.Add(btnDel);
+            pbBtns.Children.Add(btnEditPb);
+            pbBtns.Children.Add(btnDel);
+            DockPanel.SetDock(pbBtns, Dock.Right);
+            dock.Children.Add(pbBtns);
 
             var sp = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
             sp.Children.Add(new TextBlock
@@ -328,6 +336,80 @@ public partial class CommandsView : UserControl
             ToastRequested?.Invoke($"已在 {_host.Name} 执行「{cmd.Name}」");
         }
         catch (Exception ex) { ToastRequested?.Invoke($"执行失败: {ex.Message}"); }
+    }
+
+    private async Task EditCommandAsync(AtomicCommandItem cmd)
+    {
+        if (_client is null) return;
+        var owner = Window.GetWindow(this);
+        var nameDlg = new TextPromptDialog("编辑原子指令", "指令名称:", cmd.Name) { Owner = owner };
+        if (nameDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(nameDlg.Value)) return;
+        var tplDlg = new TextPromptDialog("编辑命令模板", "Shell 命令模板（参数可用 {{param}}）:", cmd.CommandTemplate) { Owner = owner };
+        if (tplDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(tplDlg.Value)) return;
+        var descDlg = new TextPromptDialog("编辑用途说明", "供人与 AI 阅读的简短说明:", cmd.Description) { Owner = owner };
+        if (descDlg.ShowDialog() != true) return;
+        var riskDlg = new TextPromptDialog("风险等级", "请输入 read_only、controlled 或 high_risk:", cmd.RiskLevel) { Owner = owner };
+        if (riskDlg.ShowDialog() != true) return;
+        string risk = riskDlg.Value.Trim().ToLowerInvariant() is "read_only" or "controlled" or "high_risk"
+            ? riskDlg.Value.Trim().ToLowerInvariant()
+            : cmd.RiskLevel;
+
+        try
+        {
+            await _client.CallRawAsync("cmd.update", new Dictionary<string, object?>
+            {
+                ["query"] = cmd.Id,
+                ["name"] = nameDlg.Value.Trim(),
+                ["command_template"] = tplDlg.Value.Trim(),
+                ["description"] = descDlg.Value.Trim(),
+                ["risk_level"] = risk
+            });
+            ToastRequested?.Invoke($"已更新原子指令「{nameDlg.Value.Trim()}」");
+            await RefreshAsync();
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"更新指令失败: {ex.Message}"); }
+    }
+
+    private async Task EditPlaybookAsync(PlaybookItem pb)
+    {
+        if (_client is null) return;
+        var owner = Window.GetWindow(this);
+        var nameDlg = new TextPromptDialog("编辑组合流程", "流程名称:", pb.Name) { Owner = owner };
+        if (nameDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(nameDlg.Value)) return;
+        string currentSteps = string.Join(", ", pb.Steps.Select(s => _commands.FirstOrDefault(c => c.Id == s.CommandId)?.Name ?? s.CommandId));
+        string available = string.Join(", ", _commands.Select(c => c.Name));
+        var stepsDlg = new TextPromptDialog("编辑步骤编排", $"按执行顺序填写原子指令名（逗号分隔，可选：{available}）:", currentSteps) { Owner = owner };
+        if (stepsDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(stepsDlg.Value)) return;
+        var descDlg = new TextPromptDialog("编辑流程说明", "简短描述此组合流程的用途:", pb.Description) { Owner = owner };
+        if (descDlg.ShowDialog() != true) return;
+
+        var stepNames = stepsDlg.Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var steps = new List<Dictionary<string, object?>>();
+        foreach (string sn in stepNames)
+        {
+            var matched = _commands.FirstOrDefault(c => c.Name.Equals(sn, StringComparison.OrdinalIgnoreCase) || c.Id == sn);
+            if (matched is not null)
+                steps.Add(new Dictionary<string, object?> { ["command_id"] = matched.Id, ["stop_on_error"] = true });
+        }
+        if (steps.Count == 0)
+        {
+            ToastRequested?.Invoke("未匹配到有效的原子指令名称");
+            return;
+        }
+
+        try
+        {
+            await _client.CallRawAsync("cmd.playbook_update", new Dictionary<string, object?>
+            {
+                ["query"] = pb.Id,
+                ["name"] = nameDlg.Value.Trim(),
+                ["description"] = descDlg.Value.Trim(),
+                ["steps"] = steps
+            });
+            ToastRequested?.Invoke($"已更新组合流程「{nameDlg.Value.Trim()}」");
+            await RefreshAsync();
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"更新流程失败: {ex.Message}"); }
     }
 
     private async Task RemoveCommandAsync(AtomicCommandItem cmd)
