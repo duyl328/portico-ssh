@@ -153,88 +153,211 @@ struct AiCommandsRegistryView: View {
         .padding(.vertical, 10)
     }
 
+    private var recentAiExecEvents: [AiActivityEntryModel] {
+        var seen = Set(store.atomicCommands.map { $0.command_template.trimmingCharacters(in: .whitespacesAndNewlines) })
+        var out: [AiActivityEntryModel] = []
+        for ev in store.aiActivity.recent_events where ev.action == "exec" {
+            let trimmed = ev.command.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !seen.contains(trimmed) else { continue }
+            seen.insert(trimmed)
+            out.append(ev)
+            if out.count >= 12 { break }
+        }
+        return out
+    }
+
     // MARK: - 1. Atomic Commands
     private var commandsList: some View {
-        Group {
-            if store.atomicCommands.isEmpty {
-                emptyState(
-                    icon: "command",
-                    title: "尚未沉淀原子指令",
-                    subtitle: "将高频排障命令封装为带 {{参数}} 与 L1/L2/L3 风险等级的原子积木，桌面端与 AI Agent 自动共享。"
-                )
+        let recentEvents = recentAiExecEvents
+        return Group {
+            if store.atomicCommands.isEmpty && recentEvents.isEmpty {
+                VStack(spacing: 14) {
+                    emptyState(
+                        icon: "command",
+                        title: "尚未沉淀常用命令",
+                        subtitle: "不用手动逐条整理：平时 AI 执行过的有效命令会自动出现在下方供一键收藏或复跑，也可一键导入常用巡检预设。"
+                    )
+                    Button("一键导入常用巡检预设") {
+                        Task { await installStarterPresets() }
+                    }
+                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                    .padding(.bottom, 32)
+                }
             } else {
                 ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach(store.atomicCommands) { cmd in
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 7) {
-                                        Text(cmd.name)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(PorticoTheme.textPrimary)
-                                        riskBadge(cmd.risk_level)
-                                        if let params = cmd.params, !params.isEmpty {
-                                            Text("\(params.count) 参数")
-                                                .font(.system(size: 10, design: .monospaced))
-                                                .foregroundStyle(PorticoTheme.gpuRingFill)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 1.5)
-                                                .background(PorticoTheme.subBg, in: Capsule())
-                                        }
-                                        if let tags = cmd.target_tags, !tags.isEmpty {
-                                            ForEach(tags, id: \.self) { t in
-                                                Text("#\(t)")
-                                                    .font(.system(size: 10))
-                                                    .foregroundStyle(PorticoTheme.textTertiary)
-                                            }
-                                        }
-                                    }
-                                    if !cmd.description.isEmpty {
-                                        Text(cmd.description)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(PorticoTheme.textSecondary)
-                                    }
-                                    Text(cmd.command_template)
-                                        .font(PorticoTheme.monoSmall)
-                                        .foregroundStyle(PorticoTheme.textTertiary)
-                                        .lineLimit(2)
-                                        .textSelection(.enabled)
-                                }
-                                Spacer(minLength: 8)
-                                HStack(spacing: 6) {
-                                    Button("执行") {
-                                        triggerRun(cmd)
-                                    }
-                                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                                    .disabled(activeHost == nil)
+                    VStack(alignment: .leading, spacing: 16) {
+                        if !store.atomicCommands.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("已收藏指令（人机共享）")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(PorticoTheme.textTertiary)
 
-                                    Button("编辑") {
-                                        editingCommand = cmd
-                                        editorPrefillTemplate = cmd.command_template
-                                        showCommandEditor = true
-                                    }
-                                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-
-                                    Button {
-                                        Task { await store.removeAtomicCommand(cmd.id) }
-                                    } label: {
-                                        Image(systemName: "trash").font(.system(size: 11))
-                                    }
-                                    .buttonStyle(TahoeDestructiveButtonStyle(compact: true))
-                                    .help("删除原子指令")
+                                ForEach(store.atomicCommands) { cmd in
+                                    savedCommandRow(cmd)
                                 }
                             }
-                            .padding(12)
-                            .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
-                            )
+                        }
+
+                        if !recentEvents.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("最近 AI 执行记录（免手动整理，一键收藏或复制）")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(PorticoTheme.textTertiary)
+                                    Spacer()
+                                    if store.atomicCommands.isEmpty {
+                                        Button("导入常用巡检预设") {
+                                            Task { await installStarterPresets() }
+                                        }
+                                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                                    }
+                                }
+
+                                ForEach(recentEvents) { ev in
+                                    HStack(spacing: 12) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                if let h = ev.host {
+                                                    Text(h)
+                                                        .font(.system(size: 11.5, weight: .semibold))
+                                                        .foregroundStyle(PorticoTheme.textPrimary)
+                                                }
+                                                riskBadge(ev.risk)
+                                                Text(ev.source)
+                                                    .font(.system(size: 10.5))
+                                                    .foregroundStyle(PorticoTheme.textTertiary)
+                                            }
+                                            Text(ev.command)
+                                                .font(PorticoTheme.monoSmall)
+                                                .foregroundStyle(PorticoTheme.textSecondary)
+                                                .lineLimit(2)
+                                                .textSelection(.enabled)
+                                        }
+                                        Spacer(minLength: 8)
+                                        HStack(spacing: 6) {
+                                            Button("复制") {
+                                                NSPasteboard.general.clearContents()
+                                                NSPasteboard.general.setString(ev.command, forType: .string)
+                                                store.showToast("已复制指令")
+                                            }
+                                            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+
+                                            Button("一键收藏") {
+                                                let autoName = AiActivitySheet.deriveSnippetName(from: ev.command)
+                                                Task {
+                                                    _ = await store.saveAtomicCommand(
+                                                        name: autoName,
+                                                        description: "收藏自 \(ev.source) @ \(ev.host ?? "主机")",
+                                                        riskLevel: ev.risk,
+                                                        template: ev.command,
+                                                        params: [],
+                                                        tags: []
+                                                    )
+                                                }
+                                            }
+                                            .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+                                        }
+                                    }
+                                    .padding(11)
+                                    .background(PorticoTheme.subBg.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(PorticoTheme.divider, lineWidth: 1)
+                                    )
+                                }
+                            }
                         }
                     }
+                    .frame(maxWidth: 960, alignment: .leading)
                     .padding(18)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
             }
+        }
+    }
+
+    private func savedCommandRow(_ cmd: AtomicCommandModel) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 7) {
+                    Text(cmd.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(PorticoTheme.textPrimary)
+                    riskBadge(cmd.risk_level)
+                    if let params = cmd.params, !params.isEmpty {
+                        Text("\(params.count) 参数")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(PorticoTheme.gpuRingFill)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(PorticoTheme.subBg, in: Capsule())
+                    }
+                    if let tags = cmd.target_tags, !tags.isEmpty {
+                        ForEach(tags, id: \.self) { t in
+                            Text("#\(t)")
+                                .font(.system(size: 10))
+                                .foregroundStyle(PorticoTheme.textTertiary)
+                        }
+                    }
+                }
+                if !cmd.description.isEmpty {
+                    Text(cmd.description)
+                        .font(.system(size: 12))
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                }
+                Text(cmd.command_template)
+                    .font(PorticoTheme.monoSmall)
+                    .foregroundStyle(PorticoTheme.textTertiary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                Button("执行") {
+                    triggerRun(cmd)
+                }
+                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                .disabled(activeHost == nil)
+
+                Button("编辑") {
+                    editingCommand = cmd
+                    editorPrefillTemplate = cmd.command_template
+                    showCommandEditor = true
+                }
+                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+
+                Button {
+                    Task { await store.removeAtomicCommand(cmd.id) }
+                } label: {
+                    Image(systemName: "trash").font(.system(size: 11))
+                }
+                .buttonStyle(TahoeDestructiveButtonStyle(compact: true))
+                .help("删除原子指令")
+            }
+        }
+        .padding(12)
+        .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
+        )
+    }
+
+    private func installStarterPresets() async {
+        let presets: [(String, String, String, String)] = [
+            ("disk-top", "查看磁盘与大目录占用", "read_only", "df -h && du -sh /* 2>/dev/null | sort -hr | head -n 10"),
+            ("docker-status", "查看所有 Docker 容器与状态", "read_only", "docker ps -a --format 'table {{.Names}}\\t{{.Status}}\\t{{.Ports}}'"),
+            ("port-listen", "查看本机监听端口与进程", "read_only", "ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || lsof -nP -iTCP -sTCP:LISTEN")
+        ]
+        for (name, desc, risk, tmpl) in presets {
+            _ = await store.saveAtomicCommand(
+                name: name,
+                description: desc,
+                riskLevel: risk,
+                template: tmpl,
+                params: [],
+                tags: []
+            )
         }
     }
 

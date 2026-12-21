@@ -8,12 +8,17 @@ import SwiftUI
 /// 4. One-click incremental Skill + MCP installer for detected local Agents
 struct AiActivitySheet: View {
     @ObservedObject var store: AppStore
+    var isEmbeddedPage: Bool = false
     @Environment(\.dismiss) private var dismiss
 
     enum Tab: String, CaseIterable {
         case activity = "调用记录"
         case commands = "指令与策略"
         case agents = "本机 Agent"
+    }
+
+    private var visibleTabs: [Tab] {
+        isEmbeddedPage ? [.activity, .agents] : Tab.allCases
     }
 
     @State private var activeTab: Tab = .activity
@@ -42,8 +47,13 @@ struct AiActivitySheet: View {
                 agentsContent
             }
         }
-        .frame(width: 820, height: 560)
-        .background(PorticoTheme.modalBg)
+        .frame(
+            minWidth: isEmbeddedPage ? nil : 820,
+            maxWidth: isEmbeddedPage ? .infinity : 820,
+            minHeight: isEmbeddedPage ? nil : 560,
+            maxHeight: isEmbeddedPage ? .infinity : 560
+        )
+        .background(isEmbeddedPage ? PorticoTheme.workspaceBg : PorticoTheme.modalBg)
         .task {
             await store.pollPendingApprovals()
             await store.refreshDetectedAgents()
@@ -53,23 +63,25 @@ struct AiActivitySheet: View {
 
     private var headerBar: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(store.hasActiveAiConnection ? PorticoTheme.healthy : PorticoTheme.textTertiary.opacity(0.45))
-                    .frame(width: 8, height: 8)
-                Text("AI 桥接与实时调用")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(PorticoTheme.textPrimary)
+            if !isEmbeddedPage {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(store.hasActiveAiConnection ? PorticoTheme.healthy : PorticoTheme.textTertiary.opacity(0.45))
+                        .frame(width: 8, height: 8)
+                    Text("AI 桥接与实时调用")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(PorticoTheme.textPrimary)
+                }
             }
 
             Picker("", selection: $activeTab) {
-                ForEach(Tab.allCases, id: \.self) { tab in
+                ForEach(visibleTabs, id: \.self) { tab in
                     Text(tab.rawValue).tag(tab)
                 }
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 244)
+            .frame(width: isEmbeddedPage ? 196 : 244)
 
             Spacer()
 
@@ -87,13 +99,15 @@ struct AiActivitySheet: View {
             .pickerStyle(.menu)
             .frame(width: 170)
 
-            Button("完成") {
-                dismiss()
+            if !isEmbeddedPage {
+                Button("完成") {
+                    dismiss()
+                }
+                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
             }
-            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.vertical, isEmbeddedPage ? 10 : 14)
     }
 
     // MARK: - Tab 2: Atomic Commands, Playbooks & Safety Policy Rules
@@ -183,7 +197,7 @@ struct AiActivitySheet: View {
 
             if !store.pendingApprovals.isEmpty {
                 Button {
-                    dismiss()
+                    if !isEmbeddedPage { dismiss() }
                     store.openPendingApprovalSheet()
                 } label: {
                     HStack(spacing: 5) {
@@ -360,7 +374,7 @@ struct AiActivitySheet: View {
 
                         if let hostObj = store.hostMatchingName(item.host) {
                             Button {
-                                dismiss()
+                                if !isEmbeddedPage { dismiss() }
                                 Task { await store.launchExternalTerminal(for: hostObj) }
                             } label: {
                                 HStack(spacing: 4) {
@@ -375,9 +389,23 @@ struct AiActivitySheet: View {
                         Spacer()
 
                         if item.action == "exec" {
-                            Button("存为原子指令") {
-                                prefillCommandTemplate = item.command
-                                activeTab = .commands
+                            Button("一键收藏片段") {
+                                if isEmbeddedPage {
+                                    let autoName = Self.deriveSnippetName(from: item.command)
+                                    Task {
+                                        _ = await store.saveAtomicCommand(
+                                            name: autoName,
+                                            description: "自动收藏自 \(item.source) @ \(item.host ?? "主机")",
+                                            riskLevel: item.risk,
+                                            template: item.command,
+                                            params: [],
+                                            tags: []
+                                        )
+                                    }
+                                } else {
+                                    prefillCommandTemplate = item.command
+                                    activeTab = .commands
+                                }
                             }
                             .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
                         }
@@ -480,8 +508,25 @@ struct AiActivitySheet: View {
                     )
                 }
             }
+            .frame(maxWidth: 920, alignment: .leading)
             .padding(20)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
+    }
+
+    static func deriveSnippetName(from command: String) -> String {
+        let tokens = command
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+            .prefix(2)
+            .map { tok -> String in
+                let cleaned = tok.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+                return cleaned
+            }
+            .filter { !$0.isEmpty }
+        let base = tokens.isEmpty ? "cmd" : tokens.joined(separator: "-")
+        let suffix = String(UUID().uuidString.prefix(4)).lowercased()
+        return "\(String(base.prefix(22)))-\(suffix)"
     }
 
     private func statusChip(_ label: String, active: Bool) -> some View {
