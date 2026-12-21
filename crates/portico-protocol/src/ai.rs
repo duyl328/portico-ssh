@@ -146,6 +146,10 @@ pub struct AiExecRequest {
     /// Optional caller identifier (e.g. "codex", "claude-code", "antigravity", "mcp").
     #[serde(default)]
     pub source: Option<String>,
+    /// If > 0 and Portico approval is required, hold the RPC open waiting up to this many seconds
+    /// for the user to approve/reject, then automatically execute and return the result in one call.
+    #[serde(default)]
+    pub wait_approval_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -205,6 +209,8 @@ pub struct AiRunAtomicRequest {
     pub approval_id: Option<Uuid>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub wait_approval_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -403,6 +409,8 @@ pub struct AiFsPatchRequest {
     pub approval_id: Option<Uuid>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub wait_approval_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -439,6 +447,8 @@ pub struct AiFsUndoRequest {
     pub approval_id: Option<Uuid>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub wait_approval_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -517,6 +527,8 @@ pub struct AiAsyncJobStartRequest {
     pub approval_id: Option<Uuid>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub wait_approval_secs: Option<u64>,
 }
 
 /// Incremental status & log slice for an async remote job started via `ai.exec_start`.

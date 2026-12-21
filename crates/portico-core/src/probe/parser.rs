@@ -20,6 +20,27 @@ pub fn parse_probe_output_with_state(
     prev_containers: Option<&[ContainerSummary]>,
     collected_docker_stats: bool,
 ) -> (HostSnapshot, Option<(u64, u64)>) {
+    parse_probe_output_with_net(
+        host_id,
+        raw,
+        prev_cpu,
+        None,
+        cached_sys,
+        prev_containers,
+        collected_docker_stats,
+    )
+}
+
+/// Same as `parse_probe_output_with_state`, plus 0ms network RX/TX rate delta against prior probe.
+pub fn parse_probe_output_with_net(
+    host_id: HostId,
+    raw: &str,
+    prev_cpu: Option<(u64, u64)>,
+    prev_net: Option<(u64, u64, chrono::DateTime<Utc>)>,
+    cached_sys: Option<&SystemInfo>,
+    prev_containers: Option<&[ContainerSummary]>,
+    collected_docker_stats: bool,
+) -> (HostSnapshot, Option<(u64, u64)>) {
     let sections = split_sections(raw);
 
     let parsed_sys = sections.get("SYS").and_then(|s| parse_sys_info(s));
@@ -116,6 +137,11 @@ pub fn parse_probe_output_with_state(
         }
     }
 
+    let now = Utc::now();
+    let network = sections
+        .get("NET")
+        .and_then(|s| crate::probe::net::parse_network_section(s, prev_net, now).0);
+
     (
         HostSnapshot {
             host_id,
@@ -126,12 +152,13 @@ pub fn parse_probe_output_with_state(
             memory,
             disks,
             gpus,
+            network,
             containers,
             docker_error,
             error: None,
             auth_guidance: None,
             auto_bound_label: None,
-            sampled_at: Utc::now(),
+            sampled_at: now,
         },
         latest_cpu_sample,
     )

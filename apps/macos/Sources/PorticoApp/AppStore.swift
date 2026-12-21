@@ -161,11 +161,11 @@ final class AppStore: ObservableObject {
     }
     @Published var aiApprovalBiometricPolicy: AiApprovalBiometricPolicy = {
         AiApprovalBiometricPolicy(
-            rawValue: UserDefaults.standard.string(forKey: "portico.aiApprovalBiometricPolicy") ?? ""
-        ) ?? .all
+            rawValue: UserDefaults.standard.string(forKey: "portico.aiApprovalBiometricPolicy.v2") ?? ""
+        ) ?? .off
     }() {
         didSet {
-            UserDefaults.standard.set(aiApprovalBiometricPolicy.rawValue, forKey: "portico.aiApprovalBiometricPolicy")
+            UserDefaults.standard.set(aiApprovalBiometricPolicy.rawValue, forKey: "portico.aiApprovalBiometricPolicy.v2")
         }
     }
     @Published var pendingApprovals: [AiApprovalRecord] = []

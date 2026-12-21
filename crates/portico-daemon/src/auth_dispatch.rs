@@ -247,6 +247,24 @@ pub(crate) async fn handle_connect_with_password(
     let slug = host.name.to_lowercase().replace(' ', "-");
     let timeout = Duration::from_secs(policy.connect_timeout_secs.clamp(5, 60));
 
+    let clean_password = input.password.trim_end_matches(['\r', '\n']).to_string();
+    let is_windows_banner = endpoint
+        .ssh_banner
+        .as_deref()
+        .map(|b| b.to_ascii_lowercase().contains("windows"))
+        .unwrap_or(false);
+    let enrich_pw_err = |err: CoreError| -> CoreError {
+        if is_windows_banner {
+            let msg = err.to_string();
+            if msg.contains("用户名或密码被") {
+                return CoreError::Ssh(format!(
+                    "{msg}（Windows 请使用系统账户登录密码，非 PIN 码）"
+                ));
+            }
+        }
+        err
+    };
+
     match input.save_mode {
         PasswordSaveMode::EnrollKey => {
             // Step 1: Verify the password works first (platform-neutral `echo`, fast failure on bad password).
@@ -255,13 +273,14 @@ pub(crate) async fn handle_connect_with_password(
                 &endpoint.address,
                 endpoint.port,
                 &host.username,
-                &ResolvedAuth::Password(input.password.clone()),
+                &ResolvedAuth::Password(clean_password.clone()),
                 host.fingerprint.clone(),
                 input.trust_new_fingerprint,
                 "echo PORTICO_PW_OK",
                 timeout,
             )
-            .await?;
+            .await
+            .map_err(enrich_pw_err)?;
 
             let secret_name = input
                 .key_name
@@ -279,7 +298,7 @@ pub(crate) async fn handle_connect_with_password(
                 &endpoint.address,
                 endpoint.port,
                 &host.username,
-                &input.password,
+                &clean_password,
                 if pw_fp.is_empty() {
                     host.fingerprint.clone()
                 } else {
@@ -341,7 +360,7 @@ pub(crate) async fn handle_connect_with_password(
                 vault.put_secret(
                     &pw_secret_name,
                     SecretPayload::Password {
-                        password: input.password,
+                        password: clean_password,
                     },
                     None,
                 )?
@@ -380,13 +399,14 @@ pub(crate) async fn handle_connect_with_password(
                 &endpoint.address,
                 endpoint.port,
                 &host.username,
-                &ResolvedAuth::Password(input.password.clone()),
+                &ResolvedAuth::Password(clean_password.clone()),
                 host.fingerprint.clone(),
                 input.trust_new_fingerprint,
                 "echo PORTICO_PW_OK",
                 timeout,
             )
-            .await?;
+            .await
+            .map_err(enrich_pw_err)?;
 
             let verified = out.stdout.contains("PORTICO_PW_OK") || out.exit_code == Some(0);
             let secret_name = input
@@ -399,7 +419,7 @@ pub(crate) async fn handle_connect_with_password(
                 vault.put_secret(
                     &secret_name,
                     SecretPayload::Password {
-                        password: input.password,
+                        password: clean_password,
                     },
                     None,
                 )?

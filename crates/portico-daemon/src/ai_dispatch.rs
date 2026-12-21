@@ -11,7 +11,8 @@ use portico_core::ai::remote_dev_win::{
     wrap_win_command_with_context,
 };
 use portico_core::ai::{
-    build_handover_remote_command, classify_command, compact_output, compact_output_with_options,
+    ApprovalWaitOutcome, build_handover_remote_command, classify_command, compact_output,
+    compact_output_with_options,
 };
 use portico_core::ssh::terminal::{launch_external_terminal, shell_quote};
 use portico_core::ssh::{resolve_host_auth, select_endpoint};
@@ -667,6 +668,7 @@ async fn handle_run_atomic(
             raw: false,
             approval_id: req.approval_id,
             source: req.source.or_else(|| Some(format!("atomic:{}", req.command))),
+            wait_approval_secs: req.wait_approval_secs,
         },
         Some(declared_risk),
     )
@@ -699,100 +701,84 @@ async fn execute_controlled(
             {
                 ApprovalState::Approved => {}
                 ApprovalState::Rejected => {
-                    return Ok(AiExecResponse {
-                        status: AiExecStatus::Rejected,
-                        host: host.name,
-                        risk: effective_risk,
-                        exit_code: None,
-                        summary: Some("Command was rejected by the user.".into()),
-                        errors: Vec::new(),
-                        lines: Vec::new(),
-                        total_lines: 0,
-                        truncated: false,
-                        output_ref: None,
-                        content_hash: None,
-                        approval_id: Some(approval_id),
-                        reason: Some(eval.reason),
-                        action_hint: Some(
-                            "User rejected this operation; do not retry or attempt workarounds."
-                                .into(),
-                        ),
-                    });
+                    return Ok(exec_gate_response(
+                        AiExecStatus::Rejected,
+                        host.name,
+                        effective_risk,
+                        "Command was rejected by the user.".into(),
+                        approval_id,
+                        eval.reason,
+                        "User rejected this operation; do not retry or attempt workarounds.".into(),
+                    ));
                 }
                 ApprovalState::Pending => {
-                    return Ok(AiExecResponse {
-                        status: AiExecStatus::PendingApproval,
-                        host: host.name,
-                        risk: effective_risk,
-                        exit_code: None,
-                        summary: Some("Still waiting for user approval.".into()),
-                        errors: Vec::new(),
-                        lines: Vec::new(),
-                        total_lines: 0,
-                        truncated: false,
-                        output_ref: None,
-                        content_hash: None,
-                        approval_id: Some(approval_id),
-                        reason: Some(eval.reason),
-                        action_hint: Some(format!(
-                            "Confirm in Portico Desktop, or CLI-only: `portico approval prompt {approval_id}` (native popup), `portico approval handover {approval_id}` (run sudo in your SSH terminal), or `portico approval approve {approval_id}`."
-                        )),
-                    });
+                    return Ok(exec_gate_response(
+                        AiExecStatus::PendingApproval,
+                        host.name,
+                        effective_risk,
+                        "Still waiting for user approval.".into(),
+                        approval_id,
+                        eval.reason,
+                        format!(
+                            "Confirm in Portico popup, or CLI-only: `portico approval prompt {approval_id}` / `portico approval approve {approval_id}`."
+                        ),
+                    ));
                 }
                 ApprovalState::Expired => {
-                    return Ok(AiExecResponse {
-                        status: AiExecStatus::Error,
-                        host: host.name,
-                        risk: effective_risk,
-                        exit_code: None,
-                        summary: Some("Approval expired.".into()),
-                        errors: Vec::new(),
-                        lines: Vec::new(),
-                        total_lines: 0,
-                        truncated: false,
-                        output_ref: None,
-                        content_hash: None,
-                        approval_id: Some(approval_id),
-                        reason: Some("approval request timed out".into()),
-                        action_hint: Some("Re-submit the request to create a fresh approval.".into()),
-                    });
+                    return Ok(exec_gate_response(
+                        AiExecStatus::Error,
+                        host.name,
+                        effective_risk,
+                        "Approval expired.".into(),
+                        approval_id,
+                        "approval request timed out".into(),
+                        "Re-submit the request to create a fresh approval.".into(),
+                    ));
                 }
             }
         } else {
-            let rec = state
+            let wait_secs = req.wait_approval_secs.unwrap_or(0).min(300);
+            state.telemetry.record_approval_outcome("pending");
+            match state
                 .approvals
-                .create_pending(
+                .create_and_wait(
                     host.name.clone(),
                     req.command.clone(),
                     effective_risk,
                     eval.reason.clone(),
                     host.profile.cautions.clone(),
                     req.source.clone(),
+                    Duration::from_secs(wait_secs),
                 )
-                .await;
-            state.telemetry.record_approval_outcome("pending");
-            return Ok(AiExecResponse {
-                status: AiExecStatus::PendingApproval,
-                host: host.name,
-                risk: effective_risk,
-                exit_code: None,
-                summary: Some(format!(
-                    "Approval required ({:?}) before executing on host.",
-                    effective_risk
-                )),
-                errors: Vec::new(),
-                lines: Vec::new(),
-                total_lines: 0,
-                truncated: false,
-                output_ref: None,
-                content_hash: None,
-                approval_id: Some(rec.id),
-                reason: Some(eval.reason),
-                action_hint: Some(format!(
-                    "Confirm in Portico Desktop, or CLI-only (no GUI app needed): `portico approval prompt {}` (native popup), `portico approval handover {}` (run sudo/password directly in your terminal), or `portico approval approve {}` then re-run with --approval-id {}.",
-                    rec.id, rec.id, rec.id, rec.id
-                )),
-            });
+                .await
+            {
+                ApprovalWaitOutcome::Approved(_) => {}
+                ApprovalWaitOutcome::Rejected(rec) => {
+                    return Ok(exec_gate_response(
+                        AiExecStatus::Rejected,
+                        host.name,
+                        effective_risk,
+                        "User rejected AI execution (or took over in terminal).".into(),
+                        rec.id,
+                        eval.reason,
+                        "User rejected this operation or ran it manually in their terminal; do not retry without asking.".into(),
+                    ));
+                }
+                ApprovalWaitOutcome::TimedOut(rec) => {
+                    return Ok(exec_gate_response(
+                        AiExecStatus::PendingApproval,
+                        host.name,
+                        effective_risk,
+                        format!("Approval required ({:?}) before executing on host.", effective_risk),
+                        rec.id,
+                        eval.reason,
+                        format!(
+                            "Confirm in Portico popup, or CLI-only: `portico approval prompt {}` / `portico approval approve {}`.",
+                            rec.id, rec.id
+                        ),
+                    ));
+                }
+            }
         }
     }
 
@@ -885,6 +871,33 @@ async fn execute_controlled(
             reason: None,
             action_hint: Some(build_error_hint(&err.to_string())),
         }),
+    }
+}
+
+fn exec_gate_response(
+    status: AiExecStatus,
+    host: String,
+    risk: RiskLevel,
+    summary: String,
+    approval_id: Uuid,
+    reason: String,
+    action_hint: String,
+) -> AiExecResponse {
+    AiExecResponse {
+        status,
+        host,
+        risk,
+        exit_code: None,
+        summary: Some(summary),
+        errors: Vec::new(),
+        lines: Vec::new(),
+        total_lines: 0,
+        truncated: false,
+        output_ref: None,
+        content_hash: None,
+        approval_id: Some(approval_id),
+        reason: Some(reason),
+        action_hint: Some(action_hint),
     }
 }
 
@@ -1177,18 +1190,7 @@ fn parse_params_or_default<T: for<'de> Deserialize<'de> + Default>(
         .map_err(|e| CoreError::InvalidInput(format!("invalid params: {e}")))
 }
 
-const fn default_true() -> bool {
-    true
-}
-
-const fn default_one() -> usize {
-    1
-}
-
-const fn default_sixty() -> usize {
-    60
-}
-
-const fn default_eighty() -> usize {
-    80
-}
+const fn default_true() -> bool { true }
+const fn default_one() -> usize { 1 }
+const fn default_sixty() -> usize { 60 }
+const fn default_eighty() -> usize { 80 }

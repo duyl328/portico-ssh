@@ -274,7 +274,7 @@ struct AiActivitySheet: View {
                     store.openPendingApprovalSheet()
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: LocalDeviceKeyStore.biometricDescriptor().icon)
+                        Image(systemName: "shield.lefthalf.filled")
                             .font(.system(size: 11))
                         Text("处理待审批 (\(store.pendingApprovals.count))")
                     }

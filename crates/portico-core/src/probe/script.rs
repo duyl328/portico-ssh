@@ -69,6 +69,8 @@ pub fn build_probe_script_with_options(opts: ProbeScriptOptions) -> String {
     parts.push("if [ -r /proc/meminfo ]; then grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo; elif [ \"$(uname -s 2>/dev/null)\" = 'Darwin' ]; then printf 'PORTICO_DARWIN_MEMTOTAL=%s\\n' \"$(sysctl -n hw.memsize 2>/dev/null || true)\"; vm_stat 2>/dev/null || true; fi".to_string());
     parts.push("echo '---PORTICO:DISK---'".to_string());
     parts.push("df -PB1 2>/dev/null || df -Pk 2>/dev/null".to_string());
+    parts.push("echo '---PORTICO:NET---'".to_string());
+    parts.push("if [ -r /proc/net/dev ]; then echo 'NET_TOOL=proc'; cat /proc/net/dev 2>/dev/null || true; elif [ \"$(uname -s 2>/dev/null)\" = 'Darwin' ] && command -v netstat >/dev/null 2>&1; then echo 'NET_TOOL=darwin_netstat'; netstat -ibn 2>/dev/null || true; fi".to_string());
 
     if opts.collect_gpu {
         parts.push("echo '---PORTICO:NVIDIA---'".into());
@@ -178,6 +180,9 @@ pub fn build_windows_probe_script(opts: ProbeScriptOptions) -> String {
         "Write-Output '---PORTICO:DISK---'",
         "Write-Output 'Filesystem 1024-blocks Used Available Capacity Mounted'",
         "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { if($_.Size -gt 0){ $t=[int64]($_.Size/1024); $a=[int64]($_.FreeSpace/1024); $u=$t-$a; $p=[int]($u*100/$t); Write-Output ($_.DeviceID+' '+$t+' '+$u+' '+$a+' '+$p+'% '+$_.DeviceID+'\\') } }",
+        "Write-Output '---PORTICO:NET---'",
+        "Write-Output 'NET_TOOL=win_net'",
+        "$ns=Get-NetAdapterStatistics -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'Loopback|vEthernet' }; if($ns){ $rx=($ns | Measure-Object ReceivedBytes -Sum).Sum; $tx=($ns | Measure-Object SentBytes -Sum).Sum; Write-Output ([string][int64]$rx+'|'+[string][int64]$tx) }",
     ]);
 
     if opts.collect_gpu {

@@ -13,4 +13,4 @@ pub use native_prompt::{
     NativePromptDecision, build_handover_remote_command, command_likely_needs_password,
     format_prompt_message, prompt_approval_native,
 };
-pub use policy::{ApprovalQueue, PolicyEvaluation, classify_command};
+pub use policy::{ApprovalQueue, ApprovalWaitOutcome, PolicyEvaluation, classify_command};

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use portico_protocol::{ApprovalRecord, ApprovalState, PolicyRule, RiskLevel};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
 use crate::{CoreError, CoreResult};
@@ -515,10 +515,19 @@ fn is_env_assignment(token: &str) -> bool {
 
 const APPROVAL_TTL: Duration = Duration::from_secs(300);
 
+/// Outcome of creating an approval request and optionally waiting for the human user's decision.
+#[derive(Debug, Clone)]
+pub enum ApprovalWaitOutcome {
+    Approved(ApprovalRecord),
+    Rejected(ApprovalRecord),
+    TimedOut(ApprovalRecord),
+}
+
 /// In-memory approval queue shared between AI callers (CLI/MCP) and Desktop UI / human CLI.
 #[derive(Default)]
 pub struct ApprovalQueue {
     records: Mutex<HashMap<Uuid, ApprovalRecord>>,
+    notify: Notify,
 }
 
 impl ApprovalQueue {
@@ -597,7 +606,66 @@ impl ApprovalQueue {
         } else {
             ApprovalState::Rejected
         };
-        Ok(rec.clone())
+        let out = rec.clone();
+        drop(guard);
+        self.notify.notify_waiters();
+        Ok(out)
+    }
+
+    /// Creates a pending approval and, when `wait_timeout > 0`, blocks asynchronously until the
+    /// user approves/rejects or the timeout elapses. If approved, atomically consumes the approval
+    /// so the caller can immediately execute the operation in the same RPC/MCP call.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_and_wait(
+        &self,
+        host_name: String,
+        command: String,
+        risk: RiskLevel,
+        reason: String,
+        host_cautions: Vec<String>,
+        source: Option<String>,
+        wait_timeout: Duration,
+    ) -> ApprovalWaitOutcome {
+        let rec = self
+            .create_pending(host_name, command, risk, reason, host_cautions, source)
+            .await;
+        if wait_timeout.is_zero() {
+            return ApprovalWaitOutcome::TimedOut(rec);
+        }
+
+        let deadline = tokio::time::Instant::now() + wait_timeout;
+        loop {
+            let notified = self.notify.notified();
+            {
+                let mut guard = self.records.lock().await;
+                expire_old(&mut guard);
+                match guard.get(&rec.id).cloned() {
+                    Some(curr) if curr.state == ApprovalState::Approved => {
+                        guard.remove(&rec.id);
+                        return ApprovalWaitOutcome::Approved(curr);
+                    }
+                    Some(curr) if curr.state == ApprovalState::Rejected => {
+                        return ApprovalWaitOutcome::Rejected(curr);
+                    }
+                    Some(curr) if curr.state == ApprovalState::Expired => {
+                        return ApprovalWaitOutcome::TimedOut(curr);
+                    }
+                    Some(_) => {}
+                    None => return ApprovalWaitOutcome::TimedOut(rec),
+                }
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                let latest = self.get(rec.id).await.unwrap_or(rec);
+                return match latest.state {
+                    ApprovalState::Approved => {
+                        self.records.lock().await.remove(&latest.id);
+                        ApprovalWaitOutcome::Approved(latest)
+                    }
+                    ApprovalState::Rejected => ApprovalWaitOutcome::Rejected(latest),
+                    _ => ApprovalWaitOutcome::TimedOut(latest),
+                };
+            }
+        }
     }
 
     /// Consumes a previously approved request matching the exact host & command.
@@ -691,6 +759,43 @@ mod tests {
             classify_command("./scripts/motor_enable.py", &[lab_rule]).risk,
             RiskLevel::HighRisk
         );
+    }
+
+    #[tokio::test]
+    async fn create_and_wait_resumes_immediately_on_approve_and_reject() {
+        use std::sync::Arc;
+
+        let queue = Arc::new(ApprovalQueue::new());
+        let q1 = Arc::clone(&queue);
+        let waiter = tokio::spawn(async move {
+            q1.create_and_wait(
+                "nat-jp".into(),
+                "sudo systemctl restart nginx".into(),
+                RiskLevel::HighRisk,
+                "privileged command".into(),
+                vec![],
+                Some("mcp".into()),
+                Duration::from_secs(5),
+            )
+            .await
+        });
+
+        let mut pending_id = None;
+        for _ in 0..40 {
+            if let Some(p) = queue.latest_pending().await {
+                pending_id = Some(p.id);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let id = pending_id.expect("pending approval should exist");
+        queue.decide(id, true).await.unwrap();
+
+        match waiter.await.unwrap() {
+            ApprovalWaitOutcome::Approved(rec) => assert_eq!(rec.id, id),
+            other => panic!("expected Approved, got {other:?}"),
+        }
+        assert!(queue.get(id).await.is_none());
     }
 
     #[test]

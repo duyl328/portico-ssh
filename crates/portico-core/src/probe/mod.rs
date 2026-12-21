@@ -10,6 +10,7 @@ use crate::ssh::{
 use crate::{CoreError, VaultManager};
 
 pub mod docker;
+pub mod net;
 pub mod parser;
 pub mod ports;
 pub mod script;
@@ -17,7 +18,7 @@ pub mod script;
 pub use docker::{
     DockerAction, inspect_container_with_auth, run_docker_action_with_auth,
 };
-pub use parser::{parse_probe_output, parse_probe_output_with_state};
+pub use parser::{parse_probe_output, parse_probe_output_with_net, parse_probe_output_with_state};
 pub use ports::{
     build_listening_ports_script, build_windows_listening_ports_script,
     parse_listening_ports_output, probe_listening_ports_with_auth,
@@ -32,6 +33,7 @@ pub use script::{
 #[derive(Debug, Default)]
 pub struct ProbeRuntimeHint<'a> {
     pub prev_cpu_sample: Option<(u64, u64)>,
+    pub prev_net_sample: Option<(u64, u64, chrono::DateTime<Utc>)>,
     pub cached_system_info: Option<&'a SystemInfo>,
     pub prev_containers: Option<&'a [ContainerSummary]>,
     pub collect_docker_stats: bool,
@@ -109,6 +111,7 @@ pub async fn probe_host_snapshot_with_hint(
                 memory: None,
                 disks: Vec::new(),
                 gpus: Vec::new(),
+                network: None,
                 containers: Vec::new(),
                 docker_error: None,
                 error: Some(if diag.is_empty() {
@@ -146,6 +149,7 @@ pub async fn probe_host_snapshot_with_hint(
                     memory: None,
                     disks: Vec::new(),
                     gpus: Vec::new(),
+                    network: None,
                     containers: Vec::new(),
                     docker_error: None,
                     error: Some(err.to_string()),
@@ -235,6 +239,7 @@ pub async fn probe_host_snapshot_with_hint(
                         memory: None,
                         disks: Vec::new(),
                         gpus: Vec::new(),
+                        network: None,
                         containers: Vec::new(),
                         docker_error: None,
                         error: Some(reason),
@@ -247,10 +252,11 @@ pub async fn probe_host_snapshot_with_hint(
                 );
             }
 
-            let (mut snapshot, next_cpu_sample) = parse_probe_output_with_state(
+            let (mut snapshot, next_cpu_sample) = parse_probe_output_with_net(
                 host.id,
                 &out.stdout,
                 hint.prev_cpu_sample,
+                hint.prev_net_sample,
                 hint.cached_system_info,
                 hint.prev_containers,
                 collect_docker_stats,
@@ -273,6 +279,7 @@ pub async fn probe_host_snapshot_with_hint(
                 memory: None,
                 disks: Vec::new(),
                 gpus: Vec::new(),
+                network: None,
                 containers: Vec::new(),
                 docker_error: None,
                 error: Some(err.to_string()),
@@ -336,6 +343,7 @@ pub async fn probe_host_snapshot_with_cascade(
                 memory: None,
                 disks: Vec::new(),
                 gpus: Vec::new(),
+                network: None,
                 containers: Vec::new(),
                 docker_error: None,
                 error: Some(if diag.is_empty() {
@@ -446,6 +454,7 @@ pub async fn probe_host_snapshot_with_cascade(
                         memory: None,
                         disks: Vec::new(),
                         gpus: Vec::new(),
+                        network: None,
                         containers: Vec::new(),
                         docker_error: None,
                         error: Some(err_msg),
@@ -507,6 +516,7 @@ pub async fn probe_host_snapshot_with_cascade(
                         memory: None,
                         disks: Vec::new(),
                         gpus: Vec::new(),
+                        network: None,
                         containers: Vec::new(),
                         docker_error: None,
                         error: Some(reason),
@@ -520,10 +530,11 @@ pub async fn probe_host_snapshot_with_cascade(
                 );
             }
 
-            let (mut snapshot, next_cpu_sample) = parse_probe_output_with_state(
+            let (mut snapshot, next_cpu_sample) = parse_probe_output_with_net(
                 host.id,
                 &out.stdout,
                 hint.prev_cpu_sample,
+                hint.prev_net_sample,
                 hint.cached_system_info,
                 hint.prev_containers,
                 collect_docker_stats,
@@ -548,6 +559,7 @@ pub async fn probe_host_snapshot_with_cascade(
                 memory: None,
                 disks: Vec::new(),
                 gpus: Vec::new(),
+                network: None,
                 containers: Vec::new(),
                 docker_error: None,
                 error: Some(err.to_string()),

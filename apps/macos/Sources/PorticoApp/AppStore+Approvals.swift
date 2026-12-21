@@ -330,19 +330,4 @@ extension AppStore {
                 || ($0.alias?.caseInsensitiveCompare(name) == .orderedSame)
         }
     }
-
-    private func bringMainWindowForwardForApproval() {
-        let window = mainWindowProvider?()
-            ?? NSApp.windows.first(where: { $0.canBecomeKey && !($0 is NSPanel) })
-            ?? NSApp.mainWindow
-
-        NSApp.unhide(nil)
-        if let window {
-            if window.isMiniaturized {
-                window.deminiaturize(nil)
-            }
-            window.makeKeyAndOrderFront(nil)
-        }
-        NSApp.activate(ignoringOtherApps: true)
-    }
 }

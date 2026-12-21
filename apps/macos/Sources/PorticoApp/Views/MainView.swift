@@ -209,7 +209,7 @@ struct MainView: View {
                         store.openPendingApprovalSheet()
                     } label: {
                         HStack(spacing: 7) {
-                            Image(systemName: LocalDeviceKeyStore.biometricDescriptor().icon)
+                            Image(systemName: "shield.lefthalf.filled")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(PorticoTheme.warn)
                             Text("待审批 AI 请求 (\(store.pendingApprovals.count))")

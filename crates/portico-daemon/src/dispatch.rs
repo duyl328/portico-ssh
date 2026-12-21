@@ -685,6 +685,11 @@ pub(crate) async fn run_and_cache_probe(
     };
     let prev_cpu = state.cpu_samples.read().await.get(&host.id).copied();
     let prev_snap = state.snapshots.read().await.get(&host.id).cloned();
+    let prev_net = prev_snap.as_ref().and_then(|s| {
+        s.network
+            .as_ref()
+            .map(|n| (n.rx_bytes_total, n.tx_bytes_total, s.sampled_at))
+    });
     let policy = *state.network_policy.read().await;
 
     let probe_started = std::time::Instant::now();
@@ -694,6 +699,7 @@ pub(crate) async fn run_and_cache_probe(
         &auth_plan,
         ProbeRuntimeHint {
             prev_cpu_sample: prev_cpu,
+            prev_net_sample: prev_net,
             cached_system_info: prev_snap.as_ref().and_then(|s| s.system_info.as_ref()),
             prev_containers: prev_snap.as_ref().map(|s| s.containers.as_slice()),
             collect_docker_stats: include_docker_stats,

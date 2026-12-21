@@ -40,6 +40,8 @@ pub struct HostSnapshot {
     pub disks: Vec<DiskUsage>,
     #[serde(default)]
     pub gpus: Vec<GpuUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkThroughput>,
     #[serde(default)]
     pub containers: Vec<ContainerSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,6 +88,20 @@ pub struct GpuUsage {
     pub memory_total_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature_celsius: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NetworkThroughput {
+    /// Instantaneous inbound (download) speed in bytes/sec computed from delta vs prior probe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_bytes_per_sec: Option<f64>,
+    /// Instantaneous outbound (upload) speed in bytes/sec computed from delta vs prior probe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_bytes_per_sec: Option<f64>,
+    /// Cumulative non-loopback received bytes.
+    pub rx_bytes_total: u64,
+    /// Cumulative non-loopback transmitted bytes.
+    pub tx_bytes_total: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

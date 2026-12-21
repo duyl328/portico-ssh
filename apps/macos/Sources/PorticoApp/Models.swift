@@ -139,6 +139,7 @@ struct HostSnapshot: Codable, Equatable {
     let memory: UsageBytes?
     let disks: [DiskUsage]
     let gpus: [GpuUsage]
+    let network: NetworkThroughput?
     let containers: [ContainerSummary]
     let docker_error: String?
     let error: String?
@@ -218,6 +219,27 @@ struct GpuUsage: Codable, Equatable, Identifiable {
     let memory_used_mb: UInt64?
     let memory_total_mb: UInt64?
     let temperature_celsius: Double?
+}
+
+struct NetworkThroughput: Codable, Equatable {
+    let rx_bytes_per_sec: Double?
+    let tx_bytes_per_sec: Double?
+    let rx_bytes_total: UInt64
+    let tx_bytes_total: UInt64
+}
+
+func formatNetworkSpeed(_ bytesPerSec: Double?) -> String {
+    guard let bps = bytesPerSec, bps >= 0 else { return "—" }
+    if bps >= 1024 * 1024 * 1024 {
+        return String(format: "%.1f GB/s", bps / (1024 * 1024 * 1024))
+    }
+    if bps >= 1024 * 1024 {
+        return String(format: "%.1f MB/s", bps / (1024 * 1024))
+    }
+    if bps >= 1024 {
+        return String(format: "%.1f KB/s", bps / 1024)
+    }
+    return String(format: "%.0f B/s", bps)
 }
 
 struct ContainerSummary: Codable, Equatable, Identifiable {
@@ -664,17 +686,17 @@ struct AgentInstallReportModel: Codable, Equatable {
 }
 
 enum AiApprovalBiometricPolicy: String, CaseIterable, Identifiable {
-    case all = "all"
-    case highRiskOnly = "high_risk_only"
     case off = "off"
+    case highRiskOnly = "high_risk_only"
+    case all = "all"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .all: return "全部 AI 审批"
-        case .highRiskOnly: return "仅 L3 高危"
-        case .off: return "关闭指纹"
+        case .off: return "一键点击批准（默认）"
+        case .highRiskOnly: return "仅 L3 高危需指纹"
+        case .all: return "全部审批需指纹"
         }
     }
 

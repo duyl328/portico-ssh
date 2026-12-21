@@ -657,6 +657,8 @@ async fn connect_ssh(
             authenticate_password_or_kbd_interactive(
                 &mut handle,
                 host_name,
+                address,
+                port,
                 username,
                 pw,
                 timeout,
@@ -702,10 +704,13 @@ async fn connect_ssh(
 pub(crate) async fn authenticate_password_or_kbd_interactive(
     handle: &mut Handle<PorticoClientHandler>,
     host_name: &str,
+    address: &str,
+    port: u16,
     username: &str,
     pw: &str,
     timeout: Duration,
 ) -> CoreResult<()> {
+    let pw = pw.trim_end_matches(['\r', '\n']);
     let first = tokio::time::timeout(timeout, handle.authenticate_password(username, pw))
         .await
         .map_err(|_| CoreError::Ssh("password authentication timed out".into()))?
@@ -765,7 +770,7 @@ pub(crate) async fn authenticate_password_or_kbd_interactive(
     }
 
     Err(CoreError::Ssh(format!(
-        "用户名或密码被 '{host_name}' 拒绝（用户 '{username}'；Windows 请使用系统账户登录密码，非 PIN 码）"
+        "用户名或密码被 '{host_name}'（{username}@{address}:{port}）拒绝；请核对端口号、用户名与密码，或确认远端已允许该用户密码登录"
     )))
 }
 

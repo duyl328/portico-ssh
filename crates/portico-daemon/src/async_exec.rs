@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use portico_core::CoreError;
-use portico_core::ai::classify_command;
+use portico_core::ai::{ApprovalWaitOutcome, classify_command};
 use portico_core::ai::remote_dev::{resolve_workspace_and_path, wrap_command_with_context};
 use portico_core::ai::remote_dev_win::wrap_win_command_with_context;
 use portico_core::sftp::open_exec_channel_for_host;
@@ -161,36 +161,64 @@ async fn handle_start(
                 }
             }
         } else {
-            let rec = state
+            let wait_secs = req.wait_approval_secs.unwrap_or(0).min(300);
+            match state
                 .approvals
-                .create_pending(
+                .create_and_wait(
                     host.name.clone(),
                     req.command.clone(),
                     eval.risk,
                     eval.reason.clone(),
                     host.profile.cautions.clone(),
                     req.source.clone(),
+                    Duration::from_secs(wait_secs),
                 )
-                .await;
-            return Ok(AiAsyncJobStatus {
-                job_id: String::new(),
-                host: host.name,
-                status: AiExecStatus::PendingApproval,
-                risk: eval.risk,
-                running: false,
-                exit_code: None,
-                elapsed_ms: 0,
-                cursor: 0,
-                next_cursor: 0,
-                total_lines: 0,
-                lines: Vec::new(),
-                approval_id: Some(rec.id),
-                reason: Some(eval.reason),
-                action_hint: Some(format!(
-                    "Approve in Portico Desktop or run `portico approval approve {}`, then re-run with --approval-id {}.",
-                    rec.id, rec.id
-                )),
-            });
+                .await
+            {
+                ApprovalWaitOutcome::Approved(_) => {}
+                ApprovalWaitOutcome::Rejected(rec) => {
+                    return Ok(AiAsyncJobStatus {
+                        job_id: String::new(),
+                        host: host.name,
+                        status: AiExecStatus::Rejected,
+                        risk: eval.risk,
+                        running: false,
+                        exit_code: None,
+                        elapsed_ms: 0,
+                        cursor: 0,
+                        next_cursor: 0,
+                        total_lines: 0,
+                        lines: Vec::new(),
+                        approval_id: Some(rec.id),
+                        reason: Some("Command was rejected by user.".into()),
+                        action_hint: Some(
+                            "User rejected or took over in terminal; do not retry without asking."
+                                .into(),
+                        ),
+                    });
+                }
+                ApprovalWaitOutcome::TimedOut(rec) => {
+                    return Ok(AiAsyncJobStatus {
+                        job_id: String::new(),
+                        host: host.name,
+                        status: AiExecStatus::PendingApproval,
+                        risk: eval.risk,
+                        running: false,
+                        exit_code: None,
+                        elapsed_ms: 0,
+                        cursor: 0,
+                        next_cursor: 0,
+                        total_lines: 0,
+                        lines: Vec::new(),
+                        approval_id: Some(rec.id),
+                        reason: Some(eval.reason),
+                        action_hint: Some(format!(
+                            "Approve in Portico popup or run `portico approval approve {}`, then re-run with --approval-id {}.",
+                            rec.id, rec.id
+                        )),
+                    });
+                }
+            }
         }
     }
 
