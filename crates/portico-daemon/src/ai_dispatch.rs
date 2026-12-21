@@ -1103,7 +1103,10 @@ pub(crate) async fn run_raw_ssh_partial(
     command: &str,
     timeout: Duration,
 ) -> Result<(String, String, Option<u32>, bool), CoreError> {
-    let selection = select_endpoint(host, Some(Duration::from_millis(2000))).await;
+    let selection = state
+        .ssh_pool
+        .select_endpoint(host, Some(Duration::from_millis(2000)))
+        .await;
     let endpoint = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
