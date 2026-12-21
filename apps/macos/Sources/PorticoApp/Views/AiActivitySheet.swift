@@ -234,9 +234,10 @@ struct AiActivitySheet: View {
                                 Circle()
                                     .fill(statusColor(for: item))
                                     .frame(width: 6.5, height: 6.5)
-                                Text(item.action)
-                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                Text(item.actionDisplayLabel)
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(PorticoTheme.textPrimary)
+                                    .help(item.action)
                                 if let host = item.host {
                                     Text(host)
                                         .font(.system(size: 11, weight: .medium))
@@ -410,7 +411,7 @@ struct AiActivitySheet: View {
                             .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
                         }
 
-                        if item.action == "exec" && !item.isHighRisk {
+                        if (item.action == "exec" || item.action == "exec.run" || item.action == "ai.exec") && !item.isHighRisk {
                             let token = item.command
                                 .split(separator: " ")
                                 .first

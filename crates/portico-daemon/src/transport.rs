@@ -96,6 +96,7 @@ async fn run_unix(
     }
 
     let _ = std::fs::remove_file(path);
+    drain_in_flight_calls(&state).await;
     Ok(())
 }
 
@@ -133,7 +134,22 @@ async fn run_windows(
             }
         }
     }
+    drain_in_flight_calls(&state).await;
     Ok(())
+}
+
+async fn drain_in_flight_calls(state: &DaemonState) {
+    // Allow in-flight RPCs (such as active `exec.run` / `ai.exec` builds) to reply cleanly
+    // before shutting down the daemon process, bounded to 15s to prevent hangs.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let pending = state.active_rpc_count();
+        // Exclude `daemon.stop` itself if it already returned, or wait until zero.
+        if pending == 0 || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 async fn handle_stream<S>(state: Arc<DaemonState>, stream: S) -> std::io::Result<()>
@@ -164,6 +180,11 @@ where
                 let req_id = req.id;
                 let method = req.method.clone();
                 let st = Arc::clone(&state);
+                let _guard = if method != "daemon.stop" && method != "daemon.status" {
+                    Some(state.track_rpc_call(&method))
+                } else {
+                    None
+                };
                 match tokio::spawn(async move { handle_request(&st, req).await }).await {
                     Ok(r) => r,
                     Err(join_err) => {

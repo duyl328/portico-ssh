@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, Utc};
 use portico_core::ai::{AiActivityTracker, ApprovalQueue, OutputBufferStore};
@@ -61,7 +62,23 @@ pub struct DaemonState {
     pub cpu_samples: RwLock<HashMap<HostId, (u64, u64)>>,
     pub portico_bin: String,
     pub started_at: DateTime<Utc>,
+    in_flight_rpcs: Arc<AtomicUsize>,
+    in_flight_execs: Arc<AtomicUsize>,
     shutdown_tx: watch::Sender<bool>,
+}
+
+pub struct InFlightCallGuard {
+    rpcs: Arc<AtomicUsize>,
+    execs: Option<Arc<AtomicUsize>>,
+}
+
+impl Drop for InFlightCallGuard {
+    fn drop(&mut self) {
+        self.rpcs.fetch_sub(1, Ordering::AcqRel);
+        if let Some(ref e) = self.execs {
+            e.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 }
 
 impl DaemonState {
@@ -108,6 +125,8 @@ impl DaemonState {
             cpu_samples: RwLock::new(HashMap::new()),
             portico_bin: resolve_portico_cli_binary(),
             started_at: Utc::now(),
+            in_flight_rpcs: Arc::new(AtomicUsize::new(0)),
+            in_flight_execs: Arc::new(AtomicUsize::new(0)),
             shutdown_tx,
         });
         Ok((state, shutdown_rx))
@@ -139,11 +158,49 @@ impl DaemonState {
         let _ = self.shutdown_tx.send(true);
     }
 
+    pub fn track_rpc_call(&self, method: &str) -> InFlightCallGuard {
+        let is_exec = matches!(
+            method,
+            "ai.exec"
+                | "exec.run"
+                | "ai.run_atomic"
+                | "cmd.run"
+                | "ai.service"
+                | "host.service"
+                | "ai.fs_patch"
+                | "fs.patch"
+                | "ai.fs_undo"
+                | "fs.undo"
+                | "remote.cp"
+                | "remote.sync"
+        );
+        self.in_flight_rpcs.fetch_add(1, Ordering::AcqRel);
+        let execs = if is_exec {
+            self.in_flight_execs.fetch_add(1, Ordering::AcqRel);
+            Some(Arc::clone(&self.in_flight_execs))
+        } else {
+            None
+        };
+        InFlightCallGuard {
+            rpcs: Arc::clone(&self.in_flight_rpcs),
+            execs,
+        }
+    }
+
+    pub fn active_rpc_count(&self) -> usize {
+        self.in_flight_rpcs.load(Ordering::Acquire)
+    }
+
+    pub fn active_exec_count(&self) -> usize {
+        self.in_flight_execs.load(Ordering::Acquire)
+    }
+
     pub async fn status(&self) -> DaemonStatus {
         let hosts = self.hosts.read().await;
         let vault = self.vault.read().await;
         let active_async_jobs = self.async_jobs.active_count().await;
         let active_transfers = self.transfers.active_count().await;
+        let active_exec_calls = self.active_exec_count();
         DaemonStatus {
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_version: PROTOCOL_VERSION.to_string(),
@@ -160,6 +217,7 @@ impl DaemonState {
                 .map(|p| p.to_string_lossy().to_string()),
             active_async_jobs,
             active_transfers,
+            active_exec_calls,
         }
     }
 }

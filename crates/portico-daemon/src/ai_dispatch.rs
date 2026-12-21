@@ -4,11 +4,11 @@ use std::time::Duration;
 use portico_core::agent::{detect_agents, install_agents, uninstall_agents, user_home_dir};
 use portico_core::ai::remote_dev::{
     build_fs_read_with_hash_command, build_service_probe_command, resolve_workspace_and_path,
-    split_hash_prefix, wrap_command_with_context,
+    split_hash_prefix, wrap_command_with_env,
 };
 use portico_core::ai::remote_dev_win::{
     build_win_fs_list_command, build_win_fs_read_with_hash_command, build_win_service_command,
-    strip_powershell_clixml, wrap_win_command_with_context,
+    strip_powershell_clixml, wrap_win_command_with_env,
 };
 use portico_core::ai::{
     ApprovalWaitOutcome, build_handover_remote_command, classify_command, compact_output,
@@ -822,6 +822,8 @@ async fn handle_run_atomic(
             sample_secs: Some(12),
             max_lines: Some(50),
             raw: false,
+            env: Default::default(),
+            auto_async: None,
             approval_id: req.approval_id,
             source: req.source.or_else(|| Some(format!("atomic:{}", req.command))),
             wait_approval_secs: req.wait_approval_secs,
@@ -960,7 +962,7 @@ async fn execute_controlled(
         }
     }
 
-    let timeout = Duration::from_secs(req.sample_secs.unwrap_or(10).clamp(1, 300));
+    let timeout = Duration::from_secs(req.sample_secs.unwrap_or(15).clamp(1, 300));
     let ctx = if req.cwd.is_some() || req.workspace.is_some() {
         Some(resolve_workspace_and_path(
             &host,
@@ -973,19 +975,88 @@ async fn execute_controlled(
     };
     let is_windows = is_host_windows(state, &host).await;
     let exec_cmd = if is_windows {
-        wrap_win_command_with_context(
+        wrap_win_command_with_env(
             &req.command,
             ctx.as_ref().and_then(|c| c.cwd.as_deref()),
             ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
+            &req.env,
         )
     } else {
-        wrap_command_with_context(
+        wrap_command_with_env(
             &req.command,
             ctx.as_ref().and_then(|c| c.cwd.as_deref()),
             ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
+            &req.env,
         )
     };
-    match run_raw_ssh_partial(state, &host, &exec_cmd, timeout).await {
+
+    // Seamless sync-to-async promotion: when `auto_async == Some(true)`, start a streaming job
+    // and wait up to `timeout`. Fast commands return immediately as `status="ok"`; long builds
+    // stay alive in the background and return `status="running"` with `job_id` + `next_cursor`.
+    let exec_result = if req.auto_async == Some(true) {
+        let bg_timeout = Duration::from_secs(900);
+        match crate::async_exec::spawn_streaming_job(
+            state,
+            &host,
+            &exec_cmd,
+            effective_risk,
+            bg_timeout,
+        )
+        .await
+        {
+            Ok((job_id, done_notify)) => {
+                let notified = done_notify.notified();
+                let finished = crate::async_exec::take_finished_output(state, &job_id).await;
+                let completed = if let Some(out) = finished {
+                    Some(out)
+                } else {
+                    let _ = tokio::time::timeout(timeout, notified).await;
+                    crate::async_exec::take_finished_output(state, &job_id).await
+                };
+                if let Some(out) = completed {
+                    Ok(out)
+                } else {
+                    let (lines, total_lines) = crate::async_exec::snapshot_running_job(
+                        state,
+                        &job_id,
+                        req.max_lines.unwrap_or(28).clamp(5, 100),
+                    )
+                    .await
+                    .unwrap_or_default();
+                    return Ok(AiExecResponse {
+                        status: AiExecStatus::Running,
+                        host: host.name,
+                        risk: effective_risk,
+                        exit_code: None,
+                        summary: Some(format!(
+                            "running in background ({}s elapsed, {} lines buffered); promoted to async job {}",
+                            timeout.as_secs(),
+                            total_lines,
+                            job_id
+                        )),
+                        errors: Vec::new(),
+                        lines,
+                        total_lines,
+                        truncated: false,
+                        output_ref: None,
+                        content_hash: None,
+                        job_id: Some(job_id.clone()),
+                        next_cursor: Some(total_lines),
+                        approval_id: req.approval_id,
+                        reason: None,
+                        action_hint: Some(format!(
+                            "Command is still running in background; poll incremental output via `portico_exec_poll(job_id=\"{job_id}\", cursor={total_lines})` or `pssh poll {job_id} --cursor {total_lines}`."
+                        )),
+                    });
+                }
+            }
+            Err(err) => Err(err),
+        }
+    } else {
+        run_raw_ssh_partial(state, &host, &exec_cmd, timeout).await
+    };
+
+    match exec_result {
         Ok((stdout_raw, stderr_raw, exit_code, timed_out)) => {
             let stdout = if is_windows {
                 strip_powershell_clixml(&stdout_raw)
@@ -1026,7 +1097,7 @@ async fn execute_controlled(
                 ));
                 let hint = if let Some(ref ref_id) = output_ref {
                     format!(
-                        "Command timed out (host is reachable). Inspect partial output (`portico ai read-output {ref_id} --start 1 --count 80`), increase --sample-secs (up to 300), or use `portico ai exec-start` + `ai exec-poll`."
+                        "Command timed out (host is reachable). Inspect partial output via `portico_read_output(output_ref=\"{ref_id}\", start_line=1, count=80)` or `pssh read-output {ref_id} --start 1 --count 80`, increase --sample-secs (up to 300), or use `portico_exec_start` / `pssh exec-start` + `exec-poll`."
                     )
                 } else {
                     "Command timed out (host is reachable). Increase --sample-secs (up to 300) or use `portico ai exec-start` + `ai exec-poll` for long-running commands.".into()
@@ -1048,19 +1119,34 @@ async fn execute_controlled(
                     truncated: compacted.truncated,
                     output_ref,
                     content_hash: None,
+                    job_id: None,
+                    next_cursor: None,
                     approval_id: req.approval_id,
                     reason: Some("remote command timed out".into()),
                     action_hint: Some(hint),
                 });
             }
-            let action_hint = if compacted.truncated {
-                output_ref.as_ref().map(|ref_id| {
-                    format!(
-                        "Output truncated; run `portico ai read-output {ref_id} --start 1 --count 80` to paginate omitted lines."
-                    )
-                })
+            let win_and_and_hint = if is_windows
+                && exit_code.unwrap_or(0) != 0
+                && req.command.contains("&&")
+            {
+                Some("Windows PowerShell 5.1 does not support `&&`; replace `&&` with `;` (and check `$LASTEXITCODE` if fail-fast is needed).".to_string())
             } else {
                 None
+            };
+            let action_hint = if compacted.truncated {
+                let page_hint = output_ref.as_ref().map(|ref_id| {
+                    format!(
+                        "Output truncated; inspect via `portico_read_output(output_ref=\"{ref_id}\", start_line=1, count=80)` or `pssh out {ref_id} --start 1 --count 80`."
+                    )
+                });
+                match (win_and_and_hint, page_hint) {
+                    (Some(w), Some(p)) => Some(format!("{w} {p}")),
+                    (Some(w), None) => Some(w),
+                    (None, p) => p,
+                }
+            } else {
+                win_and_and_hint
             };
             // In `--raw` mode with exit=0, `lines` already carries every cleaned line verbatim;
             // duplicating matched lines into `errors` doubles token payload (e.g., reading JSONL logs).
@@ -1086,6 +1172,8 @@ async fn execute_controlled(
                 truncated: compacted.truncated,
                 output_ref,
                 content_hash: None,
+                job_id: None,
+                next_cursor: None,
                 approval_id: req.approval_id,
                 reason: None,
                 action_hint,
@@ -1103,6 +1191,8 @@ async fn execute_controlled(
             truncated: false,
             output_ref: None,
             content_hash: None,
+            job_id: None,
+            next_cursor: None,
             approval_id: req.approval_id,
             reason: None,
             action_hint: Some(build_error_hint(&err.to_string())),
@@ -1131,6 +1221,8 @@ fn exec_gate_response(
         truncated: false,
         output_ref: None,
         content_hash: None,
+        job_id: None,
+        next_cursor: None,
         approval_id: Some(approval_id),
         reason: Some(reason),
         action_hint: Some(action_hint),
@@ -1163,7 +1255,7 @@ async fn build_readonly_fs_response(
     let action_hint = if compacted.truncated {
         output_ref.as_ref().map(|ref_id| {
             format!(
-                "Output truncated; run `portico ai read-output {ref_id} --start 1 --count 80` to paginate omitted lines."
+                "Output truncated; inspect via `portico_read_output(output_ref=\"{ref_id}\", start_line=1, count=80)` or `pssh out {ref_id} --start 1 --count 80`."
             )
         })
     } else {
@@ -1189,6 +1281,8 @@ async fn build_readonly_fs_response(
         truncated: compacted.truncated,
         output_ref,
         content_hash,
+        job_id: None,
+        next_cursor: None,
         approval_id: None,
         reason: None,
         action_hint,
@@ -1317,9 +1411,24 @@ pub(crate) async fn resolve_host_fuzzy(state: &Arc<DaemonState>, query: &str) ->
         .collect();
     match matches.len() {
         1 => Ok(matches[0].clone()),
-        0 => Err(CoreError::NotFound(format!(
-            "host '{query}' not found; run `ai overview` to see available host names"
-        ))),
+        0 => {
+            let names: Vec<String> = hosts
+                .list()
+                .iter()
+                .map(|h| h.name.clone())
+                .take(20)
+                .collect();
+            if names.is_empty() {
+                Err(CoreError::NotFound(format!(
+                    "host '{query}' not found (no hosts configured yet; ask the user to add hosts or import ~/.ssh/config in Portico)"
+                )))
+            } else {
+                Err(CoreError::NotFound(format!(
+                    "host '{query}' not found; available_hosts: [{}] (if this is a new server, add it or import ~/.ssh/config in Portico)",
+                    names.join(", ")
+                )))
+            }
+        }
         _ => {
             let names = matches
                 .iter()

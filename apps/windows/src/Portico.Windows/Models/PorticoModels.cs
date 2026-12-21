@@ -27,8 +27,9 @@ public sealed class DaemonStatus
     [JsonPropertyName("pending_approvals")] public int PendingApprovals { get; set; }
     [JsonPropertyName("active_async_jobs")] public int? ActiveAsyncJobs { get; set; }
     [JsonPropertyName("active_transfers")] public int? ActiveTransfers { get; set; }
+    [JsonPropertyName("active_exec_calls")] public int? ActiveExecCalls { get; set; }
 
-    [JsonIgnore] public bool HasActiveBackgroundWork => (ActiveAsyncJobs ?? 0) > 0 || (ActiveTransfers ?? 0) > 0;
+    [JsonIgnore] public bool HasActiveBackgroundWork => (ActiveAsyncJobs ?? 0) > 0 || (ActiveTransfers ?? 0) > 0 || (ActiveExecCalls ?? 0) > 0;
 }
 
 public sealed class HostEndpoint

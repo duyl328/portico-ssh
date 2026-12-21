@@ -190,11 +190,21 @@ extension AppStore {
             "ai.activity",
             params: ["limit": 60]
         ) {
-            let callsChanged = activitySnap.total_calls != aiActivity.total_calls
+            let prevEventIds = Set(aiActivity.recent_events.map(\.id))
+            let newEvents = activitySnap.recent_events.filter { !prevEventIds.contains($0.id) }
+            let needsCommandRefresh = aiActivity.total_calls == 0 && activitySnap.total_calls > 0
+                || newEvents.contains { ev in
+                    let act = ev.action.lowercased()
+                    return act.contains("cmd")
+                        || act.contains("save_command")
+                        || act.contains("policy")
+                        || act.contains("playbook")
+                        || act.contains("run_atomic")
+                }
             if activitySnap != aiActivity {
                 aiActivity = activitySnap
             }
-            if callsChanged {
+            if needsCommandRefresh {
                 await refreshCommandsAndPolicies()
             }
         }

@@ -407,7 +407,9 @@ pub fn compact_output_with_options(
         }
     }
 
-    let folded_was_reduced = !raw_mode && candidate_lines.len() < non_empty_total;
+    let folded_was_reduced = !raw_mode
+        && non_empty_total > limit
+        && candidate_lines.len() < non_empty_total;
     let byte_budget = if raw_mode {
         DEFAULT_MAX_BYTES.max(limit.saturating_mul(240))
     } else {
@@ -424,14 +426,31 @@ pub fn compact_output_with_options(
         };
     }
 
-    // Enforce strict head + tail budget caps when output still exceeds token budget.
+    // Enforce strict head + tail budget caps when output still exceeds token budget,
+    // while preserving high-signal test/build summary lines from the omitted middle region.
     let head_count = (limit / 3).clamp(3, 8).min(candidate_lines.len());
     let tail_count = limit
         .saturating_sub(head_count)
         .min(candidate_lines.len() - head_count);
-    let omitted = candidate_lines.len().saturating_sub(head_count + tail_count);
+    let tail_start = candidate_lines.len().saturating_sub(tail_count);
+    let omitted = tail_start.saturating_sub(head_count);
 
-    let mut preview = Vec::with_capacity(head_count + tail_count + 1);
+    let mut middle_highlights: Vec<String> = Vec::new();
+    if !raw_mode && omitted > 0 {
+        for l in &candidate_lines[head_count..tail_start] {
+            if is_summary_highlight(l) {
+                let clipped = truncate_line(l, 180);
+                if !middle_highlights.contains(&clipped) {
+                    middle_highlights.push(clipped);
+                    if middle_highlights.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut preview = Vec::with_capacity(head_count + tail_count + middle_highlights.len() + 1);
     let mut budget = byte_budget;
     for l in candidate_lines.iter().take(head_count) {
         let clipped = truncate_line(l, 180);
@@ -445,8 +464,13 @@ pub fn compact_output_with_options(
         preview.push(format!(
             "... [{omitted} groups omitted; read-output with output_ref for full {total_lines} lines] ..."
         ));
+        for h in middle_highlights {
+            if budget >= h.len() {
+                budget = budget.saturating_sub(h.len() + 1);
+                preview.push(h);
+            }
+        }
     }
-    let tail_start = candidate_lines.len().saturating_sub(tail_count);
     for l in candidate_lines.iter().skip(tail_start) {
         let clipped = truncate_line(l, 180);
         if budget < clipped.len() && preview.len() > head_count + 1 {
@@ -834,6 +858,23 @@ fn is_error_like(line: &str) -> bool {
         || has_word("unreachable")
 }
 
+fn is_summary_highlight(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("result:")
+        || lower.starts_with("test result:")
+        || lower.starts_with("build succeeded")
+        || lower.starts_with("build failed")
+        || lower.contains("passed, ") && lower.contains("failed")
+        || lower.contains("qa_exit=")
+        || lower.contains("png_count=")
+        || trimmed.contains("已成功生成")
+        || trimmed.contains("生成失败")
+}
+
 fn truncate_line(line: &str, max_chars: usize) -> String {
     if line.chars().count() <= max_chars {
         line.to_string()
@@ -1079,5 +1120,34 @@ mod tests {
         let compacted = compact_output_with_options(&raw, Some(240), true);
         assert!(!compacted.truncated);
         assert_eq!(compacted.lines.len(), 172);
+    }
+
+    #[test]
+    fn short_output_with_duplicate_fold_is_not_marked_truncated() {
+        let raw = "10.0.301\ncargo 1.96.1\n--- stderr ---\nfatal: not a git repository\nfatal: not a git repository\n";
+        let compacted = compact_output(raw, None);
+        assert_eq!(compacted.total_lines, 5);
+        assert!(!compacted.truncated, "5-line output folded to (x2) must not claim truncation");
+        assert!(compacted.lines.iter().any(|l| l.contains("(x2)")));
+    }
+
+    #[test]
+    fn omitted_middle_preserves_test_summary_highlights() {
+        let mut raw = String::new();
+        for i in 0..20 {
+            raw.push_str(&format!("  compiling module-{i} -> ok\n"));
+        }
+        raw.push_str("Result: 14 passed, 0 failed.\n");
+        raw.push_str("qa_exit=1\n");
+        raw.push_str("png_count=0\n");
+        for i in 0..80 {
+            raw.push_str(&format!("     Running tests/suite_{i}.rs (target/debug/deps/suite_{i})\n"));
+        }
+        let compacted = compact_output(&raw, Some(15));
+        assert!(compacted.truncated);
+        let joined = compacted.lines.join("\n");
+        assert!(joined.contains("Result: 14 passed, 0 failed."), "missing test result summary in:\n{joined}");
+        assert!(joined.contains("qa_exit=1"), "missing qa_exit highlight in:\n{joined}");
+        assert!(joined.contains("png_count=0"), "missing png_count highlight in:\n{joined}");
     }
 }

@@ -87,6 +87,8 @@ pub struct DaemonStatus {
     pub active_async_jobs: usize,
     #[serde(default)]
     pub active_transfers: usize,
+    #[serde(default)]
+    pub active_exec_calls: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

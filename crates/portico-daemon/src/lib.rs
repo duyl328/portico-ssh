@@ -6,6 +6,7 @@ pub mod bridge_dispatch;
 pub mod dispatch;
 pub mod sftp_dispatch;
 pub mod state;
+pub mod sync_dispatch;
 pub mod telemetry_dispatch;
 pub mod transport;
 pub mod tunnel_dispatch;
