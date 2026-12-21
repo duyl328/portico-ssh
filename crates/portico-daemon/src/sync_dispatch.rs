@@ -114,28 +114,22 @@ async fn handle_cp(
         }
         "download" | "pull" | "down" => {
             let local = PathBuf::from(&req.local_path);
-            let local_dir = if local.exists() && local.is_dir() {
-                local
-            } else if req.local_path.ends_with('/') || req.local_path.ends_with('\\') {
+            let explicit_dir = req.local_path.ends_with('/') || req.local_path.ends_with('\\');
+            let scp_semantics = !local.is_dir() && !explicit_dir;
+            if explicit_dir {
                 std::fs::create_dir_all(&local)?;
-                local
-            } else {
-                let parent = local
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| PathBuf::from("."));
-                std::fs::create_dir_all(&parent)?;
-                parent
-            };
+            } else if let Some(parent) = local.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
             let job = state
                 .transfers
-                .start_download(
+                .start_download_with_options(
                     host.clone(),
                     auth,
                     remote_target.clone(),
-                    local_dir,
+                    local,
                     TransferConflictPolicy::Overwrite,
+                    scp_semantics,
                     Arc::clone(&state.ssh_pool),
                 )
                 .await?;

@@ -45,6 +45,7 @@ enum SavedJobSpec {
         remote_path: String,
         local_dir: PathBuf,
         conflict_policy: TransferConflictPolicy,
+        scp_semantics: bool,
     },
     CrossHost {
         source_host: Host,
@@ -286,6 +287,29 @@ impl TransferManager {
         conflict_policy: TransferConflictPolicy,
         pool: Arc<SshSessionPool>,
     ) -> CoreResult<TransferJob> {
+        self.start_download_with_options(
+            host,
+            auth,
+            remote_path,
+            local_dir,
+            conflict_policy,
+            false,
+            pool,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_download_with_options(
+        &self,
+        host: Host,
+        auth: ResolvedAuth,
+        remote_path: String,
+        local_dir: PathBuf,
+        conflict_policy: TransferConflictPolicy,
+        scp_semantics: bool,
+        pool: Arc<SshSessionPool>,
+    ) -> CoreResult<TransferJob> {
         let norm_remote = normalize_remote_path(&remote_path);
         let file_name = norm_remote
             .rsplit('/')
@@ -293,7 +317,13 @@ impl TransferManager {
             .filter(|s| !s.is_empty())
             .unwrap_or("download")
             .to_string();
-        let target_path = local_dir.join(&file_name);
+        let target_path = resolve_download_desired_local(
+            &local_dir,
+            &file_name,
+            false,
+            scp_semantics,
+            local_dir.is_dir(),
+        );
         let now = Utc::now();
         let id = Uuid::new_v4();
 
@@ -325,6 +355,7 @@ impl TransferManager {
             remote_path: norm_remote,
             local_dir,
             conflict_policy,
+            scp_semantics,
         };
         self.register_and_spawn(job, spec, pool).await
     }
@@ -459,6 +490,7 @@ impl TransferManager {
                     remote_path,
                     local_dir,
                     conflict_policy,
+                    scp_semantics,
                 } => {
                     run_download(
                         id,
@@ -467,6 +499,7 @@ impl TransferManager {
                         &remote_path,
                         &local_dir,
                         conflict_policy,
+                        scp_semantics,
                         &pool,
                         &control_rx,
                         &jobs_arc,
@@ -733,11 +766,11 @@ async fn run_download(
     remote_path: &str,
     local_dir: &Path,
     conflict_policy: TransferConflictPolicy,
+    scp_semantics: bool,
     pool: &SshSessionPool,
     control_rx: &watch::Receiver<ControlSignal>,
     jobs_arc: &Arc<RwLock<HashMap<Uuid, ManagedJob>>>,
 ) -> CoreResult<Option<String>> {
-    tokio::fs::create_dir_all(local_dir).await?;
     let mut sftp = match open_sftp_for_host(host, pool, auth, Duration::from_secs(30)).await {
         Ok(c) => c,
         Err(e) if is_sftp_subsystem_missing(&e) => {
@@ -748,6 +781,7 @@ async fn run_download(
                 remote_path,
                 local_dir,
                 conflict_policy,
+                scp_semantics,
                 pool,
                 control_rx,
                 jobs_arc,
@@ -762,7 +796,17 @@ async fn run_download(
         .next()
         .filter(|s| !s.is_empty())
         .unwrap_or("download");
-    let desired_local = local_dir.join(name);
+    let local_is_existing_dir = tokio::fs::metadata(local_dir)
+        .await
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    let desired_local = resolve_download_desired_local(
+        local_dir,
+        name,
+        attrs.is_dir(),
+        scp_semantics,
+        local_is_existing_dir,
+    );
 
     if attrs.is_dir() {
         let mut pairs = Vec::new();
@@ -791,6 +835,9 @@ async fn run_download(
         return Ok(Some(desired_local.to_string_lossy().to_string()));
     }
 
+    if let Some(parent) = desired_local.parent().filter(|p| !p.as_os_str().is_empty()) {
+        tokio::fs::create_dir_all(parent).await?;
+    }
     let final_local = match resolve_local_conflict_path(&desired_local, conflict_policy) {
         Some(p) => p,
         None => return Ok(Some(desired_local.to_string_lossy().to_string())),
@@ -1015,6 +1062,7 @@ async fn run_shell_download(
     remote_path: &str,
     local_dir: &Path,
     conflict_policy: TransferConflictPolicy,
+    scp_semantics: bool,
     pool: &SshSessionPool,
     control_rx: &watch::Receiver<ControlSignal>,
     jobs_arc: &Arc<RwLock<HashMap<Uuid, ManagedJob>>>,
@@ -1032,7 +1080,20 @@ async fn run_shell_download(
         .next()
         .filter(|s| !s.is_empty())
         .unwrap_or("download");
-    let desired_local = local_dir.join(name);
+    let local_is_existing_dir = tokio::fs::metadata(local_dir)
+        .await
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    let desired_local = resolve_download_desired_local(
+        local_dir,
+        name,
+        false,
+        scp_semantics,
+        local_is_existing_dir,
+    );
+    if let Some(parent) = desired_local.parent().filter(|p| !p.as_os_str().is_empty()) {
+        tokio::fs::create_dir_all(parent).await?;
+    }
     let final_local = match resolve_local_conflict_path(&desired_local, conflict_policy) {
         Some(p) => p,
         None => return Ok(Some(desired_local.to_string_lossy().to_string())),
@@ -1322,6 +1383,20 @@ fn resolve_upload_desired_remote(
     }
 }
 
+fn resolve_download_desired_local(
+    local_dest: &Path,
+    remote_name: &str,
+    _remote_is_dir: bool,
+    scp_semantics: bool,
+    local_is_existing_dir: bool,
+) -> PathBuf {
+    if scp_semantics && !local_is_existing_dir {
+        local_dest.to_path_buf()
+    } else {
+        local_dest.join(remote_name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1357,6 +1432,65 @@ mod tests {
                 false
             ),
             "/tmp/out/portico-src.tar.gz"
+        );
+    }
+
+    #[test]
+    fn scp_download_target_avoids_nested_dir_for_file_and_new_dir() {
+        // Downloading a remote file to a non-existent file path must NOT create a nested dir
+        assert_eq!(
+            resolve_download_desired_local(
+                Path::new("/tmp/scratch/qa-shots.tar.gz"),
+                "qa-shots.tar.gz",
+                false,
+                true,
+                false
+            ),
+            PathBuf::from("/tmp/scratch/qa-shots.tar.gz")
+        );
+        // Renaming a downloaded remote file directly to a custom filename
+        assert_eq!(
+            resolve_download_desired_local(
+                Path::new("/tmp/scratch/renamed.tar.gz"),
+                "qa-shots.tar.gz",
+                false,
+                true,
+                false
+            ),
+            PathBuf::from("/tmp/scratch/renamed.tar.gz")
+        );
+        // Downloading a remote dir to a non-existent local dir creates that dir directly
+        assert_eq!(
+            resolve_download_desired_local(
+                Path::new("/tmp/scratch/qa-shots"),
+                "qa-shots",
+                true,
+                true,
+                false
+            ),
+            PathBuf::from("/tmp/scratch/qa-shots")
+        );
+        // Downloading into an existing local dir nests inside it (standard scp semantics)
+        assert_eq!(
+            resolve_download_desired_local(
+                Path::new("/tmp/scratch"),
+                "qa-shots.tar.gz",
+                false,
+                true,
+                true
+            ),
+            PathBuf::from("/tmp/scratch/qa-shots.tar.gz")
+        );
+        // Non-scp mode (UI folder picker) always joins into local_dir
+        assert_eq!(
+            resolve_download_desired_local(
+                Path::new("/tmp/out"),
+                "qa-shots.tar.gz",
+                false,
+                false,
+                false
+            ),
+            PathBuf::from("/tmp/out/qa-shots.tar.gz")
         );
     }
 

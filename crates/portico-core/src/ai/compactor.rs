@@ -427,20 +427,76 @@ pub fn compact_output_with_options(
     }
 
     // Enforce strict head + tail budget caps when output still exceeds token budget,
-    // while preserving high-signal test/build summary lines from the omitted middle region.
+    // collecting tail lines from the END backwards so final test/build summary lines
+    // are never dropped when the byte budget fills up, while preserving high-signal
+    // summary lines from the omitted middle region.
     let head_count = (limit / 3).clamp(3, 8).min(candidate_lines.len());
     let tail_count = limit
         .saturating_sub(head_count)
-        .min(candidate_lines.len() - head_count);
-    let tail_start = candidate_lines.len().saturating_sub(tail_count);
-    let omitted = tail_start.saturating_sub(head_count);
+        .min(candidate_lines.len().saturating_sub(head_count));
+
+    let head_budget = (byte_budget * 35 / 100).max(240);
+    let mut head_lines: Vec<String> = Vec::with_capacity(head_count);
+    let mut head_bytes = 0usize;
+    for l in candidate_lines.iter().take(head_count) {
+        let clipped = truncate_line(l, 180);
+        let cost = clipped.len() + 1;
+        if head_bytes + cost > head_budget && !head_lines.is_empty() {
+            break;
+        }
+        head_bytes += cost;
+        head_lines.push(clipped);
+    }
+    let head_taken = head_lines.len();
+
+    let remaining_after_head = byte_budget.saturating_sub(head_bytes);
+    let tentative_tail_start = candidate_lines.len().saturating_sub(tail_count);
+    let mut highlight_reserve = 0usize;
+    if !raw_mode && tentative_tail_start > head_taken {
+        let mut seen = 0usize;
+        for l in &candidate_lines[head_taken..tentative_tail_start] {
+            if is_summary_highlight(l) {
+                let clipped = truncate_line(l, 180);
+                highlight_reserve = (highlight_reserve + clipped.len() + 1).min(360);
+                seen += 1;
+                if seen >= 6 || highlight_reserve >= 360 {
+                    break;
+                }
+            }
+        }
+    }
+
+    let tail_budget = remaining_after_head.saturating_sub(highlight_reserve);
+    let mut tail_lines_rev: Vec<String> = Vec::with_capacity(tail_count);
+    let mut tail_bytes = 0usize;
+    for l in candidate_lines[head_taken..].iter().rev().take(tail_count) {
+        let clipped = truncate_line(l, 180);
+        let cost = clipped.len() + 1;
+        if tail_bytes + cost > tail_budget && !tail_lines_rev.is_empty() {
+            break;
+        }
+        tail_bytes += cost;
+        tail_lines_rev.push(clipped);
+    }
+    tail_lines_rev.reverse();
+    let tail_lines = tail_lines_rev;
+    let actual_tail_start = candidate_lines.len().saturating_sub(tail_lines.len());
+    let omitted = actual_tail_start.saturating_sub(head_taken);
 
     let mut middle_highlights: Vec<String> = Vec::new();
     if !raw_mode && omitted > 0 {
-        for l in &candidate_lines[head_count..tail_start] {
+        let mut hl_budget = byte_budget
+            .saturating_sub(head_bytes + tail_bytes)
+            .max(highlight_reserve);
+        for l in &candidate_lines[head_taken..actual_tail_start] {
             if is_summary_highlight(l) {
                 let clipped = truncate_line(l, 180);
-                if !middle_highlights.contains(&clipped) {
+                if !head_lines.contains(&clipped)
+                    && !tail_lines.contains(&clipped)
+                    && !middle_highlights.contains(&clipped)
+                    && clipped.len() + 1 <= hl_budget
+                {
+                    hl_budget = hl_budget.saturating_sub(clipped.len() + 1);
                     middle_highlights.push(clipped);
                     if middle_highlights.len() >= 6 {
                         break;
@@ -450,35 +506,16 @@ pub fn compact_output_with_options(
         }
     }
 
-    let mut preview = Vec::with_capacity(head_count + tail_count + middle_highlights.len() + 1);
-    let mut budget = byte_budget;
-    for l in candidate_lines.iter().take(head_count) {
-        let clipped = truncate_line(l, 180);
-        if budget < clipped.len() && !preview.is_empty() {
-            break;
-        }
-        budget = budget.saturating_sub(clipped.len() + 1);
-        preview.push(clipped);
-    }
+    let mut preview =
+        Vec::with_capacity(head_lines.len() + tail_lines.len() + middle_highlights.len() + 1);
+    preview.extend(head_lines);
     if omitted > 0 {
         preview.push(format!(
             "... [{omitted} groups omitted; read-output with output_ref for full {total_lines} lines] ..."
         ));
-        for h in middle_highlights {
-            if budget >= h.len() {
-                budget = budget.saturating_sub(h.len() + 1);
-                preview.push(h);
-            }
-        }
+        preview.extend(middle_highlights);
     }
-    for l in candidate_lines.iter().skip(tail_start) {
-        let clipped = truncate_line(l, 180);
-        if budget < clipped.len() && preview.len() > head_count + 1 {
-            break;
-        }
-        budget = budget.saturating_sub(clipped.len() + 1);
-        preview.push(clipped);
-    }
+    preview.extend(tail_lines);
 
     CompactedOutput {
         lines: preview,
@@ -816,6 +853,21 @@ fn is_error_like(line: &str) -> bool {
     if lower.ends_with(" ... ok") && !lower.contains("error:") && !lower.contains("panic") {
         return false;
     }
+    // Skip XML documentation elements (e.g. `<member name="P:Wpf.Ui.Controls.Snackbar.Timeout">`)
+    // unless they explicitly carry a runtime error prefix.
+    if trimmed.starts_with('<')
+        && trimmed.ends_with('>')
+        && (lower.contains("<member ")
+            || lower.contains("<summary")
+            || lower.contains("<see ")
+            || lower.contains("<param ")
+            || lower.contains("<returns"))
+        && !lower.contains("error:")
+        && !lower.contains("fatal:")
+        && !lower.contains("exception:")
+    {
+        return false;
+    }
 
     let has_word = |needle: &str| -> bool {
         let bytes = lower.as_bytes();
@@ -824,8 +876,12 @@ fn is_error_like(line: &str) -> bool {
         while let Some(pos) = lower[idx..].find(needle) {
             let start = idx + pos;
             let end = start + nbytes.len();
-            let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
-            let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+            let left_ok = start == 0
+                || (!bytes[start - 1].is_ascii_alphanumeric()
+                    && bytes[start - 1] != b'.'
+                    && !(start >= 2 && &bytes[start - 2..start] == b"::"));
+            let right_ok = end == bytes.len()
+                || (!bytes[end].is_ascii_alphanumeric() && bytes[end] != b'.');
             if left_ok && right_ok {
                 return true;
             }
@@ -834,7 +890,25 @@ fn is_error_like(line: &str) -> bool {
         false
     };
 
-    lower.contains("error:")
+    let has_label = |label: &str| -> bool {
+        let bytes = lower.as_bytes();
+        let nbytes = label.as_bytes();
+        let mut idx = 0usize;
+        while let Some(pos) = lower[idx..].find(label) {
+            let start = idx + pos;
+            let end = start + nbytes.len();
+            let left_ok = start == 0
+                || (!bytes[start - 1].is_ascii_alphanumeric() && bytes[start - 1] != b':');
+            let right_ok = end == bytes.len() || bytes[end] != b':';
+            if left_ok && right_ok {
+                return true;
+            }
+            idx = start + 1;
+        }
+        false
+    };
+
+    has_label("error:")
         || lower.contains("error[")
         || has_word("error")
         || has_word("fatal")
@@ -850,8 +924,8 @@ fn is_error_like(line: &str) -> bool {
         || has_word("penalty")
         || has_word("oom")
         || lower.contains("out of memory")
-        || lower.contains("warn:")
-        || lower.contains("warning:")
+        || has_label("warn:")
+        || has_label("warning:")
         || lower.contains("[spike:")
         || lower.contains("timed out")
         || has_word("timeout")
@@ -1149,5 +1223,43 @@ mod tests {
         assert!(joined.contains("Result: 14 passed, 0 failed."), "missing test result summary in:\n{joined}");
         assert!(joined.contains("qa_exit=1"), "missing qa_exit highlight in:\n{joined}");
         assert!(joined.contains("png_count=0"), "missing png_count highlight in:\n{joined}");
+    }
+
+    #[test]
+    fn byte_budget_truncation_always_preserves_actual_tail_lines() {
+        let mut raw = String::new();
+        raw.push_str("  正在确定要还原的项目…\n");
+        raw.push_str("  Portico.Windows -> C:\\Users\\weiyp\\src\\portico-windows\\apps\\windows\\src\\Portico.Windows\\bin\\Release\\net10.0-windows\\Portico.dll\n");
+        raw.push_str("已成功生成。\n");
+        raw.push_str("    0 个警告\n    0 个错误\n");
+        for i in 1..=18 {
+            raw.push_str(&format!(
+                "  [PASS] Long unit test suite #{i:02}: verifies DPAPI, ConPTY, NamedPipe, schema parity and layout\n"
+            ));
+        }
+        raw.push_str("Result: 18 passed, 0 failed.\n");
+        raw.push_str("qa_exit=0\n");
+        raw.push_str("png_count=26\n");
+
+        let compacted = compact_output(&raw, None);
+        assert!(compacted.truncated);
+        let joined = compacted.lines.join("\n");
+        assert!(
+            joined.contains("Result: 18 passed, 0 failed."),
+            "tail test result must never be dropped by byte budget:\n{joined}"
+        );
+        assert!(joined.contains("qa_exit=0"), "tail qa_exit must be preserved:\n{joined}");
+        assert!(joined.contains("png_count=26"), "tail png_count must be preserved:\n{joined}");
+    }
+
+    #[test]
+    fn error_detector_ignores_xml_doc_and_dotted_member_identifiers() {
+        assert!(!is_error_like(
+            "<member name=\"P:Wpf.Ui.Controls.Snackbar.Timeout\">"
+        ));
+        assert!(!is_error_like("Wpf.Ui.Controls.Snackbar.Timeout = 5000"));
+        assert!(!is_error_like("use std::error::Error;"));
+        assert!(is_error_like("Request timeout for icmp_seq 21"));
+        assert!(is_error_like("error: connection timed out"));
     }
 }

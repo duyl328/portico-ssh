@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
@@ -93,11 +94,22 @@ pub async fn run_cp(args: CpArgs, paths: &AppPaths, json_out: bool) -> CliResult
                 .await?
         }
         (Some((src_host, src_path)), None) => {
-            let local_dir = if Path::new(&args.destination).exists() {
-                std::fs::canonicalize(&args.destination)?
+            let dest_path = Path::new(&args.destination);
+            let explicit_dir = args.destination.ends_with('/') || args.destination.ends_with('\\');
+            let scp_semantics = !dest_path.is_dir() && !explicit_dir;
+            let local_target: PathBuf = if dest_path.exists() {
+                std::fs::canonicalize(dest_path)?
+            } else if dest_path.is_absolute() {
+                if explicit_dir {
+                    std::fs::create_dir_all(dest_path)?;
+                }
+                dest_path.to_path_buf()
             } else {
-                std::fs::create_dir_all(&args.destination)?;
-                std::fs::canonicalize(&args.destination)?
+                let joined = std::env::current_dir()?.join(dest_path);
+                if explicit_dir {
+                    std::fs::create_dir_all(&joined)?;
+                }
+                joined
             };
             client
                 .call(
@@ -105,8 +117,9 @@ pub async fn run_cp(args: CpArgs, paths: &AppPaths, json_out: bool) -> CliResult
                     json!({
                         "host": src_host,
                         "remote_path": src_path,
-                        "local_dir": local_dir.to_string_lossy(),
-                        "conflict_policy": conflict
+                        "local_dir": local_target.to_string_lossy(),
+                        "conflict_policy": conflict,
+                        "scp_semantics": scp_semantics
                     }),
                 )
                 .await?
@@ -166,6 +179,7 @@ pub async fn run_cp(args: CpArgs, paths: &AppPaths, json_out: bool) -> CliResult
     }
 
     // Stream live progress until completion/pause/error
+    let interactive_tty = std::io::stderr().is_terminal();
     let mut latest = job;
     loop {
         match &latest.status {
@@ -174,13 +188,23 @@ pub async fn run_cp(args: CpArgs, paths: &AppPaths, json_out: bool) -> CliResult
                     print_json(&latest)?;
                 } else {
                     let mode = format_mode(latest.mode);
-                    println!(
-                        "\rDone [{}]: {} ({}) -> {}                    ",
-                        mode,
-                        latest.file_name,
-                        human_bytes(latest.total_bytes),
-                        latest.target_path
-                    );
+                    if interactive_tty {
+                        println!(
+                            "\rDone [{}]: {} ({}) -> {}                    ",
+                            mode,
+                            latest.file_name,
+                            human_bytes(latest.total_bytes),
+                            latest.target_path
+                        );
+                    } else {
+                        println!(
+                            "Done [{}]: {} ({}) -> {}",
+                            mode,
+                            latest.file_name,
+                            human_bytes(latest.total_bytes),
+                            latest.target_path
+                        );
+                    }
                 }
                 return Ok(());
             }
@@ -204,7 +228,7 @@ pub async fn run_cp(args: CpArgs, paths: &AppPaths, json_out: bool) -> CliResult
                 return Ok(());
             }
             TransferStatus::Queued | TransferStatus::Running => {
-                if !json_out {
+                if !json_out && interactive_tty {
                     let pct = if latest.total_bytes > 0 {
                         (latest.completed_bytes as f64 / latest.total_bytes as f64) * 100.0
                     } else {
