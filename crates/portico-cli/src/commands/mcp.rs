@@ -14,6 +14,7 @@ const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 const MCP_INSTRUCTIONS: &str = "\
 Portico SSH & Remote Dev Bridge: Start with portico_overview. Call portico_inspect before mutations and strictly obey profile.cautions & workspaces. \
 For remote code prefer portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch, and portico_tunnel_open. \
+Use portico_save_command to bookmark genuinely reusable ops/diagnostic commands (Portico also auto-promotes repeated safe commands). \
 Self-review every mutating/high-risk command before calling (ask the user in chat when uncertain or destructive); Portico delegates routine approvals to your host Agent and acts as an optional L3 safety fuse. If status=pending_approval, wait for user confirmation and never bypass rejections.";
 
 #[derive(Debug, Deserialize)]
@@ -317,6 +318,17 @@ async fn handle_tool_call(
                 .await
                 .map_err(|e| e.to_string())
         }
+        "portico_save_command" => {
+            if let Some(obj) = args.as_object_mut() {
+                obj.entry("description").or_insert_with(|| json!("AI 收藏的常用命令"));
+                obj.entry("risk_level").or_insert_with(|| json!("read_only"));
+                obj.entry("target_tags").or_insert_with(|| json!(["ai"]));
+            }
+            client
+                .call("cmd.add", args)
+                .await
+                .map_err(|e| e.to_string())
+        }
         "portico_exec" => {
             if let Some(obj) = args.as_object_mut() {
                 obj.entry("source").or_insert_with(|| json!(session.client_label));
@@ -561,6 +573,22 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "portico_save_command",
+            "description": "Save a reusable ops/diagnostic command snippet for future reuse by users and AI.",
+            "annotations": local_ux,
+            "inputSchema": {
+                "type": "object",
+                "required": ["name", "command_template"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "command_template": { "type": "string" },
+                    "description": { "type": "string" },
+                    "risk_level": { "type": "string", "enum": ["read_only", "controlled", "high_risk"] },
+                    "target_tags": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
             "name": "portico_exec",
             "description": "Policy-gated remote command (spike-preserving compaction + L3 safety fuse).",
             "annotations": mutating,
@@ -684,6 +712,7 @@ mod tests {
             "portico_tunnel_list",
             "portico_tunnel_close",
             "portico_run_atomic",
+            "portico_save_command",
             "portico_exec",
             "portico_exec_start",
             "portico_exec_poll",

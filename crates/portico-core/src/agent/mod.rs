@@ -31,6 +31,7 @@ Prefer registered `portico` MCP tools when available; otherwise run `{portico_bi
 3. **Remote Ops & Diagnostics**:
    - Service/container + compacted logs: `portico_service` / `ai service <host> <svc>`
    - Saved user recipes: `portico_run_atomic` / `ai run-atomic <host> <name> -p k=v`
+   - Bookmark reusable commands: `portico_save_command` (repeated safe commands also auto-promote)
    - Remote shell (`workspace`/`cwd`/`raw`): `portico_exec` / `ai exec <host> "<cmd>"`
    - Long builds/tests (incremental cursor stream): `portico_exec_start` -> `portico_exec_poll(job_id, cursor)` / `ai exec-start` + `ai exec-poll`
    - Native terminal handover: `portico_open_terminal` / `ai open-terminal <host>`
