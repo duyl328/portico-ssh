@@ -6,7 +6,7 @@ use portico_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::ssh::{ResolvedAuth, SshSessionPool, select_endpoint};
+use crate::ssh::{ResolvedAuth, SshSessionPool};
 use crate::{CoreError, CoreResult};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -260,7 +260,7 @@ pub async fn inspect_container_with_auth(
 ) -> CoreResult<ContainerInspectInfo> {
     let cid = validate_container_id(container_id)?;
     let auth = resolved_auth?;
-    let selection = select_endpoint(host, Some(Duration::from_millis(1800))).await;
+    let selection = pool.select_endpoint(host, Some(Duration::from_millis(1800))).await;
     let ep = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
@@ -289,7 +289,7 @@ pub async fn run_docker_action_with_auth(
 ) -> CoreResult<String> {
     let cid = validate_container_id(container_id)?;
     let auth = resolved_auth?;
-    let selection = select_endpoint(host, Some(Duration::from_millis(1800))).await;
+    let selection = pool.select_endpoint(host, Some(Duration::from_millis(1800))).await;
     let ep = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;

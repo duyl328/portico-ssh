@@ -11,27 +11,139 @@ extension AppStore {
     }
 
     func refreshAtomicCommands() async {
+        await refreshCommandsAndPolicies()
+    }
+
+    func refreshCommandsAndPolicies() async {
         if let cmds: [AtomicCommandModel] = try? await client.call("cmd.list") {
             atomicCommands = cmds
         }
+        if let pbs: [PlaybookModel] = try? await client.call("cmd.playbook_list") {
+            playbooks = pbs
+        }
+        if let rules: [PolicyRuleModel] = try? await client.call("cmd.policy_list") {
+            policyRules = rules
+        }
     }
 
-    func runAtomicCommand(_ cmd: AtomicCommandModel, on host: Host) async {
+    func saveAtomicCommand(
+        editingQuery: String? = nil,
+        name: String,
+        description: String,
+        riskLevel: String,
+        template: String,
+        params: [AtomicParamSpecModel],
+        tags: [String]
+    ) async -> String? {
+        let paramPayloads: [[String: Any]] = params.map { p in
+            var dict: [String: Any] = [
+                "name": p.name,
+                "description": p.description,
+                "required": p.required
+            ]
+            if let def = p.default_value, !def.isEmpty {
+                dict["default_value"] = def
+            }
+            return dict
+        }
+        var payload: [String: Any] = [
+            "name": name,
+            "description": description,
+            "risk_level": riskLevel,
+            "command_template": template,
+            "params": paramPayloads,
+            "target_tags": tags
+        ]
+        let method: String
+        if let query = editingQuery {
+            method = "cmd.update"
+            payload["query"] = query
+        } else {
+            method = "cmd.add"
+        }
+        do {
+            let saved: AtomicCommandModel = try await client.call(method, params: payload)
+            await refreshCommandsAndPolicies()
+            showToast(editingQuery == nil ? "已保存原子指令「\(saved.name)」" : "已更新原子指令「\(saved.name)」")
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func removeAtomicCommand(_ query: String) async {
+        do {
+            let removed: AtomicCommandModel = try await client.call("cmd.remove", params: ["query": query])
+            await refreshCommandsAndPolicies()
+            showToast("已删除原子指令「\(removed.name)」")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func savePlaybook(
+        editingQuery: String? = nil,
+        name: String,
+        description: String,
+        steps: [String],
+        tags: [String]
+    ) async -> String? {
+        var payload: [String: Any] = [
+            "name": name,
+            "description": description,
+            "steps": steps,
+            "target_tags": tags
+        ]
+        let method: String
+        if let query = editingQuery {
+            method = "cmd.playbook_update"
+            payload["query"] = query
+        } else {
+            method = "cmd.playbook_add"
+        }
+        do {
+            let saved: PlaybookModel = try await client.call(method, params: payload)
+            await refreshCommandsAndPolicies()
+            showToast(editingQuery == nil ? "已创建组合流程「\(saved.name)」" : "已更新组合流程「\(saved.name)」")
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func removePlaybook(_ query: String) async {
+        do {
+            let removed: PlaybookModel = try await client.call("cmd.playbook_remove", params: ["query": query])
+            await refreshCommandsAndPolicies()
+            showToast("已删除组合流程「\(removed.name)」")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func runAtomicCommand(_ cmd: AtomicCommandModel, on host: Host, params: [String: String] = [:]) async {
+        await runAtomicOrPlaybook(name: cmd.name, on: host, params: params)
+    }
+
+    func runAtomicOrPlaybook(name: String, on host: Host, params: [String: String] = [:]) async {
         struct ExecBrief: Decodable {
             let status: String
             let summary: String?
+            let lines: [String]?
+            let reason: String?
         }
         do {
             let res: ExecBrief = try await client.call(
                 "ai.run_atomic",
                 params: [
                     "host": host.id,
-                    "command": cmd.name,
-                    "params": [String: String](),
+                    "command": name,
+                    "params": params,
                     "source": "macos-app"
                 ]
             )
-            showToast("\(cmd.name) @ \(host.name): \(res.summary ?? res.status)")
+            let detail = res.summary ?? res.reason ?? res.lines?.first ?? res.status
+            showToast("\(name) @ \(host.name): \(detail)")
             await pollPendingApprovals()
         } catch {
             errorMessage = error.localizedDescription
@@ -311,15 +423,29 @@ extension AppStore {
         let cleaned = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
         do {
-            let _: [String: String]? = try? await client.call(
-                "cmd.policy_add",
-                params: [
-                    "pattern": cleaned,
-                    "risk_level": riskLevel,
-                    "reason": reason
-                ]
-            )
+            var payload: [String: Any] = [
+                "pattern": cleaned,
+                "risk_level": riskLevel
+            ]
+            let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanReason.isEmpty {
+                payload["reason"] = cleanReason
+            }
+            let _: PolicyRuleModel = try await client.call("cmd.policy_add", params: payload)
+            await refreshCommandsAndPolicies()
             showToast("已将「\(cleaned)」加入 \(riskLevel == "high_risk" ? "L3 高危拦截" : "策略") 规则")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func removePolicyRule(_ id: String) async {
+        do {
+            let removed: PolicyRuleModel = try await client.call("cmd.policy_remove", params: ["id": id])
+            await refreshCommandsAndPolicies()
+            showToast("已删除安全策略规则「\(removed.pattern)」")
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 

@@ -108,8 +108,11 @@ extension AppStore {
         // Give Wi-Fi / VPN a brief moment to reconnect before rebuilding active port forwards
         try? await Task.sleep(nanoseconds: 2_000_000_000)
 
-        if autoReconnectPortForwardsOnWake && !portForwards.isEmpty {
-            await reconnectAllPortForwardsAfterWake()
+        if autoReconnectPortForwardsOnWake {
+            if !portForwards.isEmpty {
+                await reconnectAllPortForwardsAfterWake()
+            }
+            await reconnectSavedPortForwardRules(silent: false)
         }
 
         if !hosts.isEmpty {
@@ -164,6 +167,103 @@ extension AppStore {
         }
         if recovered > 0 {
             showToast("休眠唤醒后已自动恢复 \(recovered) 条端口映射")
+        }
+    }
+
+    // MARK: - Daemon-Persisted Port Forward Rules (`-L` / `-R` / `-D` SOCKS5)
+    func refreshSavedPortForwardRules() async {
+        if let list: [PortForwardRuleStatusModel] = try? await client.call("tunnel.rule_list") {
+            savedPortForwardRules = list
+        }
+    }
+
+    func saveAndStartPortForwardRule(
+        host: Host,
+        kind: String,
+        label: String,
+        bindAddress: String,
+        localPort: UInt16,
+        remoteHost: String = "127.0.0.1",
+        remotePort: UInt16 = 0,
+        autoStart: Bool = true,
+        startNow: Bool = true
+    ) async -> String? {
+        do {
+            let status: PortForwardRuleStatusModel = try await client.call(
+                "tunnel.rule_add",
+                params: [
+                    "host": host.id,
+                    "kind": kind,
+                    "label": label,
+                    "bind_address": bindAddress,
+                    "local_port": Int(localPort),
+                    "remote_host": remoteHost,
+                    "remote_port": Int(remotePort),
+                    "auto_start": autoStart,
+                    "start_now": startNow
+                ]
+            )
+            await refreshSavedPortForwardRules()
+            showToast(status.active ? "已保存并启动持久规则：\(status.access_url)" : "已保存持久转发规则：\(status.rule.label)")
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func startSavedPortForwardRule(_ id: String) async {
+        do {
+            let status: PortForwardRuleStatusModel = try await client.call("tunnel.rule_start", params: ["id": id])
+            await refreshSavedPortForwardRules()
+            showToast("已启动：\(status.access_url)")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func stopSavedPortForwardRule(_ id: String) async {
+        do {
+            let status: PortForwardRuleStatusModel = try await client.call("tunnel.rule_stop", params: ["id": id])
+            await refreshSavedPortForwardRules()
+            showToast("已停止规则：\(status.rule.label)")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func removeSavedPortForwardRule(_ id: String) async {
+        do {
+            let _: PortForwardRuleModel = try await client.call("tunnel.rule_remove", params: ["id": id])
+            await refreshSavedPortForwardRules()
+            showToast("已删除持久转发规则")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func toggleSavedRuleAutoStart(_ id: String, autoStart: Bool) async {
+        do {
+            let _: PortForwardRuleStatusModel = try await client.call(
+                "tunnel.rule_update_auto_start",
+                params: ["id": id, "auto_start": autoStart]
+            )
+            await refreshSavedPortForwardRules()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func reconnectSavedPortForwardRules(silent: Bool = true) async {
+        struct ReconnectRes: Decodable {
+            let reconnected: Int
+            let failed: [String]
+        }
+        guard !savedPortForwardRules.isEmpty else { return }
+        if let res: ReconnectRes = try? await client.call("tunnel.reconnect_all") {
+            await refreshSavedPortForwardRules()
+            if !silent && res.reconnected > 0 {
+                showToast("已自动恢复 \(res.reconnected) 条持久转发规则")
+            }
         }
     }
 

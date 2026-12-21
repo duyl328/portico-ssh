@@ -775,7 +775,9 @@ struct MainView: View {
             VaultView(store: store)
         case .settings:
             SettingsView(store: store)
-        case .snippets, .ai:
+        case .snippets:
+            AiCommandsRegistryView(store: store)
+        case .ai:
             SecondarySectionView(store: store, section: nav.activeSection)
         }
     }

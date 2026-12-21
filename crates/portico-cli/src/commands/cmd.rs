@@ -77,6 +77,8 @@ pub enum CmdAction {
         #[arg(long = "tag")]
         tags: Vec<String>,
     },
+    /// Remove a playbook by name or ID
+    PlaybookRemove { query: String },
     /// List custom command safety policy rules
     PolicyList,
     /// Add a custom command safety policy rule (e.g. high-risk robot motor blacklist)
@@ -88,6 +90,8 @@ pub enum CmdAction {
         #[arg(long)]
         reason: Option<String>,
     },
+    /// Remove a custom command safety policy rule by UUID
+    PolicyRemove { id: Uuid },
 }
 
 #[derive(Debug, Args)]
@@ -279,6 +283,22 @@ pub async fn run_cmd(args: CmdArgs, paths: &AppPaths, json_out: bool) -> CliResu
             }
             Ok(())
         }
+        CmdAction::PlaybookRemove { query } => {
+            let removed: Playbook = if use_daemon {
+                client
+                    .call("cmd.playbook_remove", json!({ "query": query }))
+                    .await?
+            } else {
+                let mut store = CommandStore::load(paths.commands_file())?;
+                store.remove_playbook(&query)?
+            };
+            if json_out {
+                print_json(&removed)?;
+            } else {
+                println!("Removed playbook '{}'.", removed.name);
+            }
+            Ok(())
+        }
         CmdAction::PolicyList => {
             let rules: Vec<PolicyRule> = if use_daemon {
                 client.call("cmd.policy_list", json!({})).await?
@@ -294,7 +314,8 @@ pub async fn run_cmd(args: CmdArgs, paths: &AppPaths, json_out: bool) -> CliResu
             } else {
                 for r in rules {
                     println!(
-                        "{:<24} {:<12?} {}",
+                        "{}  {:<24} {:<12?} {}",
+                        r.id,
                         r.pattern,
                         r.risk_level,
                         r.reason.as_deref().unwrap_or("-")
@@ -324,7 +345,24 @@ pub async fn run_cmd(args: CmdArgs, paths: &AppPaths, json_out: bool) -> CliResu
             if json_out {
                 print_json(&rule)?;
             } else {
-                println!("Added policy rule '{}' ({:?}).", rule.pattern, rule.risk_level);
+                println!(
+                    "Added policy rule '{}' ({:?}) [{}].",
+                    rule.pattern, rule.risk_level, rule.id
+                );
+            }
+            Ok(())
+        }
+        CmdAction::PolicyRemove { id } => {
+            let removed: PolicyRule = if use_daemon {
+                client.call("cmd.policy_remove", json!({ "id": id })).await?
+            } else {
+                let mut store = CommandStore::load(paths.commands_file())?;
+                store.remove_policy_rule(id)?
+            };
+            if json_out {
+                print_json(&removed)?;
+            } else {
+                println!("Removed policy rule '{}' ({}).", removed.pattern, removed.id);
             }
             Ok(())
         }

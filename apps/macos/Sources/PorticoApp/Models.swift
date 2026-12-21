@@ -37,13 +37,93 @@ struct WorkspaceProfile: Codable, Equatable, Hashable, Identifiable {
     var test_cmd: String?
 }
 
+struct AtomicParamSpecModel: Codable, Equatable, Hashable {
+    var name: String
+    var description: String
+    var required: Bool
+    var default_value: String?
+}
+
 struct AtomicCommandModel: Codable, Equatable, Identifiable {
     let id: String
     let name: String
     let description: String
     let risk_level: String
     let command_template: String
+    let params: [AtomicParamSpecModel]?
     let target_tags: [String]?
+}
+
+struct PlaybookStepModel: Codable, Equatable, Hashable {
+    let command_id: String
+    let stop_on_error: Bool?
+}
+
+struct PlaybookModel: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let description: String
+    let steps: [PlaybookStepModel]
+    let target_tags: [String]?
+}
+
+struct PolicyRuleModel: Codable, Equatable, Identifiable {
+    let id: String
+    let pattern: String
+    let risk_level: String
+    let reason: String?
+}
+
+struct PortForwardRuleModel: Codable, Equatable, Identifiable {
+    let id: String
+    let host_id: String
+    let host_name: String
+    let kind: String
+    let label: String
+    let bind_address: String
+    let local_port: UInt16
+    let remote_host: String
+    let remote_port: UInt16
+    let target_host_id: String?
+    let auto_start: Bool
+    let created_at: String
+
+    var kindFlag: String {
+        switch kind {
+        case "remote": return "-R"
+        case "dynamic_socks5": return "-D"
+        default: return "-L"
+        }
+    }
+
+    var kindLabel: String {
+        switch kind {
+        case "remote": return "远程暴露 (-R)"
+        case "dynamic_socks5": return "SOCKS5 (-D)"
+        default: return "本地映射 (-L)"
+        }
+    }
+
+    var routeDescription: String {
+        switch kind {
+        case "dynamic_socks5":
+            return "SOCKS5 \(bind_address):\(local_port) → \(host_name)"
+        case "remote":
+            return "\(host_name):\(remote_port) ← \(remote_host):\(local_port)"
+        default:
+            return "\(bind_address):\(local_port) → \(host_name) (\(remote_host):\(remote_port))"
+        }
+    }
+}
+
+struct PortForwardRuleStatusModel: Codable, Equatable, Identifiable {
+    let rule: PortForwardRuleModel
+    let active: Bool
+    let active_connections: UInt64
+    let access_url: String
+    let last_error: String?
+
+    var id: String { rule.id }
 }
 
 struct HostProfile: Codable, Equatable, Hashable {

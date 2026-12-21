@@ -8,4 +8,5 @@ pub mod fs;
 pub mod host;
 pub mod mcp;
 pub mod stats;
+pub mod tunnel;
 pub mod vault;

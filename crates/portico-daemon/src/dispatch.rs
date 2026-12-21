@@ -9,8 +9,8 @@ use portico_core::probe::{
 };
 use portico_core::ssh::{
     AuthCascadeOptions, CascadeOutcome, ResolvedAuth, build_auth_candidate_plan,
-    build_ssh_args_with_options, connect_ssh_with_cascade, enroll_ed25519_key,
-    launch_external_terminal, resolve_host_auth, select_endpoint,
+    build_ssh_args_with_options, connect_ssh_with_cascade_in_pool, enroll_ed25519_key_with_pool,
+    launch_external_terminal, resolve_host_auth,
 };
 use portico_core::{CoreError, SecretPayload, parse_ssh_config_file};
 use portico_protocol::{
@@ -76,6 +76,9 @@ async fn dispatch_inner(
 ) -> Result<Value, CoreError> {
     if method.starts_with("telemetry.") {
         return crate::telemetry_dispatch::dispatch(state, method, params).await;
+    }
+    if method.starts_with("tunnel.") {
+        return crate::tunnel_dispatch::dispatch(state, method, params).await;
     }
     if matches!(
         method,
@@ -333,8 +336,10 @@ async fn dispatch_inner(
             let p: Params = parse_params(params)?;
             let host = lookup_host(state, &p.host).await?;
             let default_ms = state.network_policy.read().await.probe_timeout_ms;
-            let selection =
-                select_endpoint(&host, Some(Duration::from_millis(p.timeout_ms.unwrap_or(default_ms)))).await;
+            let selection = state
+                .ssh_pool
+                .select_endpoint(&host, Some(Duration::from_millis(p.timeout_ms.unwrap_or(default_ms))))
+                .await;
             Ok(serde_json::to_value(selection)?)
         }
         "host.snapshot" => {
@@ -737,7 +742,10 @@ pub(crate) async fn build_connect_plan(
     let mut host = lookup_host(state, host_query).await?;
     let policy = *state.network_policy.read().await;
     let probe_ms = policy.probe_timeout_ms.max(2000);
-    let selection = select_endpoint(&host, Some(Duration::from_millis(probe_ms))).await;
+    let selection = state
+        .ssh_pool
+        .select_endpoint(&host, Some(Duration::from_millis(probe_ms)))
+        .await;
     let endpoint = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
@@ -759,7 +767,8 @@ pub(crate) async fn build_connect_plan(
                 timeout: Duration::from_secs(policy.connect_timeout_secs.clamp(3, 15)),
                 trust_new_fingerprint: true,
             };
-            if let CascadeOutcome::Authenticated(authed) = connect_ssh_with_cascade(
+            if let CascadeOutcome::Authenticated(authed) = connect_ssh_with_cascade_in_pool(
+                Some(&state.ssh_pool),
                 &host,
                 &endpoint.address,
                 endpoint.port,
@@ -884,7 +893,10 @@ async fn handle_enroll_key(
     }
 
     let host = lookup_host(state, &input.host).await?;
-    let selection = select_endpoint(&host, Some(Duration::from_millis(3000))).await;
+    let selection = state
+        .ssh_pool
+        .select_endpoint(&host, Some(Duration::from_millis(3000)))
+        .await;
     let endpoint = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
@@ -895,11 +907,11 @@ async fn handle_enroll_key(
         .unwrap_or_else(|| format!("portico-{}", host.name.to_lowercase().replace(' ', "-")));
     let comment = format!("portico:{secret_name}");
 
-    let (generated, fingerprint) = enroll_ed25519_key(
-        &host.name,
+    let (generated, fingerprint) = enroll_ed25519_key_with_pool(
+        &state.ssh_pool,
+        &host,
         &endpoint.address,
         endpoint.port,
-        &host.username,
         &input.password,
         host.fingerprint.clone(),
         input.trust_new_fingerprint,

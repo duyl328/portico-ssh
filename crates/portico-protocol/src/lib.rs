@@ -8,6 +8,7 @@ pub mod sftp;
 pub mod snapshot;
 pub mod telemetry;
 pub mod transfer;
+pub mod tunnel;
 pub mod vault;
 
 pub use ai::*;
@@ -20,4 +21,5 @@ pub use sftp::*;
 pub use snapshot::*;
 pub use telemetry::*;
 pub use transfer::*;
+pub use tunnel::*;
 pub use vault::*;

@@ -178,6 +178,8 @@ final class AppStore: ObservableObject {
     @Published var aiActivity: AiActivitySnapshotModel = .empty
     @Published var detectedAgents: [DetectedAgentModel] = []
     @Published var atomicCommands: [AtomicCommandModel] = []
+    @Published var playbooks: [PlaybookModel] = []
+    @Published var policyRules: [PolicyRuleModel] = []
     @Published var busyAgentIds: Set<String> = []
     @Published var showAiActivitySheet = false
     @Published var deviceKeyStorageKind: DeviceKeyStorageKind = .uninitialized
@@ -239,8 +241,9 @@ final class AppStore: ObservableObject {
     @Published var inspectingContainerKeys: Set<String> = []
     @Published var busyContainerKeys: Set<String> = []
 
-    // Active managed SSH port forwards (local loopback, LAN 0.0.0.0 share, and target-host relay)
+    // Active managed SSH port forwards (local loopback, LAN 0.0.0.0 share, target-host relay, SOCKS5 -D)
     @Published var portForwards: [ManagedPortForward] = []
+    @Published var savedPortForwardRules: [PortForwardRuleStatusModel] = []
     @Published var portForwardDraft: PortForwardDraft?
 
     @Published var discovery: LocalDiscoveryReport = .empty
@@ -547,6 +550,10 @@ final class AppStore: ObservableObject {
             await loadAiApprovalMode()
             await loadTelemetryConfig()
             await refreshDetectedAgents()
+            await refreshSavedPortForwardRules()
+            if autoReconnectPortForwardsOnWake {
+                Task { await self.reconnectSavedPortForwardRules(silent: true) }
+            }
             refreshDeviceKeyStorageKind()
             applyAppearanceAndTerminalTheme()
             syncGlobalHotkey()
@@ -1138,6 +1145,8 @@ final class AppStore: ObservableObject {
             accessHost = bindAllInterfaces
                 ? (snapshots[tgt.id]?.active_endpoint?.address ?? tgt.endpoints.first?.address ?? "127.0.0.1")
                 : "127.0.0.1"
+        case .dynamicSocks5:
+            accessHost = bindAllInterfaces ? lanIp : "127.0.0.1"
         }
 
         let managed = ManagedPortForward(
@@ -1218,6 +1227,25 @@ final class AppStore: ObservableObject {
                     }
                     spawned.append(contentsOf: [p1, p2])
                 }
+            } else if mode == .dynamicSocks5 {
+                // Dynamic SOCKS5 proxy (`-D bindAddr:exposedPort`)
+                let plan: ConnectPlan = try await client.call("host.connect_plan", params: ["host": sourceHost.id])
+                let spec = "\(bindAddr):\(exposedPort)"
+                let proc = try LocalNetworkHelper.spawnSshTunnel(
+                    plan: plan,
+                    forwardFlag: "-D",
+                    forwardSpec: spec,
+                    porticoBin: porticoBin,
+                    dataDir: client.dataDir,
+                    socketPath: client.socketPath
+                ) { [weak managed] code, errText in
+                    Task { @MainActor in
+                        if let managed, code != 0 {
+                            managed.state = .failed(errText.isEmpty ? "退出码 \(code)" : errText)
+                        }
+                    }
+                }
+                spawned.append(proc)
             } else {
                 // Local-only (`127.0.0.1`) or direct LAN-shared (`0.0.0.0`) forward
                 let plan: ConnectPlan = try await client.call("host.connect_plan", params: ["host": sourceHost.id])

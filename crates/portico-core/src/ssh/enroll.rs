@@ -1,10 +1,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use portico_protocol::Host;
 use russh::client::Handle;
 use russh::keys::ssh_key::{Algorithm, LineEnding, PrivateKey};
 
-use crate::ssh::client::{PorticoClientHandler, ResolvedAuth, connect_and_exec, run_exec_on_handle};
+use crate::ssh::client::{
+    PorticoClientHandler, ResolvedAuth, SshSessionPool, connect_and_exec, run_exec_on_handle,
+};
 use crate::{CoreError, CoreResult};
 
 #[derive(Debug, Clone)]
@@ -188,6 +191,168 @@ pub fn sanitize_key_comment(raw: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// Pool-aware variant of `enroll_ed25519_key_on_handle` that verifies the newly deployed
+/// key through `pool` (honoring `host.proxy_jump`).
+#[allow(clippy::too_many_arguments)]
+pub async fn enroll_ed25519_key_on_handle_with_pool(
+    pool: &SshSessionPool,
+    host: &Host,
+    handle: &Handle<PorticoClientHandler>,
+    address: &str,
+    port: u16,
+    host_fingerprint: String,
+    key_comment: &str,
+) -> CoreResult<(GeneratedKeyPair, String)> {
+    let safe_comment = sanitize_key_comment(key_comment);
+    let generated = generate_ed25519_key(&safe_comment)?;
+    let timeout = Duration::from_secs(10);
+    let deploy_cmd = build_deploy_key_command(&generated.public_key_openssh);
+
+    let mut deploy_out = run_exec_on_handle(handle, &deploy_cmd, timeout).await?;
+    if !deploy_out.stdout.contains("PORTICO_KEY_DEPLOYED") {
+        let win_cmd = build_windows_deploy_key_command(&generated.public_key_openssh);
+        if let Ok(win_out) = run_exec_on_handle(handle, &win_cmd, timeout).await {
+            if win_out.stdout.contains("PORTICO_KEY_DEPLOYED") {
+                deploy_out = win_out;
+            }
+        }
+    }
+    if !deploy_out.stdout.contains("PORTICO_KEY_DEPLOYED") {
+        let diag = [deploy_out.stderr.trim(), deploy_out.stdout.trim()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let code = deploy_out
+            .exit_code
+            .map(|c| format!("exit={c}"))
+            .unwrap_or_else(|| "exit=none".into());
+        return Err(CoreError::Ssh(format!(
+            "failed to deploy public key on '{}' ({code}): {}",
+            host.name,
+            if diag.is_empty() { "remote shell returned empty output" } else { &diag }
+        )));
+    }
+
+    let expected_fp = if host_fingerprint.is_empty() {
+        None
+    } else {
+        Some(host_fingerprint)
+    };
+    let (verify_out, verified_fp) = pool
+        .connect_and_exec_for_host(
+            host,
+            address,
+            port,
+            &ResolvedAuth::PrivateKey(Arc::clone(&generated.private_key)),
+            expected_fp.clone(),
+            expected_fp.is_none(),
+            "echo PORTICO_KEY_VERIFIED",
+            timeout,
+        )
+        .await?;
+
+    if !verify_out.stdout.contains("PORTICO_KEY_VERIFIED") {
+        return Err(CoreError::Ssh(format!(
+            "public key deployed on '{}', but verification login did not return expected marker",
+            host.name
+        )));
+    }
+
+    Ok((generated, verified_fp))
+}
+
+/// Pool-aware variant of `enroll_ed25519_key` that honors `host.proxy_jump`.
+#[allow(clippy::too_many_arguments)]
+pub async fn enroll_ed25519_key_with_pool(
+    pool: &SshSessionPool,
+    host: &Host,
+    address: &str,
+    port: u16,
+    password: &str,
+    expected_fingerprint: Option<String>,
+    trust_new_fingerprint: bool,
+    key_comment: &str,
+) -> CoreResult<(GeneratedKeyPair, String)> {
+    let safe_comment = sanitize_key_comment(key_comment);
+    let generated = generate_ed25519_key(&safe_comment)?;
+    let timeout = Duration::from_secs(10);
+    let deploy_cmd = build_deploy_key_command(&generated.public_key_openssh);
+
+    let (mut deploy_out, fp) = pool
+        .connect_and_exec_for_host(
+            host,
+            address,
+            port,
+            &ResolvedAuth::Password(password.to_string()),
+            expected_fingerprint,
+            trust_new_fingerprint,
+            &deploy_cmd,
+            timeout,
+        )
+        .await?;
+
+    if !deploy_out.stdout.contains("PORTICO_KEY_DEPLOYED") {
+        let win_cmd = build_windows_deploy_key_command(&generated.public_key_openssh);
+        if let Ok((win_out, _)) = pool
+            .connect_and_exec_for_host(
+                host,
+                address,
+                port,
+                &ResolvedAuth::Password(password.to_string()),
+                Some(fp.clone()),
+                false,
+                &win_cmd,
+                timeout,
+            )
+            .await
+        {
+            if win_out.stdout.contains("PORTICO_KEY_DEPLOYED") {
+                deploy_out = win_out;
+            }
+        }
+    }
+
+    if !deploy_out.stdout.contains("PORTICO_KEY_DEPLOYED") {
+        let diag = [deploy_out.stderr.trim(), deploy_out.stdout.trim()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let code = deploy_out
+            .exit_code
+            .map(|c| format!("exit={c}"))
+            .unwrap_or_else(|| "exit=none".into());
+        return Err(CoreError::Ssh(format!(
+            "failed to deploy public key on '{}' ({code}): {}",
+            host.name,
+            if diag.is_empty() { "remote shell returned empty output" } else { &diag }
+        )));
+    }
+
+    let (verify_out, verified_fp) = pool
+        .connect_and_exec_for_host(
+            host,
+            address,
+            port,
+            &ResolvedAuth::PrivateKey(Arc::clone(&generated.private_key)),
+            Some(fp),
+            false,
+            "echo PORTICO_KEY_VERIFIED",
+            timeout,
+        )
+        .await?;
+
+    if !verify_out.stdout.contains("PORTICO_KEY_VERIFIED") {
+        return Err(CoreError::Ssh(format!(
+            "public key deployed on '{}', but verification login did not return expected marker",
+            host.name
+        )));
+    }
+
+    Ok((generated, verified_fp))
 }
 
 /// Zero-friction first-time key enrollment:

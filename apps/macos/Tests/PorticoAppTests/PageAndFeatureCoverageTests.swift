@@ -253,4 +253,58 @@ final class PageAndFeatureCoverageTests: XCTestCase {
         XCTAssertEqual(parsedMismatch?.actual, "SHA256:bbb222")
         XCTAssertNil(FingerprintMismatchInfo.parse(from: "connection timeout"))
     }
+
+    func testSocks5PersistentRulesAndPlaybookPolicyModelsDecodeCleanly() throws {
+        let ruleStatusJson = """
+        {
+          "rule": {
+            "id": "33333333-3333-3333-3333-333333333333",
+            "host_id": "44444444-4444-4444-4444-444444444444",
+            "host_name": "lab-gpu",
+            "kind": "dynamic_socks5",
+            "label": "Lab SOCKS5",
+            "bind_address": "127.0.0.1",
+            "local_port": 1080,
+            "remote_host": "127.0.0.1",
+            "remote_port": 0,
+            "auto_start": true,
+            "created_at": "2026-12-21T05:00:00Z"
+          },
+          "active": true,
+          "active_connections": 2,
+          "access_url": "socks5h://127.0.0.1:1080"
+        }
+        """.data(using: .utf8)!
+        let status = try JSONDecoder().decode(PortForwardRuleStatusModel.self, from: ruleStatusJson)
+        XCTAssertTrue(status.active)
+        XCTAssertEqual(status.rule.kindFlag, "-D")
+        XCTAssertEqual(status.access_url, "socks5h://127.0.0.1:1080")
+
+        XCTAssertEqual(PortForwardMode.dynamicSocks5.shortBadge, "SOCKS5 -D")
+
+        let playbookJson = """
+        {
+          "id": "55555555-5555-5555-5555-555555555555",
+          "name": "daily-check",
+          "description": "Inspect GPU and Docker",
+          "steps": [{ "command_id": "66666666-6666-6666-6666-666666666666", "stop_on_error": true }],
+          "target_tags": ["gpu"]
+        }
+        """.data(using: .utf8)!
+        let pb = try JSONDecoder().decode(PlaybookModel.self, from: playbookJson)
+        XCTAssertEqual(pb.name, "daily-check")
+        XCTAssertEqual(pb.steps.count, 1)
+
+        let policyJson = """
+        {
+          "id": "77777777-7777-7777-7777-777777777777",
+          "pattern": "reset_motor_bus",
+          "risk_level": "high_risk",
+          "reason": "Hardware safety"
+        }
+        """.data(using: .utf8)!
+        let policy = try JSONDecoder().decode(PolicyRuleModel.self, from: policyJson)
+        XCTAssertEqual(policy.pattern, "reset_motor_bus")
+        XCTAssertEqual(policy.risk_level, "high_risk")
+    }
 }
