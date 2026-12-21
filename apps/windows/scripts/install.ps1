@@ -31,6 +31,32 @@ Copy-Item (Join-Path $RepoRoot "target\release\portico.exe") (Join-Path $BinDir 
 # Short `pssh` shim delegating to `portico.exe` with zero duplicate binary size
 Set-Content -Path (Join-Path $BinDir "pssh.cmd") -Value "@echo off`r`n`"%~dp0portico.exe`" %*" -Encoding Ascii
 
+# Bundle prebuilt static Linux SFTP helpers (OpenWrt/Dropbear/Alpine injection) alongside porticod.exe
+$HelperSrcDirs = @(
+    (Join-Path $RepoRoot "dist\helpers"),
+    (Join-Path $RepoRoot "apps\macos\Resources\helpers")
+)
+$HelperDstDir = Join-Path $BinDir "helpers"
+$CopiedHelpers = 0
+foreach ($srcDir in $HelperSrcDirs) {
+    if (Test-Path $srcDir) {
+        $files = Get-ChildItem -Path $srcDir -Filter "portico-sftp-helper-*" -File -ErrorAction SilentlyContinue
+        if ($files.Count -gt 0) {
+            New-Item -ItemType Directory -Force -Path $HelperDstDir | Out-Null
+            foreach ($f in $files) {
+                Copy-Item $f.FullName (Join-Path $HelperDstDir $f.Name) -Force
+                $CopiedHelpers++
+            }
+            break
+        }
+    }
+}
+if ($CopiedHelpers -gt 0) {
+    Write-Host "==> Bundled $CopiedHelpers static SFTP helper binary(ies) into $HelperDstDir"
+} else {
+    Write-Host "==> Note: no prebuilt portico-sftp-helper-* binaries found in dist\helpers (SFTP shell fallback remains active)"
+}
+
 # Keep Rust CLI/daemon exclusively in $BinDir to avoid NTFS case-insensitive collision
 # between WPF GUI `Portico.exe` and Rust CLI `portico.exe` inside $AppDir.
 $StaleDaemonInApp = Join-Path $AppDir "porticod.exe"

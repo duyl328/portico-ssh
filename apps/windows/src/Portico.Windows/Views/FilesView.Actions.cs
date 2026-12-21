@@ -17,57 +17,92 @@ public partial class FilesView
         Brush iconBrush = (Brush)FindResource("TextSecondaryBrush");
         Brush dangerBrush = (Brush)FindResource("DangerBrush");
 
-        if (entry.IsDir)
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("进入目录", "Folder", iconBrush, () => _ = NavigateToAsync(entry.Path)));
-        else
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("打开并自动回传", "FileText", iconBrush, () => _ = DownloadAndOpenAsync(entry)));
+        var batch = _selectedPaths.Contains(entry.Path) && _selectedPaths.Count > 1
+            ? GetSelectedEntries(entry)
+            : new List<RemoteFileEntry> { entry };
+        bool isMulti = batch.Count > 1;
+        string batchSuffix = isMulti ? $" ({batch.Count} 项)" : "";
 
-        ctx.Items.Add(HostContextMenuFactory.MakeItem("详细属性 (stat)", "Eye", iconBrush, () => _ = StatEntryAsync(entry)));
-        if (entry.IsDir)
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("计算目录大小", "HardDrive", iconBrush, () => _ = ComputeDirSizeAsync(entry)));
-        if (entry.IsSymlink)
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("解析符号链接目标", "Link", iconBrush, () => _ = ReadSymlinkAsync(entry)));
+        if (!isMulti && entry.IsDir)
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("进入目录", "Folder", iconBrush, () => _ = NavigateToAsync(entry.Path)));
+        else if (!isMulti)
+        {
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("打开并自动回传", "FileText", iconBrush, () => _ = DownloadAndOpenAsync(entry)));
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("使用指定软件打开并回传…", "Window", iconBrush, () => _ = DownloadAndOpenWithAsync(entry)));
+        }
+
+        ctx.Items.Add(HostContextMenuFactory.MakeItem(
+            isMulti ? $"下载到本地文件夹{batchSuffix}…" : "下载到本地 / 另存为…",
+            "Download", iconBrush, () => _ = DownloadToLocalAsync(batch)));
+
+        if (!isMulti)
+        {
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("详细属性 (stat)", "Eye", iconBrush, () => _ = StatEntryAsync(entry)));
+            if (entry.IsDir)
+                ctx.Items.Add(HostContextMenuFactory.MakeItem("计算目录大小", "HardDrive", iconBrush, () => _ = ComputeDirSizeAsync(entry)));
+            if (entry.IsSymlink)
+                ctx.Items.Add(HostContextMenuFactory.MakeItem("解析符号链接目标", "Link", iconBrush, () => _ = ReadSymlinkAsync(entry)));
+        }
 
         ctx.Items.Add(new Separator());
-        ctx.Items.Add(HostContextMenuFactory.MakeItem("复制（同机粘贴）", "Copy", iconBrush, () => StageRemoteClipboard(entry, isMove: false), "Ctrl+C"));
-        ctx.Items.Add(HostContextMenuFactory.MakeItem("剪切（同机移动）", "Move", iconBrush, () => StageRemoteClipboard(entry, isMove: true), "Ctrl+X"));
-        if (!string.IsNullOrEmpty(_remoteClipboardPath) && _host is not null && string.Equals(_remoteClipboardHostId, _host.Id, StringComparison.Ordinal))
+        ctx.Items.Add(HostContextMenuFactory.MakeItem($"复制（同机粘贴）{batchSuffix}", "Copy", iconBrush, () => StageRemoteClipboard(batch, isMove: false), "Ctrl+C"));
+        ctx.Items.Add(HostContextMenuFactory.MakeItem($"剪切（同机移动）{batchSuffix}", "Move", iconBrush, () => StageRemoteClipboard(batch, isMove: true), "Ctrl+X"));
+        if (_remoteClipboardPaths.Count > 0 && _host is not null && string.Equals(_remoteClipboardHostId, _host.Id, StringComparison.Ordinal))
         {
             string destDir = entry.IsDir ? entry.Path : _currentPath;
             ctx.Items.Add(HostContextMenuFactory.MakeItem(
                 entry.IsDir ? $"粘贴到「{entry.Name}」" : "粘贴到当前目录",
                 "Plus", iconBrush, () => _ = PasteRemoteClipboardAsync(destDir), "Ctrl+V"));
         }
-        ctx.Items.Add(HostContextMenuFactory.MakeItem("复制远端路径", "Link", iconBrush, () => { Clipboard.SetText(entry.Path); ToastRequested?.Invoke($"已复制路径 {entry.Path}"); }));
-        ctx.Items.Add(HostContextMenuFactory.MakeItem("重命名…", "Pencil", iconBrush, () => _ = RenameEntryAsync(entry), "F2"));
-        ctx.Items.Add(HostContextMenuFactory.MakeItem("修改权限 (chmod)…", "Lock", iconBrush, () => _ = ChmodEntryAsync(entry)));
-        ctx.Items.Add(HostContextMenuFactory.MakeItem("为此项创建符号链接…", "Link", iconBrush, () => _ = CreateSymlinkForTargetAsync(entry.Path)));
-        ctx.Items.Add(HostContextMenuFactory.MakeItem("压缩 (.tar.gz)", "Archive", iconBrush, () => _ = CompressEntryAsync(entry)));
-        if (!entry.IsDir && (entry.Name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) || entry.Name.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase) || entry.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
+        if (!isMulti)
+        {
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("复制远端路径", "Link", iconBrush, () => { Clipboard.SetText(entry.Path); ToastRequested?.Invoke($"已复制路径 {entry.Path}"); }));
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("复制 scp 下载命令", "Terminal", iconBrush, () => CopyScpCommand(entry)));
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("重命名…", "Pencil", iconBrush, () => _ = RenameEntryAsync(entry), "F2"));
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("修改权限 (chmod)…", "Lock", iconBrush, () => _ = ChmodEntryAsync(entry)));
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("为此项创建符号链接…", "Link", iconBrush, () => _ = CreateSymlinkForTargetAsync(entry.Path)));
+        }
+        ctx.Items.Add(HostContextMenuFactory.MakeItem($"打包为 .tar.gz{batchSuffix}", "Archive", iconBrush, () => _ = CompressEntriesAsync(batch, "tar_gz")));
+        ctx.Items.Add(HostContextMenuFactory.MakeItem($"打包为 .zip{batchSuffix}", "Archive", iconBrush, () => _ = CompressEntriesAsync(batch, "zip")));
+        if (!isMulti && !entry.IsDir && (entry.Name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) || entry.Name.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase) || entry.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
             ctx.Items.Add(HostContextMenuFactory.MakeItem("解压到当前目录", "Download", iconBrush, () => _ = ExtractEntryAsync(entry)));
-        if (_allHosts.Count > 1)
+        if (!isMulti && _allHosts.Count > 1)
             ctx.Items.Add(HostContextMenuFactory.MakeItem("跨主机流式传输…", "Network", iconBrush, () => _ = CrossHostTransferAsync(entry)));
         ctx.Items.Add(HostContextMenuFactory.MakeItem("在此打开终端", "Terminal", iconBrush, () => OpenTerminalHereRequested?.Invoke(entry.IsDir ? entry.Path : _currentPath)));
         ctx.Items.Add(new Separator());
-        var delItem = HostContextMenuFactory.MakeItem("删除", "Close", dangerBrush, () => _ = DeleteEntryAsync(entry), "Del");
+        var delItem = HostContextMenuFactory.MakeItem($"删除{batchSuffix}", "Close", dangerBrush, () => _ = DeleteEntriesAsync(batch), "Del");
         delItem.Foreground = dangerBrush;
         ctx.Items.Add(delItem);
         return ctx;
     }
 
-    private void StageRemoteClipboard(RemoteFileEntry entry, bool isMove)
+    private void CopyScpCommand(RemoteFileEntry entry)
     {
         if (_host is null) return;
-        _remoteClipboardPath = entry.Path;
+        var ep = _host.Endpoints.FirstOrDefault(e => e.Locked) ?? _host.Endpoints.OrderBy(e => e.Priority).FirstOrDefault();
+        if (ep is null) return;
+        string portFlag = ep.Port != 22 ? $"-P {ep.Port} " : "";
+        string recFlag = entry.IsDir ? "-r " : "";
+        string escapedPath = "'" + entry.Path.Replace("'", "'\\''") + "'";
+        string cmd = $"scp {recFlag}{portFlag}{_host.Username}@{ep.Address}:{escapedPath} .";
+        Clipboard.SetText(cmd);
+        ToastRequested?.Invoke($"已复制：{cmd}");
+    }
+
+    private void StageRemoteClipboard(IReadOnlyList<RemoteFileEntry> entries, bool isMove)
+    {
+        if (_host is null || entries.Count == 0) return;
+        _remoteClipboardPaths = entries.Select(e => e.Path).ToList();
         _remoteClipboardHostId = _host.Id;
         _remoteClipboardIsMove = isMove;
         UpdatePasteMenuState();
-        ToastRequested?.Invoke(isMove ? $"已剪切「{entry.Name}」，在目标目录按 Ctrl+V 移动" : $"已复制「{entry.Name}」，在目标目录按 Ctrl+V 粘贴");
+        string desc = entries.Count == 1 ? $"「{entries[0].Name}」" : $"{entries.Count} 个项目";
+        ToastRequested?.Invoke(isMove ? $"已剪切 {desc}，在目标目录按 Ctrl+V 移动" : $"已复制 {desc}，在目标目录按 Ctrl+V 粘贴");
     }
 
     private async Task PasteRemoteClipboardAsync(string? targetDir = null)
     {
-        if (_client is null || _host is null || string.IsNullOrEmpty(_remoteClipboardPath)) return;
+        if (_client is null || _host is null || _remoteClipboardPaths.Count == 0) return;
         if (!string.Equals(_remoteClipboardHostId, _host.Id, StringComparison.Ordinal))
         {
             ToastRequested?.Invoke("剪贴板项目属于另一台主机，请使用「跨主机流式传输」");
@@ -80,14 +115,14 @@ public partial class FilesView
             await _client.CallRawAsync("transfer.same_host", new Dictionary<string, object?>
             {
                 ["host"] = _host.Id,
-                ["sources"] = new[] { _remoteClipboardPath },
+                ["sources"] = _remoteClipboardPaths.ToArray(),
                 ["target_dir"] = dest,
                 ["operation"] = op
             }, TimeSpan.FromSeconds(60));
-            ToastRequested?.Invoke(_remoteClipboardIsMove ? $"已移动至 {dest}" : $"已复制至 {dest}");
+            ToastRequested?.Invoke(_remoteClipboardIsMove ? $"已移动 {_remoteClipboardPaths.Count} 项至 {dest}" : $"已复制 {_remoteClipboardPaths.Count} 项至 {dest}");
             if (_remoteClipboardIsMove)
             {
-                _remoteClipboardPath = null;
+                _remoteClipboardPaths.Clear();
                 _remoteClipboardHostId = null;
                 UpdatePasteMenuState();
             }
@@ -200,31 +235,37 @@ public partial class FilesView
     private async Task ChmodEntryAsync(RemoteFileEntry entry)
     {
         if (_client is null || _host is null) return;
-        var dlg = new TextPromptDialog("修改权限 (chmod)", "八进制权限（例如 755 或 644）:", "644") { Owner = Window.GetWindow(this) };
-        if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Value)) return;
-        string modeStr = dlg.Value.Trim();
+        var dlg = new ChmodDialog(entry.Path, entry.Mode, entry.Permissions) { Owner = Window.GetWindow(this) };
+        if (dlg.ShowDialog() != true) return;
+        string modeStr = dlg.ModeOctal;
         try
         {
-            _ = Convert.ToUInt32(modeStr, 8);
             await _client.CallRawAsync("sftp.chmod", new Dictionary<string, object?>
             {
                 ["host"] = _host.Id,
                 ["path"] = entry.Path,
                 ["mode"] = modeStr
             });
-            ToastRequested?.Invoke($"已将 {entry.Name} 权限设为 {modeStr}");
+            ToastRequested?.Invoke($"已将 {entry.Name} 权限设为 0{modeStr}");
             await RefreshAsync();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"修改权限失败: {ex.Message}"); }
     }
 
-    private async Task CompressEntryAsync(RemoteFileEntry entry)
+    private async Task CompressEntriesAsync(IReadOnlyList<RemoteFileEntry> entries, string format)
     {
-        if (_client is null || _host is null) return;
+        if (_client is null || _host is null || entries.Count == 0) return;
         try
         {
-            await _client.CallRawAsync("sftp.compress", new Dictionary<string, object?> { ["host"] = _host.Id, ["paths"] = new[] { entry.Path }, ["format"] = "tar_gz" }, TimeSpan.FromSeconds(60));
-            ToastRequested?.Invoke($"已打包 {entry.Name}.tar.gz");
+            await _client.CallRawAsync("sftp.compress", new Dictionary<string, object?>
+            {
+                ["host"] = _host.Id,
+                ["paths"] = entries.Select(e => e.Path).ToArray(),
+                ["format"] = format
+            }, TimeSpan.FromSeconds(60));
+            string ext = format == "zip" ? ".zip" : ".tar.gz";
+            string label = entries.Count == 1 ? $"{entries[0].Name}{ext}" : $"{entries.Count} 项归档 ({ext})";
+            ToastRequested?.Invoke($"已打包 {label}");
             await RefreshAsync();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"压缩失败: {ex.Message}"); }
@@ -242,21 +283,53 @@ public partial class FilesView
         catch (Exception ex) { ToastRequested?.Invoke($"解压失败: {ex.Message}"); }
     }
 
-    private async Task DeleteEntryAsync(RemoteFileEntry entry)
+    private async Task DeleteEntriesAsync(IReadOnlyList<RemoteFileEntry> entries)
     {
-        if (_client is null || _host is null) return;
+        if (_client is null || _host is null || entries.Count == 0) return;
+        string desc = entries.Count == 1 ? $"「{entries[0].Name}」" : $"选中的 {entries.Count} 个远端项目";
         if (!ConfirmDialog.ShowConfirm(Window.GetWindow(this), "确认删除",
-                $"确定删除远端「{entry.Name}」？\n删除后无法恢复。",
+                $"确定删除远端{desc}？\n删除后无法恢复。",
                 confirmLabel: "确认删除", isDestructive: true))
             return;
         try
         {
-            await _client.CallRawAsync("sftp.delete", new Dictionary<string, object?> { ["host"] = _host.Id, ["paths"] = new[] { entry.Path } });
-            if (_selectedPath == entry.Path) _selectedPath = null;
-            ToastRequested?.Invoke($"已删除 {entry.Name}");
+            await _client.CallRawAsync("sftp.delete", new Dictionary<string, object?>
+            {
+                ["host"] = _host.Id,
+                ["paths"] = entries.Select(e => e.Path).ToArray()
+            });
+            foreach (var e in entries) _selectedPaths.Remove(e.Path);
+            if (_selectedPath is not null && !_selectedPaths.Contains(_selectedPath)) _selectedPath = _selectedPaths.FirstOrDefault();
+            ToastRequested?.Invoke($"已删除 {desc}");
             await RefreshAsync();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"删除失败: {ex.Message}"); }
+    }
+
+    private async Task HandleShellFallbackPolicyAsync(HostItem host)
+    {
+        if (_client is null || string.Equals(SftpMissingPolicy, "fallback", StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            JsonNode? st = await _client.CallRawAsync("sftp.helper_status", new Dictionary<string, object?> { ["host"] = host.Id });
+            bool canInject = st?["helper_installed"]?.GetValue<bool>() != true && st?["bundled_available"]?.GetValue<bool>() == true;
+            if (!canInject) return;
+
+            bool shouldInject = string.Equals(SftpMissingPolicy, "auto", StringComparison.OrdinalIgnoreCase);
+            if (!shouldInject)
+            {
+                shouldInject = ConfirmDialog.ShowConfirm(Window.GetWindow(this), "目标主机缺少原生 SFTP 服务",
+                    $"「{host.Name}」当前正运行在 Shell 兼容模式。\n是否一键向 ~/.portico/bin/ 注入轻量静态 SFTP Helper 以大幅提升浏览与断点续传性能？（无需 root）",
+                    confirmLabel: "注入 SFTP Helper");
+            }
+            if (shouldInject)
+            {
+                await _client.CallRawAsync("sftp.inject_helper", new Dictionary<string, object?> { ["host"] = host.Id });
+                ToastRequested?.Invoke($"已为「{host.Name}」注入轻量 SFTP Helper");
+                await RefreshAsync();
+            }
+        }
+        catch { }
     }
 
     private async void OnNewFileClick(object sender, RoutedEventArgs e)

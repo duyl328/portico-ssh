@@ -1,38 +1,40 @@
 using System.Windows;
-using System.Windows.Input;
 using System.Windows.Media;
 using Portico.Windows.Themes;
+using Wpf.Ui.Controls;
 
 namespace Portico.Windows.Dialogs;
 
-public partial class ConfirmDialog : Wpf.Ui.Controls.FluentWindow
+public partial class ConfirmDialog : FluentWindow
 {
     public ConfirmDialog(string title, string message, string confirmLabel = "确定", bool isConfirm = true, bool isDestructive = false)
     {
         InitializeComponent();
         Title = title;
-        TxtTitle.Text = title;
+        DlgTitleBar.Title = title;
         TxtMessage.Text = message;
         BtnConfirm.Content = confirmLabel;
         BtnCancel.Visibility = isConfirm ? Visibility.Visible : Visibility.Collapsed;
 
         if (isDestructive)
         {
+            HeaderIcon.Symbol = SymbolRegular.Warning20;
             HeaderIcon.Foreground = (Brush)FindResource("DangerBrush");
-            BtnConfirm.Style = (Style)FindResource("DangerButton");
+            BtnConfirm.Appearance = ControlAppearance.Danger;
+            BtnConfirm.Foreground = Brushes.White;
         }
         else if (!isConfirm)
         {
-            HeaderIcon.Foreground = (Brush)FindResource("TextSecondaryBrush");
+            HeaderIcon.Symbol = SymbolRegular.Info20;
+            HeaderIcon.Foreground = (Brush)FindResource("AccentBrush");
+        }
+        else
+        {
+            HeaderIcon.Symbol = SymbolRegular.QuestionCircle20;
+            HeaderIcon.Foreground = (Brush)FindResource("AccentBrush");
         }
 
         Loaded += (_, _) => ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
-    }
-
-    private void OnHeaderDragMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.LeftButton == MouseButtonState.Pressed)
-            DragMove();
     }
 
     private void OnConfirmClick(object sender, RoutedEventArgs e)

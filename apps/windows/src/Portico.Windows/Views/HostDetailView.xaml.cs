@@ -265,6 +265,46 @@ public partial class HostDetailView : UserControl
             StorageLegendPanel.Children.Add(BuildLegendLine((Brush)FindResource("RingTrackBrush"), "磁盘 -"));
         }
 
+        // Multi-GPU breakdown when >= 2 GPUs are present
+        MultiGpuPanel.Children.Clear();
+        if (snap?.Gpus is { Count: >= 2 } multiGpus)
+        {
+            MultiGpuSection.Visibility = Visibility.Visible;
+            TxtMultiGpuHeader.Text = $"多卡 GPU 明细（{multiGpus.Count} 张）";
+            for (int gi = 0; gi < multiGpus.Count; gi++)
+            {
+                var g = multiGpus[gi];
+                double? gVram = (g.MemoryUsedMb is not null && g.MemoryTotalMb is > 0)
+                    ? (double)g.MemoryUsedMb.Value / g.MemoryTotalMb.Value
+                    : null;
+                var row = new DockPanel { Margin = new Thickness(0, 0, 0, gi == multiGpus.Count - 1 ? 0 : 8) };
+                var metrics = new TextBlock
+                {
+                    Text = $"利用 {(g.UtilizationPercent is not null ? $"{g.UtilizationPercent:F0}%" : "-")} · 显存 {(gVram.HasValue ? $"{g.MemoryUsedMb / 1024.0:F1}/{g.MemoryTotalMb / 1024.0:F1}G" : "-")} · 温度 {(g.TemperatureC is not null ? $"{g.TemperatureC:F0}°C" : "-")}",
+                    FontFamily = (FontFamily)FindResource("MonoFont"),
+                    FontSize = 11.5,
+                    Foreground = (Brush)FindResource("TextSecondaryBrush"),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                DockPanel.SetDock(metrics, Dock.Right);
+                row.Children.Add(metrics);
+                row.Children.Add(new TextBlock
+                {
+                    Text = $"GPU #{gi} · {g.Name}",
+                    FontSize = 12,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = (Brush)FindResource("TextPrimaryBrush"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                MultiGpuPanel.Children.Add(row);
+            }
+        }
+        else
+        {
+            MultiGpuSection.Visibility = Visibility.Collapsed;
+        }
+
         // Live Network Bandwidth Strip (matches macOS HostTelemetrySection)
         if (snap?.Network is not null)
         {
@@ -524,6 +564,13 @@ public partial class HostDetailView : UserControl
     private void OnGuidanceRetryClick(object sender, RoutedEventArgs e) { if (_host is not null) AuthResolvedRequested?.Invoke(_host); }
     private void OnGuidanceUnlockVaultClick(object sender, RoutedEventArgs e) { if (_host is not null) VaultUnlockRequested?.Invoke(_host); }
 
+    private void OnGuidancePasswordChanged(object sender, RoutedEventArgs e)
+    {
+        string pw = GuidancePasswordBox.Password;
+        bool edge = pw.Length > 0 && (char.IsWhiteSpace(pw[0]) || char.IsWhiteSpace(pw[^1]));
+        TxtGuidanceWhitespaceWarn.Visibility = edge ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void OnGuidancePasswordKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter)
@@ -552,6 +599,7 @@ public partial class HostDetailView : UserControl
                 ["save_mode"] = ChkGuidanceEnrollKey.IsChecked == true ? "enroll_key" : "save_password"
             }, TimeSpan.FromSeconds(35));
             GuidancePasswordBox.Clear();
+            TxtGuidanceWhitespaceWarn.Visibility = Visibility.Collapsed;
             ToastRequested?.Invoke($"已通过身份验证并连接「{_host.Name}」");
             AuthResolvedRequested?.Invoke(_host);
         }

@@ -76,7 +76,25 @@ public partial class FilesView
         if (!_showHidden)
             items = items.Where(e => !e.Name.StartsWith('.'));
         if (!string.IsNullOrEmpty(q) && !_recursiveSearch)
-            items = items.Where(e => e.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+        {
+            // Support `/pattern/` inline regex filter alongside plain substring matching
+            if (q.Length >= 3 && q.StartsWith('/') && q.EndsWith('/'))
+            {
+                try
+                {
+                    var rx = new System.Text.RegularExpressions.Regex(q[1..^1], System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    items = items.Where(e => rx.IsMatch(e.Name));
+                }
+                catch
+                {
+                    items = items.Where(e => e.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+                }
+            }
+            else
+            {
+                items = items.Where(e => e.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+            }
+        }
 
         IOrderedEnumerable<RemoteFileEntry> ordered = items.OrderByDescending(e => e.IsDir);
         ordered = (_sortField, _sortAsc) switch
@@ -155,7 +173,7 @@ public partial class FilesView
 
     private Border BuildFinderListRow(RemoteFileEntry entry, bool isStriped)
     {
-        bool selected = string.Equals(entry.Path, _selectedPath, StringComparison.Ordinal);
+        bool selected = _selectedPaths.Contains(entry.Path) || string.Equals(entry.Path, _selectedPath, StringComparison.Ordinal);
         Brush baseBg = selected
             ? (Brush)FindResource("NavActiveBrush")
             : isStriped
@@ -252,7 +270,7 @@ public partial class FilesView
 
     private Border BuildGridTile(RemoteFileEntry entry)
     {
-        bool selected = string.Equals(entry.Path, _selectedPath, StringComparison.Ordinal);
+        bool selected = _selectedPaths.Contains(entry.Path) || string.Equals(entry.Path, _selectedPath, StringComparison.Ordinal);
         var tile = new Border
         {
             Width = 114, Height = 104, CornerRadius = new CornerRadius(10),
@@ -287,7 +305,38 @@ public partial class FilesView
 
     private async Task HandleEntryClickAsync(RemoteFileEntry entry, int clickCount)
     {
-        _selectedPath = entry.Path;
+        bool ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        bool shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+
+        if (shift && !string.IsNullOrEmpty(_selectionAnchorPath))
+        {
+            var visible = GetFilteredAndSorted();
+            int a = visible.FindIndex(x => string.Equals(x.Path, _selectionAnchorPath, StringComparison.Ordinal));
+            int b = visible.FindIndex(x => string.Equals(x.Path, entry.Path, StringComparison.Ordinal));
+            if (a >= 0 && b >= 0)
+            {
+                int lo = Math.Min(a, b);
+                int hi = Math.Max(a, b);
+                if (!ctrl) _selectedPaths.Clear();
+                for (int i = lo; i <= hi; i++) _selectedPaths.Add(visible[i].Path);
+            }
+            _selectedPath = entry.Path;
+        }
+        else if (ctrl)
+        {
+            if (!_selectedPaths.Add(entry.Path))
+                _selectedPaths.Remove(entry.Path);
+            _selectedPath = _selectedPaths.Contains(entry.Path) ? entry.Path : _selectedPaths.LastOrDefault();
+            _selectionAnchorPath = entry.Path;
+        }
+        else
+        {
+            _selectedPaths.Clear();
+            _selectedPaths.Add(entry.Path);
+            _selectedPath = entry.Path;
+            _selectionAnchorPath = entry.Path;
+        }
+
         RenderEntries();
         if (clickCount < 2) return;
         if (entry.IsDir) await NavigateToAsync(entry.Path, recordHistory: true);
@@ -298,11 +347,20 @@ public partial class FilesView
     {
         InspectorContent.Children.Clear();
         var selected = _entries.FirstOrDefault(e => string.Equals(e.Path, _selectedPath, StringComparison.Ordinal));
-        TxtSelectionSummary.Text = selected is null
-            ? ""
-            : selected.IsDir
-                ? $"已选文件夹 · {selected.Name}"
-                : $"已选 {selected.Name} · {DisplayFormatters.FormatBytes(selected.Size)}";
+        if (_selectedPaths.Count > 1)
+        {
+            var multi = GetSelectedEntries();
+            ulong sumBytes = multi.Where(x => !x.IsDir).Aggregate(0UL, (acc, x) => acc + x.Size);
+            TxtSelectionSummary.Text = $"已多选 {multi.Count} 项（文件共 {DisplayFormatters.FormatBytes(sumBytes)}）";
+        }
+        else
+        {
+            TxtSelectionSummary.Text = selected is null
+                ? ""
+                : selected.IsDir
+                    ? $"已选文件夹 · {selected.Name}"
+                    : $"已选 {selected.Name} · {DisplayFormatters.FormatBytes(selected.Size)}";
+        }
 
         if (!_inspectorOpen) return;
 
@@ -362,17 +420,19 @@ public partial class FilesView
         else
             AddInspectorAction("进入目录", primary: true, () => _ = NavigateToAsync(detailed.Path));
 
+        AddInspectorAction("下载到本地 / 另存为…", primary: false, () => _ = DownloadToLocalAsync([detailed]));
         if (detailed.IsDir)
             AddInspectorAction("计算目录大小", primary: false, () => _ = ComputeDirSizeAsync(detailed));
         if (detailed.IsSymlink)
             AddInspectorAction("解析符号链接目标", primary: false, () => _ = ReadSymlinkAsync(detailed));
         AddInspectorAction("刷新详细属性 (stat)", primary: false, () => _ = StatEntryAsync(detailed));
+        AddInspectorAction("修改权限 (chmod)…", primary: false, () => _ = ChmodEntryAsync(detailed));
         AddInspectorAction("复制远端路径", primary: false, () => { Clipboard.SetText(detailed.Path); ToastRequested?.Invoke($"已复制路径 {detailed.Path}"); });
         if (_allHosts.Count > 1)
             AddInspectorAction("跨主机流式传输…", primary: false, () => _ = CrossHostTransferAsync(detailed));
         AddInspectorAction("在此打开终端", primary: false, () => OpenTerminalHereRequested?.Invoke(detailed.IsDir ? detailed.Path : _currentPath));
         AddInspectorAction("重命名…", primary: false, () => _ = RenameEntryAsync(detailed));
-        AddInspectorAction("删除", primary: false, () => _ = DeleteEntryAsync(detailed), danger: true);
+        AddInspectorAction("删除", primary: false, () => _ = DeleteEntriesAsync([detailed]), danger: true);
     }
 
     private void AddInspectorRow(string label, string value, bool mono)

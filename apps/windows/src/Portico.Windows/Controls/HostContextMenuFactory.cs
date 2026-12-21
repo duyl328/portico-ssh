@@ -17,6 +17,8 @@ public sealed class HostMenuCallbacks
     public Action<HostItem>? CopySshCommand { get; init; }
     public Action<HostItem>? CopyAddress { get; init; }
     public Action<HostItem>? EditHost { get; init; }
+    public Func<IReadOnlyList<HostItem>>? GetAllHosts { get; init; }
+    public Action<HostItem, HostItem>? MergeIntoHost { get; init; }
     public Action<HostItem>? DeleteHost { get; init; }
 }
 
@@ -29,48 +31,71 @@ public static class HostContextMenuFactory
     public static ContextMenu Build(FrameworkElement resourceScope, HostItem host, HostMenuCallbacks cb)
     {
         var menu = new ContextMenu();
+        Brush textPrimary = resourceScope.TryFindResource("TextPrimaryBrush") as Brush ?? Brushes.Black;
         Brush iconBrush = resourceScope.TryFindResource("TextSecondaryBrush") as Brush ?? Brushes.Gray;
         Brush dangerBrush = resourceScope.TryFindResource("DangerBrush") as Brush ?? Brushes.Crimson;
+        menu.Foreground = textPrimary;
 
         if (cb.OpenTerminal is not null)
-            menu.Items.Add(MakeItem("打开内嵌终端", "Terminal", iconBrush, () => cb.OpenTerminal(host)));
+            menu.Items.Add(MakeItem("打开内嵌终端", "Terminal", iconBrush, () => cb.OpenTerminal(host), textBrush: textPrimary));
         if (cb.OpenExternalTerminal is not null)
-            menu.Items.Add(MakeItem("在 Windows Terminal 中打开", "Window", iconBrush, () => cb.OpenExternalTerminal(host)));
+            menu.Items.Add(MakeItem("在 Windows Terminal 中打开", "Window", iconBrush, () => cb.OpenExternalTerminal(host), textBrush: textPrimary));
         if (cb.OpenFiles is not null)
-            menu.Items.Add(MakeItem("浏览远程文件", "Folder", iconBrush, () => cb.OpenFiles(host)));
+            menu.Items.Add(MakeItem("浏览远程文件", "Folder", iconBrush, () => cb.OpenFiles(host), textBrush: textPrimary));
         if (cb.OpenTunnels is not null)
-            menu.Items.Add(MakeItem("端口转发 / SOCKS5 (-D)", "Network", iconBrush, () => cb.OpenTunnels(host)));
+            menu.Items.Add(MakeItem("端口转发 / SOCKS5 (-D)", "Network", iconBrush, () => cb.OpenTunnels(host), textBrush: textPrimary));
 
         menu.Items.Add(new Separator());
 
         if (cb.CopySshCommand is not null)
-            menu.Items.Add(MakeItem("复制 SSH 命令", "Copy", iconBrush, () => cb.CopySshCommand(host)));
+            menu.Items.Add(MakeItem("复制 SSH 命令", "Copy", iconBrush, () => cb.CopySshCommand(host), textBrush: textPrimary));
         if (cb.CopyAddress is not null)
-            menu.Items.Add(MakeItem("复制主机地址", "Link", iconBrush, () => cb.CopyAddress(host)));
+            menu.Items.Add(MakeItem("复制主机地址", "Link", iconBrush, () => cb.CopyAddress(host), textBrush: textPrimary));
 
         menu.Items.Add(new Separator());
 
         if (cb.ProbeHost is not null)
-            menu.Items.Add(MakeItem("刷新探测与延迟", "Refresh", iconBrush, () => cb.ProbeHost(host)));
+            menu.Items.Add(MakeItem("刷新探测与延迟", "Refresh", iconBrush, () => cb.ProbeHost(host), textBrush: textPrimary));
         if (cb.OpenAuth is not null)
-            menu.Items.Add(MakeItem("认证助手 / 首次建钥", "Key", iconBrush, () => cb.OpenAuth(host)));
+            menu.Items.Add(MakeItem("认证助手 / 首次建钥", "Key", iconBrush, () => cb.OpenAuth(host), textBrush: textPrimary));
         if (cb.EditHost is not null)
-            menu.Items.Add(MakeItem("编辑主机配置…", "Pencil", iconBrush, () => cb.EditHost(host)));
+            menu.Items.Add(MakeItem("编辑主机配置…", "Pencil", iconBrush, () => cb.EditHost(host), textBrush: textPrimary));
+
+        if (cb.MergeIntoHost is not null && cb.GetAllHosts is not null)
+        {
+            var others = cb.GetAllHosts()
+                .Where(other => !string.Equals(other.Id, host.Id, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(other => other.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (others.Count > 0)
+            {
+                var mergeMenu = new MenuItem { Header = "合并入口到…", Foreground = textPrimary, Icon = CrispIcon.Create("Link", 13.5, iconBrush) };
+                foreach (var target in others)
+                {
+                    var t = target;
+                    var sub = new MenuItem { Header = t.Name, Foreground = textPrimary };
+                    sub.Click += (_, _) => cb.MergeIntoHost(t, host);
+                    mergeMenu.Items.Add(sub);
+                }
+                menu.Items.Add(mergeMenu);
+            }
+        }
 
         if (cb.DeleteHost is not null)
         {
             menu.Items.Add(new Separator());
-            var del = MakeItem("删除主机", "Close", dangerBrush, () => cb.DeleteHost(host));
-            del.Foreground = dangerBrush;
+            var del = MakeItem("删除主机", "Close", dangerBrush, () => cb.DeleteHost(host), textBrush: dangerBrush);
             menu.Items.Add(del);
         }
 
         return menu;
     }
 
-    public static MenuItem MakeItem(string header, string? iconKind, Brush iconBrush, Action onClick, string? shortcut = null)
+    public static MenuItem MakeItem(string header, string? iconKind, Brush iconBrush, Action onClick, string? shortcut = null, Brush? textBrush = null)
     {
         var mi = new MenuItem { Header = header };
+        if (textBrush is not null)
+            mi.Foreground = textBrush;
         if (!string.IsNullOrWhiteSpace(shortcut))
             mi.InputGestureText = shortcut;
         if (!string.IsNullOrWhiteSpace(iconKind))

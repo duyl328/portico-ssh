@@ -74,6 +74,16 @@ public partial class SettingsView : UserControl
             RadLight.IsChecked = _prefs.Appearance == "light";
             RadDark.IsChecked = _prefs.Appearance == "dark";
             ChkHotkey.IsChecked = _prefs.GlobalHotkeyEnabled;
+            ChkMinimizeToTray.IsChecked = _prefs.MinimizeToTrayOnClose;
+            ChkConfirmCloseTerminal.IsChecked = _prefs.ConfirmCloseRunningTerminal;
+            ChkAiApprovalPopup.IsChecked = _prefs.AiApprovalPopupEnabled;
+            ChkAutoRefresh.IsChecked = _prefs.AutoRefreshEnabled;
+            SelectComboByTag(ExternalTerminalCombo, _prefs.ExternalTerminal);
+            SelectComboByTag(DetailRefreshCombo, _prefs.DetailRefreshSeconds.ToString());
+            SelectComboByTag(OverviewRefreshCombo, _prefs.OverviewRefreshSeconds.ToString());
+            SelectComboByTag(ContainerRefreshCombo, _prefs.ContainerRefreshSeconds.ToString());
+            SelectComboByTag(OfflineBackoffCombo, _prefs.OfflineBackoffSeconds.ToString());
+            SelectComboByTag(SftpPolicyCombo, _prefs.SftpMissingPolicy);
             HotkeyPresetsPanel.Children.Clear();
             ChkWakeHeal.IsChecked = _prefs.AutoReconnectOnWake;
             RenderHotkeyPresets();
@@ -304,6 +314,53 @@ public partial class SettingsView : UserControl
     {
         if (_suppress) return;
         _prefs.GlobalHotkeyEnabled = ChkHotkey.IsChecked == true;
+        PreferencesChanged?.Invoke(_prefs);
+    }
+
+    private static void SelectComboByTag(ComboBox combo, string tag)
+    {
+        for (int i = 0; i < combo.Items.Count; i++)
+        {
+            if (combo.Items[i] is ComboBoxItem it && string.Equals(it.Tag?.ToString(), tag, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedIndex = i;
+                return;
+            }
+        }
+        if (combo.Items.Count > 0) combo.SelectedIndex = 0;
+    }
+
+    private void OnBehaviorPrefChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppress) return;
+        _prefs.MinimizeToTrayOnClose = ChkMinimizeToTray.IsChecked == true;
+        _prefs.ConfirmCloseRunningTerminal = ChkConfirmCloseTerminal.IsChecked == true;
+        _prefs.AiApprovalPopupEnabled = ChkAiApprovalPopup.IsChecked == true;
+        _prefs.AutoRefreshEnabled = ChkAutoRefresh.IsChecked == true;
+        PreferencesChanged?.Invoke(_prefs);
+    }
+
+    private void OnExternalTerminalChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress || ExternalTerminalCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string val) return;
+        _prefs.ExternalTerminal = val;
+        PreferencesChanged?.Invoke(_prefs);
+    }
+
+    private void OnRefreshIntervalChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress) return;
+        if (DetailRefreshCombo.SelectedItem is ComboBoxItem d && int.TryParse(d.Tag?.ToString(), out int dv)) _prefs.DetailRefreshSeconds = dv;
+        if (OverviewRefreshCombo.SelectedItem is ComboBoxItem o && int.TryParse(o.Tag?.ToString(), out int ov)) _prefs.OverviewRefreshSeconds = ov;
+        if (ContainerRefreshCombo.SelectedItem is ComboBoxItem c && int.TryParse(c.Tag?.ToString(), out int cv)) _prefs.ContainerRefreshSeconds = cv;
+        if (OfflineBackoffCombo.SelectedItem is ComboBoxItem f && int.TryParse(f.Tag?.ToString(), out int fv)) _prefs.OfflineBackoffSeconds = fv;
+        PreferencesChanged?.Invoke(_prefs);
+    }
+
+    private void OnSftpPolicyChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress || SftpPolicyCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string val) return;
+        _prefs.SftpMissingPolicy = val;
         PreferencesChanged?.Invoke(_prefs);
     }
 

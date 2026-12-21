@@ -30,7 +30,9 @@ public partial class MainWindow
             }
 
             await ReloadHostsAsync();
+            await LoadCachedSnapshotsAsync();
             await AiCenterView.RefreshAsync(notifyPopup: false);
+            AdjustApprovalTimerInterval();
             _ = ProbeAllAsync();
         }
         catch (Exception ex)
@@ -39,13 +41,29 @@ public partial class MainWindow
         }
     }
 
+    private async Task LoadCachedSnapshotsAsync()
+    {
+        try
+        {
+            var cached = await _client.CallAsync<List<HostSnapshot>>("host.snapshots", null, TimeSpan.FromSeconds(5));
+            if (cached.Count > 0)
+            {
+                foreach (var s in cached) _snapshots[s.HostId] = s;
+                SyncAllViews();
+                UpdateShellState();
+            }
+        }
+        catch { }
+    }
+
     private async Task HandleSystemResumeAsync()
     {
         if (!_prefs.AutoReconnectOnWake) return;
         try { await _client.CallRawAsync("daemon.reset_pool"); } catch { }
         await Task.Delay(2000);
+        try { await _client.CallRawAsync("tunnel.reconnect_all", null, TimeSpan.FromSeconds(15)); } catch { }
         await ProbeAllAsync();
-        ShowToast("休眠唤醒后已自动恢复 SSH 连接池");
+        ShowToast("休眠唤醒后已自动恢复 SSH 连接池与持久转发规则");
     }
 
     private async Task ReloadHostsAsync()
@@ -73,18 +91,28 @@ public partial class MainWindow
         catch (Exception ex) { ShowToast($"探测失败: {ex.Message}"); }
     }
 
-    private async Task ProbeSingleHostAsync(string hostId)
+    private async Task ProbeSingleHostAsync(string hostId, bool silent = false)
     {
         try
         {
             var snap = await _client.CallAsync<HostSnapshot>("host.snapshot",
                 new Dictionary<string, object?> { ["host"] = hostId }, TimeSpan.FromSeconds(25));
             _snapshots[snap.HostId] = snap;
+            // Sync host.list when auth status transitions so bound credentials appear immediately (parity with 1cc4b2f).
+            if (snap.Reachable && snap.AuthGuidance is null)
+            {
+                try
+                {
+                    var latestHosts = await _client.CallAsync<List<HostItem>>("host.list", null, TimeSpan.FromSeconds(5));
+                    if (latestHosts.Count > 0) _hosts = latestHosts;
+                }
+                catch { }
+            }
             SyncAllViews();
             UpdateShellState();
-            ShowToast($"已刷新 {snap.HostName}");
+            if (!silent) ShowToast($"已刷新 {snap.HostName}");
         }
-        catch (Exception ex) { ShowToast($"刷新失败: {ex.Message}"); }
+        catch (Exception ex) { if (!silent) ShowToast($"刷新失败: {ex.Message}"); }
     }
 
     private async Task ProbeEndpointsAsync(HostItem host)
@@ -170,36 +198,194 @@ public partial class MainWindow
         catch (Exception ex) { ShowToast($"移除工作区失败: {ex.Message}"); }
     }
 
-    private async Task PeriodicPollAsync()
+    private void AdjustApprovalTimerInterval()
     {
-        await AiCenterView.RefreshAsync(notifyPopup: true);
-        if (_inspectingHostId is not null && _hostDetailTab == "files")
-            await FilesView.RefreshTransfersAsync();
+        var desired = (_pendingApprovalCount > 0 || AiCenterView.HasActiveWork)
+            ? TimeSpan.FromMilliseconds(1200)
+            : TimeSpan.FromSeconds(5);
+        if (_approvalTimer.Interval != desired)
+            _approvalTimer.Interval = desired;
     }
 
-    private async void OnNewPendingApproval(ApprovalRecord rec)
+    private async Task AdaptiveApprovalPollAsync()
     {
-        if (_offlineDemoMode || _approvalPopupOpen) return;
-        _approvalPopupOpen = true;
+        if (_approvalPollInFlight) return;
+        _approvalPollInFlight = true;
         try
         {
-            var popup = new ApprovalPopupWindow(rec);
-            popup.ShowDialog();
-            if (popup.Choice == ApprovalPopupChoice.Approve) await AiCenterView.DecideAsync(rec.Id, true);
-            else if (popup.Choice == ApprovalPopupChoice.Reject) await AiCenterView.DecideAsync(rec.Id, false);
-            else if (popup.Choice == ApprovalPopupChoice.Handover) await AiCenterView.HandoverAsync(rec.Id);
+            await AiCenterView.RefreshAsync(notifyPopup: _prefs.AiApprovalPopupEnabled);
+            AdjustApprovalTimerInterval();
+            if (_inspectingHostId is not null && _hostDetailTab == "files")
+                await FilesView.RefreshTransfersAsync();
         }
-        finally { _approvalPopupOpen = false; }
+        catch { }
+        finally { _approvalPollInFlight = false; }
     }
 
-    private async Task OpenDockedTerminalForHostAsync(HostItem host, string? workingDir = null)
+    private async Task FocusAwareAutoRefreshTickAsync()
+    {
+        if (_offlineDemoMode || !_prefs.AutoRefreshEnabled || _autoRefreshInFlight) return;
+        if (!IsVisible || !IsActive || WindowState == System.Windows.WindowState.Minimized) return;
+        if (_approvalPopupOpen || _fullScreenTerminalId is not null) return;
+        if (_hosts.Count == 0) return;
+
+        var now = DateTime.UtcNow;
+
+        if (_inspectingHostId is not null && _hostDetailTab == "overview")
+        {
+            int intervalSec = _prefs.DetailRefreshSeconds;
+            if (intervalSec <= 0 || (now - _lastDetailRefreshUtc).TotalSeconds < intervalSec) return;
+            // Pause auto-refresh when host has a fingerprint conflict or pending auth guidance.
+            if (_snapshots.TryGetValue(_inspectingHostId, out var curSnap) &&
+                (curSnap.AuthGuidance is not null || FingerprintMismatchInfo.Parse(curSnap.Error) is not null))
+                return;
+
+            _autoRefreshInFlight = true;
+            _lastDetailRefreshUtc = now;
+            try { await ProbeSingleHostAsync(_inspectingHostId, silent: true); }
+            finally { _autoRefreshInFlight = false; }
+            return;
+        }
+
+        if (_inspectingHostId is null && _activeSection == "containers")
+        {
+            int intervalSec = _prefs.ContainerRefreshSeconds;
+            if (intervalSec <= 0 || (now - _lastContainerRefreshUtc).TotalSeconds < intervalSec) return;
+            _autoRefreshInFlight = true;
+            _lastContainerRefreshUtc = now;
+            try { await ProbeOnlineHostsQuietlyAsync(); }
+            finally { _autoRefreshInFlight = false; }
+            return;
+        }
+
+        if (_inspectingHostId is null && _activeSection == "status")
+        {
+            int onlineInterval = _prefs.OverviewRefreshSeconds;
+            int offlineInterval = _prefs.OfflineBackoffSeconds;
+            bool dueOnline = onlineInterval > 0 && (now - _lastOverviewRefreshUtc).TotalSeconds >= onlineInterval;
+            bool dueOffline = offlineInterval > 0 && (now - _lastOfflineRefreshUtc).TotalSeconds >= offlineInterval;
+            if (!dueOnline && !dueOffline) return;
+
+            _autoRefreshInFlight = true;
+            if (dueOnline) _lastOverviewRefreshUtc = now;
+            if (dueOffline) _lastOfflineRefreshUtc = now;
+            try
+            {
+                if (dueOffline)
+                {
+                    var snaps = await _client.CallAsync<List<HostSnapshot>>("host.probe_all", null, TimeSpan.FromSeconds(30));
+                    foreach (var s in snaps) _snapshots[s.HostId] = s;
+                    SyncAllViews();
+                    UpdateShellState();
+                }
+                else
+                {
+                    await ProbeOnlineHostsQuietlyAsync();
+                }
+            }
+            catch { }
+            finally { _autoRefreshInFlight = false; }
+        }
+    }
+
+    private async Task ProbeOnlineHostsQuietlyAsync()
+    {
+        var onlineIds = _hosts
+            .Where(h => _snapshots.TryGetValue(h.Id, out var s) && s.Reachable)
+            .Select(h => h.Id)
+            .ToList();
+        if (onlineIds.Count == 0) return;
+
+        using var sem = new SemaphoreSlim(4);
+        var tasks = onlineIds.Select(async id =>
+        {
+            await sem.WaitAsync();
+            try
+            {
+                var snap = await _client.CallAsync<HostSnapshot>("host.snapshot",
+                    new Dictionary<string, object?> { ["host"] = id }, TimeSpan.FromSeconds(18));
+                Dispatcher.Invoke(() => _snapshots[snap.HostId] = snap);
+            }
+            catch { }
+            finally { sem.Release(); }
+        });
+        await Task.WhenAll(tasks);
+        SyncAllViews();
+        UpdateShellState();
+    }
+
+    private void OnNewPendingApproval(ApprovalRecord rec)
+    {
+        if (_offlineDemoMode || _approvalPopupOpen || !_prefs.AiApprovalPopupEnabled) return;
+        _approvalPopupOpen = true;
+        var popup = new ApprovalPopupWindow(rec);
+        popup.DecisionMade += async choice =>
+        {
+            _approvalPopupOpen = false;
+            try
+            {
+                if (choice == ApprovalPopupChoice.Approve) await AiCenterView.DecideAsync(rec.Id, true);
+                else if (choice == ApprovalPopupChoice.Reject) await AiCenterView.DecideAsync(rec.Id, false);
+                else if (choice == ApprovalPopupChoice.Handover) await AiCenterView.HandoverAsync(rec.Id);
+            }
+            catch { }
+        };
+        popup.Show();
+    }
+
+    private void RestoreFromTray()
+    {
+        Show();
+        if (WindowState == System.Windows.WindowState.Minimized)
+            WindowState = System.Windows.WindowState.Normal;
+        Activate();
+        Topmost = true;
+        Topmost = false;
+        Focus();
+    }
+
+    private void RequestExplicitExit()
+    {
+        if (_terminalView.HasRunningSessions && _prefs.ConfirmCloseRunningTerminal)
+        {
+            RestoreFromTray();
+            if (!ConfirmDialog.ShowConfirm(this, "退出 Portico",
+                    $"当前仍有 {_terminalView.RunningSessionCount} 个活跃的 SSH 终端会话正在运行。\n确定要退出并断开这些会话吗？（后台 porticod 守护进程将继续运行）",
+                    confirmLabel: "退出并断开", isDestructive: true))
+                return;
+        }
+        _forceQuit = true;
+        Close();
+    }
+
+    private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_offlineDemoMode || _forceQuit) return;
+        if (_prefs.MinimizeToTrayOnClose && _trayService.IsAttached)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+        if (_terminalView.HasRunningSessions && _prefs.ConfirmCloseRunningTerminal)
+        {
+            if (!ConfirmDialog.ShowConfirm(this, "退出 Portico",
+                    $"当前仍有 {_terminalView.RunningSessionCount} 个活跃的 SSH 终端会话正在运行。\n确定要退出并断开吗？",
+                    confirmLabel: "退出并断开", isDestructive: true))
+            {
+                e.Cancel = true;
+            }
+        }
+    }
+
+    private async Task OpenDockedTerminalForHostAsync(HostItem host, string? workingDir = null, string? remoteCommand = null, string? customTitle = null)
     {
         OpenHostDetail(host.Id, _hostDetailTab);
         _dockedTerminalOpen = true;
         UpdateShellState();
-        if (workingDir is null && _terminalView.SelectSessionForHost(host.Id))
+        if (workingDir is null && remoteCommand is null && _terminalView.SelectSessionForHost(host.Id))
             return;
-        await _terminalView.StartEmbeddedSessionAsync(host, workingDir ?? host.Profile.WorkDir);
+        await _terminalView.StartEmbeddedSessionAsync(host, workingDir ?? host.Profile.WorkDir, remoteCommand, customTitle);
     }
 
     private async Task ImportSshConfigAsync()
@@ -213,6 +399,28 @@ public partial class MainWindow
             _ = ProbeAllAsync();
         }
         catch (Exception ex) { ShowToast($"导入失败: {ex.Message}"); }
+    }
+
+    private async Task MergeHostsAsync(HostItem primary, HostItem secondary)
+    {
+        if (!ConfirmDialog.ShowConfirm(this, "合并同机多入口",
+                $"将「{secondary.Name}」的所有网络入口合并入「{primary.Name}」，并移除重复条目？\n合并后将自动按延迟与可用性智能选路。",
+                confirmLabel: "确认合并"))
+            return;
+        try
+        {
+            await _client.CallRawAsync("host.merge", new Dictionary<string, object?>
+            {
+                ["target"] = primary.Id,
+                ["source"] = secondary.Id
+            });
+            if (_inspectingHostId == secondary.Id)
+                _inspectingHostId = primary.Id;
+            await ReloadHostsAsync();
+            _ = ProbeSingleHostAsync(primary.Id);
+            ShowToast($"已将「{secondary.Name}」合并入「{primary.Name}」");
+        }
+        catch (Exception ex) { ShowToast($"合并主机失败: {ex.Message}"); }
     }
 
     private async Task ConfirmDeleteHostAsync(HostItem host)

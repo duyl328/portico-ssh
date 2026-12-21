@@ -177,6 +177,45 @@ public static partial class DisplayFormatters
             .ToList();
     }
 
+    public static string FormatRiskLabel(string? risk) => (risk ?? "").Trim().ToLowerInvariant() switch
+    {
+        "read_only" => "L1 只读",
+        "controlled" => "L2 受控",
+        "high_risk" => "L3 高危",
+        _ => string.IsNullOrWhiteSpace(risk) ? "L2 受控" : risk
+    };
+
+    public static string FormatApprovalStateLabel(string? state) => (state ?? "").Trim().ToLowerInvariant() switch
+    {
+        "pending" or "pending_approval" => "待审批",
+        "approved" => "已批准",
+        "handed_over" => "终端接管",
+        "rejected" => "已拒绝",
+        "expired" => "已过期",
+        _ => string.IsNullOrWhiteSpace(state) ? "未知" : state
+    };
+
+    public static string FormatAiStatusLabel(string? status) => (status ?? "").Trim().ToLowerInvariant() switch
+    {
+        "ok" or "approved" => "成功",
+        "pending" or "pending_approval" => "待审批",
+        "handed_over" => "终端接管",
+        "rejected" => "已拒绝",
+        "expired" => "已过期",
+        "error" or "failed" => "失败",
+        _ => string.IsNullOrWhiteSpace(status) ? "未知" : status
+    };
+
+    /// <summary>Returns semantic tone key: success | warning | handover | danger | muted.</summary>
+    public static string ResolveAiStatusTone(string? status) => (status ?? "").Trim().ToLowerInvariant() switch
+    {
+        "ok" or "approved" => "success",
+        "pending" or "pending_approval" => "warning",
+        "handed_over" => "handover",
+        "rejected" or "error" or "failed" => "danger",
+        _ => "muted"
+    };
+
     public static string StripAnsi(string text)
     {
         return AnsiRegex().Replace(text, "");

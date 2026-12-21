@@ -13,10 +13,13 @@ public partial class AiCenterView : UserControl
     private DaemonClient? _client;
     private bool _suppressPolicyEvent;
     private readonly HashSet<string> _notifiedPendingIds = new();
+    private ulong? _lastTotalCalls;
 
+    public bool HasActiveWork { get; private set; }
     public event Action<string>? ToastRequested;
     public event Action<int>? PendingCountChanged;
     public event Action<ApprovalRecord>? NewPendingApprovalArrived;
+    public event Action<ulong>? TotalCallsChanged;
 
     public AiCenterView()
     {
@@ -36,21 +39,29 @@ public partial class AiCenterView : UserControl
     public async Task RefreshAsync(bool notifyPopup = true)
     {
         if (_client is null) return;
+        int pendingCount = 0;
         try
         {
             var approvals = await _client.CallAsync<List<ApprovalRecord>>("approval.list", new Dictionary<string, object?> { ["only_pending"] = false });
             RenderApprovals(approvals, notifyNew: notifyPopup);
-            int pending = approvals.Count(a => a.State.Equals("pending", StringComparison.OrdinalIgnoreCase));
-            PendingCountChanged?.Invoke(pending);
+            pendingCount = approvals.Count(a => a.State.Equals("pending", StringComparison.OrdinalIgnoreCase));
+            PendingCountChanged?.Invoke(pendingCount);
         }
         catch { }
 
+        int activeSessionCount = 0;
         try
         {
             var snap = await _client.CallAsync<AiActivitySnapshot>("ai.activity", new Dictionary<string, object?> { ["limit"] = 60 });
             RenderActivity(snap);
+            activeSessionCount = snap.ActiveSessions.Count;
+            if (_lastTotalCalls is not null && snap.TotalCalls != _lastTotalCalls.Value)
+                TotalCallsChanged?.Invoke(snap.TotalCalls);
+            _lastTotalCalls = snap.TotalCalls;
         }
         catch { }
+
+        HasActiveWork = pendingCount > 0 || activeSessionCount > 0;
 
         try
         {
@@ -139,16 +150,18 @@ public partial class AiCenterView : UserControl
 
             var sp = new StackPanel();
             var top = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+            string stateTone = DisplayFormatters.ResolveAiStatusTone(rec.State);
+            var (stateBg, stateFg) = ResolveToneBrushes(stateTone);
             var statePill = new Border
             {
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(7, 1.5, 7, 1.5),
-                Background = (Brush)FindResource(isPending ? "WarningSoftBrush" : "SurfaceHoverBrush"),
+                Background = stateBg,
                 Child = new TextBlock
                 {
-                    Text = $"{rec.Risk.ToUpperInvariant()} · {rec.State.ToUpperInvariant()}",
+                    Text = $"{DisplayFormatters.FormatRiskLabel(rec.Risk)} · {DisplayFormatters.FormatApprovalStateLabel(rec.State)}",
                     FontSize = 10, FontWeight = FontWeights.Bold,
-                    Foreground = (Brush)FindResource(isPending ? "WarningBrush" : "TextMutedBrush")
+                    Foreground = stateFg
                 }
             };
             DockPanel.SetDock(statePill, Dock.Right);
@@ -262,18 +275,47 @@ public partial class AiCenterView : UserControl
                     Style = (Style)FindResource("SecondaryButton"),
                     Padding = new Thickness(7, 1.5, 7, 1.5),
                     FontSize = 10,
-                    Margin = new Thickness(0, 0, 6, 0)
+                    Margin = new Thickness(0, 0, 5, 0)
                 };
                 btnBookmark.Click += async (_, _) => await BookmarkEventCommandAsync(ev);
                 right.Children.Add(btnBookmark);
+
+                var btnGuard = new Button
+                {
+                    Content = "标 L3",
+                    ToolTip = "将首指令标为 L3 高危安全策略",
+                    Style = (Style)FindResource("SecondaryButton"),
+                    Padding = new Thickness(6, 1.5, 6, 1.5),
+                    FontSize = 10,
+                    Margin = new Thickness(0, 0, 6, 0)
+                };
+                btnGuard.Click += async (_, _) => await MarkEventHighRiskAsync(ev);
+                right.Children.Add(btnGuard);
             }
-            right.Children.Add(new TextBlock
+            var (evBg, evFg) = ResolveToneBrushes(DisplayFormatters.ResolveAiStatusTone(ev.Status));
+            right.Children.Add(new Border
             {
-                Text = ev.DurationMs is not null ? $"{ev.DurationMs}ms" : ev.Status,
-                FontSize = 10.5, FontFamily = (FontFamily)FindResource("MonoFont"),
-                Foreground = (Brush)FindResource("TextMutedBrush"),
-                VerticalAlignment = VerticalAlignment.Center
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(6, 1.5, 6, 1.5),
+                Margin = new Thickness(0, 0, ev.DurationMs is not null ? 6 : 0, 0),
+                Background = evBg,
+                Child = new TextBlock
+                {
+                    Text = DisplayFormatters.FormatAiStatusLabel(ev.Status),
+                    FontSize = 10, FontWeight = FontWeights.SemiBold,
+                    Foreground = evFg
+                }
             });
+            if (ev.DurationMs is not null)
+            {
+                right.Children.Add(new TextBlock
+                {
+                    Text = $"{ev.DurationMs}ms",
+                    FontSize = 10.5, FontFamily = (FontFamily)FindResource("MonoFont"),
+                    Foreground = (Brush)FindResource("TextMutedBrush"),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
             DockPanel.SetDock(right, Dock.Right);
             top.Children.Add(right);
             top.Children.Add(new TextBlock
@@ -300,6 +342,43 @@ public partial class AiCenterView : UserControl
                     Text = ev.ResultSummary, FontSize = 11, Foreground = (Brush)FindResource("TextMutedBrush"),
                     TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0)
                 });
+            }
+            if (!string.IsNullOrWhiteSpace(ev.ResultPreview))
+            {
+                var previewBox = new Border
+                {
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(8, 5, 8, 5),
+                    Margin = new Thickness(0, 4, 0, 0),
+                    Background = (Brush)FindResource("SurfaceBgBrush"),
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = (Brush)FindResource("BorderSubtleBrush"),
+                    Visibility = Visibility.Collapsed,
+                    Child = new TextBlock
+                    {
+                        Text = ev.ResultPreview,
+                        FontFamily = (FontFamily)FindResource("MonoFont"),
+                        FontSize = 10.5,
+                        Foreground = (Brush)FindResource("TextSecondaryBrush"),
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                };
+                var togglePreview = new TextBlock
+                {
+                    Text = "查看返回预览 ▸",
+                    FontSize = 10.5,
+                    Foreground = (Brush)FindResource("AccentBrush"),
+                    Margin = new Thickness(0, 3, 0, 0),
+                    Cursor = System.Windows.Input.Cursors.Hand
+                };
+                togglePreview.MouseLeftButtonUp += (_, _) =>
+                {
+                    bool expand = previewBox.Visibility != Visibility.Visible;
+                    previewBox.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+                    togglePreview.Text = expand ? "收起返回预览 ▾" : "查看返回预览 ▸";
+                };
+                sp.Children.Add(togglePreview);
+                sp.Children.Add(previewBox);
             }
             row.Child = sp;
             ActivityPanel.Children.Add(row);
@@ -393,14 +472,47 @@ public partial class AiCenterView : UserControl
         catch (Exception ex) { ToastRequested?.Invoke($"收藏失败: {ex.Message}"); }
     }
 
+    private (Brush bg, Brush fg) ResolveToneBrushes(string tone) => tone switch
+    {
+        "success" => ((Brush)FindResource("SuccessSoftBrush"), (Brush)FindResource("SuccessBrush")),
+        "warning" => ((Brush)FindResource("WarningSoftBrush"), (Brush)FindResource("WarningBrush")),
+        "handover" => ((Brush)FindResource("HandoverSoftBrush"), (Brush)FindResource("HandoverBrush")),
+        "danger" => ((Brush)FindResource("DangerSoftBrush"), (Brush)FindResource("DangerBrush")),
+        _ => ((Brush)FindResource("SurfaceHoverBrush"), (Brush)FindResource("TextMutedBrush"))
+    };
+
+    private async Task MarkEventHighRiskAsync(AiActivityEvent ev)
+    {
+        if (_client is null || string.IsNullOrWhiteSpace(ev.Command)) return;
+        string token = ev.Command.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+        if (string.IsNullOrWhiteSpace(token)) return;
+        try
+        {
+            await _client.CallRawAsync("cmd.policy_add", new Dictionary<string, object?>
+            {
+                ["pattern"] = token,
+                ["risk_level"] = "high_risk",
+                ["reason"] = "在 AI 审计记录中一键标记为 L3 高危"
+            });
+            ToastRequested?.Invoke($"已将「{token}」加入 L3 高危安全策略");
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"添加策略失败: {ex.Message}"); }
+    }
+
+    public static Dictionary<string, object?> BuildAgentInstallPayload(List<string>? agentIds, bool includeMcp = true)
+    {
+        var args = new Dictionary<string, object?> { ["include_mcp"] = includeMcp };
+        if (agentIds is not null && agentIds.Count > 0)
+            args["targets"] = agentIds;
+        return args;
+    }
+
     private async Task InstallAgentAsync(List<string>? agentIds)
     {
         if (_client is null) return;
         try
         {
-            var args = new Dictionary<string, object?> { ["install_skill"] = true, ["install_mcp"] = true };
-            if (agentIds is not null) args["agents"] = agentIds;
-            await _client.CallRawAsync("agent.install", args);
+            await _client.CallRawAsync("agent.install", BuildAgentInstallPayload(agentIds, includeMcp: true));
             ToastRequested?.Invoke("已完成 Skill 与 MCP 增量同步");
             await RefreshAgentsAsync();
         }

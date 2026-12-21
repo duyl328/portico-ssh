@@ -308,8 +308,13 @@ public partial class TunnelsView : UserControl
         }
     }
 
+    private static readonly HashSet<int> SystemPorts = [22, 53, 68, 111, 135, 139, 445, 631, 5353];
+    private bool _showSystemPorts;
+    private List<ListeningPort> _lastPorts = new();
+
     private void RenderPorts(List<ListeningPort> ports)
     {
+        _lastPorts = ports;
         PortsPanel.Children.Clear();
         if (ports.Count == 0)
         {
@@ -322,8 +327,30 @@ public partial class TunnelsView : UserControl
             return;
         }
 
-        foreach (var p in ports.OrderBy(x => x.Port))
+        int hiddenCount = ports.Count(p => SystemPorts.Contains(p.Port) || string.Equals(p.Process, "sshd", StringComparison.OrdinalIgnoreCase));
+        var visible = _showSystemPorts
+            ? ports
+            : ports.Where(p => !SystemPorts.Contains(p.Port) && !string.Equals(p.Process, "sshd", StringComparison.OrdinalIgnoreCase)).ToList();
+
+        if (hiddenCount > 0)
         {
+            var chk = new CheckBox
+            {
+                Content = _showSystemPorts ? $"已显示系统端口（含 {hiddenCount} 个系统/SSH 端口）" : $"显示被隐藏的 {hiddenCount} 个系统端口（22/53/5353 等）",
+                IsChecked = _showSystemPorts,
+                FontSize = 11.5,
+                Foreground = (Brush)FindResource("TextMutedBrush"),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+            chk.Checked += (_, _) => { _showSystemPorts = true; RenderPorts(_lastPorts); };
+            chk.Unchecked += (_, _) => { _showSystemPorts = false; RenderPorts(_lastPorts); };
+            PortsPanel.Children.Add(chk);
+        }
+
+        foreach (var p in visible.OrderBy(x => x.Port))
+        {
+            bool localBusy = !HostMergeHelper.IsLocalPortAvailable(p.Port);
+            int suggestedPort = localBusy ? HostMergeHelper.SuggestAvailableLocalPort(p.Port) : p.Port;
             var row = new Border
             {
                 CornerRadius = new CornerRadius(7),
@@ -334,12 +361,15 @@ public partial class TunnelsView : UserControl
             var dock = new DockPanel();
             var btnFwd = new Button
             {
-                Content = "映射 (-L)",
+                Content = localBusy ? $"换 :{suggestedPort} 映射" : "映射 (-L)",
+                ToolTip = localBusy ? $"本机 :{p.Port} 已被占用，将自动改用空闲端口 :{suggestedPort}" : $"映射到本机 :{p.Port}",
                 Style = (Style)FindResource("SecondaryButton"),
                 Padding = new Thickness(8, 2, 8, 2),
                 FontSize = 11
             };
-            btnFwd.Click += async (_, _) => await OpenQuickLocalTunnelAsync(p.Port, p.Container ?? p.Process);
+            int remotePort = p.Port;
+            string? svcName = p.Container ?? p.Process;
+            btnFwd.Click += async (_, _) => await OpenQuickLocalTunnelAsync(suggestedPort, remotePort, svcName);
             DockPanel.SetDock(btnFwd, Dock.Right);
             dock.Children.Add(btnFwd);
 
@@ -347,13 +377,14 @@ public partial class TunnelsView : UserControl
             string label = $":{p.Port} ({p.Proto})";
             if (!string.IsNullOrWhiteSpace(p.Container)) label += $" · docker:{p.Container}";
             else if (!string.IsNullOrWhiteSpace(p.Process)) label += $" · {p.Process}";
+            if (localBusy) label += " · 本机端口占用";
             sp.Children.Add(new TextBlock
             {
                 Text = label,
                 FontFamily = (FontFamily)FindResource("MonoFont"),
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = (Brush)FindResource("TextPrimaryBrush")
+                Foreground = (Brush)FindResource(localBusy ? "WarningBrush" : "TextPrimaryBrush")
             });
             sp.Children.Add(new TextBlock
             {
@@ -367,14 +398,14 @@ public partial class TunnelsView : UserControl
         }
     }
 
-    private async Task OpenQuickLocalTunnelAsync(int port, string? serviceName)
+    private async Task OpenQuickLocalTunnelAsync(int localPort, int remotePort, string? serviceName)
     {
         if (_client is null || _host is null) return;
         bool persistent = ChkSavePersistent.IsChecked == true;
         if (persistent)
         {
-            await AddPersistentRuleAsync("local", port, "127.0.0.1", port,
-                string.IsNullOrWhiteSpace(serviceName) ? $"{_host.Name} :{port}" : $"{serviceName} :{port}");
+            await AddPersistentRuleAsync("local", localPort, "127.0.0.1", remotePort,
+                string.IsNullOrWhiteSpace(serviceName) ? $"{_host.Name} :{remotePort}" : $"{serviceName} :{remotePort}");
             return;
         }
         try
@@ -382,12 +413,12 @@ public partial class TunnelsView : UserControl
             await _client.CallRawAsync("ai.tunnel_open", new Dictionary<string, object?>
             {
                 ["host"] = _host.Id,
-                ["local_port"] = port,
+                ["local_port"] = localPort,
                 ["remote_host"] = "127.0.0.1",
-                ["remote_port"] = port,
+                ["remote_port"] = remotePort,
                 ["ttl_secs"] = 3600
             });
-            ToastRequested?.Invoke($"已开启 127.0.0.1:{port} → 127.0.0.1:{port}");
+            ToastRequested?.Invoke($"已开启 127.0.0.1:{localPort} → 127.0.0.1:{remotePort}");
             await RefreshAsync();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"隧道开启失败: {ex.Message}"); }
@@ -502,7 +533,7 @@ public partial class TunnelsView : UserControl
         ChkAutoStart.Visibility = persistent ? Visibility.Visible : Visibility.Collapsed;
         BtnCreateTunnel.Content = persistent ? "保存并启动" : "立即开启";
 
-        string bind = ChkBindLan.IsChecked == true ? "0.0.0.0" : "127.0.0.1";
+        string bind = ChkBindLan.IsChecked == true ? (HostMergeHelper.DetectPrimaryLanIpv4() ?? "0.0.0.0") : "127.0.0.1";
         string port = string.IsNullOrWhiteSpace(LocalPortBox.Text) ? "1080" : LocalPortBox.Text.Trim();
         TxtSocksPreview.Text = $"socks5h://{bind}:{port}   ·   export ALL_PROXY=socks5h://{bind}:{port}";
     }
@@ -513,7 +544,7 @@ public partial class TunnelsView : UserControl
 
     private void OnCopySocksEnvClick(object sender, RoutedEventArgs e)
     {
-        string bind = ChkBindLan.IsChecked == true ? "0.0.0.0" : "127.0.0.1";
+        string bind = ChkBindLan.IsChecked == true ? (HostMergeHelper.DetectPrimaryLanIpv4() ?? "0.0.0.0") : "127.0.0.1";
         string port = string.IsNullOrWhiteSpace(LocalPortBox.Text) ? "1080" : LocalPortBox.Text.Trim();
         string cmd = $"export ALL_PROXY=socks5h://{bind}:{port}";
         Clipboard.SetText(cmd);
@@ -530,6 +561,13 @@ public partial class TunnelsView : UserControl
         if (!int.TryParse(LocalPortBox.Text.Trim(), out int lp) || lp is < 1 or > 65535)
         {
             ToastRequested?.Invoke("请输入有效的端口（1–65535）");
+            return;
+        }
+        if (_mode != "remote" && !HostMergeHelper.IsLocalPortAvailable(lp))
+        {
+            int freePort = HostMergeHelper.SuggestAvailableLocalPort(lp);
+            LocalPortBox.Text = freePort.ToString();
+            ToastRequested?.Invoke($"本机端口 :{lp} 已被占用，已自动切换为空闲端口 :{freePort}，请再次点击确认");
             return;
         }
         int rp = 0;

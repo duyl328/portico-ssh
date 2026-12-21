@@ -64,13 +64,18 @@
                 </StackPanel>
             </StackPanel>
 
-            <!-- Populated Card Grid (Responsive 2-Column) -->
-            <UniformGrid x:Name="CardsGrid" Columns="2" VerticalAlignment="Top"/>
+            <!-- Populated Host Content (Merge Suggestions + Grid/List) -->
+            <StackPanel x:Name="PopulatedPanel" VerticalAlignment="Top">
+                <StackPanel x:Name="MergeSuggestionsPanel" Visibility="Collapsed" Margin="0,0,0,12"/>
 
-            <!-- Populated Compact List Card -->
-            <Border x:Name="ListCard" Style="{StaticResource CardBorder}" Padding="0" Visibility="Collapsed" VerticalAlignment="Top">
-                <StackPanel x:Name="ListPanel"/>
-            </Border>
+                <!-- Populated Card Grid (Responsive 2-Column) -->
+                <UniformGrid x:Name="CardsGrid" Columns="2" VerticalAlignment="Top"/>
+
+                <!-- Populated Compact List Card -->
+                <Border x:Name="ListCard" Style="{StaticResource CardBorder}" Padding="0" Visibility="Collapsed" VerticalAlignment="Top">
+                    <StackPanel x:Name="ListPanel"/>
+                </Border>
+            </StackPanel>
         </Grid>
     </ScrollViewer>
 </UserControl>

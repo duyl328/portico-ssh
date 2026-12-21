@@ -178,10 +178,13 @@ public partial class CommandsView : UserControl
             };
             var dock = new DockPanel();
             var pbBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var btnRunPb = new Button { Content = "执行", Style = (Style)FindResource("PrimaryButton"), Padding = new Thickness(9, 3, 9, 3), FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
+            btnRunPb.Click += async (_, _) => await RunPlaybookAsync(pb);
             var btnEditPb = new Button { Content = "编辑", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(8, 3, 8, 3), FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
             btnEditPb.Click += async (_, _) => await EditPlaybookAsync(pb);
             var btnDel = new Button { Content = "删除", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(8, 3, 8, 3), FontSize = 11 };
             btnDel.Click += async (_, _) => await RemovePlaybookAsync(pb);
+            pbBtns.Children.Add(btnRunPb);
             pbBtns.Children.Add(btnEditPb);
             pbBtns.Children.Add(btnDel);
             DockPanel.SetDock(pbBtns, Dock.Right);
@@ -307,6 +310,27 @@ public partial class CommandsView : UserControl
             _host = h;
     }
 
+    public static Dictionary<string, object?> BuildAtomicRunPayload(string hostId, string commandName, Dictionary<string, string> paramMap) =>
+        new()
+        {
+            ["host"] = hostId,
+            ["command"] = commandName,
+            ["params"] = paramMap
+        };
+
+    public static Dictionary<string, object?> BuildPlaybookPayload(string name, string description, List<string> stepRefs, string? queryId = null)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["name"] = name,
+            ["description"] = description,
+            ["steps"] = stepRefs
+        };
+        if (!string.IsNullOrWhiteSpace(queryId))
+            payload["query"] = queryId;
+        return payload;
+    }
+
     private async Task RunAtomicAsync(AtomicCommandItem cmd)
     {
         if (_client is null || _host is null)
@@ -323,19 +347,72 @@ public partial class CommandsView : UserControl
         }
         try
         {
-            JsonNode? res = await _client.CallRawAsync("ai.run_atomic", new Dictionary<string, object?>
-            {
-                ["host"] = _host.Id,
-                ["name"] = cmd.Name,
-                ["params"] = paramMap
-            }, TimeSpan.FromSeconds(45));
-            TxtOutputTitle.Text = $"执行输出 · {cmd.Name} @ {_host.Name}";
+            JsonNode? res = await _client.CallRawAsync("ai.run_atomic",
+                BuildAtomicRunPayload(_host.Id, cmd.Name, paramMap),
+                TimeSpan.FromSeconds(45));
+            string status = res?["status"]?.GetValue<string>() ?? "ok";
+            TxtOutputTitle.Text = $"执行输出 · {cmd.Name} @ {_host.Name} · {DisplayFormatters.FormatAiStatusLabel(status)}";
             var lines = res?["lines"]?.AsArray()?.Select(x => DisplayFormatters.StripAnsi(x?.GetValue<string>() ?? "")) ?? Array.Empty<string>();
-            RunOutputBox.Text = string.Join("\r\n", lines);
+            string body = string.Join("\r\n", lines);
+            if (string.IsNullOrWhiteSpace(body) && status is "pending_approval" or "handed_over" or "rejected")
+                body = $"[{DisplayFormatters.FormatAiStatusLabel(status)}] {res?["error"]?.GetValue<string>() ?? "已转入安全审批/终端处理流程"}";
+            RunOutputBox.Text = body;
             OutputCard.Visibility = Visibility.Visible;
-            ToastRequested?.Invoke($"已在 {_host.Name} 执行「{cmd.Name}」");
+            ToastRequested?.Invoke($"已在 {_host.Name} 执行「{cmd.Name}」（{DisplayFormatters.FormatAiStatusLabel(status)}）");
         }
         catch (Exception ex) { ToastRequested?.Invoke($"执行失败: {ex.Message}"); }
+    }
+
+    private async Task RunPlaybookAsync(PlaybookItem pb)
+    {
+        if (_client is null || _host is null)
+        {
+            ToastRequested?.Invoke("请先在右上角选择要执行的主机");
+            return;
+        }
+        if (pb.Steps.Count == 0)
+        {
+            ToastRequested?.Invoke("该组合流程暂无步骤");
+            return;
+        }
+        var sb = new System.Text.StringBuilder();
+        TxtOutputTitle.Text = $"组合流程 · {pb.Name} @ {_host.Name}";
+        OutputCard.Visibility = Visibility.Visible;
+        try
+        {
+            for (int i = 0; i < pb.Steps.Count; i++)
+            {
+                var step = pb.Steps[i];
+                var cmd = _commands.FirstOrDefault(c => c.Id == step.CommandId || c.Name == step.CommandId);
+                string cmdRef = cmd?.Name ?? step.CommandId;
+                sb.AppendLine($"=== [{i + 1}/{pb.Steps.Count}] {cmdRef} ===");
+                JsonNode? res = await _client.CallRawAsync("ai.run_atomic",
+                    BuildAtomicRunPayload(_host.Id, cmdRef, new Dictionary<string, string>()),
+                    TimeSpan.FromSeconds(45));
+                var lines = res?["lines"]?.AsArray()?.Select(x => DisplayFormatters.StripAnsi(x?.GetValue<string>() ?? "")) ?? Array.Empty<string>();
+                foreach (var l in lines) sb.AppendLine(l);
+                string status = res?["status"]?.GetValue<string>() ?? "ok";
+                int? rc = res?["exit_code"]?.GetValue<int?>();
+                if (!status.Equals("ok", StringComparison.OrdinalIgnoreCase) || (rc is not null && rc != 0))
+                {
+                    sb.AppendLine($"[{DisplayFormatters.FormatAiStatusLabel(status)}{(rc is not null ? $" | exit {rc}" : "")}]");
+                    if (step.StopOnError)
+                    {
+                        sb.AppendLine("已按 stop_on_error 停止后续步骤。");
+                        break;
+                    }
+                }
+                sb.AppendLine();
+            }
+            RunOutputBox.Text = sb.ToString().TrimEnd();
+            ToastRequested?.Invoke($"组合流程「{pb.Name}」执行完成");
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine($"[执行中断] {ex.Message}");
+            RunOutputBox.Text = sb.ToString().TrimEnd();
+            ToastRequested?.Invoke($"组合流程执行失败: {ex.Message}");
+        }
     }
 
     private async Task EditCommandAsync(AtomicCommandItem cmd)
@@ -384,12 +461,12 @@ public partial class CommandsView : UserControl
         if (descDlg.ShowDialog() != true) return;
 
         var stepNames = stepsDlg.Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var steps = new List<Dictionary<string, object?>>();
+        var steps = new List<string>();
         foreach (string sn in stepNames)
         {
             var matched = _commands.FirstOrDefault(c => c.Name.Equals(sn, StringComparison.OrdinalIgnoreCase) || c.Id == sn);
             if (matched is not null)
-                steps.Add(new Dictionary<string, object?> { ["command_id"] = matched.Id, ["stop_on_error"] = true });
+                steps.Add(matched.Id);
         }
         if (steps.Count == 0)
         {
@@ -399,13 +476,8 @@ public partial class CommandsView : UserControl
 
         try
         {
-            await _client.CallRawAsync("cmd.playbook_update", new Dictionary<string, object?>
-            {
-                ["query"] = pb.Id,
-                ["name"] = nameDlg.Value.Trim(),
-                ["description"] = descDlg.Value.Trim(),
-                ["steps"] = steps
-            });
+            await _client.CallRawAsync("cmd.playbook_update",
+                BuildPlaybookPayload(nameDlg.Value.Trim(), descDlg.Value.Trim(), steps, pb.Id));
             ToastRequested?.Invoke($"已更新组合流程「{nameDlg.Value.Trim()}」");
             await RefreshAsync();
         }
@@ -496,12 +568,12 @@ public partial class CommandsView : UserControl
         if (descDlg.ShowDialog() != true) return;
 
         var stepNames = stepsDlg.Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var steps = new List<Dictionary<string, object?>>();
+        var steps = new List<string>();
         foreach (string sn in stepNames)
         {
             var matched = _commands.FirstOrDefault(c => c.Name.Equals(sn, StringComparison.OrdinalIgnoreCase) || c.Id == sn);
             if (matched is not null)
-                steps.Add(new Dictionary<string, object?> { ["command_id"] = matched.Id, ["stop_on_error"] = true });
+                steps.Add(matched.Id);
         }
         if (steps.Count == 0)
         {
@@ -511,12 +583,8 @@ public partial class CommandsView : UserControl
 
         try
         {
-            await _client.CallRawAsync("cmd.playbook_add", new Dictionary<string, object?>
-            {
-                ["name"] = nameDlg.Value.Trim(),
-                ["description"] = descDlg.Value.Trim(),
-                ["steps"] = steps
-            });
+            await _client.CallRawAsync("cmd.playbook_add",
+                BuildPlaybookPayload(nameDlg.Value.Trim(), descDlg.Value.Trim(), steps));
             ToastRequested?.Invoke($"已创建组合流程「{nameDlg.Value.Trim()}」");
             await RefreshAsync();
         }

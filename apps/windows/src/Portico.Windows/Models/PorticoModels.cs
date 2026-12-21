@@ -28,6 +28,7 @@ public sealed class DaemonStatus
     [JsonPropertyName("active_async_jobs")] public int? ActiveAsyncJobs { get; set; }
     [JsonPropertyName("active_transfers")] public int? ActiveTransfers { get; set; }
     [JsonPropertyName("active_exec_calls")] public int? ActiveExecCalls { get; set; }
+    [JsonPropertyName("capabilities")] public List<string> Capabilities { get; set; } = new();
 
     [JsonIgnore] public bool HasActiveBackgroundWork => (ActiveAsyncJobs ?? 0) > 0 || (ActiveTransfers ?? 0) > 0 || (ActiveExecCalls ?? 0) > 0;
 }
@@ -387,7 +388,7 @@ public sealed class ListeningPort
 public sealed class TunnelInfo
 {
     [JsonPropertyName("id")] public string Id { get; set; } = "";
-    [JsonPropertyName("host_name")] public string HostName { get; set; } = "";
+    [JsonPropertyName("host")] public string HostName { get; set; } = "";
     [JsonPropertyName("local_port")] public int LocalPort { get; set; }
     [JsonPropertyName("remote_host")] public string RemoteHost { get; set; } = "127.0.0.1";
     [JsonPropertyName("remote_port")] public int RemotePort { get; set; }
@@ -479,6 +480,8 @@ public sealed class AiActivityEvent
     [JsonPropertyName("status")] public string Status { get; set; } = "";
     [JsonPropertyName("duration_ms")] public long? DurationMs { get; set; }
     [JsonPropertyName("result_summary")] public string? ResultSummary { get; set; }
+    [JsonPropertyName("result_preview")] public string? ResultPreview { get; set; }
+    [JsonPropertyName("output_ref")] public string? OutputRef { get; set; }
 }
 
 public sealed class AiActivitySnapshot
@@ -560,7 +563,10 @@ public sealed class DetectedAgentInfo
     [JsonPropertyName("id")] public string Id { get; set; } = "";
     [JsonPropertyName("display_name")] public string DisplayName { get; set; } = "";
     [JsonPropertyName("detected")] public bool Detected { get; set; }
+    [JsonPropertyName("base_dir")] public string BaseDir { get; set; } = "";
+    [JsonPropertyName("skill_path")] public string SkillPath { get; set; } = "";
     [JsonPropertyName("skill_installed")] public bool SkillInstalled { get; set; }
+    [JsonPropertyName("mcp_config_path")] public string? McpConfigPath { get; set; }
     [JsonPropertyName("mcp_installed")] public bool McpInstalled { get; set; }
 }
 

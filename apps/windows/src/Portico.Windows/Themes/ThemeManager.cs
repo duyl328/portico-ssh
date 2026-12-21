@@ -66,12 +66,23 @@ public static class ThemeManager
         try
         {
             var wpfUiTheme = mode == AppThemeMode.Dark ? ApplicationTheme.Dark : ApplicationTheme.Light;
-            foreach (var dict in targetApp.Resources.MergedDictionaries)
+            // Let ApplicationThemeManager swap WPF-UI's ThemesDictionary and broadcast Changed
+            // (do NOT pre-mutate ThemesDictionary.Theme first, or Apply() may short-circuit).
+            ApplicationThemeManager.Apply(wpfUiTheme, WindowBackdropType.Mica, updateAccent: true);
+
+            // Safety fallback for headless / offscreen hosts: if ApplicationThemeManager did not
+            // update ThemesDictionary (e.g. offscreen context), replace the slot explicitly.
+            if (ApplicationThemeManager.GetAppTheme() != wpfUiTheme)
             {
-                if (dict is Wpf.Ui.Markup.ThemesDictionary td)
-                    td.Theme = wpfUiTheme;
+                var appDicts = targetApp.Resources.MergedDictionaries;
+                for (int i = 0; i < appDicts.Count; i++)
+                {
+                    if (appDicts[i] is Wpf.Ui.Markup.ThemesDictionary)
+                    {
+                        appDicts[i] = new Wpf.Ui.Markup.ThemesDictionary { Theme = wpfUiTheme };
+                    }
+                }
             }
-            ApplicationThemeManager.Apply(wpfUiTheme, WindowBackdropType.None, updateAccent: false);
         }
         catch
         {
@@ -156,6 +167,18 @@ public static class ThemeManager
     {
         ApplyDpiAwareRendering(window, mode);
 
+        try
+        {
+            if (Application.Current?.TryFindResource("TextPrimaryBrush") is Brush fg)
+                window.Foreground = fg;
+            ApplicationThemeManager.Apply(window);
+            SyncTitleBarsInTree(window, mode, Application.Current?.TryFindResource("TextPrimaryBrush") as Brush);
+        }
+        catch
+        {
+            // Ignore in headless renderers.
+        }
+
         int key = window.GetHashCode();
         if (DpiHookedWindows.Add(key))
         {
@@ -177,6 +200,31 @@ public static class ThemeManager
         catch
         {
             // Ignore on older Windows builds or offscreen render targets.
+        }
+    }
+
+    public static void SyncTitleBarsInTree(DependencyObject root, AppThemeMode mode, Brush? fgBrush)
+    {
+        var wpfUiTheme = mode == AppThemeMode.Dark ? ApplicationTheme.Dark : ApplicationTheme.Light;
+        var queue = new Queue<DependencyObject>();
+        queue.Enqueue(root);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (cur is TitleBar tb)
+            {
+                tb.ApplicationTheme = wpfUiTheme;
+                if (fgBrush is not null)
+                    tb.ButtonsForeground = fgBrush;
+            }
+            else if (cur is TitleBarButton tbb && fgBrush is not null)
+            {
+                tbb.ButtonsForeground = fgBrush;
+                tbb.SetValue(TitleBarButton.RenderButtonsForegroundProperty, fgBrush);
+            }
+            int count = VisualTreeHelper.GetChildrenCount(cur);
+            for (int i = 0; i < count; i++)
+                queue.Enqueue(VisualTreeHelper.GetChild(cur, i));
         }
     }
 

@@ -137,13 +137,13 @@ public partial class MainWindow
             TxtDetailTermBtn.Text = "打开终端";
         }
 
-        FloatingCapsulesStack.Margin = (isFullTerm || (isDetail && _dockedTerminalOpen))
-            ? new Thickness(0, 0, 20, 56)
-            : new Thickness(0, 0, 20, 18);
+        RootSnackbarPresenter.Margin = (isFullTerm || (isDetail && _dockedTerminalOpen))
+            ? new Thickness(0, 0, 18, 56)
+            : new Thickness(0, 0, 18, 16);
         if (_pendingApprovalCount > 0)
         {
             ApprovalPill.Visibility = Visibility.Visible;
-            TxtApprovalPill.Text = $"待审批 AI 请求 ({_pendingApprovalCount})";
+            TxtApprovalPill.Text = $"待审批 AI ({_pendingApprovalCount})";
         }
         else
         {
@@ -217,7 +217,7 @@ public partial class MainWindow
         FleetView.UpdateData(_hosts, _snapshots);
         HostDetailView.UpdateHost(CurrentInspectedHost, snap, _hosts);
         _terminalView.SetHost(active);
-        ContainersView.UpdateData(active, snap);
+        ContainersView.UpdateData(_hosts, _snapshots);
         FilesView.SetHost(active, _hosts);
         TunnelsView.SetHost(active);
         CommandsView.SetHosts(_hosts, active);
@@ -272,7 +272,6 @@ public partial class MainWindow
     private void OnWindowStateChanged(object? sender, EventArgs e)
     {
         bool maximized = WindowState == WindowState.Maximized;
-        IconMaximize.Kind = maximized ? "Restore" : "Square";
         WindowOuterGrid.Margin = maximized ? new Thickness(6) : new Thickness(0);
     }
 
@@ -426,6 +425,7 @@ public partial class MainWindow
         }
         switch (e.Key)
         {
+            case Key.D0: CloseHostDetail(); SelectSection("status"); e.Handled = true; break;
             case Key.K: OpenQuickJump(); e.Handled = true; break;
             case Key.N: OpenHostForm(null); e.Handled = true; break;
             case Key.I: _ = ImportSshConfigAsync(); e.Handled = true; break;

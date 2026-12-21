@@ -361,6 +361,100 @@ await RunTest("Real Rust daemon JSON schema parity: RemoteFileEntry, TransferJob
     const string dirSizeJson = """{"host_id":"h1","path":"/srv","total_bytes":40960,"file_count":12}""";
     var ds = JsonSerializer.Deserialize<SftpDirSizeResultModel>(dirSizeJson, PorticoJson.Options)!;
     Assert(ds.TotalBytes == 40960 && ds.FileCount == 12, "dir_size decode");
+
+    const string tunnelJson = """{"id":"tun-1","host":"5090","local_port":8080,"remote_host":"127.0.0.1","remote_port":8000,"ttl_secs":3600}""";
+    var tun = JsonSerializer.Deserialize<TunnelInfo>(tunnelJson, PorticoJson.Options)!;
+    Assert(tun.HostName == "5090", $"TunnelInfo should decode 'host' field, got '{tun.HostName}'");
+
+    const string aiEventJson = """{"id":"e1","timestamp":"2026-12-21T08:00:00Z","source":"mcp","action":"ai.exec","command":"sudo apt update","host":"5090","risk":"high_risk","status":"handed_over","duration_ms":42,"result_summary":"handed over","result_preview":"opened terminal","output_ref":"out-1"}""";
+    var ev = JsonSerializer.Deserialize<AiActivityEvent>(aiEventJson, PorticoJson.Options)!;
+    Assert(ev.Status == "handed_over" && ev.ResultPreview == "opened terminal" && ev.OutputRef == "out-1", "AiActivityEvent handed_over + preview decode");
+    return Task.CompletedTask;
+});
+
+await RunTest("P0 protocol payloads & handed_over status localization regression lock", () =>
+{
+    Assert(DisplayFormatters.FormatApprovalStateLabel("handed_over") == "终端接管", "handed_over approval label");
+    Assert(DisplayFormatters.FormatAiStatusLabel("handed_over") == "终端接管", "handed_over status label");
+    Assert(DisplayFormatters.ResolveAiStatusTone("handed_over") == "handover", "handed_over tone");
+    Assert(DisplayFormatters.FormatRiskLabel("high_risk") == "L3 高危", "high_risk label");
+
+    var atomicPayload = Portico.Windows.Views.CommandsView.BuildAtomicRunPayload("h1", "gpu-check", new Dictionary<string, string> { ["n"] = "1" });
+    Assert(atomicPayload.ContainsKey("command") && !atomicPayload.ContainsKey("name") && (string?)atomicPayload["command"] == "gpu-check",
+        "ai.run_atomic must send 'command' instead of 'name'");
+
+    var pbPayload = Portico.Windows.Views.CommandsView.BuildPlaybookPayload("daily", "desc", ["cmd-1", "cmd-2"], "pb-1");
+    Assert(pbPayload["steps"] is List<string> stepList && stepList.SequenceEqual(["cmd-1", "cmd-2"]),
+        "cmd.playbook_add/update must send Vec<String> steps");
+
+    var agentPayload = Portico.Windows.Views.AiCenterView.BuildAgentInstallPayload(["codex"], includeMcp: true);
+    Assert(agentPayload.ContainsKey("targets") && agentPayload.ContainsKey("include_mcp") && !agentPayload.ContainsKey("agents"),
+        "agent.install must send 'targets' and 'include_mcp'");
+    return Task.CompletedTask;
+});
+
+await RunTest("Daemon hot-restart safety guard protects active async jobs and transfers", () =>
+{
+    var oldProc = new DateTime(2026, 12, 21, 10, 0, 0, DateTimeKind.Utc);
+    var newerBin = oldProc.AddSeconds(10);
+
+    var busyStatus = new DaemonStatus
+    {
+        ActiveAsyncJobs = 1,
+        Capabilities = ["ai_async_exec", "sftp_pipelined"]
+    };
+    Assert(!DaemonClient.ShouldRestartDaemon(busyStatus, newerBin, oldProc),
+        "must NOT restart daemon when active async jobs are running");
+
+    var idleStatus = new DaemonStatus
+    {
+        ActiveAsyncJobs = 0,
+        ActiveTransfers = 0,
+        Capabilities = ["ai_async_exec", "sftp_pipelined"]
+    };
+    Assert(DaemonClient.ShouldRestartDaemon(idleStatus, newerBin, oldProc),
+        "should restart idle daemon when newer binary is available");
+    Assert(!DaemonClient.ShouldRestartDaemon(idleStatus, oldProc.AddSeconds(1), oldProc),
+        "should NOT restart when binary mtime delta <= 2s");
+
+    var outdatedCaps = new DaemonStatus
+    {
+        ActiveAsyncJobs = 2,
+        Capabilities = ["legacy_only"]
+    };
+    Assert(DaemonClient.ShouldRestartDaemon(outdatedCaps, oldProc, oldProc),
+        "must restart when required capabilities are missing");
+    return Task.CompletedTask;
+});
+
+await RunTest("HostMergeHelper detects same-fingerprint & suffix-sibling hosts and available local ports", () =>
+{
+    var h1 = new HostItem { Id = "h1", Name = "lab-gpu", Username = "dev", Fingerprint = "SHA256:XYZ", Endpoints = [new HostEndpoint { Label = "LAN", Address = "192.168.1.10" }] };
+    var h2 = new HostItem { Id = "h2", Name = "lab-gpu-tailscale", Username = "dev", Fingerprint = "SHA256:XYZ", Endpoints = [new HostEndpoint { Label = "TS", Address = "100.64.0.5" }] };
+    var h3 = new HostItem { Id = "h3", Name = "office-nas-lan", Username = "root", Endpoints = [new HostEndpoint { Label = "LAN", Address = "10.0.0.2" }] };
+    var h4 = new HostItem { Id = "h4", Name = "office-nas-vpn", Username = "root", Endpoints = [new HostEndpoint { Label = "VPN", Address = "10.8.0.2" }] };
+
+    var suggestions = HostMergeHelper.DetectMergeSuggestions([h1, h2, h3, h4]);
+    Assert(suggestions.Count == 2, $"expected 2 merge suggestions, got {suggestions.Count}");
+    Assert(suggestions[0].Primary.Id == "h1" && suggestions[0].Secondary.Id == "h2", "fingerprint merge suggestion");
+    Assert(suggestions[1].Reason.Contains("office-nas"), "suffix sibling merge suggestion");
+
+    int suggested = HostMergeHelper.SuggestAvailableLocalPort(54321);
+    Assert(suggested is >= 1 and <= 65535 && HostMergeHelper.IsLocalPortAvailable(suggested), "suggested local port should be bindable");
+    return Task.CompletedTask;
+});
+
+await RunTest("ChmodDialog rwx bitmask parsing & Docker exec/logs shell quoting", () =>
+{
+    uint bits644 = Portico.Windows.Dialogs.ChmodDialog.ParsePermissions("-rw-r--r--");
+    Assert(bits644 == 0b110_100_100, $"expected 0644, got {Convert.ToString(bits644, 8)}");
+    Assert(Portico.Windows.Dialogs.ChmodDialog.FormatSymbolic(0b111_101_101) == "rwxr-xr-x", "0755 symbolic");
+
+    string execCmd = Portico.Windows.Views.ContainersView.BuildDockerExecCommand("vllm-api");
+    Assert(execCmd.Contains("docker exec -it 'vllm-api'") && execCmd.Contains("exec bash || exec sh"), "docker exec cmd");
+
+    string logsCmd = Portico.Windows.Views.ContainersView.BuildDockerLogsCommand("app's-pod");
+    Assert(logsCmd.Contains("docker logs --tail 100 -f 'app'\\''s-pod'"), $"unsafe logs quoting: {logsCmd}");
     return Task.CompletedTask;
 });
 

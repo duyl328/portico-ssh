@@ -1,5 +1,4 @@
 using System.Windows;
-using System.Windows.Input;
 using Portico.Windows.Models;
 using Portico.Windows.Themes;
 
@@ -16,34 +15,44 @@ public enum ApprovalPopupChoice
 public partial class ApprovalPopupWindow : Wpf.Ui.Controls.FluentWindow
 {
     public ApprovalPopupChoice Choice { get; private set; } = ApprovalPopupChoice.Dismissed;
+    public event Action<ApprovalPopupChoice>? DecisionMade;
+    private bool _decisionReported;
 
     public ApprovalPopupWindow(ApprovalRecord rec)
     {
         InitializeComponent();
-        TxtRisk.Text = rec.Risk.ToLowerInvariant() switch
-        {
-            "critical" => "极高风险",
-            "high" => "高风险",
-            "medium" => "中风险",
-            _ => rec.Risk.ToUpperInvariant()
-        };
+        TxtRisk.Text = DisplayFormatters.FormatRiskLabel(rec.Risk);
         TxtMeta.Text = $"目标主机：{rec.HostName}   ·   来源：{rec.Source ?? "AI Agent"}";
         CommandBox.Text = rec.Command;
         TxtReason.Text = $"触发原因：{rec.Reason}";
 
         if (rec.HostCautions.Count > 0)
         {
-            CautionsBorder.Visibility = Visibility.Visible;
-            TxtCautions.Text = "主机安全禁忌：" + string.Join(" · ", rec.HostCautions);
+            CautionsInfoBar.Message = string.Join(" · ", rec.HostCautions);
+            CautionsInfoBar.IsOpen = true;
         }
 
-        Loaded += (_, _) => ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
+        Loaded += (_, _) =>
+        {
+            ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
+            PositionBottomRight();
+        };
+        Closed += (_, _) =>
+        {
+            if (!_decisionReported)
+            {
+                _decisionReported = true;
+                DecisionMade?.Invoke(Choice);
+            }
+        };
     }
 
-    private void OnHeaderDragMouseDown(object sender, MouseButtonEventArgs e)
+    private void PositionBottomRight()
     {
-        if (e.LeftButton == MouseButtonState.Pressed)
-            DragMove();
+        var work = SystemParameters.WorkArea;
+        const double margin = 18;
+        Left = Math.Max(work.Left + margin, work.Right - ActualWidth - margin);
+        Top = Math.Max(work.Top + margin, work.Bottom - ActualHeight - margin);
     }
 
     private void OnApproveClick(object sender, RoutedEventArgs e) { Choice = ApprovalPopupChoice.Approve; Close(); }

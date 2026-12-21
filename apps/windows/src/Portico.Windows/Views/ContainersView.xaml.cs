@@ -12,14 +12,22 @@ namespace Portico.Windows.Views;
 
 public partial class ContainersView : UserControl
 {
+    private sealed record HostContainerGroup(HostItem Host, HostSnapshot? Snapshot, List<ContainerSummary> Containers);
+
     private DaemonClient? _client;
-    private HostItem? _host;
-    private List<ContainerSummary> _containers = new();
+    private List<HostItem> _hosts = new();
+    private Dictionary<string, HostSnapshot> _snapshots = new();
+    private readonly HashSet<string> _collapsedHostIds = new();
     private string _stateFilter = "all";
     private string? _lastInspectRawJson;
+    private HostItem? _inspectHost;
 
     public event Action? RefreshHostRequested;
+    public event Action<string>? RefreshSingleHostRequested;
     public event Action<string>? ToastRequested;
+    public event Action<HostItem, string, string>? OpenContainerTerminalRequested;
+    public event Action<HostItem>? OpenHostDetailRequested;
+    public event Action<HostItem>? OpenPortForwardRequested;
 
     public ContainersView()
     {
@@ -28,14 +36,41 @@ public partial class ContainersView : UserControl
 
     public void Attach(DaemonClient client) => _client = client;
 
+    public void UpdateData(IReadOnlyList<HostItem> hosts, IReadOnlyDictionary<string, HostSnapshot> snapshots)
+    {
+        _hosts = hosts.ToList();
+        _snapshots = new Dictionary<string, HostSnapshot>(snapshots);
+
+        int totalContainers = 0;
+        int runningContainers = 0;
+        int dockerHostCount = 0;
+        foreach (var h in _hosts)
+        {
+            if (_snapshots.TryGetValue(h.Id, out var snap) && snap.Containers.Count > 0)
+            {
+                dockerHostCount++;
+                totalContainers += snap.Containers.Count;
+                runningContainers += snap.Containers.Count(c => c.State.Equals("running", StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        TxtHeader.Text = "Docker 容器";
+        TxtSub.Text = dockerHostCount > 0
+            ? $"跨 {dockerHostCount} 台主机聚合 · 运行中 {runningContainers} / 共 {totalContainers} 个容器"
+            : "跨主机 Docker 聚合控制面（支持一键进入 Shell、实时日志与详情检查）";
+        RenderList();
+    }
+
     public void UpdateData(HostItem? host, HostSnapshot? snap)
     {
-        _host = host;
-        _containers = snap?.Containers ?? new List<ContainerSummary>();
-        int running = _containers.Count(c => c.State.Equals("running", StringComparison.OrdinalIgnoreCase));
-        TxtHeader.Text = host is null ? "Docker 容器" : $"Docker 容器 · {host.Name}";
-        TxtSub.Text = $"运行中 {running} / 共 {_containers.Count} 个容器";
-        RenderList();
+        if (host is null)
+        {
+            UpdateData(Array.Empty<HostItem>(), new Dictionary<string, HostSnapshot>());
+            return;
+        }
+        var map = new Dictionary<string, HostSnapshot>();
+        if (snap is not null) map[host.Id] = snap;
+        UpdateData([host], map);
     }
 
     public void LoadQaInspect(string title, string rawJson)
@@ -48,7 +83,6 @@ public partial class ContainersView : UserControl
 
     private void OnFilterChanged(object sender, TextChangedEventArgs e)
     {
-        FilterHint.Visibility = string.IsNullOrEmpty(FilterBox.Text) ? Visibility.Visible : Visibility.Collapsed;
         RenderList();
     }
 
@@ -66,25 +100,49 @@ public partial class ContainersView : UserControl
     {
         ContainersPanel.Children.Clear();
         string q = (FilterBox.Text ?? "").Trim();
-        var items = _containers.Where(c =>
-        {
-            bool running = c.State.Equals("running", StringComparison.OrdinalIgnoreCase);
-            if (_stateFilter == "running" && !running) return false;
-            if (_stateFilter == "stopped" && running) return false;
-            if (string.IsNullOrEmpty(q)) return true;
-            return c.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
-                   || c.Image.Contains(q, StringComparison.OrdinalIgnoreCase)
-                   || c.State.Contains(q, StringComparison.OrdinalIgnoreCase);
-        }).ToList();
 
-        if (items.Count == 0)
+        var groups = new List<HostContainerGroup>();
+        int rawTotal = 0;
+
+        foreach (var h in _hosts)
+        {
+            _snapshots.TryGetValue(h.Id, out var snap);
+            var list = snap?.Containers ?? [];
+            rawTotal += list.Count;
+            if (list.Count == 0) continue;
+
+            bool hostMatched = !string.IsNullOrEmpty(q) && (
+                h.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || h.Endpoints.Any(e => e.Address.Contains(q, StringComparison.OrdinalIgnoreCase)));
+
+            var filtered = list.Where(c =>
+            {
+                bool running = c.State.Equals("running", StringComparison.OrdinalIgnoreCase);
+                if (_stateFilter == "running" && !running) return false;
+                if (_stateFilter == "stopped" && running) return false;
+                if (string.IsNullOrEmpty(q) || hostMatched) return true;
+                return c.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                       || c.Image.Contains(q, StringComparison.OrdinalIgnoreCase)
+                       || c.State.Contains(q, StringComparison.OrdinalIgnoreCase)
+                       || c.Status.Contains(q, StringComparison.OrdinalIgnoreCase)
+                       || c.Id.Contains(q, StringComparison.OrdinalIgnoreCase);
+            })
+            .OrderByDescending(x => x.State.Equals("running", StringComparison.OrdinalIgnoreCase))
+            .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+            if (filtered.Count > 0)
+                groups.Add(new HostContainerGroup(h, snap, filtered));
+        }
+
+        if (groups.Count == 0)
         {
             ContainersPanel.Children.Add(new Border
             {
                 Style = (Style)FindResource("CardBorder"),
                 Child = new TextBlock
                 {
-                    Text = _containers.Count == 0 ? "当前主机未检测到 Docker 容器。" : "没有匹配筛选条件的容器。",
+                    Text = rawTotal == 0 ? "当前在线主机未检测到 Docker 容器。" : "没有匹配筛选条件的容器。",
                     Foreground = (Brush)FindResource("TextMutedBrush"),
                     FontSize = 12.5
                 }
@@ -92,22 +150,122 @@ public partial class ContainersView : UserControl
             return;
         }
 
-        foreach (var c in items.OrderByDescending(x => x.State.Equals("running", StringComparison.OrdinalIgnoreCase))
-                               .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
-        {
-            ContainersPanel.Children.Add(BuildRow(c));
-        }
+        foreach (var grp in groups)
+            ContainersPanel.Children.Add(BuildHostGroupCard(grp));
     }
 
-    private Border BuildRow(ContainerSummary c)
+    private Border BuildHostGroupCard(HostContainerGroup grp)
+    {
+        bool collapsed = _collapsedHostIds.Contains(grp.Host.Id);
+        int running = grp.Containers.Count(c => c.State.Equals("running", StringComparison.OrdinalIgnoreCase));
+        int exited = grp.Containers.Count - running;
+
+        var outer = new Border
+        {
+            Style = (Style)FindResource("CardBorder"),
+            Padding = new Thickness(12, 10, 12, 10),
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+
+        var root = new StackPanel();
+        var header = new DockPanel { Cursor = Cursors.Hand };
+
+        var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var btnDetail = new Button
+        {
+            Content = "主机详情",
+            Style = (Style)FindResource("SecondaryButton"),
+            Padding = new Thickness(8, 2.5, 8, 2.5),
+            FontSize = 11,
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        btnDetail.Click += (s, e) => { e.Handled = true; OpenHostDetailRequested?.Invoke(grp.Host); };
+        rightBtns.Children.Add(btnDetail);
+
+        var btnRefreshHost = new Button
+        {
+            Content = "刷新",
+            Style = (Style)FindResource("SecondaryButton"),
+            Padding = new Thickness(8, 2.5, 8, 2.5),
+            FontSize = 11
+        };
+        btnRefreshHost.Click += (s, e) => { e.Handled = true; RefreshSingleHostRequested?.Invoke(grp.Host.Id); };
+        rightBtns.Children.Add(btnRefreshHost);
+        DockPanel.SetDock(rightBtns, Dock.Right);
+        header.Children.Add(rightBtns);
+
+        var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        left.Children.Add(new TextBlock
+        {
+            Text = collapsed ? "▸" : "▾",
+            FontSize = 12,
+            Foreground = (Brush)FindResource("TextMutedBrush"),
+            Margin = new Thickness(0, 0, 7, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        left.Children.Add(OsBadgeFactory.Create(grp.Snapshot?.System?.OsName ?? grp.Host.Profile.OsHint, 16));
+        left.Children.Add(new TextBlock
+        {
+            Text = grp.Host.Name,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 13.5,
+            Foreground = (Brush)FindResource("TextPrimaryBrush"),
+            Margin = new Thickness(7, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        left.Children.Add(BuildInspectPill($"{running}/{grp.Containers.Count} 运行", "SuccessSoftBrush", "SuccessBrush"));
+        if (exited > 0)
+            left.Children.Add(BuildInspectPill($"{exited} 停止", "WarningSoftBrush", "WarningBrush"));
+        string ep = grp.Snapshot?.ActiveEndpoint?.Address ?? grp.Host.Endpoints.FirstOrDefault()?.Address ?? "";
+        if (!string.IsNullOrWhiteSpace(ep))
+        {
+            left.Children.Add(new TextBlock
+            {
+                Text = ep,
+                FontFamily = (FontFamily)FindResource("MonoFont"),
+                FontSize = 11,
+                Foreground = (Brush)FindResource("TextMutedBrush"),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+        header.Children.Add(left);
+        header.MouseLeftButtonUp += (_, _) =>
+        {
+            if (_collapsedHostIds.Contains(grp.Host.Id)) _collapsedHostIds.Remove(grp.Host.Id);
+            else _collapsedHostIds.Add(grp.Host.Id);
+            RenderList();
+        };
+        root.Children.Add(header);
+
+        if (!collapsed)
+        {
+            root.Children.Add(new Border
+            {
+                Height = 1,
+                Background = (Brush)FindResource("BorderSubtleBrush"),
+                Margin = new Thickness(0, 9, 0, 8)
+            });
+            foreach (var c in grp.Containers)
+                root.Children.Add(BuildRow(grp.Host, c));
+        }
+
+        outer.Child = root;
+        return outer;
+    }
+
+    private Border BuildRow(HostItem host, ContainerSummary c)
     {
         bool running = c.State.Equals("running", StringComparison.OrdinalIgnoreCase);
         var card = new Border
         {
-            Style = (Style)FindResource("CardBorder"),
-            Margin = new Thickness(0, 0, 0, 8),
-            Padding = new Thickness(14, 10, 14, 10),
-            ContextMenu = BuildContainerContextMenu(c, running)
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            BorderBrush = (Brush)FindResource("BorderSubtleBrush"),
+            Background = (Brush)FindResource("SurfaceAltBgBrush"),
+            Margin = new Thickness(0, 0, 0, 6),
+            Padding = new Thickness(12, 8.5, 12, 8.5),
+            ContextMenu = BuildContainerContextMenu(host, c, running)
         };
         card.MouseEnter += (_, _) =>
         {
@@ -116,31 +274,33 @@ public partial class ContainersView : UserControl
         };
         card.MouseLeave += (_, _) =>
         {
-            card.Background = (Brush)FindResource("SurfaceBgBrush");
+            card.Background = (Brush)FindResource("SurfaceAltBgBrush");
             card.BorderBrush = (Brush)FindResource("BorderSubtleBrush");
         };
 
         var dock = new DockPanel();
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        AddActionBtn(actions, "详情", () => InspectContainerAsync(c));
+        if (running)
+            AddActionBtn(actions, "Shell", () => OpenContainerShellAsync(host, c));
+        AddActionBtn(actions, "日志", () => OpenEmbeddedLogsAsync(host, c));
+        AddActionBtn(actions, "详情", () => InspectContainerAsync(host, c));
         if (running)
         {
-            AddActionBtn(actions, "重启", () => RunContainerActionAsync(c, "restart"));
-            AddActionBtn(actions, "停止", () => RunContainerActionAsync(c, "stop"));
+            AddActionBtn(actions, "重启", () => RunContainerActionAsync(host, c, "restart"));
+            AddActionBtn(actions, "停止", () => RunContainerActionAsync(host, c, "stop"));
         }
         else
         {
-            AddActionBtn(actions, "启动", () => RunContainerActionAsync(c, "start"));
+            AddActionBtn(actions, "启动", () => RunContainerActionAsync(host, c, "start"));
         }
-        AddActionBtn(actions, "日志", () => OpenLogsAsync(c));
         DockPanel.SetDock(actions, Dock.Right);
         dock.Children.Add(actions);
 
-        var info = new StackPanel();
+        var info = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         titleRow.Children.Add(new TextBlock
         {
-            Text = c.Name, FontWeight = FontWeights.SemiBold, FontSize = 13.5,
+            Text = c.Name, FontWeight = FontWeights.SemiBold, FontSize = 13,
             Foreground = (Brush)FindResource("TextPrimaryBrush")
         });
         titleRow.Children.Add(new Border
@@ -189,7 +349,6 @@ public partial class ContainersView : UserControl
             return;
         }
 
-        // Top badges (Restart policy, Size, GPU VRAM)
         var badges = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
         if (!string.IsNullOrWhiteSpace(info.RestartPolicy))
             badges.Children.Add(BuildInspectPill($"重启策略: {info.RestartPolicy}", "SurfaceAltBgBrush", "TextSecondaryBrush"));
@@ -207,20 +366,50 @@ public partial class ContainersView : UserControl
         if (!string.IsNullOrWhiteSpace(info.WorkingDir)) AddInspectKv("工作目录", info.WorkingDir);
         if (!string.IsNullOrWhiteSpace(info.ComposeProject))
             AddInspectKv("Compose", string.IsNullOrWhiteSpace(info.ComposeDir) ? info.ComposeProject : $"{info.ComposeProject} ({info.ComposeDir})");
+        if (!string.IsNullOrWhiteSpace(info.ComposeDir) && _inspectHost is not null)
+        {
+            var hostRef = _inspectHost;
+            string dir = info.ComposeDir;
+            var btnComposeDir = new Button
+            {
+                Content = "在编排目录打开终端",
+                Style = (Style)FindResource("SecondaryButton"),
+                Padding = new Thickness(9, 3, 9, 3),
+                FontSize = 11,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+            btnComposeDir.Click += (_, _) => OpenContainerTerminalRequested?.Invoke(hostRef, $"cd '{dir.Replace("'", "'\\''")}' && exec \"${{SHELL:-/bin/sh}}\" -l", $"{hostRef.Name} · compose");
+            InspectContentPanel.Children.Add(btnComposeDir);
+        }
         if (!string.IsNullOrWhiteSpace(info.StartedAt)) AddInspectKv("启动时间", info.StartedAt);
 
         if (info.PortBindings.Count > 0)
         {
             AddInspectSectionHeader($"端口映射 ({info.PortBindings.Count})");
-            var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+            var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
             foreach (var p in info.PortBindings)
             {
                 string hostPart = string.IsNullOrWhiteSpace(p.HostIp) ? $"{p.HostPort}" : $"{p.HostIp}:{p.HostPort}";
                 string text = $"{hostPart} → {p.ContainerPort}";
-                var pill = BuildInspectPill(text, "SurfaceAltBgBrush", "TextPrimaryBrush", clickableCopy: text);
-                wrap.Children.Add(pill);
+                wrap.Children.Add(BuildInspectPill(text, "SurfaceAltBgBrush", "TextPrimaryBrush", clickableCopy: text));
             }
             InspectContentPanel.Children.Add(wrap);
+            if (_inspectHost is not null)
+            {
+                var hostRef = _inspectHost;
+                var btnFwd = new Button
+                {
+                    Content = "配置端口转发…",
+                    Style = (Style)FindResource("SecondaryButton"),
+                    Padding = new Thickness(9, 3, 9, 3),
+                    FontSize = 11,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(0, 0, 0, 8)
+                };
+                btnFwd.Click += (_, _) => OpenPortForwardRequested?.Invoke(hostRef);
+                InspectContentPanel.Children.Add(btnFwd);
+            }
         }
 
         if (info.Mounts.Count > 0)
@@ -302,7 +491,7 @@ public partial class ContainersView : UserControl
         var b = new Border
         {
             CornerRadius = new CornerRadius(7), Padding = new Thickness(7, 2.5, 7, 2.5),
-            Margin = new Thickness(0, 0, 5, 5), Background = (Brush)FindResource(bgKey),
+            Margin = new Thickness(0, 0, 5, 0), Background = (Brush)FindResource(bgKey),
             Cursor = clickableCopy is not null ? Cursors.Hand : Cursors.Arrow,
             ToolTip = clickableCopy is not null ? "点击复制" : null,
             Child = new TextBlock
@@ -316,21 +505,25 @@ public partial class ContainersView : UserControl
         return b;
     }
 
-    private ContextMenu BuildContainerContextMenu(ContainerSummary c, bool running)
+    private ContextMenu BuildContainerContextMenu(HostItem host, ContainerSummary c, bool running)
     {
         var menu = new ContextMenu();
         Brush iconBrush = (Brush)FindResource("TextSecondaryBrush");
-        menu.Items.Add(HostContextMenuFactory.MakeItem("查看容器详情 (Inspect)", "Eye", iconBrush, () => _ = InspectContainerAsync(c)));
-        menu.Items.Add(HostContextMenuFactory.MakeItem("打开终端查看日志", "Terminal", iconBrush, () => _ = OpenLogsAsync(c)));
+        if (running)
+            menu.Items.Add(HostContextMenuFactory.MakeItem("进入容器交互 Shell (docker exec)", "Terminal", iconBrush, () => _ = OpenContainerShellAsync(host, c)));
+        menu.Items.Add(HostContextMenuFactory.MakeItem("内嵌终端查看实时日志", "Terminal", iconBrush, () => _ = OpenEmbeddedLogsAsync(host, c)));
+        menu.Items.Add(HostContextMenuFactory.MakeItem("外部终端查看日志", "External", iconBrush, () => _ = OpenExternalLogsAsync(host, c)));
+        menu.Items.Add(HostContextMenuFactory.MakeItem("查看容器详情 (Inspect)", "Eye", iconBrush, () => _ = InspectContainerAsync(host, c)));
+        menu.Items.Add(HostContextMenuFactory.MakeItem("配置宿主机端口转发", "Link", iconBrush, () => OpenPortForwardRequested?.Invoke(host)));
         menu.Items.Add(new Separator());
         if (running)
         {
-            menu.Items.Add(HostContextMenuFactory.MakeItem("重启容器", "Refresh", iconBrush, () => _ = RunContainerActionAsync(c, "restart")));
-            menu.Items.Add(HostContextMenuFactory.MakeItem("停止容器", "Close", (Brush)FindResource("DangerBrush"), () => _ = RunContainerActionAsync(c, "stop")));
+            menu.Items.Add(HostContextMenuFactory.MakeItem("重启容器", "Refresh", iconBrush, () => _ = RunContainerActionAsync(host, c, "restart")));
+            menu.Items.Add(HostContextMenuFactory.MakeItem("停止容器", "Close", (Brush)FindResource("DangerBrush"), () => _ = RunContainerActionAsync(host, c, "stop")));
         }
         else
         {
-            menu.Items.Add(HostContextMenuFactory.MakeItem("启动容器", "Plus", (Brush)FindResource("SuccessBrush"), () => _ = RunContainerActionAsync(c, "start")));
+            menu.Items.Add(HostContextMenuFactory.MakeItem("启动容器", "Plus", (Brush)FindResource("SuccessBrush"), () => _ = RunContainerActionAsync(host, c, "start")));
         }
         menu.Items.Add(new Separator());
         menu.Items.Add(HostContextMenuFactory.MakeItem("复制容器名称", "Copy", iconBrush, () => { Clipboard.SetText(c.Name); ToastRequested?.Invoke($"已复制容器名 {c.Name}"); }));
@@ -354,18 +547,39 @@ public partial class ContainersView : UserControl
         panel.Children.Add(btn);
     }
 
-    private async Task InspectContainerAsync(ContainerSummary c)
+    private static string ShellSingleQuote(string value) => "'" + value.Replace("'", "'\\''") + "'";
+
+    public static string BuildDockerExecCommand(string containerName) =>
+        $"docker exec -it {ShellSingleQuote(containerName)} sh -c 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'";
+
+    public static string BuildDockerLogsCommand(string containerName) =>
+        $"docker logs --tail 100 -f {ShellSingleQuote(containerName)}";
+
+    private Task OpenContainerShellAsync(HostItem host, ContainerSummary c)
     {
-        if (_client is null || _host is null) return;
+        OpenContainerTerminalRequested?.Invoke(host, BuildDockerExecCommand(c.Name), $"{c.Name} · shell");
+        return Task.CompletedTask;
+    }
+
+    private Task OpenEmbeddedLogsAsync(HostItem host, ContainerSummary c)
+    {
+        OpenContainerTerminalRequested?.Invoke(host, BuildDockerLogsCommand(c.Name), $"{c.Name} · logs");
+        return Task.CompletedTask;
+    }
+
+    private async Task InspectContainerAsync(HostItem host, ContainerSummary c)
+    {
+        if (_client is null) return;
         try
         {
             JsonNode? res = await _client.CallRawAsync("docker.inspect", new Dictionary<string, object?>
             {
-                ["host"] = _host.Id,
+                ["host"] = host.Id,
                 ["container_id"] = string.IsNullOrWhiteSpace(c.Id) ? c.Name : c.Id
             });
             string raw = res?.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) ?? "{}";
-            TxtInspectTitle.Text = $"容器详情 · {c.Name}";
+            _inspectHost = host;
+            TxtInspectTitle.Text = $"容器详情 · {c.Name} ({host.Name})";
             _lastInspectRawJson = raw;
             RenderStructuredInspect(raw);
             InspectDrawer.Visibility = Visibility.Visible;
@@ -373,36 +587,36 @@ public partial class ContainersView : UserControl
         catch (Exception ex) { ToastRequested?.Invoke($"获取容器详情失败: {ex.Message}"); }
     }
 
-    private async Task RunContainerActionAsync(ContainerSummary c, string action)
+    private async Task RunContainerActionAsync(HostItem host, ContainerSummary c, string action)
     {
-        if (_client is null || _host is null) return;
+        if (_client is null) return;
         string verbCn = action switch { "start" => "启动", "stop" => "停止", "restart" => "重启", _ => action };
         try
         {
             await _client.CallRawAsync("docker.action", new Dictionary<string, object?>
             {
-                ["host"] = _host.Id,
+                ["host"] = host.Id,
                 ["container_id"] = string.IsNullOrWhiteSpace(c.Id) ? c.Name : c.Id,
                 ["action"] = action
             });
-            ToastRequested?.Invoke($"容器「{c.Name}」已{verbCn}");
-            RefreshHostRequested?.Invoke();
+            ToastRequested?.Invoke($"[{host.Name}] 容器「{c.Name}」已{verbCn}");
+            RefreshSingleHostRequested?.Invoke(host.Id);
         }
         catch (Exception ex) { ToastRequested?.Invoke($"容器{verbCn}失败: {ex.Message}"); }
     }
 
-    private async Task OpenLogsAsync(ContainerSummary c)
+    private async Task OpenExternalLogsAsync(HostItem host, ContainerSummary c)
     {
-        if (_client is null || _host is null) return;
+        if (_client is null) return;
         try
         {
             await _client.CallRawAsync("host.launch_terminal", new Dictionary<string, object?>
             {
-                ["host"] = _host.Id,
+                ["host"] = host.Id,
                 ["terminal"] = "windows_terminal",
-                ["remote_command"] = $"docker logs --tail 100 -f {c.Name}"
+                ["remote_command"] = BuildDockerLogsCommand(c.Name)
             });
-            ToastRequested?.Invoke($"已在终端打开 {c.Name} 实时日志");
+            ToastRequested?.Invoke($"已在外部终端打开 {c.Name} 实时日志");
         }
         catch (Exception ex) { ToastRequested?.Invoke($"打开容器日志失败: {ex.Message}"); }
     }

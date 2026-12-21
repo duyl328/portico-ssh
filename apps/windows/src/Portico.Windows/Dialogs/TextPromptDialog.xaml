@@ -2,47 +2,36 @@
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-                 xmlns:controls="clr-namespace:Portico.Windows.Controls"
                  Width="420" SizeToContent="Height"
                  WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-                 ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
-                 UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled"
-                 Background="{DynamicResource WorkspaceBgBrush}">
-    <Grid Background="{DynamicResource WorkspaceBgBrush}">
+                 ExtendsContentIntoTitleBar="True" WindowBackdropType="Mica" WindowCornerPreference="Round"
+                 Foreground="{DynamicResource TextPrimaryBrush}"
+                 UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled">
+    <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="42"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- Custom Frameless Header -->
-        <Border Grid.Row="0" Background="{DynamicResource WindowBgBrush}"
-                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
-                MouseLeftButtonDown="OnHeaderDragMouseDown">
-            <DockPanel Margin="16,0,10,0">
-                <Button DockPanel.Dock="Right" Style="{StaticResource GhostIconButton}" Width="26" Height="26"
-                        IsCancel="True" ToolTip="关闭">
-                    <controls:CrispIcon Kind="Close" IconSize="12"/>
-                </Button>
-                <TextBlock x:Name="TxtTitle" Text="输入" FontSize="13.5" FontWeight="SemiBold"
-                           Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-            </DockPanel>
-        </Border>
+        <ui:TitleBar x:Name="DlgTitleBar" Grid.Row="0" Height="38" Title="输入"
+                     Foreground="{DynamicResource TextPrimaryBrush}"
+                     ButtonsForeground="{DynamicResource TextPrimaryBrush}"
+                     ShowMinimize="False" ShowMaximize="False" ShowClose="True"
+                     CloseWindowByDoubleClickOnIcon="False"/>
 
-        <!-- Body -->
-        <StackPanel Grid.Row="1" Margin="20,16,20,16">
+        <StackPanel Grid.Row="1" Margin="20,8,20,16">
             <TextBlock x:Name="TxtPrompt" Text="请输入内容：" FontSize="12.5"
                        Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
-            <TextBox x:Name="InputBox" Style="{StaticResource ModernTextBox}"/>
+            <ui:TextBox x:Name="InputBox"/>
         </StackPanel>
 
-        <!-- Footer -->
-        <Border Grid.Row="2" Background="{DynamicResource WindowBgBrush}"
+        <Border Grid.Row="2" Background="{DynamicResource SurfaceAltBgBrush}"
                 BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
                 Padding="20,11">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="取消" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" IsCancel="True"/>
-                <Button Content="确定" Style="{StaticResource PrimaryButton}" IsDefault="True" Click="OnOkClick"/>
+                <ui:Button Content="取消" Appearance="Secondary" Margin="0,0,8,0" IsCancel="True"/>
+                <ui:Button Content="确定" Appearance="Primary" IsDefault="True" Click="OnOkClick"/>
             </StackPanel>
         </Border>
     </Grid>

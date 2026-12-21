@@ -819,14 +819,8 @@ pub fn current_process_rss_mb() -> u64 {
             .output()
             .ok();
         if let Some(o) = output {
-            if let Ok(text) = String::from_utf8(o.stdout) {
-                if let Some(last_col) = text.lines().next().and_then(|l| l.rsplit(',').next()) {
-                    let digits: String = last_col.chars().filter(|c| c.is_ascii_digit()).collect();
-                    if let Ok(kb) = digits.parse::<u64>() {
-                        return kb / 1024;
-                    }
-                }
-            }
+            let text = String::from_utf8_lossy(&o.stdout);
+            return parse_tasklist_csv_rss_mb(&text);
         }
         0
     }
@@ -834,6 +828,20 @@ pub fn current_process_rss_mb() -> u64 {
     {
         0
     }
+}
+
+#[allow(dead_code)]
+fn parse_tasklist_csv_rss_mb(text: &str) -> u64 {
+    // CSV fields are quoted (`"porticod.exe","1234","Console","1","42,560 K"`),
+    // and the memory field itself contains thousands-separator commas — split on `","`!
+    if let Some(line) = text.lines().find(|l| !l.trim().is_empty()) {
+        let last_col = line.rsplit("\",\"").next().unwrap_or(line);
+        let digits: String = last_col.chars().filter(|c| c.is_ascii_digit()).collect();
+        if let Ok(kb) = digits.parse::<u64>() {
+            return kb / 1024;
+        }
+    }
+    0
 }
 
 fn today_date_string() -> String {
@@ -1132,5 +1140,15 @@ mod tests {
         assert_eq!(slow_rpc_threshold_ms("exec.run"), SLOW_REMOTE_EXEC_THRESHOLD_MS);
         assert_eq!(slow_rpc_threshold_ms("remote.sync"), SLOW_REMOTE_EXEC_THRESHOLD_MS);
         assert_eq!(slow_rpc_threshold_ms("remote.cp"), SLOW_REMOTE_EXEC_THRESHOLD_MS);
+    }
+
+    #[test]
+    fn parses_windows_tasklist_csv_including_lossy_non_utf8_locale() {
+        let en = "\"porticod.exe\",\"1234\",\"Console\",\"1\",\"42,560 K\"\r\n";
+        assert_eq!(parse_tasklist_csv_rss_mb(en), 41);
+
+        // Simulated GBK replacement characters in Chinese locale ("控制台" decoded via lossy UTF-8).
+        let zh_lossy = "\"porticod.exe\",\"1234\",\"\u{FFFD}\u{FFFD}\u{FFFD}\",\"1\",\"102,400 K\"\r\n";
+        assert_eq!(parse_tasklist_csv_rss_mb(zh_lossy), 100);
     }
 }

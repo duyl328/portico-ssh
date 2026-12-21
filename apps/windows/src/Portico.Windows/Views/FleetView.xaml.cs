@@ -24,6 +24,7 @@ public partial class FleetView : UserControl
     public event Action? AddHostRequested;
     public event Action? ImportSshRequested;
     public event Action? ManageVaultRequested;
+    public event Action<HostItem, HostItem>? MergeHostsRequested;
 
     public void SetHostMenuCallbacks(HostMenuCallbacks callbacks)
     {
@@ -82,12 +83,13 @@ public partial class FleetView : UserControl
         if (_hosts.Count == 0)
         {
             EmptyOnboardingPanel.Visibility = Visibility.Visible;
-            CardsGrid.Visibility = Visibility.Collapsed;
-            ListCard.Visibility = Visibility.Collapsed;
+            PopulatedPanel.Visibility = Visibility.Collapsed;
             return;
         }
 
         EmptyOnboardingPanel.Visibility = Visibility.Collapsed;
+        PopulatedPanel.Visibility = Visibility.Visible;
+        RenderMergeSuggestions();
         CardsGrid.Visibility = _listMode ? Visibility.Collapsed : Visibility.Visible;
         ListCard.Visibility = _listMode ? Visibility.Visible : Visibility.Collapsed;
         UpdateGridColumns();
@@ -111,6 +113,54 @@ public partial class FleetView : UserControl
             {
                 CardsGrid.Children.Add(BuildHostCard(host, snap));
             }
+        }
+    }
+
+    private void RenderMergeSuggestions()
+    {
+        MergeSuggestionsPanel.Children.Clear();
+        var suggestions = Services.HostMergeHelper.DetectMergeSuggestions(_hosts);
+        if (suggestions.Count == 0)
+        {
+            MergeSuggestionsPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        MergeSuggestionsPanel.Visibility = Visibility.Visible;
+        foreach (var s in suggestions.Take(3))
+        {
+            var bar = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 9, 14, 9),
+                Margin = new Thickness(0, 0, 0, 6),
+                Background = (Brush)FindResource("AccentSoftBrush"),
+                BorderThickness = new Thickness(1),
+                BorderBrush = (Brush)FindResource("BorderSubtleBrush")
+            };
+            var dock = new DockPanel();
+            var btn = new Button
+            {
+                Content = "一键合并入口",
+                Style = (Style)FindResource("PrimaryButton"),
+                Padding = new Thickness(10, 4, 10, 4),
+                FontSize = 11.5,
+                Margin = new Thickness(10, 0, 0, 0)
+            };
+            var primary = s.Primary;
+            var secondary = s.Secondary;
+            btn.Click += (_, _) => MergeHostsRequested?.Invoke(primary, secondary);
+            DockPanel.SetDock(btn, Dock.Right);
+            dock.Children.Add(btn);
+            dock.Children.Add(new TextBlock
+            {
+                Text = $"发现同机多入口：{s.Reason} — 可将「{secondary.Name}」的入口合并至「{primary.Name}」实现自动选路",
+                FontSize = 12,
+                Foreground = (Brush)FindResource("TextPrimaryBrush"),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap
+            });
+            bar.Child = dock;
+            MergeSuggestionsPanel.Children.Add(bar);
         }
     }
 

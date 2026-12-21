@@ -27,11 +27,17 @@ public partial class FilesView : UserControl
     private Point _dragStartPoint;
     private RemoteFileEntry? _dragCandidate;
     private string? _selectedPath;
+    private readonly HashSet<string> _selectedPaths = new(StringComparer.Ordinal);
+    private string? _selectionAnchorPath;
     private readonly Dictionary<string, SftpDirSizeResultModel> _dirSizeCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, RemoteFileEntry> _statCache = new(StringComparer.Ordinal);
-    private string? _remoteClipboardPath;
+    private readonly Dictionary<string, string> _openWithByExt = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _promptedHelperHosts = new(StringComparer.OrdinalIgnoreCase);
+    private List<string> _remoteClipboardPaths = new();
     private string? _remoteClipboardHostId;
     private bool _remoteClipboardIsMove;
+
+    public string SftpMissingPolicy { get; set; } = "ask"; // ask | auto | fallback
 
     private bool _gridMode;
     private bool _showHidden;
@@ -67,6 +73,8 @@ public partial class FilesView : UserControl
             _backStack.Clear();
             _forwardStack.Clear();
             _selectedPath = null;
+            _selectedPaths.Clear();
+            _selectionAnchorPath = null;
             _entries.Clear();
             _dirSizeCache.Clear();
             _statCache.Clear();
@@ -83,6 +91,8 @@ public partial class FilesView : UserControl
         _currentPath = path;
         _entries = entries;
         _selectedPath = entries.FirstOrDefault(e => !e.IsDir)?.Path;
+        _selectedPaths.Clear();
+        if (_selectedPath is not null) _selectedPaths.Add(_selectedPath);
         _inspectorOpen = true;
         UpdateInspectorLayout();
         RenderBreadcrumbs();
@@ -113,10 +123,18 @@ public partial class FilesView : UserControl
             _entries = listNode is not null
                 ? listNode.Deserialize<List<RemoteFileEntry>>(PorticoJson.Options) ?? new()
                 : new();
+            string transportMode = res?["transport_mode"]?.GetValue<string>() ?? "";
             RenderBreadcrumbs();
             RenderEntries();
             UpdateNavButtons();
             await RefreshTransfersAsync();
+
+            if (string.Equals(transportMode, "shell_fallback", StringComparison.OrdinalIgnoreCase)
+                && !_promptedHelperHosts.Contains(_host.Id))
+            {
+                _promptedHelperHosts.Add(_host.Id);
+                await HandleShellFallbackPolicyAsync(_host);
+            }
         }
         catch (Exception ex)
         {
@@ -145,6 +163,8 @@ public partial class FilesView : UserControl
         }
         _currentPath = normalized;
         _selectedPath = null;
+        _selectedPaths.Clear();
+        _selectionAnchorPath = null;
         UpdateNavButtons();
         await RefreshAsync();
     }
@@ -158,13 +178,22 @@ public partial class FilesView : UserControl
 
     private void UpdatePasteMenuState()
     {
-        bool canPaste = !string.IsNullOrEmpty(_remoteClipboardPath)
+        bool canPaste = _remoteClipboardPaths.Count > 0
                         && _host is not null
                         && string.Equals(_remoteClipboardHostId, _host.Id, StringComparison.Ordinal);
         string opLabel = _remoteClipboardIsMove ? "移动" : "复制";
-        string header = canPaste ? $"粘贴到此处（{opLabel}）" : "粘贴到此处";
+        string countSuffix = _remoteClipboardPaths.Count > 1 ? $" {_remoteClipboardPaths.Count} 项" : "";
+        string header = canPaste ? $"粘贴到此处（{opLabel}{countSuffix}）" : "粘贴到此处";
         if (MenuListPaste is not null) { MenuListPaste.IsEnabled = canPaste; MenuListPaste.Header = header; }
         if (MenuGridPaste is not null) { MenuGridPaste.IsEnabled = canPaste; MenuGridPaste.Header = header; }
+    }
+
+    private List<RemoteFileEntry> GetSelectedEntries(RemoteFileEntry? fallbackEntry = null)
+    {
+        var list = _entries.Where(e => _selectedPaths.Contains(e.Path)).ToList();
+        if (list.Count == 0 && fallbackEntry is not null)
+            list.Add(fallbackEntry);
+        return list;
     }
 
     private void BeginPathEdit()
@@ -322,17 +351,26 @@ public partial class FilesView : UserControl
         {
             if (e.Key == Key.L) { BeginPathEdit(); e.Handled = true; }
             else if (e.Key == Key.I) { OnToggleInspectorClick(sender, e); e.Handled = true; }
-            else if (e.Key == Key.C && !string.IsNullOrEmpty(_selectedPath))
+            else if (e.Key == Key.A)
             {
-                var sel = _entries.FirstOrDefault(x => string.Equals(x.Path, _selectedPath, StringComparison.Ordinal));
-                if (sel is not null) { StageRemoteClipboard(sel, isMove: false); e.Handled = true; }
+                var visible = GetFilteredAndSorted();
+                _selectedPaths.Clear();
+                foreach (var item in visible) _selectedPaths.Add(item.Path);
+                _selectedPath = visible.FirstOrDefault()?.Path;
+                RenderEntries();
+                e.Handled = true;
             }
-            else if (e.Key == Key.X && !string.IsNullOrEmpty(_selectedPath))
+            else if (e.Key == Key.C && _selectedPaths.Count > 0)
             {
-                var sel = _entries.FirstOrDefault(x => string.Equals(x.Path, _selectedPath, StringComparison.Ordinal));
-                if (sel is not null) { StageRemoteClipboard(sel, isMove: true); e.Handled = true; }
+                var sels = GetSelectedEntries();
+                if (sels.Count > 0) { StageRemoteClipboard(sels, isMove: false); e.Handled = true; }
             }
-            else if (e.Key == Key.V && !string.IsNullOrEmpty(_remoteClipboardPath))
+            else if (e.Key == Key.X && _selectedPaths.Count > 0)
+            {
+                var sels = GetSelectedEntries();
+                if (sels.Count > 0) { StageRemoteClipboard(sels, isMove: true); e.Handled = true; }
+            }
+            else if (e.Key == Key.V && _remoteClipboardPaths.Count > 0)
             {
                 _ = PasteRemoteClipboardAsync();
                 e.Handled = true;
@@ -344,10 +382,10 @@ public partial class FilesView : UserControl
             var sel = _entries.FirstOrDefault(x => string.Equals(x.Path, _selectedPath, StringComparison.Ordinal));
             if (sel is not null) { _ = RenameEntryAsync(sel); e.Handled = true; }
         }
-        else if (e.Key == Key.Delete && !string.IsNullOrEmpty(_selectedPath))
+        else if (e.Key == Key.Delete && _selectedPaths.Count > 0)
         {
-            var sel = _entries.FirstOrDefault(x => string.Equals(x.Path, _selectedPath, StringComparison.Ordinal));
-            if (sel is not null) { _ = DeleteEntryAsync(sel); e.Handled = true; }
+            var sels = GetSelectedEntries();
+            if (sels.Count > 0) { _ = DeleteEntriesAsync(sels); e.Handled = true; }
         }
     }
 

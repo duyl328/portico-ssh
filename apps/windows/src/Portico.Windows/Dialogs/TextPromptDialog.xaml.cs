@@ -12,7 +12,7 @@ public partial class TextPromptDialog : Wpf.Ui.Controls.FluentWindow
     {
         InitializeComponent();
         Title = title;
-        TxtTitle.Text = title;
+        DlgTitleBar.Title = title;
         TxtPrompt.Text = prompt;
         InputBox.Text = initial;
         Loaded += (_, _) =>

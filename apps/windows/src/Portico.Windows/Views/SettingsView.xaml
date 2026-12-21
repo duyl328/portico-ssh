@@ -1,6 +1,7 @@
 <UserControl x:Class="Portico.Windows.Views.SettingsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              Background="{DynamicResource WorkspaceBgBrush}">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="28,20,28,32" MaxWidth="860">
@@ -28,9 +29,8 @@
 
                     <DockPanel>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <CheckBox x:Name="ChkHotkey" Content="启用" FontSize="12" VerticalAlignment="Center"
-                                      VerticalContentAlignment="Center" Margin="0,0,12,0"
-                                      Foreground="{DynamicResource TextSecondaryBrush}" Checked="OnHotkeyToggled" Unchecked="OnHotkeyToggled"/>
+                            <ui:ToggleSwitch x:Name="ChkHotkey" VerticalAlignment="Center" Margin="0,0,12,0"
+                                             Checked="OnHotkeyToggled" Unchecked="OnHotkeyToggled"/>
                             <Border Style="{StaticResource SegmentedPillBorder}" VerticalAlignment="Center">
                                 <StackPanel x:Name="HotkeyPresetsPanel" Orientation="Horizontal"/>
                             </Border>
@@ -38,6 +38,35 @@
                         <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
                             <TextBlock Text="全局呼出快捷键" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
                             <TextBlock x:Name="TxtHotkeyStatus" Text="在任意应用前一键呼出或收起 Portico 窗口" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,14,0,12"/>
+
+                    <DockPanel Margin="0,0,0,10">
+                        <ui:ToggleSwitch x:Name="ChkMinimizeToTray" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                         Checked="OnBehaviorPrefChanged" Unchecked="OnBehaviorPrefChanged"/>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="关闭窗口时最小化到系统托盘" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock Text="保持活跃 SSH 终端与端口转发不断开，点击托盘图标可随时恢复" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <DockPanel Margin="0,0,0,10">
+                        <ui:ToggleSwitch x:Name="ChkConfirmCloseTerminal" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                         Checked="OnBehaviorPrefChanged" Unchecked="OnBehaviorPrefChanged"/>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="退出前确认活跃终端" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock Text="存在运行中的 SSH 会话时退出前弹出确认提醒" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <DockPanel>
+                        <ui:ToggleSwitch x:Name="ChkAiApprovalPopup" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                         Checked="OnBehaviorPrefChanged" Unchecked="OnBehaviorPrefChanged"/>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="AI 审批右下角自动悬浮提醒" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock Text="收到 L3 高危或受控 AI 请求时以不抢焦点的 Fluent 浮窗提醒" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
                         </StackPanel>
                     </DockPanel>
                 </StackPanel>
@@ -59,6 +88,90 @@
                         </StackPanel>
                     </DockPanel>
                     <WrapPanel x:Name="SwatchesPanel"/>
+                    <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,8,0,12"/>
+                    <DockPanel>
+                        <ComboBox x:Name="ExternalTerminalCombo" DockPanel.Dock="Right" Width="190"
+                                  Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnExternalTerminalChanged">
+                            <ComboBoxItem Content="自动探测（优先 WT）" Tag="auto"/>
+                            <ComboBoxItem Content="Windows Terminal" Tag="windows_terminal"/>
+                            <ComboBoxItem Content="WezTerm" Tag="wezterm"/>
+                            <ComboBoxItem Content="Alacritty" Tag="alacritty"/>
+                            <ComboBoxItem Content="命令提示符 (cmd)" Tag="cmd"/>
+                        </ComboBox>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="外部终端应用偏好" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock Text="点击“外部终端打开”或 AI 终端接管时优先拉起的终端程序" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 2.5 焦点感知自动刷新与 SFTP 策略 -->
+            <Border Style="{StaticResource CardBorder}" Padding="20,18" Margin="0,0,0,16">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,12">
+                        <ui:ToggleSwitch x:Name="ChkAutoRefresh" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                         Checked="OnBehaviorPrefChanged" Unchecked="OnBehaviorPrefChanged"/>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="自动刷新与远程文件策略" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock Text="仅在窗口处于前台激活态时按间隔静默刷新，后台自动暂停零消耗" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <UniformGrid Columns="4" Margin="0,0,0,12">
+                        <StackPanel Margin="0,0,10,0">
+                            <TextBlock Text="主机详情刷新" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                            <ComboBox x:Name="DetailRefreshCombo" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnRefreshIntervalChanged">
+                                <ComboBoxItem Content="每 3 秒" Tag="3"/>
+                                <ComboBoxItem Content="每 4 秒（默认）" Tag="4"/>
+                                <ComboBoxItem Content="每 5 秒" Tag="5"/>
+                                <ComboBoxItem Content="每 10 秒" Tag="10"/>
+                                <ComboBoxItem Content="仅手动" Tag="0"/>
+                            </ComboBox>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,0">
+                            <TextBlock Text="总览页刷新" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                            <ComboBox x:Name="OverviewRefreshCombo" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnRefreshIntervalChanged">
+                                <ComboBoxItem Content="每 10 秒" Tag="10"/>
+                                <ComboBoxItem Content="每 15 秒（默认）" Tag="15"/>
+                                <ComboBoxItem Content="每 30 秒" Tag="30"/>
+                                <ComboBoxItem Content="每 60 秒" Tag="60"/>
+                                <ComboBoxItem Content="仅手动" Tag="0"/>
+                            </ComboBox>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,0">
+                            <TextBlock Text="容器页刷新" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                            <ComboBox x:Name="ContainerRefreshCombo" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnRefreshIntervalChanged">
+                                <ComboBoxItem Content="每 8 秒" Tag="8"/>
+                                <ComboBoxItem Content="每 12 秒（默认）" Tag="12"/>
+                                <ComboBoxItem Content="每 20 秒" Tag="20"/>
+                                <ComboBoxItem Content="每 30 秒" Tag="30"/>
+                                <ComboBoxItem Content="仅手动" Tag="0"/>
+                            </ComboBox>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="离线主机退避" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                            <ComboBox x:Name="OfflineBackoffCombo" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnRefreshIntervalChanged">
+                                <ComboBoxItem Content="每 30 秒" Tag="30"/>
+                                <ComboBoxItem Content="每 60 秒（默认）" Tag="60"/>
+                                <ComboBoxItem Content="每 120 秒" Tag="120"/>
+                                <ComboBoxItem Content="仅手动" Tag="0"/>
+                            </ComboBox>
+                        </StackPanel>
+                    </UniformGrid>
+
+                    <DockPanel>
+                        <ComboBox x:Name="SftpPolicyCombo" DockPanel.Dock="Right" Width="190"
+                                  Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnSftpPolicyChanged">
+                            <ComboBoxItem Content="弹窗询问注入（默认）" Tag="ask"/>
+                            <ComboBoxItem Content="自动注入静态 Helper" Tag="auto"/>
+                            <ComboBoxItem Content="保持 Shell 兼容模式" Tag="fallback"/>
+                        </ComboBox>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="目标主机缺少 SFTP 时的处理策略" FontSize="12.5" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock Text="针对 OpenWrt / Dropbear / Alpine 等精简系统自动加速文件传输" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
                 </StackPanel>
             </Border>
 
@@ -95,8 +208,12 @@
                         </StackPanel>
                     </UniformGrid>
 
-                    <CheckBox x:Name="ChkWakeHeal" Content="系统休眠唤醒后自动重置 SSH 连接池并恢复持久转发规则"
-                              Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Checked="OnWakeHealChanged" Unchecked="OnWakeHealChanged"/>
+                    <DockPanel>
+                        <ui:ToggleSwitch x:Name="ChkWakeHeal" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                         Checked="OnWakeHealChanged" Unchecked="OnWakeHealChanged"/>
+                        <TextBlock Text="系统休眠唤醒后自动重置 SSH 连接池并恢复持久转发规则"
+                                   Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12.5" VerticalAlignment="Center"/>
+                    </DockPanel>
                 </StackPanel>
             </Border>
 

@@ -33,6 +33,40 @@ public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
         };
     }
 
+    public void LoadQaFixture()
+    {
+        _initialized = true;
+        _unlocked = true;
+        TxtVaultState.Text = "已解锁 · 共保存 3 条加密凭据 · Argon2id + XChaCha20-Poly1305 保护";
+        BtnUnlock.Content = "解锁";
+        BtnShowAddForm.IsEnabled = true;
+        SecretsPanel.Children.Clear();
+        var samples = new (string Name, string Kind)[]
+        {
+            ("portico-5090-ed25519", "SSH 私钥"),
+            ("portico-win11-ed25519", "SSH 私钥"),
+            ("router-root-pwd", "密码")
+        };
+        foreach (var (name, kindLabel) in samples)
+        {
+            var rowBorder = new Border
+            {
+                BorderBrush = (Brush)FindResource("BorderSubtleBrush"),
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(2, 7, 2, 7)
+            };
+            var dp = new DockPanel();
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            btns.Children.Add(new Button { Content = "查看", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(9, 2.5, 9, 2.5), FontSize = 11.5, Margin = new Thickness(0, 0, 6, 0) });
+            btns.Children.Add(new Button { Content = "删除", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(9, 2.5, 9, 2.5), FontSize = 11.5 });
+            DockPanel.SetDock(btns, Dock.Right);
+            dp.Children.Add(btns);
+            dp.Children.Add(new TextBlock { Text = $"{name}  ({kindLabel})", FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Foreground = (Brush)FindResource("TextPrimaryBrush") });
+            rowBorder.Child = dp;
+            SecretsPanel.Children.Add(rowBorder);
+        }
+    }
+
     private void OnHeaderDragMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (e.LeftButton == MouseButtonState.Pressed)

@@ -102,7 +102,89 @@ public partial class FilesView
         await UploadPathsAsync(files);
     }
 
-    private async Task DownloadAndOpenAsync(RemoteFileEntry entry)
+    private async Task DownloadToLocalAsync(IReadOnlyList<RemoteFileEntry> entries)
+    {
+        if (_client is null || _host is null || entries.Count == 0) return;
+        string? targetDir = null;
+        string? renameAfter = null;
+
+        if (entries.Count == 1 && !entries[0].IsDir)
+        {
+            var saveDlg = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = $"下载「{entries[0].Name}」到本地",
+                FileName = entries[0].Name
+            };
+            if (saveDlg.ShowDialog() != true) return;
+            targetDir = Path.GetDirectoryName(saveDlg.FileName);
+            string chosenName = Path.GetFileName(saveDlg.FileName);
+            if (!string.Equals(chosenName, entries[0].Name, StringComparison.OrdinalIgnoreCase))
+                renameAfter = saveDlg.FileName;
+        }
+        else
+        {
+            var folderDlg = new Microsoft.Win32.OpenFolderDialog
+            {
+                Title = entries.Count == 1 ? $"选择保存目录「{entries[0].Name}」的位置" : $"选择保存 {entries.Count} 个项目的本地文件夹"
+            };
+            if (folderDlg.ShowDialog() != true) return;
+            targetDir = folderDlg.FolderName;
+        }
+
+        if (string.IsNullOrWhiteSpace(targetDir)) return;
+        Directory.CreateDirectory(targetDir);
+        _transferDrawerOpen = true;
+
+        int ok = 0;
+        foreach (var entry in entries)
+        {
+            try
+            {
+                await _client.CallRawAsync("transfer.download", new Dictionary<string, object?>
+                {
+                    ["host"] = _host.Id,
+                    ["remote_path"] = entry.Path,
+                    ["local_dir"] = targetDir
+                }, TimeSpan.FromSeconds(120));
+                ok++;
+                if (renameAfter is not null)
+                {
+                    string downloaded = Path.Combine(targetDir, entry.Name);
+                    if (File.Exists(downloaded) && !string.Equals(downloaded, renameAfter, StringComparison.OrdinalIgnoreCase))
+                        File.Move(downloaded, renameAfter, overwrite: true);
+                }
+            }
+            catch (Exception ex) { ToastRequested?.Invoke($"下载 {entry.Name} 失败: {ex.Message}"); }
+        }
+        if (ok > 0)
+        {
+            ToastRequested?.Invoke($"已下载 {ok} 项至 {targetDir}");
+            try
+            {
+                string revealTarget = renameAfter ?? Path.Combine(targetDir, entries[0].Name);
+                if (File.Exists(revealTarget) || Directory.Exists(revealTarget))
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{revealTarget}\"") { UseShellExecute = true });
+            }
+            catch { }
+        }
+        await RefreshTransfersAsync();
+    }
+
+    private async Task DownloadAndOpenWithAsync(RemoteFileEntry entry)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = $"选择打开「{entry.Name}」的本机编辑器/应用",
+            Filter = "可执行程序 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|所有文件 (*.*)|*.*"
+        };
+        if (dlg.ShowDialog() != true) return;
+        string ext = Path.GetExtension(entry.Name);
+        if (!string.IsNullOrWhiteSpace(ext))
+            _openWithByExt[ext] = dlg.FileName;
+        await DownloadAndOpenAsync(entry, dlg.FileName);
+    }
+
+    private async Task DownloadAndOpenAsync(RemoteFileEntry entry, string? preferredAppPath = null)
     {
         if (_client is null || _host is null) return;
         try
@@ -111,9 +193,22 @@ public partial class FilesView
             Directory.CreateDirectory(editDir);
             string localPath = Path.Combine(editDir, entry.Name);
             await _client.CallRawAsync("transfer.download", new Dictionary<string, object?> { ["host"] = _host.Id, ["remote_path"] = entry.Path, ["local_dir"] = editDir });
-            _watcher?.Track(_host.Id, _currentPath, localPath);
-            if (File.Exists(localPath)) Process.Start(new ProcessStartInfo(localPath) { UseShellExecute = true });
-            ToastRequested?.Invoke($"已打开 {entry.Name}（保存将自动同步回传）");
+            _watcher?.Track(_host.Id, _currentPath, localPath, entry.Path, entry.ModifiedAt, entry.Size);
+            if (File.Exists(localPath))
+            {
+                string? appPath = preferredAppPath;
+                if (string.IsNullOrWhiteSpace(appPath))
+                {
+                    string ext = Path.GetExtension(entry.Name);
+                    if (!string.IsNullOrWhiteSpace(ext) && _openWithByExt.TryGetValue(ext, out var remembered) && File.Exists(remembered))
+                        appPath = remembered;
+                }
+                if (!string.IsNullOrWhiteSpace(appPath))
+                    Process.Start(new ProcessStartInfo(appPath, $"\"{localPath}\"") { UseShellExecute = true });
+                else
+                    Process.Start(new ProcessStartInfo(localPath) { UseShellExecute = true });
+            }
+            ToastRequested?.Invoke($"已打开 {entry.Name}（保存将自动冲突检查并同步回传）");
             await RefreshTransfersAsync();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"下载打开失败: {ex.Message}"); }

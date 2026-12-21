@@ -50,6 +50,9 @@ public partial class TerminalView : UserControl
     public string? ActiveSessionId => _activeTabId;
     public string ActiveSessionTitle => _tabs.FirstOrDefault(t => t.Id == _activeTabId)?.Title ?? (_host?.Name ?? "ConPTY Terminal");
     public string? ActiveSessionHostId => _tabs.FirstOrDefault(t => t.Id == _activeTabId)?.HostId ?? _host?.Id;
+    public bool HasRunningSessions => _tabs.Any(t => t.Pty is { IsRunning: true });
+    public int RunningSessionCount => _tabs.Count(t => t.Pty is { IsRunning: true });
+    public string ExternalTerminalPreference { get; set; } = "auto";
 
     public TerminalView()
     {
@@ -271,7 +274,11 @@ public partial class TerminalView : UserControl
         TxtModeBadge.Text = useWebView ? "VT100" : (_tabs.Count > 0 ? "CONPTY" : "QUICK EXEC");
     }
 
-    public async Task<string?> StartEmbeddedSessionAsync(HostItem? targetHost = null, string? workingDir = null)
+    public async Task<string?> StartEmbeddedSessionAsync(
+        HostItem? targetHost = null,
+        string? workingDir = null,
+        string? remoteCommand = null,
+        string? customTitle = null)
     {
         var host = targetHost ?? _host;
         if (_client is null || host is null) return null;
@@ -284,6 +291,8 @@ public partial class TerminalView : UserControl
             var payload = new Dictionary<string, object?> { ["host"] = host.Id };
             if (!string.IsNullOrWhiteSpace(workingDir))
                 payload["working_dir"] = workingDir;
+            if (!string.IsNullOrWhiteSpace(remoteCommand))
+                payload["remote_command"] = remoteCommand;
 
             var plan = await _client.CallAsync<ConnectPlan>("host.connect_plan", payload, TimeSpan.FromSeconds(20));
             string porticoBin = ResolvePorticoCliPath();
@@ -292,7 +301,7 @@ public partial class TerminalView : UserControl
             var entry = new TabEntry
             {
                 Id = pty.SessionId,
-                Title = $"{host.Name} · {plan.Endpoint.Label}",
+                Title = string.IsNullOrWhiteSpace(customTitle) ? $"{host.Name} · {plan.Endpoint.Label}" : customTitle,
                 HostId = host.Id,
                 Pty = pty
             };
@@ -376,10 +385,13 @@ public partial class TerminalView : UserControl
         if (_client is null || _host is null) return;
         try
         {
+            string termPref = string.IsNullOrWhiteSpace(ExternalTerminalPreference) || ExternalTerminalPreference == "auto"
+                ? "windows_terminal"
+                : ExternalTerminalPreference;
             var payload = new Dictionary<string, object?>
             {
                 ["host"] = _host.Id,
-                ["terminal"] = "windows_terminal"
+                ["terminal"] = termPref
             };
             if (!string.IsNullOrWhiteSpace(workingDir))
                 payload["working_dir"] = workingDir;
@@ -548,10 +560,23 @@ public partial class TerminalView : UserControl
             };
 
             JsonNode? res = await _client.CallRawAsync("ai.exec", payload, TimeSpan.FromSeconds(40));
-            if (res?["status"]?.GetValue<string>() == "pending_approval")
+            string execStatus = res?["status"]?.GetValue<string>() ?? "ok";
+            if (execStatus == "pending_approval")
             {
                 OutputBox.AppendText("[需要安全审批] 已进入 AI 安全审批队列。\r\n");
                 ToastRequested?.Invoke("该指令需要安全审批");
+                return;
+            }
+            if (execStatus == "handed_over")
+            {
+                OutputBox.AppendText("[终端接管] 该指令已转交本地终端人工执行。\r\n");
+                ToastRequested?.Invoke("该指令已转交本地终端执行");
+                return;
+            }
+            if (execStatus == "rejected")
+            {
+                OutputBox.AppendText("[已拒绝] 安全审批拒绝了该指令执行。\r\n");
+                ToastRequested?.Invoke("安全审批已拒绝该指令");
                 return;
             }
             var lines = res?["lines"]?.AsArray();

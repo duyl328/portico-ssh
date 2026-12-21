@@ -19,11 +19,13 @@ public partial class MainWindow : FluentWindow
     private readonly LocalEditWatcher _editWatcher;
     private readonly GlobalHotkeyService _hotkeyService = new();
     private readonly PowerLifecycleService _powerService = new();
+    private readonly TrayIconService _trayService = new();
     private readonly UiPreferences _prefs;
     private readonly Stopwatch _bootWatch = Stopwatch.StartNew();
-    private readonly DispatcherTimer _pollTimer;
+    private readonly DispatcherTimer _approvalTimer;
+    private readonly DispatcherTimer _refreshTimer;
     private readonly DispatcherTimer _editTimer;
-    private readonly DispatcherTimer _toastTimer;
+    private readonly Wpf.Ui.SnackbarService _snackbarService = new();
     private readonly TerminalView _terminalView = new();
 
     private List<HostItem> _hosts = new();
@@ -39,6 +41,13 @@ public partial class MainWindow : FluentWindow
     private bool _approvalPopupOpen;
     private bool _suppressDetailTabEvent;
     private bool _suppressModeEvent;
+    private bool _forceQuit;
+    private bool _approvalPollInFlight;
+    private bool _autoRefreshInFlight;
+    private DateTime _lastDetailRefreshUtc = DateTime.MinValue;
+    private DateTime _lastOverviewRefreshUtc = DateTime.MinValue;
+    private DateTime _lastOfflineRefreshUtc = DateTime.MinValue;
+    private DateTime _lastContainerRefreshUtc = DateTime.MinValue;
 
     public MainWindow(DaemonClient client, UiPreferences? prefs = null, bool offlineDemoMode = false)
     {
@@ -48,7 +57,19 @@ public partial class MainWindow : FluentWindow
         _offlineDemoMode = offlineDemoMode;
         _keyStore = new WindowsKeyStore(client.DataDir);
         _telemetry = new TelemetryTracker(client);
-        _editWatcher = new LocalEditWatcher(client, msg => Dispatcher.Invoke(() => ShowToast(msg)));
+        _editWatcher = new LocalEditWatcher(client, msg => Dispatcher.Invoke(() => ShowToast(msg)))
+        {
+            ConflictResolver = (entry, remoteStat) => Dispatcher.Invoke(() =>
+            {
+                bool overwrite = Dialogs.ConfirmDialog.ShowConfirm(
+                    this,
+                    "远端文件已被修改（回传冲突）",
+                    $"远端文件「{System.IO.Path.GetFileName(entry.LocalPath)}」在您编辑期间已变更（远端大小 {DisplayFormatters.FormatBytes(remoteStat.Size)}）。\n点击「覆盖远端」将覆盖远端版本；点击「取消」则另存为 .local 副本避免覆盖。",
+                    confirmLabel: "覆盖远端",
+                    isDestructive: true);
+                return overwrite ? RemoteConflictResolution.OverwriteRemote : RemoteConflictResolution.SaveAsLocalCopy;
+            })
+        };
 
         _terminalView.Attach(client);
         _terminalView.SetHeadlessFallbackMode(_offlineDemoMode);
@@ -64,14 +85,16 @@ public partial class MainWindow : FluentWindow
         ApplyUiPreferencesToLayout();
         WireEvents();
 
-        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(12) };
-        _pollTimer.Tick += async (_, _) => await PeriodicPollAsync();
+        _approvalTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _approvalTimer.Tick += async (_, _) => await AdaptiveApprovalPollAsync();
+
+        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _refreshTimer.Tick += async (_, _) => await FocusAwareAutoRefreshTickAsync();
 
         _editTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _editTimer.Tick += async (_, _) => await _editWatcher.PollChangesAsync();
 
-        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.0) };
-        _toastTimer.Tick += (_, _) => { ToastBorder.Visibility = Visibility.Collapsed; _toastTimer.Stop(); };
+        _snackbarService.SetSnackbarPresenter(RootSnackbarPresenter);
 
         ThemeManager.EffectiveThemeChanged += mode =>
             Dispatcher.Invoke(() =>
@@ -89,20 +112,30 @@ public partial class MainWindow : FluentWindow
                 _hotkeyService.Attach(this, () => GlobalHotkeyService.ToggleWindow(this));
                 SyncGlobalHotkey();
                 _powerService.Start(() => Dispatcher.Invoke(() => _ = HandleSystemResumeAsync()));
+                _trayService.Attach(
+                    this,
+                    onOpenRequested: () => Dispatcher.Invoke(RestoreFromTray),
+                    onQuickJumpRequested: () => Dispatcher.Invoke(() => { RestoreFromTray(); OpenQuickJump(); }),
+                    onExitRequested: () => Dispatcher.Invoke(RequestExplicitExit));
 
                 await BootstrapAsync();
-                _pollTimer.Start();
+                _approvalTimer.Start();
+                _refreshTimer.Start();
                 _editTimer.Start();
             }
         };
 
+        Closing += OnWindowClosing;
+
         Closed += (_, _) =>
         {
-            _pollTimer.Stop();
+            _approvalTimer.Stop();
+            _refreshTimer.Stop();
             _editTimer.Stop();
             _editWatcher.Dispose();
             _hotkeyService.Dispose();
             _powerService.Dispose();
+            _trayService.Dispose();
             _terminalView.DisposeSessions();
         };
     }
@@ -147,6 +180,8 @@ public partial class MainWindow : FluentWindow
                 if (!string.IsNullOrEmpty(addr)) { Clipboard.SetText(addr); ShowToast($"已复制地址 {addr}"); }
             },
             EditHost = OpenHostForm,
+            GetAllHosts = () => _hosts,
+            MergeIntoHost = async (target, source) => await MergeHostsAsync(target, source),
             DeleteHost = async h => await ConfirmDeleteHostAsync(h)
         };
         Sidebar.SetHostMenuCallbacks(hostMenuCallbacks);
@@ -161,6 +196,7 @@ public partial class MainWindow : FluentWindow
         FleetView.AddHostRequested += () => OpenHostForm(null);
         FleetView.ImportSshRequested += async () => await ImportSshConfigAsync();
         FleetView.ManageVaultRequested += () => SelectSection("vault");
+        FleetView.MergeHostsRequested += async (primary, secondary) => await MergeHostsAsync(primary, secondary);
 
         HostDetailView.AuthRequested += OpenAuthAssistant;
         HostDetailView.AuthResolvedRequested += async h => { await ReloadHostsAsync(); await ProbeSingleHostAsync(h.Id); };
@@ -180,7 +216,11 @@ public partial class MainWindow : FluentWindow
         _terminalView.ExpandFullScreenRequested += OpenFullScreenTerminal;
         _terminalView.CollapseDrawerRequested += () => { _dockedTerminalOpen = false; UpdateShellState(); };
 
-        ContainersView.RefreshHostRequested += async () => { if (_inspectingHostId is not null) await ProbeSingleHostAsync(_inspectingHostId); else await ProbeAllAsync(); };
+        ContainersView.RefreshHostRequested += async () => await ProbeAllAsync();
+        ContainersView.RefreshSingleHostRequested += async hostId => await ProbeSingleHostAsync(hostId);
+        ContainersView.OpenContainerTerminalRequested += async (host, cmd, title) => await OpenDockedTerminalForHostAsync(host, null, cmd, title);
+        ContainersView.OpenHostDetailRequested += host => OpenHostDetail(host.Id, "overview");
+        ContainersView.OpenPortForwardRequested += host => OpenHostDetail(host.Id, "tunnels");
         ContainersView.ToastRequested += ShowToast;
         FilesView.ToastRequested += ShowToast;
         FilesView.OpenTerminalHereRequested += async dir => { var h = CurrentInspectedHost; if (h is not null) await OpenDockedTerminalForHostAsync(h, dir); };
@@ -188,8 +228,14 @@ public partial class MainWindow : FluentWindow
         CommandsView.ToastRequested += ShowToast;
 
         AiCenterView.ToastRequested += ShowToast;
-        AiCenterView.PendingCountChanged += count => { _pendingApprovalCount = count; UpdateShellState(); };
+        AiCenterView.PendingCountChanged += count =>
+        {
+            _pendingApprovalCount = count;
+            _trayService.UpdateTooltip(count > 0 ? $"Portico — {count} 条待审批 AI 请求" : "Portico — SSH Control Plane");
+            UpdateShellState();
+        };
         AiCenterView.NewPendingApprovalArrived += OnNewPendingApproval;
+        AiCenterView.TotalCallsChanged += _total => { _ = CommandsView.RefreshAsync(); };
 
         VaultView.ToastRequested += ShowToast;
         VaultView.OpenVaultDialogRequested += OpenVaultDialog;
@@ -201,6 +247,8 @@ public partial class MainWindow : FluentWindow
         {
             ThemeManager.ApplyPreference(p.Appearance);
             _terminalView.ApplyTerminalAppearance(p.TerminalTheme, p.TerminalFontSize);
+            _terminalView.ExternalTerminalPreference = p.ExternalTerminal;
+            FilesView.SftpMissingPolicy = p.SftpMissingPolicy;
             SyncGlobalHotkey();
             SavePrefs();
         };
@@ -219,6 +267,8 @@ public partial class MainWindow : FluentWindow
         _suppressModeEvent = false;
         FleetView.SetLayoutMode(_prefs.FleetLayout);
         _terminalView.ApplyTerminalAppearance(_prefs.TerminalTheme, _prefs.TerminalFontSize);
+        _terminalView.ExternalTerminalPreference = _prefs.ExternalTerminal;
+        FilesView.SftpMissingPolicy = _prefs.SftpMissingPolicy;
     }
 
     private void SetSidebarOpen(bool open, bool save = true)
@@ -298,11 +348,28 @@ public partial class MainWindow : FluentWindow
 
     public void ShowToast(string message)
     {
-        TxtToast.Text = message;
-        ToastBorder.Visibility = Visibility.Visible;
-        _toastTimer.Stop();
-        _toastTimer.Start();
-        if (message.Contains("失败", StringComparison.OrdinalIgnoreCase) || message.Contains("error", StringComparison.OrdinalIgnoreCase))
+        bool isErr = message.Contains("失败", StringComparison.OrdinalIgnoreCase)
+                     || message.Contains("error", StringComparison.OrdinalIgnoreCase)
+                     || message.Contains("异常", StringComparison.OrdinalIgnoreCase);
+        bool isWarn = !isErr && (message.Contains("冲突", StringComparison.OrdinalIgnoreCase)
+                                 || message.Contains("占用", StringComparison.OrdinalIgnoreCase)
+                                 || message.Contains("审批", StringComparison.OrdinalIgnoreCase));
+
+        var appearance = isErr ? ControlAppearance.Danger
+            : isWarn ? ControlAppearance.Caution
+            : ControlAppearance.Secondary;
+        var symbol = isErr ? SymbolRegular.ErrorCircle24
+            : isWarn ? SymbolRegular.Warning24
+            : SymbolRegular.CheckmarkCircle24;
+        string title = isErr ? "操作失败" : (isWarn ? "需要注意" : "Portico");
+
+        try
+        {
+            _snackbarService.Show(title, message, appearance, new SymbolIcon(symbol), TimeSpan.FromSeconds(3.2));
+        }
+        catch { }
+
+        if (isErr)
             _telemetry.TrackError("toast.error", message);
     }
 

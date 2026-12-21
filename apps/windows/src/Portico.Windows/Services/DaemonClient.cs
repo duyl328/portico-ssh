@@ -135,18 +135,71 @@ public sealed class DaemonClient
         return null;
     }
 
+    private static readonly string[] RequiredCapabilities = ["ai_async_exec", "sftp_pipelined"];
+
+    /// <summary>
+    /// Decides whether an already-running porticod.exe should be gracefully upgraded/restarted.
+    /// Never restarts when active async jobs or transfers are in flight unless required capabilities are missing.
+    /// </summary>
+    public static bool ShouldRestartDaemon(DaemonStatus status, DateTime? binaryWriteUtc, DateTime? processStartUtc)
+    {
+        bool missingRequiredCap = status.Capabilities.Count > 0 &&
+            RequiredCapabilities.Any(cap => !status.Capabilities.Contains(cap, StringComparer.OrdinalIgnoreCase));
+        if (missingRequiredCap)
+            return true;
+
+        if (status.HasActiveBackgroundWork)
+            return false;
+
+        if (binaryWriteUtc is not null && processStartUtc is not null &&
+            (binaryWriteUtc.Value - processStartUtc.Value) > TimeSpan.FromSeconds(2))
+        {
+            return true;
+        }
+        return false;
+    }
+
     public async Task<DaemonStatus> EnsureRunningAsync(TimeSpan? waitBudget = null, CancellationToken ct = default)
     {
+        var binary = FindDaemonBinary();
         try
         {
-            return await CallAsync<DaemonStatus>("daemon.status", null, TimeSpan.FromSeconds(2), ct);
+            var running = await CallAsync<DaemonStatus>("daemon.status", null, TimeSpan.FromSeconds(2), ct);
+            if (binary is not null)
+            {
+                DateTime? binMtime = null;
+                DateTime? procStart = null;
+                try { binMtime = File.GetLastWriteTimeUtc(binary); } catch { }
+                try
+                {
+                    if (running.Pid > 0)
+                    {
+                        using var proc = Process.GetProcessById((int)running.Pid);
+                        procStart = proc.StartTime.ToUniversalTime();
+                    }
+                }
+                catch { }
+
+                if (ShouldRestartDaemon(running, binMtime, procStart))
+                {
+                    try { await CallRawAsync("daemon.stop", null, TimeSpan.FromSeconds(2), ct); } catch { }
+                    await Task.Delay(350, ct);
+                }
+                else
+                {
+                    return running;
+                }
+            }
+            else
+            {
+                return running;
+            }
         }
         catch
         {
             // Not running yet — launch locally.
         }
 
-        var binary = FindDaemonBinary();
         if (binary is null)
         {
             throw new DaemonException(

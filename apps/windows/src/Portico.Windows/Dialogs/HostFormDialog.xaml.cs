@@ -1,6 +1,11 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net.Sockets;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using Microsoft.Win32;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
@@ -15,33 +20,47 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
         public required TextBox LabelBox { get; init; }
         public required TextBox AddressBox { get; init; }
         public required TextBox PortBox { get; init; }
+        public required Button LockButton { get; init; }
         public required Grid Container { get; init; }
-        public bool Locked { get; init; }
+        public bool Locked { get; set; }
     }
 
     private readonly DaemonClient _client;
     private readonly HostItem? _existing;
     private readonly List<EndpointRow> _endpointRows = new();
     private bool _parsingQuickSsh;
+    private string? _initialVaultSecretId;
 
     public HostFormDialog(DaemonClient client, HostItem? existing = null)
     {
         InitializeComponent();
         _client = client;
         _existing = existing;
-        Loaded += (_, _) => ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
+        Loaded += async (_, _) =>
+        {
+            ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
+            await LoadVaultSecretsAsync();
+        };
 
         if (existing is not null)
         {
-            TxtHeading.Text = $"编辑主机 · {existing.Name}";
+            DlgTitleBar.Title = $"编辑主机 · {existing.Name}";
             NameBox.Text = existing.Name;
             GroupBox.Text = existing.Group ?? "";
             UserBox.Text = existing.Username;
+            WorkDirBox.Text = existing.Profile.WorkDir ?? "";
             ProxyJumpBox.Text = existing.ProxyJump ?? "";
             TagsBox.Text = string.Join(", ", existing.Tags);
             PurposeBox.Text = existing.Profile.Purpose ?? "";
             HardwareBox.Text = existing.Profile.Hardware ?? "";
             CautionsBox.Text = string.Join(Environment.NewLine, existing.Profile.Cautions);
+
+            if (existing.Auth is not null)
+            {
+                SelectAuthMode(existing.Auth.Type);
+                if (existing.Auth.Type == "vault_secret") _initialVaultSecretId = existing.Auth.SecretId;
+                if (existing.Auth.Type == "external_key_file") ExternalKeyPathBox.Text = existing.Auth.Path ?? "";
+            }
 
             foreach (var ep in existing.Endpoints.OrderBy(e => e.Priority))
                 AddEndpointRow(ep.Id, ep.Label, ep.Address, ep.Port, ep.Locked);
@@ -49,6 +68,7 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
 
         if (_endpointRows.Count == 0)
             AddEndpointRow(null, "LAN", "", 22, false);
+        UpdateAuthPanels();
     }
 
     private void OnHeaderDragMouseDown(object sender, MouseButtonEventArgs e)
@@ -57,34 +77,115 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
             DragMove();
     }
 
+    private void SelectAuthMode(string mode)
+    {
+        for (int i = 0; i < AuthModeCombo.Items.Count; i++)
+        {
+            if (AuthModeCombo.Items[i] is ComboBoxItem item && string.Equals(item.Tag?.ToString(), mode, StringComparison.OrdinalIgnoreCase))
+            {
+                AuthModeCombo.SelectedIndex = i;
+                return;
+            }
+        }
+    }
+
+    private string CurrentAuthMode() => (AuthModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "agent_or_default";
+
+    private void UpdateAuthPanels()
+    {
+        if (!IsInitialized || AuthVaultPanel is null || AuthKeyFilePanel is null) return;
+        string mode = CurrentAuthMode();
+        AuthVaultPanel.Visibility = mode == "vault_secret" ? Visibility.Visible : Visibility.Collapsed;
+        AuthKeyFilePanel.Visibility = mode == "external_key_file" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnAuthModeChanged(object sender, SelectionChangedEventArgs e) => UpdateAuthPanels();
+
+    private void OnBrowseKeyFileClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "选择 SSH 私钥文件",
+            InitialDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh")
+        };
+        if (dlg.ShowDialog() == true)
+            ExternalKeyPathBox.Text = dlg.FileName;
+    }
+
+    private async Task LoadVaultSecretsAsync()
+    {
+        try
+        {
+            var items = await _client.CallAsync<List<System.Text.Json.Nodes.JsonObject>>("vault.list");
+            VaultSecretCombo.Items.Clear();
+            int matchIdx = -1;
+            foreach (var it in items)
+            {
+                string id = it["id"]?.GetValue<string>() ?? "";
+                string label = it["label"]?.GetValue<string>() ?? id;
+                string kind = it["kind"]?.GetValue<string>() ?? "";
+                VaultSecretCombo.Items.Add(new ComboBoxItem { Content = $"{label} ({kind})", Tag = id });
+                if (!string.IsNullOrWhiteSpace(_initialVaultSecretId) && string.Equals(id, _initialVaultSecretId, StringComparison.OrdinalIgnoreCase))
+                    matchIdx = VaultSecretCombo.Items.Count - 1;
+            }
+            if (matchIdx >= 0) VaultSecretCombo.SelectedIndex = matchIdx;
+            else if (VaultSecretCombo.Items.Count > 0) VaultSecretCombo.SelectedIndex = 0;
+        }
+        catch { }
+    }
+
     private void AddEndpointRow(string? id, string label, string address, int port, bool locked)
     {
         var grid = new Grid { Margin = new Thickness(0, 0, 0, 6) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(95) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(86) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var lblBox = new TextBox { Style = (Style)FindResource("ModernTextBox"), Text = label, ToolTip = "标签（如 LAN / Tailscale / 公网）" };
         var addrBox = new TextBox { Style = (Style)FindResource("ModernTextBox"), Text = address, FontFamily = (System.Windows.Media.FontFamily)FindResource("MonoFont"), ToolTip = "IP、域名或粘贴 ssh user@host -p 2222" };
         var portBox = new TextBox { Style = (Style)FindResource("ModernTextBox"), Text = port.ToString(), FontFamily = (System.Windows.Media.FontFamily)FindResource("MonoFont"), ToolTip = "SSH 端口" };
-        var btnDel = new Button { Content = "×", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(8, 3, 8, 3) };
 
-        var row = new EndpointRow { Id = id, LabelBox = lblBox, AddressBox = addrBox, PortBox = portBox, Container = grid, Locked = locked };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal };
+        var btnUp = new Button { Content = "↑", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(0, 0, 4, 0), ToolTip = "提高优先级" };
+        var btnDown = new Button { Content = "↓", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(0, 0, 4, 0), ToolTip = "降低优先级" };
+        var btnLock = new Button { Content = locked ? "已锁" : "自动", Style = (Style)FindResource(locked ? "PrimaryButton" : "SecondaryButton"), Padding = new Thickness(7, 3, 7, 3), FontSize = 11, Margin = new Thickness(0, 0, 4, 0), ToolTip = "锁定优先走此入口" };
+        var btnDel = new Button { Content = "×", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(7, 3, 7, 3), ToolTip = "移除入口" };
+        actions.Children.Add(btnUp);
+        actions.Children.Add(btnDown);
+        actions.Children.Add(btnLock);
+        actions.Children.Add(btnDel);
+
+        var row = new EndpointRow { Id = id, LabelBox = lblBox, AddressBox = addrBox, PortBox = portBox, LockButton = btnLock, Container = grid, Locked = locked };
         addrBox.TextChanged += (_, _) => TryParseQuickSsh(row);
 
         Grid.SetColumn(lblBox, 0);
         Grid.SetColumn(addrBox, 2);
         Grid.SetColumn(portBox, 4);
-        Grid.SetColumn(btnDel, 6);
+        Grid.SetColumn(actions, 6);
         grid.Children.Add(lblBox);
         grid.Children.Add(addrBox);
         grid.Children.Add(portBox);
-        grid.Children.Add(btnDel);
+        grid.Children.Add(actions);
 
+        btnUp.Click += (_, _) => MoveEndpointRow(row, -1);
+        btnDown.Click += (_, _) => MoveEndpointRow(row, +1);
+        btnLock.Click += (_, _) =>
+        {
+            bool next = !row.Locked;
+            foreach (var r in _endpointRows)
+            {
+                r.Locked = false;
+                r.LockButton.Content = "自动";
+                r.LockButton.Style = (Style)FindResource("SecondaryButton");
+            }
+            row.Locked = next;
+            row.LockButton.Content = next ? "已锁" : "自动";
+            row.LockButton.Style = (Style)FindResource(next ? "PrimaryButton" : "SecondaryButton");
+        };
         btnDel.Click += (_, _) =>
         {
             if (_endpointRows.Count <= 1) return;
@@ -94,6 +195,77 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
 
         _endpointRows.Add(row);
         EndpointsEditorPanel.Children.Add(grid);
+    }
+
+    private void MoveEndpointRow(EndpointRow row, int delta)
+    {
+        int idx = _endpointRows.IndexOf(row);
+        int next = idx + delta;
+        if (idx < 0 || next < 0 || next >= _endpointRows.Count) return;
+        _endpointRows.RemoveAt(idx);
+        _endpointRows.Insert(next, row);
+        EndpointsEditorPanel.Children.Clear();
+        foreach (var r in _endpointRows)
+            EndpointsEditorPanel.Children.Add(r.Container);
+    }
+
+    private async void OnTestEndpointsClick(object sender, RoutedEventArgs e)
+    {
+        var targets = _endpointRows
+            .Select((r, i) => (
+                Label: string.IsNullOrWhiteSpace(r.LabelBox.Text) ? $"EP-{i + 1}" : r.LabelBox.Text.Trim(),
+                Address: r.AddressBox.Text.Trim(),
+                Port: int.TryParse(r.PortBox.Text.Trim(), out int p) ? p : 22))
+            .Where(t => !string.IsNullOrWhiteSpace(t.Address))
+            .ToList();
+
+        if (targets.Count == 0)
+        {
+            TxtProbeResult.Text = "请先填写至少一个入口地址后再测试。";
+            TxtProbeResult.Visibility = Visibility.Visible;
+            return;
+        }
+
+        BtnTestEndpoints.IsEnabled = false;
+        TxtProbeResult.Text = $"正在并发探测 {targets.Count} 个入口的 TCP 与 SSH Banner…";
+        TxtProbeResult.Visibility = Visibility.Visible;
+        try
+        {
+            var results = await Task.WhenAll(targets.Select(t => ProbeTcpBannerAsync(t.Label, t.Address, t.Port)));
+            int ok = results.Count(r => r.Reachable);
+            TxtProbeResult.Text = $"探测完成：{ok}/{results.Length} 可达\n" + string.Join("\n", results.Select(r => r.Summary));
+        }
+        finally
+        {
+            BtnTestEndpoints.IsEnabled = true;
+        }
+    }
+
+    private static async Task<(bool Reachable, string Summary)> ProbeTcpBannerAsync(string label, string host, int port)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var tcp = new TcpClient();
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2200));
+            await tcp.ConnectAsync(host, port, cts.Token);
+            long ms = sw.ElapsedMilliseconds;
+            string banner = "";
+            try
+            {
+                using var stream = tcp.GetStream();
+                var buf = new byte[128];
+                using var readCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(900));
+                int n = await stream.ReadAsync(buf, readCts.Token);
+                if (n > 0) banner = Encoding.ASCII.GetString(buf, 0, n).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+            }
+            catch { }
+            return (true, $"  [OK] {label} ({host}:{port}) · {ms}ms{(string.IsNullOrEmpty(banner) ? "" : $" · {banner}")}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"  [失败] {label} ({host}:{port}) · {ex.Message}");
+        }
     }
 
     private void TryParseQuickSsh(EndpointRow row)
@@ -192,14 +364,19 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
         AddEndpointRow(null, defaultLbl, "", 22, false);
     }
 
+    private void ShowValidation(string? msg)
+    {
+        ValidationInfoBar.Message = msg ?? "";
+        ValidationInfoBar.IsOpen = !string.IsNullOrWhiteSpace(msg);
+    }
+
     private async void OnSaveClick(object sender, RoutedEventArgs e)
     {
         string name = NameBox.Text.Trim();
         string user = UserBox.Text.Trim();
         if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(user))
         {
-            TxtValidation.Text = "主机名称和用户名不能为空。";
-            TxtValidation.Visibility = Visibility.Visible;
+            ShowValidation("主机名称和用户名不能为空。");
             return;
         }
 
@@ -211,8 +388,7 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
             if (string.IsNullOrEmpty(addr)) continue;
             if (!int.TryParse(r.PortBox.Text.Trim(), out int port) || port < 1 || port > 65535)
             {
-                TxtValidation.Text = $"入口 #{i + 1}：端口必须在 1–65535 之间。";
-                TxtValidation.Visibility = Visibility.Visible;
+                ShowValidation($"入口 #{i + 1}：端口必须在 1–65535 之间。");
                 return;
             }
             var ep = new Dictionary<string, object?>
@@ -229,8 +405,7 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
 
         if (endpoints.Count == 0)
         {
-            TxtValidation.Text = "至少需要填写一个有效的网络入口地址。";
-            TxtValidation.Visibility = Visibility.Visible;
+            ShowValidation("至少需要填写一个有效的网络入口地址。");
             return;
         }
 
@@ -238,11 +413,29 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
         var cautions = CautionsBox.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
         string? purpose = string.IsNullOrWhiteSpace(PurposeBox.Text) ? null : PurposeBox.Text.Trim();
         string? hardware = string.IsNullOrWhiteSpace(HardwareBox.Text) ? null : HardwareBox.Text.Trim();
+        string? workDir = string.IsNullOrWhiteSpace(WorkDirBox.Text) ? null : WorkDirBox.Text.Trim();
         string? proxyJump = string.IsNullOrWhiteSpace(ProxyJumpBox.Text) ? null : ProxyJumpBox.Text.Trim();
 
+        string authMode = CurrentAuthMode();
+        Dictionary<string, object?> authObj = authMode switch
+        {
+            "vault_secret" => new() { ["type"] = "vault_secret", ["secret_id"] = (VaultSecretCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "" },
+            "external_key_file" => new() { ["type"] = "external_key_file", ["path"] = ExternalKeyPathBox.Text.Trim() },
+            _ => new() { ["type"] = "agent_or_default" }
+        };
+        if (authMode == "vault_secret" && string.IsNullOrWhiteSpace(authObj["secret_id"]?.ToString()))
+        {
+            ShowValidation("请选择一个密钥库凭证，或改用自动匹配模式。");
+            return;
+        }
+        if (authMode == "external_key_file" && string.IsNullOrWhiteSpace(authObj["path"]?.ToString()))
+        {
+            ShowValidation("请填写或选择本地私钥文件路径。");
+            return;
+        }
+
         BtnSave.IsEnabled = false;
-        TxtValidation.Text = "";
-        TxtValidation.Visibility = Visibility.Collapsed;
+        ShowValidation(null);
         try
         {
             if (_existing is not null)
@@ -255,13 +448,15 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
                     ["username"] = user,
                     ["tags"] = tags,
                     ["endpoints"] = endpoints,
-                    ["proxy_jump"] = proxyJump
+                    ["proxy_jump"] = proxyJump,
+                    ["auth"] = authObj
                 });
                 await _client.CallRawAsync("host.update_profile", new Dictionary<string, object?>
                 {
                     ["host"] = _existing.Id,
                     ["purpose"] = purpose,
                     ["hardware"] = hardware,
+                    ["work_dir"] = workDir,
                     ["cautions"] = cautions
                 });
             }
@@ -275,10 +470,12 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
                     ["tags"] = tags,
                     ["endpoints"] = endpoints,
                     ["proxy_jump"] = proxyJump,
+                    ["auth"] = authObj,
                     ["profile"] = new Dictionary<string, object?>
                     {
                         ["purpose"] = purpose,
                         ["hardware"] = hardware,
+                        ["work_dir"] = workDir,
                         ["cautions"] = cautions
                     }
                 });
@@ -288,8 +485,7 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
         }
         catch (Exception ex)
         {
-            TxtValidation.Text = ex.Message;
-            TxtValidation.Visibility = Visibility.Visible;
+            ShowValidation(ex.Message);
             BtnSave.IsEnabled = true;
         }
     }

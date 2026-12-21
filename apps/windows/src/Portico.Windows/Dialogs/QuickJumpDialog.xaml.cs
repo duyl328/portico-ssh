@@ -20,6 +20,7 @@ public partial class QuickJumpDialog : Wpf.Ui.Controls.FluentWindow
     {
         InitializeComponent();
         _hosts = hosts;
+        RenderResults();
         Loaded += (_, _) =>
         {
             ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);

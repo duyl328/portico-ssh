@@ -225,26 +225,50 @@ fn which_exists(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_prompt_script(record: &ApprovalRecord) -> (String, &'static str) {
+    let title = format!("Portico 安全确认 · {:?}", record.risk);
+    let body = format_prompt_message(record);
+    let ps_title = title.replace('\'', "''");
+    let ps_body = body.replace('\'', "''").replace('\r', "");
+    // Security default button: never default to Button1 (`Yes` = Approve AI).
+    // For sudo/password commands, default to Button2 (`No` = Terminal Handover);
+    // for all other commands, default to Button3 (`Cancel` = Reject).
+    let default_button = if command_likely_needs_password(&record.command) {
+        "Button2"
+    } else {
+        "Button3"
+    };
+    let footer = if command_likely_needs_password(&record.command) {
+        "[是/Yes] 批准 AI 执行   [否/No] 终端接管(默认推荐)   [取消/Cancel] 拒绝"
+    } else {
+        "[是/Yes] 批准 AI 执行   [否/No] 终端接管   [取消/Cancel] 拒绝(默认)"
+    };
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $res = [System.Windows.Forms.MessageBox]::Show('{ps_body}' + \"`r`n`r`n{footer}\", '{ps_title}', \
+         [System.Windows.Forms.MessageBoxButtons]::YesNoCancel, \
+         [System.Windows.Forms.MessageBoxIcon]::Warning, \
+         [System.Windows.Forms.MessageBoxDefaultButton]::{default_button}); \
+         Write-Output $res.ToString()"
+    );
+    (script, default_button)
+}
+
 #[cfg(target_os = "windows")]
 fn prompt_windows_gui_dialog(record: &ApprovalRecord) -> CoreResult<NativePromptDecision> {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD as B64;
+    use std::os::windows::process::CommandExt;
 
-    let title = format!("Portico Security Approval ({:?})", record.risk);
-    let body = format_prompt_message(record);
-    let ps_title = title.replace('\'', "''");
-    let ps_body = body.replace('\'', "''").replace('\r', "");
-
-    let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; \
-         $res = [System.Windows.Forms.MessageBox]::Show('{ps_body}' + \"`r`n`r`n[Yes] Approve AI   [No] Terminal Handover   [Cancel] Reject\", '{ps_title}', [System.Windows.Forms.MessageBoxButtons]::YesNoCancel, [System.Windows.Forms.MessageBoxIcon]::Warning); \
-         Write-Output $res.ToString()"
-    );
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let (script, _) = build_windows_prompt_script(record);
     let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     let encoded = B64.encode(utf16);
 
     let output = Command::new("powershell")
         .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()?;
     if !output.status.success() {
         return Err(CoreError::InvalidInput(
@@ -358,5 +382,31 @@ mod tests {
         assert!(msg.contains("5090"));
         assert!(msg.contains("终端接管"));
         assert!(msg.contains("GPU training host"));
+    }
+
+    #[test]
+    fn windows_prompt_never_defaults_to_approve() {
+        let sudo_rec = ApprovalRecord {
+            id: Uuid::new_v4(),
+            host_name: "5090".into(),
+            command: "sudo systemctl restart docker".into(),
+            risk: RiskLevel::HighRisk,
+            reason: "privilege escalation".into(),
+            host_cautions: vec![],
+            source: Some("mcp".into()),
+            state: ApprovalState::Pending,
+            created_at: Utc::now(),
+        };
+        let (sudo_script, sudo_default) = build_windows_prompt_script(&sudo_rec);
+        assert_eq!(sudo_default, "Button2");
+        assert!(sudo_script.contains("MessageBoxDefaultButton]::Button2"));
+
+        let danger_rec = ApprovalRecord {
+            command: "rm -rf /srv/data".into(),
+            ..sudo_rec
+        };
+        let (danger_script, danger_default) = build_windows_prompt_script(&danger_rec);
+        assert_eq!(danger_default, "Button3");
+        assert!(danger_script.contains("MessageBoxDefaultButton]::Button3"));
     }
 }

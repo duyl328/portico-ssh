@@ -5,36 +5,35 @@
                  xmlns:controls="clr-namespace:Portico.Windows.Controls"
                  Title="快速跳转" Width="540" Height="430"
                  WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-                 ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
+                 ExtendsContentIntoTitleBar="True" WindowBackdropType="Mica" WindowCornerPreference="Round"
+                 Foreground="{DynamicResource TextPrimaryBrush}"
                  UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled"
-                 Background="{DynamicResource WorkspaceBgBrush}" KeyDown="OnWindowKeyDown">
-    <Grid Background="{DynamicResource WorkspaceBgBrush}">
+                 KeyDown="OnWindowKeyDown">
+    <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="52"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- Spotlight-style Search Bar Header -->
         <Border Grid.Row="0" Background="{DynamicResource SurfaceBgBrush}"
                 BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
-                MouseLeftButtonDown="OnHeaderDragMouseDown">
-            <DockPanel Margin="16,0,12,0">
-                <Button DockPanel.Dock="Right" Style="{StaticResource GhostIconButton}" Width="26" Height="26"
-                        IsCancel="True" ToolTip="关闭 (Esc)" Margin="8,0,0,0">
-                    <controls:CrispIcon Kind="Close" IconSize="12"/>
-                </Button>
-                <controls:CrispIcon DockPanel.Dock="Left" Kind="Search" IconSize="16"
-                                    Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,10,0"/>
+                Padding="16,10,12,10" MouseLeftButtonDown="OnHeaderDragMouseDown">
+            <DockPanel>
+                <ui:Button DockPanel.Dock="Right" Appearance="Transparent" Icon="{ui:SymbolIcon Dismiss16}"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           Width="30" Height="30" Padding="0" IsCancel="True" ToolTip="关闭 (Esc)" Margin="8,0,0,0"/>
+                <ui:SymbolIcon DockPanel.Dock="Left" Symbol="Search20" FontSize="16"
+                               Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,10,0"/>
                 <Grid VerticalAlignment="Center">
                     <TextBox x:Name="QueryBox" Background="Transparent" BorderThickness="0"
-                             FontFamily="{StaticResource UiFont}" FontSize="14.5"
+                             FontFamily="{StaticResource UiFont}" FontSize="14"
                              Foreground="{DynamicResource TextPrimaryBrush}" CaretBrush="{DynamicResource TextPrimaryBrush}"
                              VerticalContentAlignment="Center"
                              TextChanged="OnQueryChanged" KeyDown="OnQueryKeyDown"/>
                     <TextBlock x:Name="TxtPlaceholder" Text="输入主机名、IP、分组或标签快速跳转…"
-                               FontSize="14" Foreground="{DynamicResource TextMutedBrush}"
-                               VerticalAlignment="Center" IsHitTestVisible="False" Margin="2,0,0,0"/>
+                               FontSize="13.5" Foreground="{DynamicResource TextMutedBrush}"
+                               VerticalAlignment="Center" IsHitTestVisible="False" Margin="4,0,0,0"/>
                 </Grid>
             </DockPanel>
         </Border>
