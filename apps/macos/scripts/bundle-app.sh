@@ -36,6 +36,9 @@ mkdir -p "$BUNDLE_DIR/Contents/MacOS" "$BUNDLE_DIR/Contents/Resources/helpers"
 cp "$ROOT_DIR/apps/macos/.build/release/PorticoApp" "$BUNDLE_DIR/Contents/MacOS/PorticoApp"
 cp "$ROOT_DIR/target/release/porticod" "$BUNDLE_DIR/Contents/MacOS/porticod"
 cp "$ROOT_DIR/target/release/portico" "$BUNDLE_DIR/Contents/MacOS/portico"
+if [ -f "$ROOT_DIR/apps/macos/Resources/AppIcon.icns" ]; then
+    cp "$ROOT_DIR/apps/macos/Resources/AppIcon.icns" "$BUNDLE_DIR/Contents/Resources/AppIcon.icns"
+fi
 if [ -d "$ROOT_DIR/dist/helpers" ]; then
     cp "$ROOT_DIR/dist/helpers"/portico-sftp-helper-* "$BUNDLE_DIR/Contents/Resources/helpers/" 2>/dev/null || true
 fi
@@ -49,6 +52,8 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" << 'EOF'
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>PorticoApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>io.portico.macos</string>
     <key>CFBundleInfoDictionaryVersion</key>

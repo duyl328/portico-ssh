@@ -4,7 +4,8 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  xmlns:views="clr-namespace:Portico.Windows.Views"
                  xmlns:controls="clr-namespace:Portico.Windows.Controls"
-                 Title="Portico" Width="1280" Height="800" MinWidth="920" MinHeight="580"
+                 Title="Portico" Icon="pack://application:,,,/Assets/Portico.ico"
+                 Width="1280" Height="800" MinWidth="920" MinHeight="580"
                  WindowStartupLocation="CenterScreen"
                  ExtendsContentIntoTitleBar="True"
                  WindowBackdropType="None"
@@ -57,10 +58,15 @@
                     <controls:CrispIcon Kind="Sidebar" IconSize="14.5"/>
                 </Button>
 
-                <Border Width="18" Height="18" CornerRadius="5" Background="{DynamicResource PrimaryBtnBgBrush}" Margin="0,0,7,0">
-                    <controls:CrispIcon Kind="Terminal" IconSize="10.5" StrokeThickness="2.2"
-                                        Foreground="{DynamicResource PrimaryButtonFgBrush}"/>
-                </Border>
+                <!-- Portico J1 Interlocking Fold Vector Brand Mark -->
+                <Viewbox Width="18" Height="18" Margin="0,0,7,0" VerticalAlignment="Center" Stretch="Uniform">
+                    <Canvas Width="128" Height="128">
+                        <Path Fill="{DynamicResource TextPrimaryBrush}"
+                              Data="M 24 72 L 24 30 Q 24 18 36 18 L 92 18 Q 104 18 104 30 L 104 46 L 82 57 L 82 43 Q 82 40 79 40 L 49 40 Q 46 40 46 43 L 46 61 Z"/>
+                        <Path Fill="{DynamicResource TextMutedBrush}"
+                              Data="M 104 56 L 104 98 Q 104 110 92 110 L 36 110 Q 24 110 24 98 L 24 82 L 46 71 L 46 85 Q 46 88 49 88 L 79 88 Q 82 88 82 85 L 82 67 Z"/>
+                    </Canvas>
+                </Viewbox>
                 <TextBlock Text="Portico" FontSize="12.5" FontWeight="SemiBold"
                            Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
             </StackPanel>

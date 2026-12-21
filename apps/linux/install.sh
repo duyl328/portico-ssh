@@ -30,6 +30,7 @@ chmod +x "$BIN_DIR/portico-linux"
 echo "==> [3/3] Installing Freedesktop .desktop entry and icon..."
 cp "$SCRIPT_DIR/data/io.portico.Portico.desktop" "$SHARE_DIR/applications/io.portico.Portico.desktop"
 cp "$SCRIPT_DIR/data/io.portico.Portico.svg" "$SHARE_DIR/icons/hicolor/scalable/apps/io.portico.Portico.svg"
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$SHARE_DIR/icons/hicolor" >/dev/null 2>&1 || true
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$SHARE_DIR/applications" || true
 
 echo "==> Done! Launch with: $BIN_DIR/portico-linux"

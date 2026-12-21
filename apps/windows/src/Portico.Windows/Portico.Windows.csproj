@@ -13,7 +13,12 @@
     <Product>Portico SSH Control Plane</Product>
     <Description>Native WPF desktop shell for Portico SSH Control Plane</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Portico.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\Portico.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="WPF-UI" Version="4.3.0" />

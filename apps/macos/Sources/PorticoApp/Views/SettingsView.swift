@@ -15,6 +15,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                PorticoBrandSettingsBanner()
                 appearanceAndHotkeyCard
                 terminalCard
                 networkPolicyCard

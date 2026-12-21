@@ -13,6 +13,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk  # type: ignore[import-untyped]
 
+from portico_linux import APP_ID
 from portico_linux.daemon import DaemonClient
 from portico_linux.secrets import LinuxKeyStore
 from portico_linux.telemetry import TelemetryTracker, install_crash_hook
@@ -76,7 +77,11 @@ class PorticoMainWindow(Adw.ApplicationWindow):
         sidebar_toolbar = Adw.ToolbarView()
 
         header = Adw.HeaderBar()
-        header.set_title_widget(Adw.WindowTitle(title="Portico", subtitle="SSH Control Plane"))
+        title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        title_box.set_valign(Gtk.Align.CENTER)
+        title_box.append(self._make_brand_icon(20))
+        title_box.append(Adw.WindowTitle(title="Portico", subtitle="SSH Control Plane"))
+        header.set_title_widget(title_box)
 
         btn_add = Gtk.Button(icon_name="list-add-symbolic")
         btn_add.set_tooltip_text("Add Host (Ctrl+N)")
@@ -90,6 +95,7 @@ class PorticoMainWindow(Adw.ApplicationWindow):
         menu.append("Probe All Hosts", "win.probe-all")
         menu.append("Vault & Backup…", "win.unlock-vault")
         menu.append("Preferences", "win.preferences")
+        menu.append("About Portico", "win.about")
 
         menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu)
         menu_btn.set_tooltip_text("Main Menu")
@@ -218,11 +224,41 @@ class PorticoMainWindow(Adw.ApplicationWindow):
             ("add-host", lambda _a, _p: self.open_add_host()),
             ("refresh", lambda _a, _p: self.refresh_active()),
             ("open-terminal", lambda _a, _p: self._open_selected_terminal()),
+            ("about", lambda _a, _p: self.open_about()),
         ]
         for name, cb in actions:
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
             self.add_action(act)
+
+    def _make_brand_icon(self, size: int = 20) -> Gtk.Widget:
+        local_svg = Path(__file__).resolve().parent.parent / "data" / f"{APP_ID}.svg"
+        if local_svg.is_file():
+            img = Gtk.Image.new_from_file(str(local_svg))
+        else:
+            img = Gtk.Image.new_from_icon_name(APP_ID)
+        img.set_pixel_size(size)
+        img.set_valign(Gtk.Align.CENTER)
+        return img
+
+    def open_about(self) -> None:
+        if hasattr(Adw, "AboutDialog"):
+            dlg = Adw.AboutDialog(
+                application_name="Portico",
+                application_icon=APP_ID,
+                version="0.1.0",
+                comments="Native lightweight SSH control plane & AI-safe gateway",
+            )
+            dlg.present(self)
+        else:
+            win = Adw.AboutWindow(
+                transient_for=self,
+                application_name="Portico",
+                application_icon=APP_ID,
+                version="0.1.0",
+                comments="Native lightweight SSH control plane & AI-safe gateway",
+            )
+            win.present()
 
     def show_toast(self, message: str) -> None:
         toast = Adw.Toast(title=message, timeout=3)

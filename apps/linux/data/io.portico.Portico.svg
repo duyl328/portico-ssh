@@ -1,12 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#1c71d8"/>
-      <stop offset="100%" stop-color="#1a5fb4"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#ECEFF4"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0F172A" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0F172A" stop-opacity="0.15"/>
+    </linearGradient>
+    <linearGradient id="arm-primary" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E2128"/>
+      <stop offset="100%" stop-color="#0D0F13"/>
+    </linearGradient>
+    <linearGradient id="arm-secondary" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7B8494"/>
+      <stop offset="100%" stop-color="#4B5362"/>
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
-  <path d="M36 92V44a16 16 0 0 1 16-16h24a16 16 0 0 1 16 16v48" fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="round"/>
-  <path d="M52 92V56a12 12 0 0 1 24 0v36" fill="none" stroke="#99c1f1" stroke-width="8" stroke-linecap="round"/>
-  <circle cx="64" cy="76" r="6" fill="#57e389"/>
+  <!-- Continuous-curvature squircle base -->
+  <path d="M 42 8 L 86 8 C 110 8 120 18 120 42 L 120 86 C 120 110 110 120 86 120 L 42 120 C 18 120 8 110 8 86 L 8 42 C 8 18 18 8 42 8 Z" fill="url(#bg)"/>
+  <path d="M 42 8.75 L 86 8.75 C 109.5 8.75 119.25 18.5 119.25 42 L 119.25 86 C 119.25 109.5 109.5 119.25 86 119.25 L 42 119.25 C 18.5 119.25 8.75 109.5 8.75 86 L 8.75 42 C 8.75 18.5 18.5 8.75 42 8.75 Z" fill="none" stroke="url(#rim)" stroke-width="1.5"/>
+  <!-- 180-degree symmetric diagonal-cut interlocking portico fold -->
+  <path d="M 34 68 L 34 38 Q 34 30 42 30 L 86 30 Q 94 30 94 38 L 94 50 L 78 58 L 78 48.5 Q 78 46 75.5 46 L 52.5 46 Q 50 46 50 48.5 L 50 60 Z" fill="url(#arm-primary)"/>
+  <path d="M 94 60 L 94 90 Q 94 98 86 98 L 42 98 Q 34 98 34 90 L 34 78 L 50 70 L 50 79.5 Q 50 82 52.5 82 L 75.5 82 Q 78 82 78 79.5 L 78 68 Z" fill="url(#arm-secondary)"/>
 </svg>
