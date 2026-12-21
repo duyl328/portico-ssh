@@ -8,7 +8,7 @@ use crate::sftp::{
     SftpClient, exec_on_resolved_host, join_remote_path, normalize_remote_path, open_sftp_for_host,
     parent_remote_path, shell_escape,
 };
-use crate::ssh::{ResolvedAuth, SshSessionPool, generate_ed25519_key, select_endpoint};
+use crate::ssh::{ResolvedAuth, SshSessionPool, generate_ed25519_key};
 use crate::{CoreError, CoreResult};
 
 /// Safe SFTP v3 transfer chunk size (64 KiB).
@@ -80,7 +80,7 @@ pub async fn try_direct_server_to_server<F>(
 where
     F: FnMut(CrossHostProgress) + Send,
 {
-    let tgt_sel = select_endpoint(target_host, Some(Duration::from_millis(2000))).await;
+    let tgt_sel = pool.select_endpoint(target_host, Some(Duration::from_millis(2000))).await;
     let tgt_ep = tgt_sel
         .selected
         .ok_or_else(|| CoreError::Unreachable(target_host.name.clone()))?;

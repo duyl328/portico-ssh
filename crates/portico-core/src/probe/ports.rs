@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use portico_protocol::{Host, ListeningPort};
 
-use crate::ssh::{ResolvedAuth, SshSessionPool, select_endpoint};
+use crate::ssh::{ResolvedAuth, SshSessionPool};
 use crate::{CoreError, CoreResult};
 
 pub fn build_listening_ports_script() -> String {
@@ -52,7 +52,7 @@ pub async fn probe_listening_ports_with_auth(
 ) -> CoreResult<Vec<ListeningPort>> {
     let auth = resolved_auth?;
     let ep_timeout = Duration::from_millis(probe_timeout_ms.clamp(400, 10_000));
-    let selection = select_endpoint(host, Some(ep_timeout)).await;
+    let selection = pool.select_endpoint(host, Some(ep_timeout)).await;
     let ep = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;

@@ -1,32 +1,73 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 
 use chrono::Utc;
 use portico_protocol::{AiActivityEntry, AiActivitySnapshot, AiClientSession};
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-const MAX_ACTIVITY_EVENTS: usize = 80;
+use crate::paths::atomic_write_file;
+
+const MAX_ACTIVITY_EVENTS: usize = 120;
+const MAX_COMMAND_COUNTS: usize = 400;
 const MAX_PREVIEW_LINES: usize = 18;
 const MAX_PREVIEW_LINE_CHARS: usize = 200;
 const SESSION_STALE_SECS: i64 = 180; // 3 min without heartbeat or calls
+const ACTIVITY_STORE_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedActivity {
+    version: u32,
+    total_calls: u64,
+    #[serde(default)]
+    events: Vec<AiActivityEntry>,
+    #[serde(default)]
+    command_counts: HashMap<String, u32>,
+}
 
 #[derive(Default)]
 struct ActivityInner {
     sessions: HashMap<String, AiClientSession>,
     events: VecDeque<AiActivityEntry>,
     total_calls: u64,
+    command_counts: HashMap<String, u32>,
 }
 
-/// In-memory tracker for live MCP/CLI AI sessions and recent audited AI tool invocations
-/// (capturing both what the AI invoked and a concise preview of what it received back).
+/// Tracker for live MCP/CLI AI sessions, persisted audited AI tool invocations
+/// (capturing both what the AI invoked and a concise preview of what it received back),
+/// and command frequency counters used for automatic snippet distillation.
 #[derive(Default)]
 pub struct AiActivityTracker {
+    path: Option<PathBuf>,
     inner: Mutex<ActivityInner>,
 }
 
 impl AiActivityTracker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Loads persisted AI activity history & command frequency counters from disk.
+    /// Gracefully starts empty if the file does not exist or cannot be parsed.
+    pub fn load(path: PathBuf) -> Self {
+        let mut inner = ActivityInner::default();
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(doc) = serde_json::from_str::<PersistedActivity>(&raw) {
+                inner.total_calls = doc.total_calls;
+                let mut events = doc.events;
+                if events.len() > MAX_ACTIVITY_EVENTS {
+                    let drop_n = events.len() - MAX_ACTIVITY_EVENTS;
+                    events.drain(0..drop_n);
+                }
+                inner.events = events.into();
+                inner.command_counts = doc.command_counts;
+            }
+        }
+        Self {
+            path: Some(path),
+            inner: Mutex::new(inner),
+        }
     }
 
     pub async fn register_session(
@@ -110,6 +151,32 @@ impl AiActivityTracker {
             guard.events.pop_front();
         }
         guard.events.push_back(entry);
+        self.persist_locked(&guard);
+    }
+
+    /// Increments the persisted execution counter for a normalized command and returns the new count.
+    pub async fn increment_command_count(&self, normalized_cmd: &str) -> u32 {
+        let mut guard = self.inner.lock().await;
+        if guard.command_counts.len() >= MAX_COMMAND_COUNTS
+            && !guard.command_counts.contains_key(normalized_cmd)
+        {
+            if let Some(evict_key) = guard
+                .command_counts
+                .iter()
+                .min_by_key(|(_, v)| **v)
+                .map(|(k, _)| k.clone())
+            {
+                guard.command_counts.remove(&evict_key);
+            }
+        }
+        let count = guard
+            .command_counts
+            .entry(normalized_cmd.to_string())
+            .and_modify(|c| *c = c.saturating_add(1))
+            .or_insert(1);
+        let new_count = *count;
+        self.persist_locked(&guard);
+        new_count
     }
 
     pub async fn snapshot(&self, limit: usize) -> AiActivitySnapshot {
@@ -135,7 +202,24 @@ impl AiActivityTracker {
     }
 
     pub async fn clear_events(&self) {
-        self.inner.lock().await.events.clear();
+        let mut guard = self.inner.lock().await;
+        guard.events.clear();
+        self.persist_locked(&guard);
+    }
+
+    fn persist_locked(&self, guard: &ActivityInner) {
+        let Some(ref path) = self.path else {
+            return;
+        };
+        let doc = PersistedActivity {
+            version: ACTIVITY_STORE_VERSION,
+            total_calls: guard.total_calls,
+            events: guard.events.iter().cloned().collect(),
+            command_counts: guard.command_counts.clone(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&doc) {
+            let _ = atomic_write_file(path, &bytes, true);
+        }
     }
 }
 
@@ -226,5 +310,39 @@ mod tests {
         tracker.unregister_session(&sess.session_id).await;
         let snap2 = tracker.snapshot(10).await;
         assert!(snap2.active_sessions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn persists_events_and_command_counts_across_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ai_activity.json");
+
+        let tracker = AiActivityTracker::load(file.clone());
+        tracker
+            .record_event(AiActivityEntry {
+                id: Uuid::new_v4(),
+                timestamp: Utc::now(),
+                session_id: None,
+                source: "mcp".into(),
+                host: Some("gpu-box".into()),
+                action: "exec".into(),
+                command: "df -h / && free -h".into(),
+                risk: RiskLevel::ReadOnly,
+                status: "ok".into(),
+                duration_ms: 42,
+                result_summary: "ok".into(),
+                result_preview: vec!["Filesystem Size Used".into()],
+                output_ref: None,
+            })
+            .await;
+        assert_eq!(tracker.increment_command_count("df -h / && free -h").await, 1);
+        assert_eq!(tracker.increment_command_count("df -h / && free -h").await, 2);
+
+        let reloaded = AiActivityTracker::load(file);
+        let snap = reloaded.snapshot(10).await;
+        assert_eq!(snap.total_calls, 1);
+        assert_eq!(snap.recent_events.len(), 1);
+        assert_eq!(snap.recent_events[0].command, "df -h / && free -h");
+        assert_eq!(reloaded.increment_command_count("df -h / && free -h").await, 3);
     }
 }

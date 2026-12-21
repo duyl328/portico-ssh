@@ -55,6 +55,10 @@ impl AppPaths {
         self.data_dir.join("commands.json")
     }
 
+    pub fn tunnels_file(&self) -> PathBuf {
+        self.data_dir.join("tunnels.json")
+    }
+
     pub fn vault_file(&self) -> PathBuf {
         self.data_dir.join("vault.portico.json")
     }
@@ -65,6 +69,10 @@ impl AppPaths {
 
     pub fn ai_config_file(&self) -> PathBuf {
         self.data_dir.join("ai_policy.json")
+    }
+
+    pub fn ai_activity_file(&self) -> PathBuf {
+        self.data_dir.join("ai_activity.json")
     }
 
     pub fn stats_dir(&self) -> PathBuf {

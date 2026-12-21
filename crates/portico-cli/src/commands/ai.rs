@@ -169,6 +169,9 @@ pub enum AiAction {
         /// If approval is required, immediately show a lightweight native OS dialog (no Desktop GUI required)
         #[arg(long)]
         prompt: bool,
+        /// Return immediately with `pending_approval` instead of waiting for user click in Portico popup
+        #[arg(long)]
+        no_wait: bool,
         #[arg(long)]
         source: Option<String>,
     },
@@ -327,6 +330,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 expected_hash,
                 approval_id,
                 source: source.or_else(|| Some("cli-ai".into())),
+                wait_approval_secs: Some(120),
             };
             let res: AiFsPatchResponse = client
                 .call("ai.fs_patch", serde_json::to_value(req)?)
@@ -348,6 +352,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 backup_path,
                 approval_id,
                 source: source.or_else(|| Some("cli-ai".into())),
+                wait_approval_secs: Some(120),
             };
             let res: AiFsPatchResponse = client
                 .call("ai.fs_undo", serde_json::to_value(req)?)
@@ -412,6 +417,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 params: parsed,
                 approval_id,
                 source: source.or_else(|| Some("cli-ai".into())),
+                wait_approval_secs: Some(120),
             };
             let res: AiExecResponse = client
                 .call("ai.run_atomic", serde_json::to_value(req)?)
@@ -429,6 +435,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
             propagate_exit_code,
             approval_id,
             prompt,
+            no_wait,
             source,
         } => {
             let mut req = AiExecRequest {
@@ -441,6 +448,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 raw,
                 approval_id,
                 source: source.or_else(|| Some("cli-ai".into())),
+                wait_approval_secs: if prompt || no_wait { Some(0) } else { Some(120) },
             };
             let res: AiExecResponse = client
                 .call("ai.exec", serde_json::to_value(&req)?)
@@ -511,6 +519,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 timeout_secs,
                 approval_id,
                 source: source.or_else(|| Some("cli-ai".into())),
+                wait_approval_secs: Some(120),
             };
             let res: AiAsyncJobStatus = client
                 .call("ai.exec_start", serde_json::to_value(req)?)

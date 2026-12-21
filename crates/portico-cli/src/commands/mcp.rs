@@ -274,6 +274,7 @@ async fn handle_tool_call(
         "portico_fs_patch" => {
             if let Some(obj) = args.as_object_mut() {
                 obj.entry("source").or_insert_with(|| json!(session.client_label));
+                obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
             }
             client
                 .call("ai.fs_patch", args)
@@ -283,6 +284,7 @@ async fn handle_tool_call(
         "portico_fs_undo" => {
             if let Some(obj) = args.as_object_mut() {
                 obj.entry("source").or_insert_with(|| json!(session.client_label));
+                obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
             }
             client
                 .call("ai.fs_undo", args)
@@ -308,6 +310,7 @@ async fn handle_tool_call(
         "portico_run_atomic" => {
             if let Some(obj) = args.as_object_mut() {
                 obj.entry("source").or_insert_with(|| json!(session.client_label));
+                obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
             }
             client
                 .call("ai.run_atomic", args)
@@ -317,6 +320,7 @@ async fn handle_tool_call(
         "portico_exec" => {
             if let Some(obj) = args.as_object_mut() {
                 obj.entry("source").or_insert_with(|| json!(session.client_label));
+                obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
             }
             client
                 .call("ai.exec", args)
@@ -326,6 +330,7 @@ async fn handle_tool_call(
         "portico_exec_start" => {
             if let Some(obj) = args.as_object_mut() {
                 obj.entry("source").or_insert_with(|| json!(session.client_label));
+                obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
             }
             client
                 .call("ai.exec_start", args)

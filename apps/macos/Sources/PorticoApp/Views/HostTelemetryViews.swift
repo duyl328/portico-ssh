@@ -210,9 +210,40 @@ struct HostTelemetrySection: View {
         let totalDiskRatio: Double? = totalDiskBytes > 0 ? usageRatio(used: usedDiskBytes, total: totalDiskBytes) : nil
 
         return VStack(alignment: .leading, spacing: 12) {
-            Text("实时资源采样")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(PorticoTheme.textSecondary)
+            HStack(alignment: .center, spacing: 10) {
+                Text("实时资源采样")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+
+                Spacer()
+
+                if let net = snapshot.network {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(PorticoTheme.healthy)
+                            Text(formatNetworkSpeed(net.rx_bytes_per_sec))
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(PorticoTheme.textPrimary)
+                        }
+
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(PorticoTheme.gpuRingFill)
+                            Text(formatNetworkSpeed(net.tx_bytes_per_sec))
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(PorticoTheme.textPrimary)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(PorticoTheme.cardBg, in: Capsule())
+                    .overlay(Capsule().strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
+                    .help("实时整机网络吞吐（非环回网卡汇总）· 累计 ↓ \(formatBytes(net.rx_bytes_total)) / ↑ \(formatBytes(net.tx_bytes_total))")
+                }
+            }
 
             // Horizontal Ring-Left / Details-Right 3-card layout
             HStack(spacing: 12) {

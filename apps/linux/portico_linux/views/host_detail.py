@@ -280,6 +280,25 @@ class HostDetailView(Gtk.ScrolledWindow):
                 )
             )
 
+        net = (snap or {}).get("network")
+        if net:
+            rx_bps = net.get("rx_bytes_per_sec")
+            tx_bps = net.get("tx_bytes_per_sec")
+            rx_tot = net.get("rx_bytes_total") or 0
+            tx_tot = net.get("tx_bytes_total") or 0
+            if rx_bps is not None and tx_bps is not None:
+                net_val = f"↓{format_bytes(rx_bps)}/s ↑{format_bytes(tx_bps)}/s"
+            else:
+                net_val = "Sampling…"
+            grid.append(
+                self._metric_card(
+                    "NETWORK",
+                    net_val,
+                    f"Total ↓ {format_bytes(rx_tot)} · ↑ {format_bytes(tx_tot)}",
+                    None,
+                )
+            )
+
         self._root.append(grid)
 
         # --- Additional Mounts ---
