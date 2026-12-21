@@ -15,7 +15,7 @@ use crate::sftp::wire::{
     SftpAttrs, format_mode_permissions, join_remote_path, normalize_remote_path,
     parent_remote_path, parse_owner_group_from_longname, shell_escape,
 };
-use crate::ssh::{ResolvedAuth, SftpTransportMode, SshSessionPool, select_endpoint};
+use crate::ssh::{ResolvedAuth, SftpTransportMode, SshSessionPool};
 use crate::{CoreError, CoreResult};
 
 const DEFAULT_SFTP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -29,7 +29,7 @@ pub async fn open_exec_channel_for_host(
     if let Some(channel) = pool.try_open_cached_session_channel(host.id, timeout).await {
         return Ok(channel);
     }
-    let selection = select_endpoint(host, Some(Duration::from_millis(2500))).await;
+    let selection = pool.select_endpoint(host, Some(Duration::from_millis(2500))).await;
     let ep = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
@@ -176,7 +176,7 @@ pub async fn exec_on_resolved_host(
     {
         return Ok(out);
     }
-    let selection = select_endpoint(host, Some(Duration::from_millis(2500))).await;
+    let selection = pool.select_endpoint(host, Some(Duration::from_millis(2500))).await;
     let ep = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;

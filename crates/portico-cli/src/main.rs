@@ -66,6 +66,8 @@ pub enum Command {
     Cp(commands::cp::CpArgs),
     /// Inspect, pause, resume, or cancel background resumable transfers
     Transfer(commands::cp::TransferArgs),
+    /// Manage persisted SSH port-forwarding rules (`-L`, `-R`, `-D` SOCKS5)
+    Tunnel(commands::tunnel::TunnelArgs),
     /// Internal SSH_ASKPASS callback helper (reads PORTICO_ASKPASS_TOKEN)
     #[command(hide = true)]
     Askpass,
@@ -108,12 +110,16 @@ async fn main() {
             Command::Fs(args) => commands::fs::run(args, &paths, json).await,
             Command::Cp(args) => commands::cp::run_cp(args, &paths, json).await,
             Command::Transfer(args) => commands::cp::run_transfer(args, &paths, json).await,
+            Command::Tunnel(args) => commands::tunnel::run(args, &paths, json).await,
             Command::Askpass => commands::connect::run_askpass(&paths).await,
         }
     }
     .await;
 
     if let Err(err) = result {
+        if let client::CliError::SilentExit(code) = err {
+            std::process::exit(code);
+        }
         if json {
             let payload = serde_json::json!({ "error": err.to_string() });
             eprintln!("{payload}");

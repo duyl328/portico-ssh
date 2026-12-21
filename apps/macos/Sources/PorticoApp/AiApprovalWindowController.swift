@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Standalone floating macOS security-prompt window (`NSPanel`) for AI approvals.
-/// Appears independently above the user's current IDE/workspace without dragging the full
-/// Portico main window to the foreground or colliding with embedded SwiftUI `.sheet` modals.
+/// Compact, non-activating floating macOS HUD panel (`NSPanel`) for AI approvals.
+/// Floats quietly in the upper-right corner above the user's current IDE without activating
+/// Portico or pulling the main Portico window into the foreground.
 @MainActor
 final class AiApprovalWindowController: NSObject, NSWindowDelegate {
     static let shared = AiApprovalWindowController()
@@ -38,12 +38,12 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
         let targetPanel = ensurePanel(with: contentView)
         hostingController?.rootView = contentView
 
-        // Size panel cleanly to the SwiftUI view's fitting size.
+        // Size panel cleanly to the compact SwiftUI card's fitting size.
         if let hc = hostingController {
             hc.view.layoutSubtreeIfNeeded()
             let fit = hc.view.fittingSize
-            let width = max(540, fit.width)
-            let height = max(280, fit.height)
+            let width = max(416, fit.width)
+            let height = max(172, fit.height)
             var frame = targetPanel.frame
             if abs(frame.width - width) > 2 || abs(frame.height - height) > 2 {
                 let topY = frame.maxY
@@ -54,14 +54,13 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
         }
 
         if !wasVisible {
-            centerOnActiveScreen(targetPanel)
+            positionTopRightOnActiveScreen(targetPanel)
         }
 
         if forceFront || !wasVisible {
+            // Non-activating orderFrontRegardless floats ONLY this small HUD card
+            // and NEVER activates or raises the Portico main window!
             targetPanel.orderFrontRegardless()
-            targetPanel.makeKeyAndOrderFront(nil)
-            // Activate only when the user clicks or a brand-new approval pops, without unhiding main window.
-            NSApp.activate(ignoringOtherApps: true)
         }
     }
 
@@ -72,23 +71,20 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
 
         let hc = NSHostingController(rootView: rootView)
         let p = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 340),
-            styleMask: [.titled, .closable, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: 416, height: 220),
+            styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered,
             defer: false
         )
-        p.title = "Portico 安全确认"
-        p.titleVisibility = .hidden
-        p.titlebarAppearsTransparent = true
+        p.title = "Portico 操作确认"
         p.isMovableByWindowBackground = true
         p.isFloatingPanel = true
+        p.becomesKeyOnlyIfNeeded = true
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
         p.level = .floating
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        p.standardWindowButton(.closeButton)?.isHidden = true
-        p.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        p.standardWindowButton(.zoomButton)?.isHidden = true
+        p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
         p.contentViewController = hc
@@ -99,7 +95,7 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
         return p
     }
 
-    private func centerOnActiveScreen(_ window: NSWindow) {
+    private func positionTopRightOnActiveScreen(_ window: NSWindow) {
         let mouseLoc = NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { NSMouseInRect(mouseLoc, $0.frame, false) })
             ?? NSScreen.main
@@ -109,9 +105,9 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
             return
         }
         let size = window.frame.size
-        let x = visible.midX - size.width / 2
-        // Slightly above optical center (like Spotlight / 1Password / Touch ID prompt).
-        let y = visible.midY - size.height / 2 + visible.height * 0.06
+        let margin: CGFloat = 20
+        let x = visible.maxX - size.width - margin
+        let y = visible.maxY - size.height - margin
         window.setFrameOrigin(NSPoint(x: x, y: y))
     }
 

@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use portico_core::CoreError;
+use portico_core::ai::ApprovalWaitOutcome;
 use portico_core::ai::remote_dev::{
     apply_text_patch, build_atomic_write_b64_command, build_fs_fetch_b64_command,
     build_fs_search_command, build_fs_undo_command, build_repo_status_command, decode_fetched_b64,
@@ -12,7 +13,7 @@ use portico_core::ai::remote_dev_win::{
     build_win_atomic_write_b64_command, build_win_fs_fetch_b64_command, build_win_fs_search_command,
     build_win_fs_undo_command, build_win_repo_status_command,
 };
-use portico_core::ssh::{resolve_host_auth, select_endpoint};
+use portico_core::ssh::resolve_host_auth;
 use portico_protocol::{
     AiExecStatus, AiFsPatchRequest, AiFsPatchResponse, AiFsSearchRequest, AiFsSearchResponse,
     AiFsUndoRequest, AiRepoStatusResponse, AiTunnelOpenRequest, ApprovalState, RiskLevel,
@@ -120,7 +121,10 @@ async fn handle_tunnel_open(
     req: AiTunnelOpenRequest,
 ) -> Result<portico_protocol::AiTunnelInfo, CoreError> {
     let host = resolve_host_fuzzy(state, &req.host).await?;
-    let selection = select_endpoint(&host, Some(Duration::from_millis(2500))).await;
+    let selection = state
+        .ssh_pool
+        .select_endpoint(&host, Some(Duration::from_millis(2500)))
+        .await;
     let endpoint = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
@@ -375,33 +379,55 @@ async fn handle_fs_patch(
                 }
             }
         } else {
-            let rec = state
+            let wait_secs = req.wait_approval_secs.unwrap_or(0).min(300);
+            match state
                 .approvals
-                .create_pending(
+                .create_and_wait(
                     host.name.clone(),
                     approval_key,
                     RiskLevel::Controlled,
                     format!("Patch remote file '{target_path}' ({replacements} replacement(s))"),
                     host.profile.cautions.clone(),
                     req.source.clone(),
+                    Duration::from_secs(wait_secs),
                 )
-                .await;
-            return Ok(AiFsPatchResponse {
-                status: AiExecStatus::PendingApproval,
-                host: host.name,
-                path: target_path,
-                backup_path: Some(backup_path),
-                old_hash,
-                new_hash: None,
-                replacements,
-                diff_preview,
-                approval_id: Some(rec.id),
-                reason: Some("L2 approval required to modify remote file.".into()),
-                action_hint: Some(format!(
-                    "Ask user to approve in Portico Desktop or run `portico approval approve {}`, then re-run fs_patch with approval_id={}.",
-                    rec.id, rec.id
-                )),
-            });
+                .await
+            {
+                ApprovalWaitOutcome::Approved(_) => {}
+                ApprovalWaitOutcome::Rejected(rec) => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::Rejected,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: None,
+                        old_hash,
+                        new_hash: None,
+                        replacements,
+                        diff_preview,
+                        approval_id: Some(rec.id),
+                        reason: Some("Patch was rejected by the user.".into()),
+                        action_hint: Some("Do not retry rejected patches.".into()),
+                    });
+                }
+                ApprovalWaitOutcome::TimedOut(rec) => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::PendingApproval,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: Some(backup_path),
+                        old_hash,
+                        new_hash: None,
+                        replacements,
+                        diff_preview,
+                        approval_id: Some(rec.id),
+                        reason: Some("L2 approval required to modify remote file.".into()),
+                        action_hint: Some(format!(
+                            "Approve in Portico popup or run `portico approval approve {}`, then re-run fs_patch with approval_id={}.",
+                            rec.id, rec.id
+                        )),
+                    });
+                }
+            }
         }
     }
 
@@ -520,33 +546,55 @@ async fn handle_fs_undo(
                 }
             }
         } else {
-            let rec = state
+            let wait_secs = req.wait_approval_secs.unwrap_or(0).min(300);
+            match state
                 .approvals
-                .create_pending(
+                .create_and_wait(
                     host.name.clone(),
                     approval_key,
                     RiskLevel::Controlled,
                     format!("Restore '{target_path}' from backup '{backup_path}'"),
                     host.profile.cautions.clone(),
                     req.source.clone(),
+                    Duration::from_secs(wait_secs),
                 )
-                .await;
-            return Ok(AiFsPatchResponse {
-                status: AiExecStatus::PendingApproval,
-                host: host.name,
-                path: target_path,
-                backup_path: Some(backup_path),
-                old_hash: None,
-                new_hash: None,
-                replacements: 0,
-                diff_preview: Vec::new(),
-                approval_id: Some(rec.id),
-                reason: Some("L2 approval required to restore remote backup.".into()),
-                action_hint: Some(format!(
-                    "Ask user to approve in Portico Desktop or run `portico approval approve {}` and re-run with approval_id.",
-                    rec.id
-                )),
-            });
+                .await
+            {
+                ApprovalWaitOutcome::Approved(_) => {}
+                ApprovalWaitOutcome::Rejected(rec) => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::Rejected,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: Some(backup_path),
+                        old_hash: None,
+                        new_hash: None,
+                        replacements: 0,
+                        diff_preview: Vec::new(),
+                        approval_id: Some(rec.id),
+                        reason: Some("Undo was rejected by user.".into()),
+                        action_hint: None,
+                    });
+                }
+                ApprovalWaitOutcome::TimedOut(rec) => {
+                    return Ok(AiFsPatchResponse {
+                        status: AiExecStatus::PendingApproval,
+                        host: host.name,
+                        path: target_path,
+                        backup_path: Some(backup_path),
+                        old_hash: None,
+                        new_hash: None,
+                        replacements: 0,
+                        diff_preview: Vec::new(),
+                        approval_id: Some(rec.id),
+                        reason: Some("L2 approval required to restore remote backup.".into()),
+                        action_hint: Some(format!(
+                            "Approve in Portico popup or run `portico approval approve {}` and re-run with approval_id.",
+                            rec.id
+                        )),
+                    });
+                }
+            }
         }
     }
 

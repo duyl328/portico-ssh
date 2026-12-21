@@ -261,7 +261,9 @@ struct HostFormSheet: View {
                             .font(PorticoTheme.monoSmall)
                             .onChange(of: endpoints[0].address) { _, newValue in
                                 if testState != .idle { testState = .idle }
-                                if newValue.contains(" ") || newValue.contains("@") {
+                                let singleColonHostPort = newValue.filter({ $0 == ":" }).count == 1
+                                    && newValue.split(separator: ":").last.map({ $0.allSatisfy(\.isNumber) && !$0.isEmpty }) == true
+                                if newValue.contains(" ") || newValue.contains("@") || singleColonHostPort {
                                     parseQuickSsh(newValue)
                                 }
                             }
@@ -768,7 +770,9 @@ struct HostFormSheet: View {
     }
 
     private func parseQuickSsh(_ raw: String) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "ssh://", with: "")
         guard !trimmed.isEmpty else { return }
         let tokens = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         var parsedPort: String?
@@ -780,18 +784,37 @@ struct HostFormSheet: View {
                 idx += 2
                 continue
             }
+            if tok.hasPrefix("-p"), tok.count > 2, tok.dropFirst(2).allSatisfy(\.isNumber) {
+                parsedPort = String(tok.dropFirst(2))
+                idx += 1
+                continue
+            }
             if tok == "-i", idx + 1 < tokens.count {
                 authMode = .keyFile
                 identityFile = tokens[idx + 1]
                 idx += 2
                 continue
             }
-            if tok.contains("@") && !tok.hasPrefix("-") {
-                let parts = tok.split(separator: "@", maxSplits: 1).map(String.init)
-                if parts.count == 2 {
-                    username = parts[0]
-                    if !endpoints.isEmpty { endpoints[0].address = parts[1] }
-                    if name.trimmingCharacters(in: .whitespaces).isEmpty { name = parts[1] }
+            if !tok.hasPrefix("-") && tok != "ssh" {
+                var hostPart = tok
+                if tok.contains("@") {
+                    let parts = tok.split(separator: "@", maxSplits: 1).map(String.init)
+                    if parts.count == 2 {
+                        username = parts[0]
+                        hostPart = parts[1]
+                    }
+                }
+                // Split `host:port` (excluding bare IPv6 literals with >1 colons)
+                if hostPart.filter({ $0 == ":" }).count == 1 {
+                    let hp = hostPart.split(separator: ":", maxSplits: 1).map(String.init)
+                    if hp.count == 2, !hp[1].isEmpty, hp[1].allSatisfy(\.isNumber) {
+                        hostPart = hp[0]
+                        parsedPort = hp[1]
+                    }
+                }
+                if !endpoints.isEmpty && (tok.contains("@") || parsedPort != nil || tokens.count == 1) {
+                    endpoints[0].address = hostPart
+                    if name.trimmingCharacters(in: .whitespaces).isEmpty { name = hostPart }
                 }
             }
             idx += 1

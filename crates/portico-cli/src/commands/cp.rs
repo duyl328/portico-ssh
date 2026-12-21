@@ -75,6 +75,9 @@ pub async fn run_cp(args: CpArgs, paths: &AppPaths, json_out: bool) -> CliResult
         (None, Some((dst_host, dst_dir))) => {
             let abs = std::fs::canonicalize(&args.source)
                 .map_err(|_| CliError::Message(format!("local path not found: {}", args.source)))?;
+            let scp_semantics = abs.is_file()
+                && !dst_dir.ends_with('/')
+                && !dst_dir.ends_with('\\');
             client
                 .call(
                     "transfer.upload",
@@ -83,7 +86,8 @@ pub async fn run_cp(args: CpArgs, paths: &AppPaths, json_out: bool) -> CliResult
                         "local_path": abs.to_string_lossy(),
                         "remote_dir": dst_dir,
                         "conflict_policy": conflict,
-                        "exclude": args.exclude
+                        "exclude": args.exclude,
+                        "scp_semantics": scp_semantics
                     }),
                 )
                 .await?

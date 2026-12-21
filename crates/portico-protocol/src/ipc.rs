@@ -9,11 +9,15 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     "hosts",
     "vault",
     "auth_cascade",
+    "proxy_jump",
     "ai_bridge",
     "ai_async_exec",
     "approval_handover",
     "sftp_pipelined",
     "transfers",
+    "tunnels_persistent",
+    "socks5_dynamic",
+    "commands_full_crud",
     "telemetry",
     "telemetry_verbose_config",
 ];
@@ -77,6 +81,10 @@ pub struct DaemonStatus {
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary_path: Option<String>,
+    #[serde(default)]
+    pub active_async_jobs: usize,
+    #[serde(default)]
+    pub active_transfers: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

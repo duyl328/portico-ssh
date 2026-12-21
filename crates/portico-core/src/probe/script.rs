@@ -6,6 +6,7 @@ pub struct ProbeScriptOptions {
     pub collect_docker_stats: bool,
     pub include_static_hw: bool,
     pub has_prev_cpu_sample: bool,
+    pub has_prev_net_sample: bool,
 }
 
 impl Default for ProbeScriptOptions {
@@ -16,6 +17,7 @@ impl Default for ProbeScriptOptions {
             collect_docker_stats: true,
             include_static_hw: true,
             has_prev_cpu_sample: false,
+            has_prev_net_sample: false,
         }
     }
 }
@@ -28,8 +30,11 @@ pub fn build_probe_script(collect_gpu: bool, collect_docker: bool) -> String {
         collect_docker_stats: collect_docker,
         include_static_hw: true,
         has_prev_cpu_sample: false,
+        has_prev_net_sample: false,
     })
 }
+
+const POSIX_NET_SNIPPET: &str = "if [ -r /proc/uptime ]; then printf 'NET_UPTIME=%s\\n' \"$(cat /proc/uptime 2>/dev/null || true)\"; elif command -v perl >/dev/null 2>&1; then printf 'NET_TS_MS=%s\\n' \"$(perl -MTime::HiRes=time -e 'printf \"%.0f\\n\", time()*1000' 2>/dev/null || true)\"; fi; if [ -r /proc/net/dev ]; then echo 'NET_TOOL=proc'; cat /proc/net/dev 2>/dev/null || true; elif [ \"$(uname -s 2>/dev/null)\" = 'Darwin' ] && command -v netstat >/dev/null 2>&1; then echo 'NET_TOOL=darwin_netstat'; netstat -ibn 2>/dev/null || true; fi";
 
 /// Builds an adaptive read-only POSIX sh probe command:
 /// - Skips remote `sleep` entirely when a prior Linux `/proc/stat` counter is cached in `porticod`
@@ -39,8 +44,14 @@ pub fn build_probe_script(collect_gpu: bool, collect_docker: bool) -> String {
 pub fn build_probe_script_with_options(opts: ProbeScriptOptions) -> String {
     let mut parts = vec![
         "PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.orbstack/bin:$HOME/.docker/bin\"".to_string(),
-        "echo '---PORTICO:SYS---'".to_string(),
     ];
+    if !opts.has_prev_net_sample {
+        // Capture an early counter snapshot on the first probe so real-time RX/TX speed
+        // is immediately available on frame 1 (using the natural SYS/CPU/MEM/DISK/Docker span).
+        parts.push("echo '---PORTICO:NET_PRE---'".to_string());
+        parts.push(POSIX_NET_SNIPPET.to_string());
+    }
+    parts.push("echo '---PORTICO:SYS---'".to_string());
 
     if opts.include_static_hw {
         parts.push("if [ -r /etc/os-release ]; then grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null || true; elif command -v sw_vers >/dev/null 2>&1; then printf 'PRETTY_NAME=%s %s\\n' \"$(sw_vers -productName 2>/dev/null)\" \"$(sw_vers -productVersion 2>/dev/null)\"; else uname -s 2>/dev/null; fi".to_string());
@@ -137,6 +148,13 @@ pub fn build_probe_script_with_options(opts: ProbeScriptOptions) -> String {
         }
     }
 
+    // Emit the post-probe network counters at the very end to maximize the in-script delta window.
+    if !opts.has_prev_net_sample && opts.has_prev_cpu_sample {
+        parts.push("sleep 0.12 2>/dev/null || true".to_string());
+    }
+    parts.push("echo '---PORTICO:NET---'".to_string());
+    parts.push(POSIX_NET_SNIPPET.to_string());
+
     // Wrap strictly in single-quoted `sh -c '...'` so the remote login shell (bash/zsh/fish/csh)
     // never prematurely expands `$HOME`, `$(...)`, or local shell variables before POSIX `sh` runs.
     let body = parts.join("; ").replace('\'', "'\\''");
@@ -153,9 +171,19 @@ pub fn build_windows_probe_script(opts: ProbeScriptOptions) -> String {
         "$ErrorActionPreference='SilentlyContinue'",
         "$ProgressPreference='SilentlyContinue'",
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8",
+    ];
+    if !opts.has_prev_net_sample {
+        lines.extend([
+            "Write-Output '---PORTICO:NET_PRE---'",
+            "Write-Output 'NET_TOOL=win_net'",
+            "Write-Output ('NET_TS_MS='+[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())",
+            "$ns0=Get-NetAdapterStatistics -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'Loopback|vEthernet' }; if($ns0){ $rx0=($ns0 | Measure-Object ReceivedBytes -Sum).Sum; $tx0=($ns0 | Measure-Object SentBytes -Sum).Sum; Write-Output ([string][int64]$rx0+'|'+[string][int64]$tx0) }",
+        ]);
+    }
+    lines.extend([
         "$os=Get-CimInstance Win32_OperatingSystem",
         "$cpu=Get-CimInstance Win32_Processor | Select-Object -First 1",
-    ];
+    ]);
 
     if opts.include_static_hw {
         lines.extend([
@@ -194,8 +222,15 @@ pub fn build_windows_probe_script(opts: ProbeScriptOptions) -> String {
         ]);
     }
 
+    lines.extend([
+        "Write-Output '---PORTICO:NET---'",
+        "Write-Output 'NET_TOOL=win_net'",
+        "Write-Output ('NET_TS_MS='+[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())",
+        "$ns=Get-NetAdapterStatistics -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'Loopback|vEthernet' }; if($ns){ $rx=($ns | Measure-Object ReceivedBytes -Sum).Sum; $tx=($ns | Measure-Object SentBytes -Sum).Sum; Write-Output ([string][int64]$rx+'|'+[string][int64]$tx) }",
+    ]);
+
     let ps = lines.join("; ");
     let utf16_bytes: Vec<u8> = ps.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     let encoded = base64::engine::general_purpose::STANDARD.encode(utf16_bytes);
-    format!("powershell -NoProfile -NonInteractive -EncodedCommand {encoded}")
+    format!("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand {encoded}")
 }

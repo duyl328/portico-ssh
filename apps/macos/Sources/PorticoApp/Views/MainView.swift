@@ -209,7 +209,7 @@ struct MainView: View {
                         store.openPendingApprovalSheet()
                     } label: {
                         HStack(spacing: 7) {
-                            Image(systemName: LocalDeviceKeyStore.biometricDescriptor().icon)
+                            Image(systemName: "shield.lefthalf.filled")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(PorticoTheme.warn)
                             Text("待审批 AI 请求 (\(store.pendingApprovals.count))")
@@ -510,12 +510,26 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(spacing: 2) {
                 ForEach(SidebarSection.primaryItems) { item in
+                    let rowBadge: String? = {
+                        if item == .containers && store.totalContainerCount > 0 {
+                            return "\(store.totalContainerCount)"
+                        }
+                        if item == .ai {
+                            return store.aiSidebarBadge
+                        }
+                        return nil
+                    }()
+                    let rowDot: Color? = {
+                        guard item == .ai else { return nil }
+                        if !store.pendingApprovals.isEmpty { return PorticoTheme.warn }
+                        return store.hasActiveAiConnection ? PorticoTheme.healthy : nil
+                    }()
                     SidebarRowButton(
                         title: item.title,
                         symbol: item.symbol,
                         isSelected: !isShowingTerminal && nav.activeSection == item,
-                        badge: item == .containers && store.totalContainerCount > 0 ? "\(store.totalContainerCount)" : nil,
-                        dotColor: nil
+                        badge: rowBadge,
+                        dotColor: rowDot
                     ) {
                         withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
                             store.fullScreenTerminalSessionId = nil
@@ -618,18 +632,6 @@ struct MainView: View {
                 .padding(.bottom, 6)
 
             VStack(spacing: 2) {
-                SidebarRowButton(
-                    title: store.aiSidebarTitle,
-                    symbol: "sparkles",
-                    isSelected: store.showAiActivitySheet,
-                    badge: store.aiSidebarBadge,
-                    dotColor: store.hasActiveAiConnection
-                        ? PorticoTheme.healthy
-                        : (!store.pendingApprovals.isEmpty ? PorticoTheme.warn : nil)
-                ) {
-                    store.showAiActivitySheet = true
-                }
-
                 ForEach(SidebarSection.footerItems) { item in
                     SidebarRowButton(
                         title: item.title,
@@ -775,8 +777,10 @@ struct MainView: View {
             VaultView(store: store)
         case .settings:
             SettingsView(store: store)
-        case .snippets, .ai:
-            SecondarySectionView(store: store, section: nav.activeSection)
+        case .snippets:
+            AiCommandsRegistryView(store: store)
+        case .ai:
+            AiActivitySheet(store: store, isEmbeddedPage: true)
         }
     }
 }

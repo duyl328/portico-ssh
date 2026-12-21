@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use portico_protocol::{Host, ListeningPort};
 
-use crate::ssh::{ResolvedAuth, SshSessionPool, select_endpoint};
+use crate::ssh::{ResolvedAuth, SshSessionPool};
 use crate::{CoreError, CoreResult};
 
 pub fn build_listening_ports_script() -> String {
@@ -52,7 +52,7 @@ pub async fn probe_listening_ports_with_auth(
 ) -> CoreResult<Vec<ListeningPort>> {
     let auth = resolved_auth?;
     let ep_timeout = Duration::from_millis(probe_timeout_ms.clamp(400, 10_000));
-    let selection = select_endpoint(host, Some(ep_timeout)).await;
+    let selection = pool.select_endpoint(host, Some(ep_timeout)).await;
     let ep = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
@@ -559,7 +559,7 @@ aihot-web-1|127.0.0.1:3000->3000/tcp, 192.168.1.100:3000->3000/tcp
         assert_eq!(ports[4].port, 445);
 
         let script = build_windows_listening_ports_script();
-        assert!(script.starts_with("powershell -NoProfile -NonInteractive -EncodedCommand "));
+        assert!(script.starts_with("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand "));
         assert!(script.is_ascii());
     }
 }

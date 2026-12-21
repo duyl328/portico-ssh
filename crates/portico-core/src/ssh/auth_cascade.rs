@@ -13,7 +13,9 @@ use crate::CoreError;
 #[cfg(unix)]
 use crate::ssh::auth_discovery::score_key_relevance;
 use crate::ssh::auth_discovery::{AuthCandidatePlan, AuthCascadeOptions, MatchedCredential};
-use crate::ssh::client::{PorticoClientHandler, ResolvedAuth, open_ssh_handshake};
+use crate::ssh::client::{
+    PorticoClientHandler, ResolvedAuth, SshSessionPool, open_ssh_handshake,
+};
 
 pub struct AuthenticatedCascade {
     pub handle: Handle<PorticoClientHandler>,
@@ -46,21 +48,62 @@ pub async fn connect_ssh_with_cascade(
     keepalive_count_max: u32,
     idle_timeout_secs: u64,
 ) -> CascadeOutcome {
+    connect_ssh_with_cascade_in_pool(
+        None,
+        host,
+        address,
+        port,
+        plan,
+        options,
+        keepalive_interval_secs,
+        keepalive_count_max,
+        idle_timeout_secs,
+    )
+    .await
+}
+
+/// Runs the full 4-tier SSH authentication cascade against `(address, port)`, honoring
+/// `host.proxy_jump` whenever `pool` is provided.
+#[allow(clippy::too_many_arguments)]
+pub async fn connect_ssh_with_cascade_in_pool(
+    pool: Option<&SshSessionPool>,
+    host: &Host,
+    address: &str,
+    port: u16,
+    plan: &AuthCandidatePlan,
+    options: AuthCascadeOptions,
+    keepalive_interval_secs: u64,
+    keepalive_count_max: u32,
+    idle_timeout_secs: u64,
+) -> CascadeOutcome {
     let mut handshakes_used = 0usize;
     let max_handshakes = options.max_handshakes.max(1);
 
-    let open_fresh = || {
-        open_ssh_handshake(
-            &host.name,
-            address,
-            port,
-            host.fingerprint.clone(),
-            options.trust_new_fingerprint,
-            options.timeout,
-            keepalive_interval_secs,
-            keepalive_count_max,
-            idle_timeout_secs,
-        )
+    let open_fresh = || async {
+        if let Some(p) = pool {
+            p.open_handshake_for_host(
+                host,
+                address,
+                port,
+                host.fingerprint.clone(),
+                options.trust_new_fingerprint,
+                options.timeout,
+            )
+            .await
+        } else {
+            open_ssh_handshake(
+                &host.name,
+                address,
+                port,
+                host.fingerprint.clone(),
+                options.trust_new_fingerprint,
+                options.timeout,
+                keepalive_interval_secs,
+                keepalive_count_max,
+                idle_timeout_secs,
+            )
+            .await
+        }
     };
 
     let (mut handle, mut observed) = match open_fresh().await {

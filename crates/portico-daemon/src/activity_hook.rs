@@ -1,13 +1,17 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use chrono::Utc;
 use portico_core::CoreError;
-use portico_protocol::{AiActivityEntry, RiskLevel};
+use portico_protocol::{AiActivityEntry, CreateAtomicCommandInput, RiskLevel};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::state::DaemonState;
+
+const AUTO_PROMOTE_THRESHOLD: u32 = 2;
 
 /// Handles `ai.session_*` and `ai.activity*` RPCs for live AI connection observability.
 pub async fn dispatch(
@@ -142,6 +146,16 @@ pub async fn record_ai_rpc_call(
         ),
     };
 
+    let should_consider_promote = action == "exec"
+        && status == "ok"
+        && result
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("exit_code"))
+            .and_then(|v| v.as_i64())
+            == Some(0);
+    let cmd_for_promote = command.clone();
+
     state
         .ai_activity
         .record_event(AiActivityEntry {
@@ -160,6 +174,166 @@ pub async fn record_ai_rpc_call(
             output_ref,
         })
         .await;
+
+    if should_consider_promote {
+        maybe_auto_promote_command(state, &cmd_for_promote).await;
+    }
+}
+
+async fn maybe_auto_promote_command(state: &Arc<DaemonState>, raw_cmd: &str) {
+    let normalized = normalize_command_for_promote(raw_cmd);
+    if !is_auto_promotable_command(&normalized) {
+        return;
+    }
+    let count = state.ai_activity.increment_command_count(&normalized).await;
+    if count < AUTO_PROMOTE_THRESHOLD {
+        return;
+    }
+
+    let mut commands = state.commands.write().await;
+    let already_exists = commands
+        .list_commands()
+        .iter()
+        .any(|c| normalize_command_for_promote(&c.command_template) == normalized);
+    if already_exists {
+        return;
+    }
+
+    let base_name = build_auto_command_name(&normalized);
+    let name = if commands.find_command(&base_name).is_some() {
+        let mut h = DefaultHasher::new();
+        normalized.hash(&mut h);
+        format!("{base_name}-{:04x}", h.finish() & 0xffff)
+    } else {
+        base_name
+    };
+
+    let _ = commands.add_command(CreateAtomicCommandInput {
+        name,
+        description: format!("自动沉淀（AI 已成功执行 {count} 次）"),
+        risk_level: RiskLevel::ReadOnly,
+        command_template: normalized,
+        params: Vec::new(),
+        target_tags: vec!["auto".into()],
+    });
+}
+
+fn normalize_command_for_promote(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_auto_promotable_command(cmd: &str) -> bool {
+    if cmd.len() < 10 || cmd.len() > 220 || cmd.contains('\n') || cmd.contains('\r') {
+        return false;
+    }
+    let lower = cmd.to_ascii_lowercase();
+    // Never auto-save commands containing credentials, tokens, or ephemeral temp paths.
+    for blocked in [
+        "password",
+        "passwd",
+        "secret",
+        "token=",
+        "api_key",
+        "apikey",
+        "authorization:",
+        "bearer ",
+        "-----begin",
+        "/tmp/",
+        "/var/tmp/",
+    ] {
+        if lower.contains(blocked) {
+            return false;
+        }
+    }
+    // Only auto-distill strictly read-only / diagnostic commands; never auto-save mutations.
+    for mutating in [
+        "sudo ",
+        "rm ",
+        "mv ",
+        "cp ",
+        "chmod ",
+        "chown ",
+        "dd ",
+        "mkfs",
+        "reboot",
+        "shutdown",
+        "kill ",
+        "pkill ",
+        "killall ",
+        "tee ",
+        " >",
+        ">>",
+        "git push",
+        "git reset",
+        "git checkout",
+        "docker rm",
+        "docker stop",
+        "docker kill",
+        "docker restart",
+        "systemctl restart",
+        "systemctl stop",
+        "systemctl start",
+        "apt install",
+        "apt remove",
+        "yum install",
+        "pip install",
+        "npm install",
+    ] {
+        if lower.contains(mutating) {
+            return false;
+        }
+    }
+    // Skip trivial one-word / noisy shell lookups.
+    let first = lower.split_whitespace().next().unwrap_or("");
+    if matches!(
+        first,
+        "ls" | "ll"
+            | "pwd"
+            | "whoami"
+            | "id"
+            | "uname"
+            | "date"
+            | "echo"
+            | "printf"
+            | "cd"
+            | "cat"
+            | "head"
+            | "tail"
+            | "true"
+            | "false"
+            | "sleep"
+            | "which"
+            | "type"
+            | "hostname"
+            | "clear"
+            | "exit"
+    ) {
+        return false;
+    }
+    true
+}
+
+fn build_auto_command_name(cmd: &str) -> String {
+    let tokens: Vec<String> = cmd
+        .split_whitespace()
+        .map(|tok| {
+            tok.chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>()
+                .to_ascii_lowercase()
+        })
+        .filter(|t| !t.is_empty() && t.len() >= 2 && !t.chars().all(|c| c.is_ascii_digit()))
+        .take(2)
+        .collect();
+    if tokens.is_empty() {
+        let mut h = DefaultHasher::new();
+        cmd.hash(&mut h);
+        format!("auto-cmd-{:04x}", h.finish() & 0xffff)
+    } else {
+        let slug = tokens.join("-");
+        let clipped: String = slug.chars().take(28).collect();
+        format!("auto-{clipped}")
+    }
 }
 
 fn summarize_request_command(action: &str, params: &Value) -> String {
@@ -226,7 +400,9 @@ fn summarize_request_command(action: &str, params: &Value) -> String {
             params.get("start_line").and_then(|v| v.as_u64()).unwrap_or(1)
         ),
         "run_atomic" => format!("run-atomic {}", str_field("command")),
-        "exec" => str_field("command").to_string(),
+        "exec" | "exec_start" => str_field("command").to_string(),
+        "exec_poll" => format!("poll {}", str_field("job_id")),
+        "exec_cancel" => format!("cancel {}", str_field("job_id")),
         _ => action.to_string(),
     }
 }
@@ -423,4 +599,34 @@ fn default_mcp() -> String {
 
 const fn default_limit() -> usize {
     50
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_promote_filter_keeps_safe_reusable_and_blocks_noise_or_mutations() {
+        assert!(is_auto_promotable_command("df -h / && free -h"));
+        assert!(is_auto_promotable_command("docker ps --format '{{.Names}} {{.Status}}'"));
+        assert!(is_auto_promotable_command("nvidia-smi --query-gpu=name,utilization.gpu --format=csv"));
+
+        // Trivial or too short
+        assert!(!is_auto_promotable_command("ls -la /var/log"));
+        assert!(!is_auto_promotable_command("pwd"));
+        assert!(!is_auto_promotable_command("echo hello world"));
+        // Secrets or ephemeral paths
+        assert!(!is_auto_promotable_command("curl -H 'Authorization: Bearer xyz' http://127.0.0.1:8080"));
+        assert!(!is_auto_promotable_command("grep ERROR /tmp/oneoff.log"));
+        // Mutating / destructive
+        assert!(!is_auto_promotable_command("sudo systemctl restart nginx"));
+        assert!(!is_auto_promotable_command("docker restart my-web"));
+        assert!(!is_auto_promotable_command("rm -rf ./dist/old"));
+    }
+
+    #[test]
+    fn builds_clean_auto_command_slugs() {
+        assert_eq!(build_auto_command_name("df -h / && free -h"), "auto-df-free");
+        assert_eq!(build_auto_command_name("docker ps --format table"), "auto-docker-ps");
+    }
 }

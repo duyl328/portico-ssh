@@ -1,15 +1,85 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 
-/// Encodes a PowerShell script as UTF-16LE Base64 for `powershell -EncodedCommand`
-/// with UTF-8 stdout forced so Windows `cmd.exe` and GBK locales never mangle quotes or Unicode.
+/// Encodes an internal Portico PowerShell helper script as UTF-16LE Base64 for
+/// `powershell -OutputFormat Text -EncodedCommand` with UTF-8 stdout forced so Windows
+/// `cmd.exe` and GBK locales never emit CLIXML or mangle quotes/Unicode.
 pub fn encode_powershell(ps_body: &str) -> String {
     let full = format!(
         "$ErrorActionPreference='SilentlyContinue'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; {ps_body}"
     );
     let utf16: Vec<u8> = full.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     let encoded = B64.encode(utf16);
-    format!("powershell -NoProfile -NonInteractive -EncodedCommand {encoded}")
+    format!("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand {encoded}")
+}
+
+/// Encodes a user/agent command for Windows PowerShell without suppressing command errors
+/// (`$ErrorActionPreference` stays default so real stderr failures surface cleanly instead of
+/// returning silent exit=1 with 0 lines), while forcing `-OutputFormat Text` and UTF-8 output.
+pub fn encode_powershell_user_command(ps_body: &str) -> String {
+    let full = format!(
+        "$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; {ps_body}"
+    );
+    let utf16: Vec<u8> = full.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = B64.encode(utf16);
+    format!("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand {encoded}")
+}
+
+/// Strips Windows PowerShell `#< CLIXML` XML envelopes if a remote host still emits CLIXML on stderr
+/// (e.g. parse-time errors or legacy InformationRecord/Progress streams), extracting plain text lines.
+pub fn strip_powershell_clixml(input: &str) -> String {
+    if !input.contains("#< CLIXML") && !input.contains("<Objs Version=\"1.1.0.1\"") {
+        return input.to_string();
+    }
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in input.lines() {
+        let trimmed = line.trim();
+        if trimmed == "#< CLIXML" {
+            continue;
+        }
+        if trimmed.contains("<Objs ") && trimmed.contains("schemas.microsoft.com/powershell") {
+            let extracted = extract_clixml_strings(trimmed);
+            if !extracted.is_empty() {
+                out_lines.push(extracted);
+            }
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+    out_lines.join("\n")
+}
+
+fn extract_clixml_strings(xml: &str) -> String {
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some(s_start) = rest.find("<S ") {
+        let after_tag_start = &rest[s_start + 3..];
+        let Some(tag_end) = after_tag_start.find('>') else {
+            break;
+        };
+        let attrs = &after_tag_start[..tag_end];
+        let body_start = &after_tag_start[tag_end + 1..];
+        let Some(close_idx) = body_start.find("</S>") else {
+            break;
+        };
+        let payload = &body_start[..close_idx];
+        rest = &body_start[close_idx + 4..];
+        // Skip noisy PowerShell progress records.
+        if attrs.contains("S=\"progress\"") {
+            continue;
+        }
+        let decoded = payload
+            .replace("_x000D__x000A_", "\n")
+            .replace("_x000A_", "\n")
+            .replace("_x000D_", "")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&");
+        out.push_str(&decoded);
+    }
+    out.trim().to_string()
 }
 
 /// Normalizes SFTP-style `/C:/Users/alice` or forward-slash paths to native Windows paths (`C:\Users\alice`).
@@ -221,11 +291,12 @@ pub fn wrap_win_command_with_context(
 ) -> String {
     let has_cwd = cwd.map(str::trim).filter(|s| !s.is_empty()).is_some();
     let has_boot = env_bootstrap.map(str::trim).filter(|s| !s.is_empty()).is_some();
+    let trimmed_cmd = command.trim_start();
     if !has_cwd
         && !has_boot
-        && command
-            .trim_start()
-            .starts_with("powershell -NoProfile -NonInteractive -EncodedCommand ")
+        && (trimmed_cmd.starts_with("powershell -NoProfile -NonInteractive -EncodedCommand ")
+            || trimmed_cmd
+                .starts_with("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand "))
     {
         return command.to_string();
     }
@@ -237,7 +308,7 @@ pub fn wrap_win_command_with_context(
         parts.push(boot.to_string());
     }
     parts.push(command.to_string());
-    encode_powershell(&parts.join("; "))
+    encode_powershell_user_command(&parts.join("; "))
 }
 
 #[cfg(test)]
@@ -255,7 +326,31 @@ mod tests {
     #[test]
     fn encodes_powershell_commands_as_pure_ascii_base64() {
         let cmd = build_win_fs_read_with_hash_command("/C:/Users/alice/测试.txt", 1, 50);
-        assert!(cmd.starts_with("powershell -NoProfile -NonInteractive -EncodedCommand "));
+        assert!(cmd.starts_with("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand "));
         assert!(cmd.is_ascii());
+    }
+
+    #[test]
+    fn user_command_wrapper_does_not_suppress_errors() {
+        let wrapped = wrap_win_command_with_context("Get-Item C:\\missing", None, None);
+        let b64 = wrapped
+            .strip_prefix("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ")
+            .expect("expected OutputFormat Text EncodedCommand prefix");
+        let bytes = B64.decode(b64).unwrap();
+        let u16s: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let decoded = String::from_utf16(&u16s).unwrap();
+        assert!(!decoded.contains("ErrorActionPreference='SilentlyContinue'"));
+        assert!(decoded.contains("Get-Item C:\\missing"));
+    }
+
+    #[test]
+    fn strips_powershell_clixml_to_plain_text() {
+        let raw = "#< CLIXML\n<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><S S=\"Error\">boom &amp; fail_x000D__x000A_</S><S S=\"progress\">ignore me</S></Objs>";
+        let cleaned = strip_powershell_clixml(raw);
+        assert_eq!(cleaned, "boom & fail");
+        assert!(!cleaned.contains("CLIXML"));
     }
 }

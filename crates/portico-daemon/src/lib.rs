@@ -8,6 +8,7 @@ pub mod sftp_dispatch;
 pub mod state;
 pub mod telemetry_dispatch;
 pub mod transport;
+pub mod tunnel_dispatch;
 
 pub use state::DaemonState;
 pub use transport::DaemonServer;

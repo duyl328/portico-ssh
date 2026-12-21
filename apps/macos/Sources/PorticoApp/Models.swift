@@ -37,13 +37,93 @@ struct WorkspaceProfile: Codable, Equatable, Hashable, Identifiable {
     var test_cmd: String?
 }
 
+struct AtomicParamSpecModel: Codable, Equatable, Hashable {
+    var name: String
+    var description: String
+    var required: Bool
+    var default_value: String?
+}
+
 struct AtomicCommandModel: Codable, Equatable, Identifiable {
     let id: String
     let name: String
     let description: String
     let risk_level: String
     let command_template: String
+    let params: [AtomicParamSpecModel]?
     let target_tags: [String]?
+}
+
+struct PlaybookStepModel: Codable, Equatable, Hashable {
+    let command_id: String
+    let stop_on_error: Bool?
+}
+
+struct PlaybookModel: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let description: String
+    let steps: [PlaybookStepModel]
+    let target_tags: [String]?
+}
+
+struct PolicyRuleModel: Codable, Equatable, Identifiable {
+    let id: String
+    let pattern: String
+    let risk_level: String
+    let reason: String?
+}
+
+struct PortForwardRuleModel: Codable, Equatable, Identifiable {
+    let id: String
+    let host_id: String
+    let host_name: String
+    let kind: String
+    let label: String
+    let bind_address: String
+    let local_port: UInt16
+    let remote_host: String
+    let remote_port: UInt16
+    let target_host_id: String?
+    let auto_start: Bool
+    let created_at: String
+
+    var kindFlag: String {
+        switch kind {
+        case "remote": return "-R"
+        case "dynamic_socks5": return "-D"
+        default: return "-L"
+        }
+    }
+
+    var kindLabel: String {
+        switch kind {
+        case "remote": return "远程暴露 (-R)"
+        case "dynamic_socks5": return "SOCKS5 (-D)"
+        default: return "本地映射 (-L)"
+        }
+    }
+
+    var routeDescription: String {
+        switch kind {
+        case "dynamic_socks5":
+            return "SOCKS5 \(bind_address):\(local_port) → \(host_name)"
+        case "remote":
+            return "\(host_name):\(remote_port) ← \(remote_host):\(local_port)"
+        default:
+            return "\(bind_address):\(local_port) → \(host_name) (\(remote_host):\(remote_port))"
+        }
+    }
+}
+
+struct PortForwardRuleStatusModel: Codable, Equatable, Identifiable {
+    let rule: PortForwardRuleModel
+    let active: Bool
+    let active_connections: UInt64
+    let access_url: String
+    let last_error: String?
+
+    var id: String { rule.id }
 }
 
 struct HostProfile: Codable, Equatable, Hashable {
@@ -139,6 +219,7 @@ struct HostSnapshot: Codable, Equatable {
     let memory: UsageBytes?
     let disks: [DiskUsage]
     let gpus: [GpuUsage]
+    let network: NetworkThroughput?
     let containers: [ContainerSummary]
     let docker_error: String?
     let error: String?
@@ -218,6 +299,27 @@ struct GpuUsage: Codable, Equatable, Identifiable {
     let memory_used_mb: UInt64?
     let memory_total_mb: UInt64?
     let temperature_celsius: Double?
+}
+
+struct NetworkThroughput: Codable, Equatable {
+    let rx_bytes_per_sec: Double?
+    let tx_bytes_per_sec: Double?
+    let rx_bytes_total: UInt64
+    let tx_bytes_total: UInt64
+}
+
+func formatNetworkSpeed(_ bytesPerSec: Double?) -> String {
+    guard let bps = bytesPerSec, bps >= 0 else { return "—" }
+    if bps >= 1024 * 1024 * 1024 {
+        return String(format: "%.1f GB/s", bps / (1024 * 1024 * 1024))
+    }
+    if bps >= 1024 * 1024 {
+        return String(format: "%.1f MB/s", bps / (1024 * 1024))
+    }
+    if bps >= 1024 {
+        return String(format: "%.1f KB/s", bps / 1024)
+    }
+    return String(format: "%.0f B/s", bps)
 }
 
 struct ContainerSummary: Codable, Equatable, Identifiable {
@@ -396,9 +498,15 @@ struct DaemonStatus: Codable, Equatable {
     let vault_unlocked: Bool
     let capabilities: [String]?
     let binary_path: String?
+    let active_async_jobs: Int?
+    let active_transfers: Int?
 
     func supports(_ capability: String) -> Bool {
         capabilities?.contains(capability) ?? false
+    }
+
+    var hasActiveBackgroundWork: Bool {
+        (active_async_jobs ?? 0) > 0 || (active_transfers ?? 0) > 0
     }
 }
 
@@ -664,17 +772,17 @@ struct AgentInstallReportModel: Codable, Equatable {
 }
 
 enum AiApprovalBiometricPolicy: String, CaseIterable, Identifiable {
-    case all = "all"
-    case highRiskOnly = "high_risk_only"
     case off = "off"
+    case highRiskOnly = "high_risk_only"
+    case all = "all"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .all: return "全部 AI 审批"
-        case .highRiskOnly: return "仅 L3 高危"
-        case .off: return "关闭指纹"
+        case .off: return "一键点击批准（默认）"
+        case .highRiskOnly: return "仅 L3 高危需指纹"
+        case .all: return "全部审批需指纹"
         }
     }
 

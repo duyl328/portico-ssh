@@ -322,6 +322,41 @@ async fn full_phase2_ai_overview_service_compaction_and_approval_flow() {
     assert_eq!(ok_res.status, AiExecStatus::Ok);
     assert!(ok_res.lines.iter().any(|l| l.contains("restarted nginx ok")));
 
+    // 5c. Blocking wait-for-approval: agent calls ai.run_atomic with wait_approval_secs=10;
+    //     human clicks Approve while the call is waiting -> same RPC auto-resumes & returns Ok!
+    let sock_wait = sock.clone();
+    let waiting_call = tokio::spawn(async move {
+        rpc(
+            &sock_wait,
+            130,
+            "ai.run_atomic",
+            json!({
+                "host": "macmini",
+                "command": "restart-svc",
+                "params": { "svc": "nginx" },
+                "wait_approval_secs": 10
+            }),
+        )
+        .await
+    });
+    let mut waited_id = None;
+    for _ in 0..40 {
+        let lr = rpc(&sock, 131, "approval.list", json!({ "only_pending": true })).await;
+        let items: Vec<ApprovalRecord> = serde_json::from_value(lr.result.unwrap()).unwrap();
+        if let Some(found) = items.into_iter().find(|r| r.command.contains("systemctl restart")) {
+            waited_id = Some(found.id);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let waited_id = waited_id.expect("waiting approval should appear in queue");
+    let dec2 = rpc(&sock, 132, "approval.decide", json!({ "id": waited_id, "approve": true })).await;
+    assert!(dec2.error.is_none());
+    let resumed_resp = waiting_call.await.unwrap();
+    let resumed: AiExecResponse = serde_json::from_value(resumed_resp.result.unwrap()).unwrap();
+    assert_eq!(resumed.status, AiExecStatus::Ok);
+    assert!(resumed.lines.iter().any(|l| l.contains("restarted nginx ok")));
+
     let _ = rpc(&sock, 14, "daemon.stop", json!({})).await;
     task.await.unwrap();
 }

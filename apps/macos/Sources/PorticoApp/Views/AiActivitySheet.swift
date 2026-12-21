@@ -8,17 +8,22 @@ import SwiftUI
 /// 4. One-click incremental Skill + MCP installer for detected local Agents
 struct AiActivitySheet: View {
     @ObservedObject var store: AppStore
+    var isEmbeddedPage: Bool = false
     @Environment(\.dismiss) private var dismiss
 
     enum Tab: String, CaseIterable {
         case activity = "调用记录"
-        case commands = "原子指令"
+        case commands = "指令与策略"
         case agents = "本机 Agent"
+    }
+
+    private var visibleTabs: [Tab] {
+        isEmbeddedPage ? [.activity, .agents] : Tab.allCases
     }
 
     @State private var activeTab: Tab = .activity
     @State private var selectedEventId: String?
-    @State private var selectedCommandHostId: String?
+    @State private var prefillCommandTemplate: String?
 
     private var selectedEvent: AiActivityEntryModel? {
         if let id = selectedEventId,
@@ -42,37 +47,41 @@ struct AiActivitySheet: View {
                 agentsContent
             }
         }
-        .frame(width: 820, height: 560)
-        .background(PorticoTheme.modalBg)
+        .frame(
+            minWidth: isEmbeddedPage ? nil : 820,
+            maxWidth: isEmbeddedPage ? .infinity : 820,
+            minHeight: isEmbeddedPage ? nil : 560,
+            maxHeight: isEmbeddedPage ? .infinity : 560
+        )
+        .background(isEmbeddedPage ? PorticoTheme.workspaceBg : PorticoTheme.modalBg)
         .task {
             await store.pollPendingApprovals()
             await store.refreshDetectedAgents()
-            await store.refreshAtomicCommands()
-            if selectedCommandHostId == nil {
-                selectedCommandHostId = store.selectedHostId ?? store.hosts.first?.id
-            }
+            await store.refreshCommandsAndPolicies()
         }
     }
 
     private var headerBar: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(store.hasActiveAiConnection ? PorticoTheme.healthy : PorticoTheme.textTertiary.opacity(0.45))
-                    .frame(width: 8, height: 8)
-                Text("AI 桥接与实时调用")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(PorticoTheme.textPrimary)
+            if !isEmbeddedPage {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(store.hasActiveAiConnection ? PorticoTheme.healthy : PorticoTheme.textTertiary.opacity(0.45))
+                        .frame(width: 8, height: 8)
+                    Text("AI 桥接与实时调用")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(PorticoTheme.textPrimary)
+                }
             }
 
             Picker("", selection: $activeTab) {
-                ForEach(Tab.allCases, id: \.self) { tab in
+                ForEach(visibleTabs, id: \.self) { tab in
                     Text(tab.rawValue).tag(tab)
                 }
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 244)
+            .frame(width: isEmbeddedPage ? 196 : 244)
 
             Spacer()
 
@@ -90,102 +99,20 @@ struct AiActivitySheet: View {
             .pickerStyle(.menu)
             .frame(width: 170)
 
-            Button("完成") {
-                dismiss()
+            if !isEmbeddedPage {
+                Button("完成") {
+                    dismiss()
+                }
+                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
             }
-            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.vertical, isEmbeddedPage ? 10 : 14)
     }
 
-    // MARK: - Tab 2: Saved Atomic Commands Registry
+    // MARK: - Tab 2: Atomic Commands, Playbooks & Safety Policy Rules
     private var commandsContent: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Text("目标主机")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(PorticoTheme.textSecondary)
-                Picker("", selection: Binding(
-                    get: { selectedCommandHostId ?? store.hosts.first?.id ?? "" },
-                    set: { selectedCommandHostId = $0 }
-                )) {
-                    ForEach(store.hosts) { h in
-                        Text(h.name).tag(h.id)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 200)
-                Spacer()
-                Text("共 \(store.atomicCommands.count) 条原子指令（人机共享）")
-                    .font(.system(size: 11))
-                    .foregroundStyle(PorticoTheme.textTertiary)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 10)
-            Rectangle().fill(PorticoTheme.divider).frame(height: 1)
-
-            if store.atomicCommands.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "command")
-                        .font(.system(size: 26, weight: .light))
-                        .foregroundStyle(PorticoTheme.textTertiary)
-                    Text("尚未沉淀原子指令")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(PorticoTheme.textSecondary)
-                    Text("可通过 `portico cmd add` 保存高频排障命令，桌面端与 AI Agent 会自动共享同一套指令库。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(PorticoTheme.textTertiary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach(store.atomicCommands) { cmd in
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(cmd.name)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(PorticoTheme.textPrimary)
-                                        Text(cmd.risk_level.uppercased())
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(PorticoTheme.subBg, in: Capsule())
-                                            .foregroundStyle(PorticoTheme.textSecondary)
-                                    }
-                                    Text(cmd.description.isEmpty ? cmd.command_template : cmd.description)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(PorticoTheme.textSecondary)
-                                    Text(cmd.command_template)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(PorticoTheme.textTertiary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                Button("执行") {
-                                    if let hid = selectedCommandHostId ?? store.hosts.first?.id,
-                                       let target = store.hosts.first(where: { $0.id == hid })
-                                    {
-                                        Task { await store.runAtomicCommand(cmd, on: target) }
-                                    }
-                                }
-                                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                                .disabled(store.hosts.isEmpty)
-                            }
-                            .padding(12)
-                            .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
-                            )
-                        }
-                    }
-                    .padding(18)
-                }
-            }
-        }
+        AiCommandsRegistryView(store: store, prefillTemplate: $prefillCommandTemplate)
     }
 
     // MARK: - Tab 1: Active Sessions + Chronological Activity Inspector
@@ -270,11 +197,11 @@ struct AiActivitySheet: View {
 
             if !store.pendingApprovals.isEmpty {
                 Button {
-                    dismiss()
+                    if !isEmbeddedPage { dismiss() }
                     store.openPendingApprovalSheet()
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: LocalDeviceKeyStore.biometricDescriptor().icon)
+                        Image(systemName: "shield.lefthalf.filled")
                             .font(.system(size: 11))
                         Text("处理待审批 (\(store.pendingApprovals.count))")
                     }
@@ -447,7 +374,7 @@ struct AiActivitySheet: View {
 
                         if let hostObj = store.hostMatchingName(item.host) {
                             Button {
-                                dismiss()
+                                if !isEmbeddedPage { dismiss() }
                                 Task { await store.launchExternalTerminal(for: hostObj) }
                             } label: {
                                 HStack(spacing: 4) {
@@ -460,6 +387,28 @@ struct AiActivitySheet: View {
                         }
 
                         Spacer()
+
+                        if item.action == "exec" {
+                            Button("一键收藏片段") {
+                                if isEmbeddedPage {
+                                    let autoName = Self.deriveSnippetName(from: item.command)
+                                    Task {
+                                        _ = await store.saveAtomicCommand(
+                                            name: autoName,
+                                            description: "自动收藏自 \(item.source) @ \(item.host ?? "主机")",
+                                            riskLevel: item.risk,
+                                            template: item.command,
+                                            params: [],
+                                            tags: []
+                                        )
+                                    }
+                                } else {
+                                    prefillCommandTemplate = item.command
+                                    activeTab = .commands
+                                }
+                            }
+                            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                        }
 
                         if item.action == "exec" && !item.isHighRisk {
                             let token = item.command
@@ -559,8 +508,25 @@ struct AiActivitySheet: View {
                     )
                 }
             }
+            .frame(maxWidth: 920, alignment: .leading)
             .padding(20)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
+    }
+
+    static func deriveSnippetName(from command: String) -> String {
+        let tokens = command
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+            .prefix(2)
+            .map { tok -> String in
+                let cleaned = tok.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+                return cleaned
+            }
+            .filter { !$0.isEmpty }
+        let base = tokens.isEmpty ? "cmd" : tokens.joined(separator: "-")
+        let suffix = String(UUID().uuidString.prefix(4)).lowercased()
+        return "\(String(base.prefix(22)))-\(suffix)"
     }
 
     private func statusChip(_ label: String, active: Bool) -> some View {

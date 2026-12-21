@@ -4,23 +4,47 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use portico_core::ai::{AiActivityTracker, ApprovalQueue, OutputBufferStore};
 use portico_core::paths::atomic_write_file;
-use portico_core::ssh::{AskpassStore, IsolatedAgentRegistry, SshSessionPool, TunnelManager};
+use portico_core::ssh::{
+    AskpassStore, BoxFuture, IsolatedAgentRegistry, JumpHop, JumpResolver, SshSessionPool,
+    TunnelManager, resolve_jump_chain_from_hosts,
+};
 use portico_core::{
-    AppPaths, CommandStore, CoreResult, HostStore, TelemetryHub, TransferManager, VaultManager,
+    AppPaths, CommandStore, CoreResult, HostStore, TelemetryHub, TransferManager, TunnelRuleStore,
+    VaultManager,
 };
 use portico_protocol::{
-    AiApprovalMode, AiApprovalPolicyConfig, DAEMON_CAPABILITIES, DaemonStatus, HostId,
+    AiApprovalMode, AiApprovalPolicyConfig, DAEMON_CAPABILITIES, DaemonStatus, Host, HostId,
     HostSnapshot, NetworkPolicy, PROTOCOL_VERSION,
 };
 use tokio::sync::{RwLock, watch};
 
 use crate::async_exec::AsyncJobRegistry;
 
+struct DaemonJumpResolver {
+    hosts: Arc<RwLock<HostStore>>,
+    vault: Arc<RwLock<VaultManager>>,
+}
+
+impl JumpResolver for DaemonJumpResolver {
+    fn resolve_hops<'a>(
+        &'a self,
+        host: &'a Host,
+        timeout: std::time::Duration,
+    ) -> BoxFuture<'a, CoreResult<Vec<JumpHop>>> {
+        Box::pin(async move {
+            let host_list: Vec<Host> = self.hosts.read().await.list().to_vec();
+            let vault = self.vault.read().await;
+            resolve_jump_chain_from_hosts(host, &host_list, &vault, timeout).await
+        })
+    }
+}
+
 pub struct DaemonState {
     pub paths: AppPaths,
-    pub hosts: RwLock<HostStore>,
+    pub hosts: Arc<RwLock<HostStore>>,
     pub commands: RwLock<CommandStore>,
-    pub vault: RwLock<VaultManager>,
+    pub tunnel_rules: RwLock<TunnelRuleStore>,
+    pub vault: Arc<RwLock<VaultManager>>,
     pub network_policy: RwLock<NetworkPolicy>,
     pub ai_approval_mode: RwLock<AiApprovalMode>,
     pub ssh_pool: Arc<SshSessionPool>,
@@ -43,24 +67,31 @@ pub struct DaemonState {
 impl DaemonState {
     pub fn load(paths: AppPaths) -> CoreResult<(Arc<Self>, watch::Receiver<bool>)> {
         paths.ensure_dirs()?;
-        let hosts = HostStore::load(paths.hosts_file())?;
+        let hosts = Arc::new(RwLock::new(HostStore::load(paths.hosts_file())?));
         let commands = CommandStore::load(paths.commands_file())?;
-        let vault = VaultManager::new(paths.vault_file());
+        let tunnel_rules = TunnelRuleStore::load(paths.tunnels_file())?;
+        let vault = Arc::new(RwLock::new(VaultManager::new(paths.vault_file())));
         let network_policy = load_network_policy(&paths.network_config_file());
         let ai_approval_mode = load_ai_approval_mode(&paths.ai_config_file());
         let ssh_pool = Arc::new(SshSessionPool::new());
+        ssh_pool.set_jump_resolver(Arc::new(DaemonJumpResolver {
+            hosts: Arc::clone(&hosts),
+            vault: Arc::clone(&vault),
+        }));
         ssh_pool.set_keepalive(
             network_policy.keepalive_interval_secs,
             network_policy.keepalive_count_max,
         );
         let telemetry = TelemetryHub::open(paths.stats_dir(), paths.logs_dir())?;
+        let ai_activity = AiActivityTracker::load(paths.ai_activity_file());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let state = Arc::new(Self {
             paths,
-            hosts: RwLock::new(hosts),
+            hosts,
             commands: RwLock::new(commands),
-            vault: RwLock::new(vault),
+            tunnel_rules: RwLock::new(tunnel_rules),
+            vault,
             network_policy: RwLock::new(network_policy),
             ai_approval_mode: RwLock::new(ai_approval_mode),
             ssh_pool,
@@ -71,7 +102,7 @@ impl DaemonState {
             askpass: AskpassStore::new(),
             output_buffer: OutputBufferStore::new(),
             approvals: ApprovalQueue::new(),
-            ai_activity: AiActivityTracker::new(),
+            ai_activity,
             telemetry,
             snapshots: RwLock::new(HashMap::new()),
             cpu_samples: RwLock::new(HashMap::new()),
@@ -111,6 +142,8 @@ impl DaemonState {
     pub async fn status(&self) -> DaemonStatus {
         let hosts = self.hosts.read().await;
         let vault = self.vault.read().await;
+        let active_async_jobs = self.async_jobs.active_count().await;
+        let active_transfers = self.transfers.active_count().await;
         DaemonStatus {
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_version: PROTOCOL_VERSION.to_string(),
@@ -125,6 +158,8 @@ impl DaemonState {
             binary_path: std::env::current_exe()
                 .ok()
                 .map(|p| p.to_string_lossy().to_string()),
+            active_async_jobs,
+            active_transfers,
         }
     }
 }

@@ -466,6 +466,39 @@ struct StatusHostCard: View {
                 gpuOrContainerColumn
                     .frame(maxWidth: .infinity)
             }
+
+            if let net = snapshot?.network, isConnected {
+                Rectangle()
+                    .fill(PorticoTheme.divider)
+                    .frame(height: 1)
+
+                HStack(spacing: 12) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(PorticoTheme.healthy)
+                        Text(formatNetworkSpeed(net.rx_bytes_per_sec))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(PorticoTheme.textPrimary)
+                    }
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(PorticoTheme.gpuRingFill)
+                        Text(formatNetworkSpeed(net.tx_bytes_per_sec))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(PorticoTheme.textPrimary)
+                    }
+
+                    Spacer()
+
+                    Text("累计 ↓\(formatBytes(net.rx_bytes_total)) · ↑\(formatBytes(net.tx_bytes_total))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                        .lineLimit(1)
+                }
+            }
         }
         .porticoCard(cornerRadius: 14, padding: 20, isHovered: isHovered)
         .contentShape(Rectangle())
