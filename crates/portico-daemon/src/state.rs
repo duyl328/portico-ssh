@@ -83,6 +83,7 @@ impl DaemonState {
             network_policy.keepalive_count_max,
         );
         let telemetry = TelemetryHub::open(paths.stats_dir(), paths.logs_dir())?;
+        let ai_activity = AiActivityTracker::load(paths.ai_activity_file());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let state = Arc::new(Self {
@@ -101,7 +102,7 @@ impl DaemonState {
             askpass: AskpassStore::new(),
             output_buffer: OutputBufferStore::new(),
             approvals: ApprovalQueue::new(),
-            ai_activity: AiActivityTracker::new(),
+            ai_activity,
             telemetry,
             snapshots: RwLock::new(HashMap::new()),
             cpu_samples: RwLock::new(HashMap::new()),

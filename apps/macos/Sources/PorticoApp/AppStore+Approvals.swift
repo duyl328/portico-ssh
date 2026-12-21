@@ -187,8 +187,12 @@ extension AppStore {
             "ai.activity",
             params: ["limit": 60]
         ) {
+            let callsChanged = activitySnap.total_calls != aiActivity.total_calls
             if activitySnap != aiActivity {
                 aiActivity = activitySnap
+            }
+            if callsChanged {
+                await refreshCommandsAndPolicies()
             }
         }
 

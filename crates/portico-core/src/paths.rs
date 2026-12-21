@@ -71,6 +71,10 @@ impl AppPaths {
         self.data_dir.join("ai_policy.json")
     }
 
+    pub fn ai_activity_file(&self) -> PathBuf {
+        self.data_dir.join("ai_activity.json")
+    }
+
     pub fn stats_dir(&self) -> PathBuf {
         self.data_dir.join("stats")
     }
