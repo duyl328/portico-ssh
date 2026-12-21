@@ -499,10 +499,21 @@ final class AppStore: ObservableObject {
     func sshCommand(for host: Host, endpoint: Endpoint? = nil) -> String {
         let address = endpoint?.address ?? snapshots[host.id]?.active_endpoint?.address ?? host.endpoints.first?.address ?? ""
         let port = endpoint?.port ?? snapshots[host.id]?.active_endpoint?.port ?? host.endpoints.first?.port ?? 22
-        if port == 22 {
-            return "ssh \(host.username)@\(address)"
+        let sharesEndpoint = !address.isEmpty && hosts.contains { other in
+            other.id != host.id && other.endpoints.contains { ep in
+                ep.address.caseInsensitiveCompare(address) == .orderedSame && ep.port == port
+            }
         }
-        return "ssh -p \(String(port)) \(host.username)@\(address)"
+        var opts: [String] = []
+        if host.endpoints.count > 1 || sharesEndpoint {
+            opts.append("-o HostKeyAlias=portico-\(host.id)")
+            opts.append("-o CheckHostIP=no")
+        }
+        if port != 22 {
+            opts.append("-p \(String(port))")
+        }
+        let prefix = opts.isEmpty ? "ssh" : "ssh " + opts.joined(separator: " ")
+        return "\(prefix) \(host.username)@\(address)"
     }
 
     func copyText(_ text: String, toast: String) {

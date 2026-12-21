@@ -159,6 +159,65 @@ pub async fn connect_ssh_with_cascade_in_pool(
             None => {}
         }
 
+        #[cfg(unix)]
+        if let Some(ref sock) = plan.one_password_agent_socket {
+            if options.allow_interactive_agent {
+                tried_sources.push("1Password SSH Agent".into());
+                let mut op_seen = tried_fps.clone();
+                match try_unix_agent(
+                    host,
+                    &mut handle,
+                    &mut observed,
+                    &mut handshakes_used,
+                    max_handshakes,
+                    &open_fresh,
+                    sock,
+                    true,
+                    &mut op_seen,
+                    &mut saw_methods,
+                    &mut remote_allows_password,
+                    options.timeout,
+                )
+                .await
+                {
+                    AgentTryOutcome::Authenticated(comment) => {
+                        return CascadeOutcome::Authenticated(AuthenticatedCascade {
+                            handle,
+                            fingerprint: read_observed_fp(&observed),
+                            matched: MatchedCredential::OnePasswordAgent { comment },
+                            should_auto_bind: None,
+                        });
+                    }
+                    AgentTryOutcome::ProbeMatched => {
+                        one_password_key_matched = true;
+                    }
+                    AgentTryOutcome::NoMatch => {}
+                }
+            } else if options.probe_one_password_silently {
+                let mut op_seen = tried_fps.clone();
+                if matches!(
+                    try_unix_agent(
+                        host,
+                        &mut handle,
+                        &mut observed,
+                        &mut handshakes_used,
+                        max_handshakes,
+                        &open_fresh,
+                        sock,
+                        false,
+                        &mut op_seen,
+                        &mut saw_methods,
+                        &mut remote_allows_password,
+                        options.timeout,
+                    )
+                    .await,
+                    AgentTryOutcome::ProbeMatched
+                ) {
+                    one_password_key_matched = true;
+                }
+            }
+        }
+
         if !saw_methods {
             if let Ok(Ok(AuthResult::Failure {
                 remaining_methods, ..
@@ -717,6 +776,7 @@ fn build_guidance(
         AuthRecommendedAction::BindKey
     };
 
+    let explicit_label = plan.explicit_label.as_deref().unwrap_or("已绑定凭证");
     let summary = match recommended_action {
         AuthRecommendedAction::UnlockVault => {
             "Portico 密钥库当前已锁定，解锁后即可自动匹配已托管密钥并连接。".into()
@@ -725,12 +785,21 @@ fn build_guidance(
             "检测到 1Password 中有可登录该主机的 SSH 密钥，点击即可授权连接（并可自动生成专属免密密钥）。"
                 .into()
         }
+        AuthRecommendedAction::AuthorizeOnePassword if !plan.host_is_auto => {
+            format!("已绑定凭证（{explicit_label}）未匹配该主机，可尝试通过 1Password 授权连接、输入密码或更换绑定密钥。")
+        }
         AuthRecommendedAction::AuthorizeOnePassword => {
             "本地密钥未匹配该主机，可尝试通过 1Password 授权连接，或直接输入密码登录。".into()
+        }
+        AuthRecommendedAction::EnterPassword if !plan.host_is_auto => {
+            format!("已绑定凭证（{explicit_label}）被远端拒绝；请输入登录密码重新验证（可顺便自动生成免密密钥），或更换绑定密钥。")
         }
         AuthRecommendedAction::EnterPassword => {
             "已自动尝试密钥库与本机密钥，暂未匹配该主机；请输入登录密码完成连接（可顺便自动生成免密密钥）。"
                 .into()
+        }
+        AuthRecommendedAction::BindKey if !plan.host_is_auto => {
+            format!("已绑定凭证（{explicit_label}）被远端拒绝，请更换或重新绑定正确的私钥。")
         }
         AuthRecommendedAction::BindKey => {
             "已自动尝试可用密钥但均被远端拒绝，请绑定正确的私钥或导入对应凭证。".into()
@@ -748,5 +817,34 @@ fn build_guidance(
         remote_allows_password,
         recommended_action,
         summary,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_auth_failure_summary_names_bound_credential() {
+        let plan = AuthCandidatePlan {
+            host_is_auto: false,
+            vault_locked: false,
+            explicit_auth: None,
+            explicit_label: Some("/Users/test/.ssh/id_ed25519_mt6000".into()),
+            vault_keys: Vec::new(),
+            local_keys: Vec::new(),
+            system_agent_socket: None,
+            one_password_agent_socket: Some("/tmp/1p.sock".into()),
+        };
+
+        let guidance = build_guidance(
+            &plan,
+            vec!["已绑定凭证（/Users/test/.ssh/id_ed25519_mt6000）".into()],
+            true,
+            false,
+        );
+        assert_eq!(guidance.recommended_action, AuthRecommendedAction::EnterPassword);
+        assert!(guidance.summary.contains("/Users/test/.ssh/id_ed25519_mt6000"));
+        assert!(!guidance.summary.contains("已自动尝试密钥库与本机密钥"));
     }
 }

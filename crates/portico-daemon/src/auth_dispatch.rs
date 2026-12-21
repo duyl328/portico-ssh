@@ -255,17 +255,24 @@ pub(crate) async fn handle_connect_with_password(
     let timeout = Duration::from_secs(policy.connect_timeout_secs.clamp(5, 60));
 
     let clean_password = input.password.trim_end_matches(['\r', '\n']).to_string();
-    let is_windows_banner = endpoint
+    let banner_lower = endpoint
         .ssh_banner
         .as_deref()
-        .map(|b| b.to_ascii_lowercase().contains("windows"))
-        .unwrap_or(false);
+        .map(|b| b.to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_windows_banner = banner_lower.contains("windows");
+    let is_dropbear_banner = banner_lower.contains("dropbear");
     let enrich_pw_err = |err: CoreError| -> CoreError {
-        if is_windows_banner {
-            let msg = err.to_string();
-            if msg.contains("用户名或密码被") {
+        let msg = err.to_string();
+        if msg.contains("用户名或密码被") {
+            if is_windows_banner {
                 return CoreError::Ssh(format!(
                     "{msg}（Windows 请使用系统账户登录密码，非 PIN 码）"
+                ));
+            }
+            if is_dropbear_banner {
+                return CoreError::Ssh(format!(
+                    "{msg}（OpenWrt/Dropbear 请核对路由器管理/root 密码，或确认未禁用 root 密码登录）"
                 ));
             }
         }

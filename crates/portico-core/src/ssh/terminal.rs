@@ -75,10 +75,18 @@ pub fn build_ssh_args_with_options(
 
     // Apply a logical per-host HostKeyAlias when a host has multiple endpoints OR when multiple
     // distinct devices share the same LAN IP:port (e.g. home & office routers both at 192.168.8.1)
-    // so OpenSSH `~/.ssh/known_hosts` never collides between them.
+    // so OpenSSH `~/.ssh/known_hosts` never collides between them. Also disable `CheckHostIP` so
+    // an existing raw-IP entry in `~/.ssh/known_hosts` does not trigger a false conflict, and use
+    // `accept-new` when Portico has already pinned the device's SSH fingerprint.
     if host.endpoints.len() > 1 || force_host_key_alias {
         args.push("-o".into());
         args.push(format!("HostKeyAlias=portico-{}", host.id));
+        args.push("-o".into());
+        args.push("CheckHostIP=no".into());
+        if host.fingerprint.is_some() {
+            args.push("-o".into());
+            args.push("StrictHostKeyChecking=accept-new".into());
+        }
     }
 
     if endpoint.port != 22 {
@@ -625,5 +633,53 @@ mod tests {
         assert!(script.contains(r#"set "SSH_ASKPASS_REQUIRE=force""#));
         assert!(script.contains("ssh -o ConnectTimeout=10 dev@10.0.0.5"));
         assert!(script.contains(r#"del /q "%~f0""#));
+    }
+
+    #[test]
+    fn build_ssh_args_isolates_known_hosts_for_shared_ip_devices() {
+        let ep = Endpoint::new("LAN", "192.168.8.1", 22, 0);
+        let ep_id = ep.id;
+        let now = Utc::now();
+        let host = Host {
+            id: Uuid::new_v4(),
+            name: "mt6000-2".into(),
+            alias: None,
+            group: None,
+            tags: Vec::new(),
+            profile: HostProfile::default(),
+            endpoints: vec![ep],
+            username: "root".into(),
+            auth: AuthRef::AgentOrDefault,
+            proxy_jump: None,
+            fingerprint: Some("SHA256:wWi7W4SJS8mmb3ttlo2ITnA7YjgCzSldsvsZlLq4d00".into()),
+            probe_policy: ProbePolicy::default(),
+            created_at: now,
+            updated_at: now,
+        };
+        let probe = EndpointProbeResult {
+            endpoint_id: ep_id,
+            label: "LAN".into(),
+            address: "192.168.8.1".into(),
+            port: 22,
+            priority: 0,
+            locked: false,
+            reachable: true,
+            rtt_ms: Some(3),
+            ssh_banner: Some("SSH-2.0-dropbear".into()),
+            error: None,
+        };
+
+        let args = build_ssh_args_with_options(
+            &host,
+            &probe,
+            None,
+            None,
+            None,
+            NetworkPolicy::default(),
+            true,
+        );
+        assert!(args.iter().any(|a| a == &format!("HostKeyAlias=portico-{}", host.id)));
+        assert!(args.iter().any(|a| a == "CheckHostIP=no"));
+        assert!(args.iter().any(|a| a == "StrictHostKeyChecking=accept-new"));
     }
 }

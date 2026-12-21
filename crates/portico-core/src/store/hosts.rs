@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use chrono::Utc;
 use portico_protocol::{
-    CreateHostInput, Host, HostId, UpdateHostInput, UpdateHostProfileInput, WorkspaceProfile,
+    AuthRef, CreateHostInput, Host, HostId, HostProfile, UpdateHostInput, UpdateHostProfileInput,
+    WorkspaceProfile,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -160,10 +161,13 @@ impl HostStore {
                 .filter(|g| !g.trim().is_empty())
                 .or(source.group),
             tags: source.tags,
-            profile: source.profile,
+            // A distinct SSH fingerprint represents a separate physical device at the same IP
+            // (e.g. home vs. office router): do not inherit the source device's dedicated key or
+            // machine-specific profile so the new device runs smart 4-tier auto-auth cleanly.
+            profile: HostProfile::default(),
             endpoints: new_endpoints,
             username: source.username,
-            auth: source.auth,
+            auth: AuthRef::AgentOrDefault,
             proxy_jump: source.proxy_jump,
             fingerprint: Some(fp),
             probe_policy: source.probe_policy,
@@ -792,10 +796,16 @@ mod tests {
                 alias: None,
                 group: Some("家里".into()),
                 tags: vec!["router".into()],
-                profile: HostProfile::default(),
+                profile: HostProfile {
+                    work_dir: Some("/root".into()),
+                    cautions: vec!["home-router-only".into()],
+                    ..HostProfile::default()
+                },
                 endpoints: vec![Endpoint::new("LAN", "192.168.8.1", 22, 0)],
                 username: "root".into(),
-                auth: portico_protocol::AuthRef::AgentOrDefault,
+                auth: portico_protocol::AuthRef::ExternalKeyFile {
+                    path: "/Users/test/.ssh/id_ed25519_mt6000".into(),
+                },
                 proxy_jump: None,
                 probe_policy: portico_protocol::ProbePolicy::default(),
             })
@@ -816,6 +826,9 @@ mod tests {
             .unwrap();
         assert_eq!(office.fingerprint.as_deref(), Some("SHA256:office-fp"));
         assert_eq!(office.endpoints[0].address, "192.168.8.1");
+        assert_eq!(office.auth, AuthRef::AgentOrDefault);
+        assert!(office.profile.work_dir.is_none());
+        assert!(office.profile.cautions.is_empty());
         assert_ne!(office.id, home.id);
         assert!(store.shares_endpoint_with_other(home.id, "192.168.8.1", 22));
         assert!(store.shares_endpoint_with_other(office.id, "192.168.8.1", 22));

@@ -355,6 +355,7 @@ struct HostDetailPaneView: View {
                                 VStack(alignment: .leading, spacing: 16) {
                                     if let guidance = snapshot?.auth_guidance {
                                         AuthGuidanceCard(store: store, host: host, guidance: guidance)
+                                            .id(host.id)
                                     } else if let err = snapshot?.error, !err.isEmpty {
                                         if let mismatch = FingerprintMismatchInfo.parse(from: err) {
                                             FingerprintConflictCard(
@@ -364,6 +365,7 @@ struct HostDetailPaneView: View {
                                                 primaryAddress: primaryAddress,
                                                 mismatch: mismatch
                                             )
+                                            .id(host.id)
                                         } else {
                                             connectionDiagnosticCard(err)
                                         }

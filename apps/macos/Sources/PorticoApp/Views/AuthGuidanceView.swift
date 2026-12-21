@@ -59,7 +59,13 @@ struct AuthGuidanceCard: View {
     }
 
     private var triedSummaryLine: String {
-        guidance.vault_locked ? "解锁密钥库后将自动匹配已存密钥" : "本地密钥未匹配，请选择登录方式"
+        if guidance.vault_locked {
+            return "解锁密钥库后将自动匹配已存密钥"
+        }
+        if let first = guidance.tried_sources.first, first.hasPrefix("已绑定凭证") {
+            return "\(first)未匹配，请选择登录方式"
+        }
+        return "本地密钥未匹配，请选择登录方式"
     }
 
     private var accentColor: Color {
