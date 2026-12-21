@@ -1093,6 +1093,10 @@ async fn authenticate_handle(
 
 /// Authenticates with SSH `password`, automatically falling back to `keyboard-interactive`
 /// when advertised by the remote server (common on macOS, PAM Linux, and some Windows sshd setups).
+///
+/// Mirrors OpenSSH's exact userauth sequence by issuing a lightweight `none` probe first (which
+/// initializes server-side auth state cleanly on Dropbear/OpenWrt and succeeds immediately on
+/// blank-password routers) before sending the `password` request.
 pub(crate) async fn authenticate_password_or_kbd_interactive(
     handle: &mut Handle<PorticoClientHandler>,
     host_name: &str,
@@ -1103,6 +1107,15 @@ pub(crate) async fn authenticate_password_or_kbd_interactive(
     timeout: Duration,
 ) -> CoreResult<()> {
     let pw = pw.trim_end_matches(['\r', '\n']);
+
+    // Match OpenSSH wire order: query `none` first so servers like Dropbear/PAM initialize
+    // per-user auth state and advertise supported methods before receiving `password`.
+    if let Ok(Ok(russh::client::AuthResult::Success)) =
+        tokio::time::timeout(timeout, handle.authenticate_none(username)).await
+    {
+        return Ok(());
+    }
+
     let first = tokio::time::timeout(timeout, handle.authenticate_password(username, pw))
         .await
         .map_err(|_| CoreError::Ssh("password authentication timed out".into()))?

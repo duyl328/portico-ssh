@@ -263,20 +263,22 @@ pub(crate) async fn handle_connect_with_password(
     let is_windows_banner = banner_lower.contains("windows");
     let is_dropbear_banner = banner_lower.contains("dropbear");
     let enrich_pw_err = |err: CoreError| -> CoreError {
-        let msg = err.to_string();
-        if msg.contains("用户名或密码被") {
-            if is_windows_banner {
-                return CoreError::Ssh(format!(
-                    "{msg}（Windows 请使用系统账户登录密码，非 PIN 码）"
-                ));
+        match err {
+            CoreError::Ssh(inner) if inner.contains("用户名或密码被") => {
+                if is_windows_banner {
+                    CoreError::Ssh(format!(
+                        "{inner}（Windows 请使用系统账户登录密码，非 PIN 码）"
+                    ))
+                } else if is_dropbear_banner {
+                    CoreError::Ssh(format!(
+                        "{inner}（OpenWrt/Dropbear 请核对路由器管理/root 密码，或确认未禁用 root 密码登录）"
+                    ))
+                } else {
+                    CoreError::Ssh(inner)
+                }
             }
-            if is_dropbear_banner {
-                return CoreError::Ssh(format!(
-                    "{msg}（OpenWrt/Dropbear 请核对路由器管理/root 密码，或确认未禁用 root 密码登录）"
-                ));
-            }
+            other => other,
         }
-        err
     };
 
     match input.save_mode {

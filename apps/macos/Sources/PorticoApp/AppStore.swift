@@ -828,9 +828,13 @@ final class AppStore: ObservableObject {
                     params: ["host": host.id]
                 )
                 async let snapReq: HostSnapshot = client.call("host.snapshot", params: snapParams)
+                async let hostsReq: [Host] = client.call("host.list")
                 endpointSelections[host.id] = try await epReq
                 snap = try await snapReq
                 snapshots[host.id] = snap
+                if let refreshedHosts = try? await hostsReq {
+                    hosts = refreshedHosts
+                }
             }
             await handlePostProbeAuthEffects(
                 host: host,

@@ -239,4 +239,52 @@ final class AuthCascadeAndLabelsTests: XCTestCase {
         XCTAssertTrue(capturedReason?.contains("portico-gomami-jp") == true)
         XCTAssertTrue(capturedReason?.contains("私钥") == true)
     }
+
+    func testSshCommandIsolatesKnownHostsForSameIpDevices() {
+        let store = AppStore()
+        let router1 = PorticoHost(
+            id: "router-1-id",
+            name: "mt6000",
+            alias: nil,
+            group: nil,
+            tags: [],
+            profile: HostProfile(),
+            endpoints: [Endpoint(id: "ep-r1", label: "LAN", address: "192.168.8.1", port: 22, priority: 0, locked: false)],
+            username: "root",
+            auth: AuthRef(type: "agent_or_default", secret_id: nil, path: nil),
+            proxy_jump: nil,
+            fingerprint: "SHA256:fp1",
+            probe_policy: ProbePolicy(mode: "focus_auto", interval_secs: 5, collect_docker: false, collect_gpu: false),
+            created_at: "2026-12-21T00:00:00Z",
+            updated_at: "2026-12-21T00:00:00Z"
+        )
+        let router2 = PorticoHost(
+            id: "router-2-id",
+            name: "mt6000-2",
+            alias: nil,
+            group: nil,
+            tags: [],
+            profile: HostProfile(),
+            endpoints: [Endpoint(id: "ep-r2", label: "LAN", address: "192.168.8.1", port: 22, priority: 0, locked: false)],
+            username: "root",
+            auth: AuthRef(type: "agent_or_default", secret_id: nil, path: nil),
+            proxy_jump: nil,
+            fingerprint: "SHA256:fp2",
+            probe_policy: ProbePolicy(mode: "focus_auto", interval_secs: 5, collect_docker: false, collect_gpu: false),
+            created_at: "2026-12-21T00:00:00Z",
+            updated_at: "2026-12-21T00:00:00Z"
+        )
+        let uniqueHost = makeHost(id: "unique-id", name: "vps")
+
+        store.hosts = [router1, router2, uniqueHost]
+
+        XCTAssertEqual(
+            store.sshCommand(for: router2),
+            "ssh -o HostKeyAlias=portico-router-2-id -o CheckHostIP=no root@192.168.8.1"
+        )
+        XCTAssertEqual(
+            store.sshCommand(for: uniqueHost),
+            "ssh root@203.0.113.10"
+        )
+    }
 }

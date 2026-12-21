@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Reusable interactive authentication guidance card rendered inside Host Detail (and wrapped
@@ -65,7 +66,7 @@ struct AuthGuidanceCard: View {
         if let first = guidance.tried_sources.first, first.hasPrefix("已绑定凭证") {
             return "\(first)未匹配，请选择登录方式"
         }
-        return "本地密钥未匹配，请选择登录方式"
+        return "当前未配置该主机的可用密钥，请选择登录方式"
     }
 
     private var accentColor: Color {
@@ -217,48 +218,75 @@ struct AuthGuidanceCard: View {
         )
     }
 
+    private var passwordHasEdgeWhitespace: Bool {
+        guard let first = password.first, let last = password.last else { return false }
+        return first.isWhitespace || last.isWhitespace
+    }
+
     private var passwordTabPanel: some View {
-        HStack(spacing: 8) {
-            Group {
-                if showPassword {
-                    TextField("输入 \(host.username) 的 SSH 密码", text: $password)
-                } else {
-                    SecureField("输入 \(host.username) 的 SSH 密码", text: $password)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                PorticoPasswordInputField(
+                    text: $password,
+                    placeholder: "输入 \(host.username) 的 SSH 密码",
+                    isRevealed: showPassword,
+                    onSubmit: { submitPassword() }
+                )
+                .frame(maxWidth: 300, minHeight: 34, maxHeight: 34)
+                .padding(.horizontal, 10)
+                .background(PorticoTheme.inputBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(PorticoTheme.inputBorder, lineWidth: 1)
+                )
+
+                Button {
+                    showPassword.toggle()
+                } label: {
+                    Image(systemName: showPassword ? "eye.slash" : "eye")
+                        .font(.system(size: 12))
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                        .frame(width: 34, height: 34)
+                        .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1)
+                        )
                 }
-            }
-            .porticoInputField()
-            .frame(maxWidth: 300)
-            .onSubmit { submitPassword() }
+                .buttonStyle(.plain)
+                .help(showPassword ? "隐藏密码" : "显示明文密码以核对输入")
 
-            Button {
-                showPassword.toggle()
-            } label: {
-                Image(systemName: showPassword ? "eye.slash" : "eye")
-                    .font(.system(size: 12))
-                    .foregroundStyle(PorticoTheme.textSecondary)
-                    .frame(width: 34, height: 34)
-                    .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                submitPassword()
-            } label: {
-                HStack(spacing: 5) {
-                    if workingPassword {
-                        ProgressView().controlSize(.small)
+                Button {
+                    submitPassword()
+                } label: {
+                    HStack(spacing: 5) {
+                        if workingPassword {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(workingPassword ? "验证中…" : "连接")
                     }
-                    Text(workingPassword ? "验证中…" : "连接")
+                }
+                .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+                .disabled(password.isEmpty || workingPassword || workingAgent)
+
+                Spacer(minLength: 0)
+            }
+
+            if passwordHasEdgeWhitespace {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(PorticoTheme.warn)
+                    Text("检测到密码首尾包含空格或换行")
+                        .font(.system(size: 11))
+                        .foregroundStyle(PorticoTheme.warn)
+                    Button("去除首尾空格") {
+                        password = password.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .buttonStyle(.link)
                 }
             }
-            .buttonStyle(TahoePrimaryButtonStyle(compact: true))
-            .disabled(password.isEmpty || workingPassword || workingAgent)
-
-            Spacer(minLength: 0)
         }
     }
 
@@ -492,5 +520,143 @@ struct DedicatedKeyUpgradeBanner: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(PorticoTheme.gpuRingFill.opacity(0.32), lineWidth: 1)
         )
+    }
+}
+
+/// Native AppKit password input backed by `NSSecureTextField` / `NSTextField` so macOS never
+/// drops paste events, triggers Keychain/AutoFill hijacking, applies smart quotes/dashes, or
+/// leaves SwiftUI `@Binding` stale when clicking "连接" or toggling plaintext visibility.
+private struct PorticoPasswordInputField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let isRevealed: Bool
+    let onSubmit: () -> Void
+
+    final class ContainerView: NSView {
+        let plainField = NSTextField()
+        let secureField = NSSecureTextField()
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            for field in [plainField, secureField] {
+                field.isBordered = false
+                field.drawsBackground = false
+                field.focusRingType = .none
+                field.font = NSFont.systemFont(ofSize: 13)
+                field.lineBreakMode = .byTruncatingHead
+                field.usesSingleLineMode = true
+                field.cell?.isScrollable = true
+                field.cell?.wraps = false
+                field.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(field)
+                NSLayoutConstraint.activate([
+                    field.leadingAnchor.constraint(equalTo: leadingAnchor),
+                    field.trailingAnchor.constraint(equalTo: trailingAnchor),
+                    field.centerYAnchor.constraint(equalTo: centerYAnchor),
+                ])
+            }
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> ContainerView {
+        let container = ContainerView()
+        container.plainField.delegate = context.coordinator
+        container.secureField.delegate = context.coordinator
+        container.plainField.placeholderString = placeholder
+        container.secureField.placeholderString = placeholder
+        container.plainField.stringValue = text
+        container.secureField.stringValue = text
+        applyVisibility(container, revealed: isRevealed, preserveFocus: false)
+        return container
+    }
+
+    func updateNSView(_ container: ContainerView, context: Context) {
+        context.coordinator.parent = self
+        container.plainField.placeholderString = placeholder
+        container.secureField.placeholderString = placeholder
+
+        let wasRevealed = !container.plainField.isHidden
+        if container.plainField.stringValue != text {
+            container.plainField.stringValue = text
+        }
+        if container.secureField.stringValue != text {
+            container.secureField.stringValue = text
+        }
+        if wasRevealed != isRevealed {
+            let hadFocus = isFieldFocused(container.plainField) || isFieldFocused(container.secureField)
+            applyVisibility(container, revealed: isRevealed, preserveFocus: hadFocus)
+        }
+    }
+
+    private func isFieldFocused(_ field: NSTextField) -> Bool {
+        guard let window = field.window, let editor = window.firstResponder as? NSTextView else {
+            return false
+        }
+        return editor.delegate as AnyObject === field
+    }
+
+    private func applyVisibility(_ container: ContainerView, revealed: Bool, preserveFocus: Bool) {
+        container.plainField.isHidden = !revealed
+        container.secureField.isHidden = revealed
+        if preserveFocus, let window = container.window {
+            let target = revealed ? container.plainField : container.secureField
+            DispatchQueue.main.async {
+                window.makeFirstResponder(target)
+                if let editor = window.firstResponder as? NSTextView {
+                    editor.isAutomaticQuoteSubstitutionEnabled = false
+                    editor.isAutomaticDashSubstitutionEnabled = false
+                    editor.isAutomaticTextReplacementEnabled = false
+                    editor.isContinuousSpellCheckingEnabled = false
+                    editor.setSelectedRange(NSRange(location: target.stringValue.utf16.count, length: 0))
+                }
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: PorticoPasswordInputField
+
+        init(_ parent: PorticoPasswordInputField) {
+            self.parent = parent
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            if let field = obj.object as? NSTextField,
+               let editor = field.currentEditor() as? NSTextView
+            {
+                editor.isAutomaticQuoteSubstitutionEnabled = false
+                editor.isAutomaticDashSubstitutionEnabled = false
+                editor.isAutomaticTextReplacementEnabled = false
+                editor.isContinuousSpellCheckingEnabled = false
+            }
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            let val = field.stringValue
+            if parent.text != val {
+                parent.text = val
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                if let field = control as? NSTextField {
+                    parent.text = field.stringValue
+                }
+                parent.onSubmit()
+                return true
+            }
+            return false
+        }
     }
 }
