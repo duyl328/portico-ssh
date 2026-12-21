@@ -168,10 +168,13 @@ extension AppStore {
         approvalPollTask?.cancel()
         approvalPollTask = Task { [weak self] in
             while !Task.isCancelled {
+                var intervalNs: UInt64 = 5_000_000_000
                 if let self {
                     await self.pollPendingApprovals()
+                    let active = !self.pendingApprovals.isEmpty || !self.aiActivity.active_sessions.isEmpty
+                    intervalNs = active ? 1_200_000_000 : 5_000_000_000
                 }
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                try? await Task.sleep(nanoseconds: intervalNs)
             }
         }
     }

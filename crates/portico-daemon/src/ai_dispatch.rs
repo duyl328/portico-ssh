@@ -8,7 +8,7 @@ use portico_core::ai::remote_dev::{
 };
 use portico_core::ai::remote_dev_win::{
     build_win_fs_list_command, build_win_fs_read_with_hash_command, build_win_service_command,
-    wrap_win_command_with_context,
+    strip_powershell_clixml, wrap_win_command_with_context,
 };
 use portico_core::ai::{
     ApprovalWaitOutcome, build_handover_remote_command, classify_command, compact_output,
@@ -570,16 +570,28 @@ async fn handle_ai_inspect(
     }
 
     let action_hint = snap.error.as_deref().map(build_error_hint);
+    let os_resolved = snap
+        .system_info
+        .as_ref()
+        .and_then(|s| s.os_name.clone())
+        .or(host.profile.os_hint.clone());
+    let is_win = os_resolved
+        .as_deref()
+        .map(|s| s.to_ascii_lowercase().contains("windows"))
+        .unwrap_or(false)
+        || is_host_windows(state, &host).await;
+    let remote_shell = Some(if is_win {
+        "powershell-5.1 (auto-wrapped; use ';' not '&&', no nested powershell)".into()
+    } else {
+        "posix-sh".into()
+    });
 
     Ok(AiHostInspect {
         name: host.name,
         up: snap.reachable && snap.error.is_none(),
         via,
-        os: snap
-            .system_info
-            .as_ref()
-            .and_then(|s| s.os_name.clone())
-            .or(host.profile.os_hint.clone()),
+        os: os_resolved,
+        remote_shell,
         cpu_pct: snap.cpu_percent.map(|v| (v * 10.0).round() / 10.0),
         mem_summary,
         disks,
@@ -837,7 +849,8 @@ async fn execute_controlled(
     } else {
         None
     };
-    let exec_cmd = if is_host_windows(state, &host).await {
+    let is_windows = is_host_windows(state, &host).await;
+    let exec_cmd = if is_windows {
         wrap_win_command_with_context(
             &req.command,
             ctx.as_ref().and_then(|c| c.cwd.as_deref()),
@@ -850,8 +863,18 @@ async fn execute_controlled(
             ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
         )
     };
-    match run_raw_ssh(state, &host, &exec_cmd, timeout).await {
-        Ok((stdout, stderr, exit_code)) => {
+    match run_raw_ssh_partial(state, &host, &exec_cmd, timeout).await {
+        Ok((stdout_raw, stderr_raw, exit_code, timed_out)) => {
+            let stdout = if is_windows {
+                strip_powershell_clixml(&stdout_raw)
+            } else {
+                stdout_raw
+            };
+            let stderr = if is_windows {
+                strip_powershell_clixml(&stderr_raw)
+            } else {
+                stderr_raw
+            };
             let combined = if stderr.trim().is_empty() {
                 stdout
             } else if stdout.trim().is_empty() {
@@ -859,7 +882,7 @@ async fn execute_controlled(
             } else {
                 format!("{stdout}\n--- stderr ---\n{stderr}")
             };
-            let effective_max_lines = req.max_lines.or(if req.raw { Some(120) } else { None });
+            let effective_max_lines = req.max_lines.or(if req.raw { Some(240) } else { None });
             let compacted = compact_output_with_options(&combined, effective_max_lines, req.raw);
             if !req.raw {
                 let compacted_bytes: usize = compacted.lines.iter().map(|l| l.len() + 1).sum();
@@ -868,8 +891,52 @@ async fn execute_controlled(
                     .telemetry
                     .record_ai_compaction(combined.len(), compacted_bytes, spikes);
             }
-            let output_ref = if compacted.truncated || compacted.total_lines > 20 {
+            let output_ref = if compacted.truncated || compacted.total_lines > 20 || (timed_out && compacted.total_lines > 0) {
                 Some(state.output_buffer.store(compacted.full_cleaned_lines).await)
+            } else {
+                None
+            };
+            if timed_out {
+                let mut errors = compacted.errors;
+                errors.push(format!(
+                    "remote command timed out after {}ms (partial output preserved)",
+                    timeout.as_millis()
+                ));
+                let hint = if let Some(ref ref_id) = output_ref {
+                    format!(
+                        "Command timed out (host is reachable). Inspect partial output (`portico ai read-output {ref_id} --start 1 --count 80`), increase --sample-secs (up to 300), or use `portico ai exec-start` + `ai exec-poll`."
+                    )
+                } else {
+                    "Command timed out (host is reachable). Increase --sample-secs (up to 300) or use `portico ai exec-start` + `ai exec-poll` for long-running commands.".into()
+                };
+                return Ok(AiExecResponse {
+                    status: AiExecStatus::Error,
+                    host: host.name,
+                    risk: effective_risk,
+                    exit_code: None,
+                    summary: Some(format!(
+                        "timed out after {}s; captured {} lines{}",
+                        timeout.as_secs(),
+                        compacted.total_lines,
+                        if compacted.truncated { " (compacted)" } else { "" }
+                    )),
+                    errors,
+                    lines: compacted.lines,
+                    total_lines: compacted.total_lines,
+                    truncated: compacted.truncated,
+                    output_ref,
+                    content_hash: None,
+                    approval_id: req.approval_id,
+                    reason: Some("remote command timed out".into()),
+                    action_hint: Some(hint),
+                });
+            }
+            let action_hint = if compacted.truncated {
+                output_ref.as_ref().map(|ref_id| {
+                    format!(
+                        "Output truncated; run `portico ai read-output {ref_id} --start 1 --count 80` to paginate omitted lines."
+                    )
+                })
             } else {
                 None
             };
@@ -892,11 +959,7 @@ async fn execute_controlled(
                 content_hash: None,
                 approval_id: req.approval_id,
                 reason: None,
-                action_hint: if compacted.truncated {
-                    Some("Use read-output with output_ref to paginate omitted lines.".into())
-                } else {
-                    None
-                },
+                action_hint,
             })
         }
         Err(err) => Ok(AiExecResponse {
@@ -968,6 +1031,15 @@ async fn build_readonly_fs_response(
     } else {
         None
     };
+    let action_hint = if compacted.truncated {
+        output_ref.as_ref().map(|ref_id| {
+            format!(
+                "Output truncated; run `portico ai read-output {ref_id} --start 1 --count 80` to paginate omitted lines."
+            )
+        })
+    } else {
+        None
+    };
     AiExecResponse {
         status: if exit_code.unwrap_or(0) == 0 {
             AiExecStatus::Ok
@@ -990,11 +1062,7 @@ async fn build_readonly_fs_response(
         content_hash,
         approval_id: None,
         reason: None,
-        action_hint: if compacted.truncated {
-            Some("Use read-output with output_ref to paginate omitted lines.".into())
-        } else {
-            None
-        },
+        action_hint,
     }
 }
 
@@ -1027,6 +1095,39 @@ pub(crate) async fn is_host_windows(state: &Arc<DaemonState>, host: &Host) -> bo
         .and_then(|ep| ep.ssh_banner)
         .map(|b| b.to_ascii_lowercase().contains("windows"))
         .unwrap_or(false)
+}
+
+pub(crate) async fn run_raw_ssh_partial(
+    state: &Arc<DaemonState>,
+    host: &Host,
+    command: &str,
+    timeout: Duration,
+) -> Result<(String, String, Option<u32>, bool), CoreError> {
+    let selection = select_endpoint(host, Some(Duration::from_millis(2000))).await;
+    let endpoint = selection
+        .selected
+        .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
+    let auth = {
+        let vault = state.vault.read().await;
+        resolve_host_auth(host, &vault)?
+    };
+    let (out, fp) = state
+        .ssh_pool
+        .exec_on_host_partial_timeout(
+            host,
+            endpoint.endpoint_id,
+            &endpoint.address,
+            endpoint.port,
+            &auth,
+            command,
+            timeout,
+        )
+        .await?;
+    if host.fingerprint.is_none() && !fp.is_empty() {
+        let mut hosts = state.hosts.write().await;
+        let _ = hosts.update_auth_and_fingerprint(host.id, None, Some(fp));
+    }
+    Ok((out.stdout, out.stderr, out.exit_code, out.timed_out))
 }
 
 pub(crate) async fn run_raw_ssh(
@@ -1194,12 +1295,33 @@ fn build_error_hint(err: &str) -> String {
     let lower = err.to_ascii_lowercase();
     if lower.contains("vault is locked") {
         "Vault is locked; ask the user to unlock it in Portico Desktop or via `portico vault unlock`.".into()
+    } else if lower.contains("remote command timed out") || lower.contains("command timed out") {
+        "Remote command timed out (host is reachable). Increase --sample-secs (up to 300) or use `portico ai exec-start` + `ai exec-poll` for long-running tasks.".into()
     } else if lower.contains("unreachable") || lower.contains("timed out") {
         "Host unreachable on all configured endpoints; check network/VPN or ask user.".into()
     } else if lower.contains("fingerprint mismatch") {
         "Host fingerprint changed (possible IP reuse or MITM); alert user before reconnecting.".into()
     } else {
         "Inspect error details and report clearly to the user before retrying.".into()
+    }
+}
+
+#[cfg(test)]
+mod error_hint_tests {
+    use super::build_error_hint;
+
+    #[test]
+    fn command_timeout_hint_does_not_claim_host_unreachable() {
+        let hint = build_error_hint("ssh error: remote command timed out after 240000ms");
+        assert!(hint.contains("host is reachable"));
+        assert!(hint.contains("exec-start"));
+        assert!(!hint.contains("Host unreachable"));
+    }
+
+    #[test]
+    fn unreachable_hint_remains_network_focused() {
+        let hint = build_error_hint("no reachable endpoint for host 'macmini'; unreachable");
+        assert!(hint.contains("Host unreachable"));
     }
 }
 

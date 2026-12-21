@@ -117,6 +117,9 @@ async fn main() {
     .await;
 
     if let Err(err) = result {
+        if let client::CliError::SilentExit(code) = err {
+            std::process::exit(code);
+        }
         if json {
             let payload = serde_json::json!({ "error": err.to_string() });
             eprintln!("{payload}");

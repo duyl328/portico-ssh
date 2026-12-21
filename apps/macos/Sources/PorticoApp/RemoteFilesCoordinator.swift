@@ -208,10 +208,10 @@ final class RemoteFilesCoordinator: ObservableObject {
         preloadTask?.cancel()
         let candidates = hosts.filter { host in
             if host.probe_policy.mode == "off" { return false }
-            if let snap = snapshots[host.id] {
-                return snap.reachable && snap.error == nil
-            }
-            return true
+            // Only preload SFTP directories for hosts already confirmed reachable & error-free;
+            // avoids firing blind sftp.list RPCs against offline, fingerprint-mismatched, or unauthenticated hosts on boot.
+            guard let snap = snapshots[host.id] else { return false }
+            return snap.reachable && snap.error == nil
         }
         guard !candidates.isEmpty else { return }
 

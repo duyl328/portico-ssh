@@ -372,7 +372,8 @@ pub fn compact_output_with_options(
     max_lines: Option<usize>,
     raw_mode: bool,
 ) -> CompactedOutput {
-    let limit = max_lines.unwrap_or(DEFAULT_MAX_LINES).clamp(5, 200);
+    let max_cap = if raw_mode { 400 } else { 200 };
+    let limit = max_lines.unwrap_or(DEFAULT_MAX_LINES).clamp(5, max_cap);
     let cleaned = strip_ansi(raw);
 
     let mut full_cleaned: Vec<String> = cleaned
@@ -383,6 +384,7 @@ pub fn compact_output_with_options(
         full_cleaned.pop();
     }
     let total_lines = full_cleaned.len();
+    let non_empty_total = full_cleaned.iter().filter(|l| !l.is_empty()).count();
 
     let candidate_lines: Vec<String> = if raw_mode {
         full_cleaned.clone()
@@ -405,9 +407,9 @@ pub fn compact_output_with_options(
         }
     }
 
-    let folded_was_reduced = !raw_mode && candidate_lines.len() < total_lines;
+    let folded_was_reduced = !raw_mode && candidate_lines.len() < non_empty_total;
     let byte_budget = if raw_mode {
-        DEFAULT_MAX_BYTES.max(limit.saturating_mul(140))
+        DEFAULT_MAX_BYTES.max(limit.saturating_mul(240))
     } else {
         DEFAULT_MAX_BYTES
     };
@@ -1057,5 +1059,25 @@ mod tests {
         assert!(is_error_like("Request timeout for icmp_seq 21"));
         assert!(is_error_like("dial tcp 127.0.0.1:5432: connection refused"));
         assert!(is_error_like("kernel: Out of memory: Killed process 42"));
+    }
+
+    #[test]
+    fn short_output_with_blank_lines_is_not_marked_truncated() {
+        let raw = " Downloading crates ...\n\nerror: failed to download\nCaused by:\n  [97] proxy handshake error\n";
+        let compacted = compact_output(raw, None);
+        assert_eq!(compacted.total_lines, 5);
+        assert!(!compacted.truncated);
+    }
+
+    #[test]
+    fn raw_mode_preserves_structured_json_up_to_400_lines() {
+        let mut raw = String::from("[\n");
+        for i in 0..170 {
+            raw.push_str(&format!("  {{\"id\": {i}, \"name\": \"item-{i}\"}},\n"));
+        }
+        raw.push_str("]\n");
+        let compacted = compact_output_with_options(&raw, Some(240), true);
+        assert!(!compacted.truncated);
+        assert_eq!(compacted.lines.len(), 172);
     }
 }

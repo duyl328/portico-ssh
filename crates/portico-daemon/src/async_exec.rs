@@ -48,6 +48,15 @@ impl AsyncJobRegistry {
         Self::default()
     }
 
+    pub async fn active_count(&self) -> usize {
+        self.jobs
+            .lock()
+            .await
+            .values()
+            .filter(|e| e.running)
+            .count()
+    }
+
     pub async fn cancel_all(&self) {
         let mut map = self.jobs.lock().await;
         for entry in map.values_mut() {
@@ -375,7 +384,11 @@ async fn handle_poll(
     let map = state.async_jobs.jobs.lock().await;
     let entry = map
         .get(job_id)
-        .ok_or_else(|| CoreError::NotFound(format!("async job '{job_id}'")))?;
+        .ok_or_else(|| {
+            CoreError::NotFound(format!(
+                "async job '{job_id}' (in-memory job expired or porticod restarted)"
+            ))
+        })?;
     let total = entry.lines.len();
     let start = cursor.min(total);
     let end = (start + max_lines).min(total);
@@ -419,7 +432,11 @@ async fn handle_cancel(
         let mut map = state.async_jobs.jobs.lock().await;
         let entry = map
             .get_mut(job_id)
-            .ok_or_else(|| CoreError::NotFound(format!("async job '{job_id}'")))?;
+            .ok_or_else(|| {
+            CoreError::NotFound(format!(
+                "async job '{job_id}' (in-memory job expired or porticod restarted)"
+            ))
+        })?;
         if let Some(h) = entry.handle.take() {
             h.abort();
         }

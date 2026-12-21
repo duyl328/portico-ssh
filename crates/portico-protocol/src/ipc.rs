@@ -81,6 +81,10 @@ pub struct DaemonStatus {
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary_path: Option<String>,
+    #[serde(default)]
+    pub active_async_jobs: usize,
+    #[serde(default)]
+    pub active_transfers: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

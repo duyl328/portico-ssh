@@ -37,6 +37,7 @@ enum SavedJobSpec {
         remote_dir: String,
         conflict_policy: TransferConflictPolicy,
         exclude_patterns: Vec<String>,
+        scp_semantics: bool,
     },
     Download {
         host: Host,
@@ -98,6 +99,15 @@ impl TransferManager {
 
     pub async fn get(&self, id: Uuid) -> Option<TransferJob> {
         self.jobs.read().await.get(&id).map(|m| m.job.clone())
+    }
+
+    pub async fn active_count(&self) -> usize {
+        self.jobs
+            .read()
+            .await
+            .values()
+            .filter(|m| matches!(m.job.status, TransferStatus::Queued | TransferStatus::Running))
+            .count()
     }
 
     pub async fn pause(&self, id: Uuid) -> CoreResult<TransferJob> {
@@ -190,6 +200,31 @@ impl TransferManager {
         exclude_patterns: Vec<String>,
         pool: Arc<SshSessionPool>,
     ) -> CoreResult<TransferJob> {
+        self.start_upload_with_options(
+            host,
+            auth,
+            local_path,
+            remote_dir,
+            conflict_policy,
+            exclude_patterns,
+            false,
+            pool,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_upload_with_options(
+        &self,
+        host: Host,
+        auth: ResolvedAuth,
+        local_path: PathBuf,
+        remote_dir: String,
+        conflict_policy: TransferConflictPolicy,
+        exclude_patterns: Vec<String>,
+        scp_semantics: bool,
+        pool: Arc<SshSessionPool>,
+    ) -> CoreResult<TransferJob> {
         if !local_path.exists() {
             return Err(CoreError::NotFound(local_path.display().to_string()));
         }
@@ -199,7 +234,11 @@ impl TransferManager {
             .unwrap_or("upload")
             .to_string();
         let norm_dir = normalize_remote_path(&remote_dir);
-        let target_path = join_remote_path(&norm_dir, &file_name);
+        let target_path = if local_path.is_file() && scp_semantics {
+            norm_dir.clone()
+        } else {
+            join_remote_path(&norm_dir, &file_name)
+        };
         let total_bytes = compute_local_size_filtered(&local_path, &exclude_patterns).unwrap_or(0);
         let now = Utc::now();
         let id = Uuid::new_v4();
@@ -233,6 +272,7 @@ impl TransferManager {
             remote_dir: norm_dir,
             conflict_policy,
             exclude_patterns,
+            scp_semantics,
         };
         self.register_and_spawn(job, spec, pool).await
     }
@@ -396,6 +436,7 @@ impl TransferManager {
                     remote_dir,
                     conflict_policy,
                     exclude_patterns,
+                    scp_semantics,
                 } => {
                     run_upload(
                         id,
@@ -405,6 +446,7 @@ impl TransferManager {
                         &remote_dir,
                         conflict_policy,
                         &exclude_patterns,
+                        scp_semantics,
                         &pool,
                         &control_rx,
                         &jobs_arc,
@@ -525,6 +567,7 @@ async fn run_upload(
     remote_dir: &str,
     conflict_policy: TransferConflictPolicy,
     exclude_patterns: &[String],
+    scp_semantics: bool,
     pool: &SshSessionPool,
     control_rx: &watch::Receiver<ControlSignal>,
     jobs_arc: &Arc<RwLock<HashMap<Uuid, ManagedJob>>>,
@@ -550,7 +593,21 @@ async fn run_upload(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("upload");
-    let desired_remote = join_remote_path(remote_dir, name);
+    let remote_is_existing_dir = if local_path.is_file() && scp_semantics {
+        sftp.stat(remote_dir)
+            .await
+            .map(|a| a.is_dir())
+            .unwrap_or(false)
+    } else {
+        true
+    };
+    let desired_remote = resolve_upload_desired_remote(
+        remote_dir,
+        name,
+        local_path.is_file(),
+        scp_semantics,
+        remote_is_existing_dir,
+    );
 
     if local_path.is_dir() {
         let mut pairs = Vec::new();
@@ -1251,9 +1308,57 @@ fn resolve_local_conflict_path(desired: &Path, policy: TransferConflictPolicy) -
     }
 }
 
+fn resolve_upload_desired_remote(
+    remote_dest: &str,
+    local_name: &str,
+    local_is_file: bool,
+    scp_semantics: bool,
+    remote_is_existing_dir: bool,
+) -> String {
+    if local_is_file && scp_semantics && !remote_is_existing_dir {
+        normalize_remote_path(remote_dest)
+    } else {
+        join_remote_path(remote_dest, local_name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scp_upload_target_avoids_nested_dir_for_single_file() {
+        assert_eq!(
+            resolve_upload_desired_remote(
+                "/C:/Users/alice/src/portico-windows/portico-src.tar.gz",
+                "portico-src.tar.gz",
+                true,
+                true,
+                false
+            ),
+            "/C:/Users/alice/src/portico-windows/portico-src.tar.gz"
+        );
+        assert_eq!(
+            resolve_upload_desired_remote(
+                "/C:/Users/alice/src/portico-windows",
+                "portico-src.tar.gz",
+                true,
+                true,
+                true
+            ),
+            "/C:/Users/alice/src/portico-windows/portico-src.tar.gz"
+        );
+        assert_eq!(
+            resolve_upload_desired_remote(
+                "/tmp/out",
+                "portico-src.tar.gz",
+                true,
+                false,
+                false
+            ),
+            "/tmp/out/portico-src.tar.gz"
+        );
+    }
 
     #[test]
     fn numbered_filename_handles_extensions() {

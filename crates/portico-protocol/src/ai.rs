@@ -76,6 +76,8 @@ pub struct AiHostInspect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_pct: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_summary: Option<String>,

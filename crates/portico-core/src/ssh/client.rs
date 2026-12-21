@@ -31,6 +31,7 @@ pub struct ExecOutput {
     pub stdout: String,
     pub stderr: String,
     pub exit_code: Option<u32>,
+    pub timed_out: bool,
 }
 
 pub struct PorticoClientHandler {
@@ -510,6 +511,48 @@ impl SshSessionPool {
                 let handle = pooled.handle.lock().await;
                 run_exec_on_handle(&handle, command, timeout).await
             };
+            match attempt {
+                Ok(output) => {
+                    self.reuse_hits.fetch_add(1, Ordering::Relaxed);
+                    return Ok((output, pooled.fingerprint.clone()));
+                }
+                Err(err) if err.to_string().contains("remote command timed out") => {
+                    // Never silently re-execute a remote command that already ran and timed out.
+                    return Err(err);
+                }
+                Err(_) => {
+                    self.reconnects.fetch_add(1, Ordering::Relaxed);
+                    self.evict(host.id).await;
+                }
+            }
+        }
+
+        let pooled = self
+            .get_or_connect(host, endpoint_id, address, port, auth, timeout)
+            .await?;
+        let handle = pooled.handle.lock().await;
+        let output = run_exec_on_handle(&handle, command, timeout).await?;
+        Ok((output, pooled.fingerprint.clone()))
+    }
+
+    /// Executes a remote command on a pooled SSH session, preserving any partial stdout/stderr
+    /// captured before the deadline if the command times out (`ExecOutput.timed_out == true`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn exec_on_host_partial_timeout(
+        &self,
+        host: &Host,
+        endpoint_id: Uuid,
+        address: &str,
+        port: u16,
+        auth: &ResolvedAuth,
+        command: &str,
+        timeout: Duration,
+    ) -> CoreResult<(ExecOutput, String)> {
+        if let Some(pooled) = self.get_cached(host.id, endpoint_id).await {
+            let attempt = {
+                let handle = pooled.handle.lock().await;
+                run_exec_on_handle_partial(&handle, command, timeout).await
+            };
             if let Ok(output) = attempt {
                 self.reuse_hits.fetch_add(1, Ordering::Relaxed);
                 return Ok((output, pooled.fingerprint.clone()));
@@ -522,7 +565,7 @@ impl SshSessionPool {
             .get_or_connect(host, endpoint_id, address, port, auth, timeout)
             .await?;
         let handle = pooled.handle.lock().await;
-        let output = run_exec_on_handle(&handle, command, timeout).await?;
+        let output = run_exec_on_handle_partial(&handle, command, timeout).await?;
         Ok((output, pooled.fingerprint.clone()))
     }
 
@@ -1128,20 +1171,36 @@ pub(crate) async fn run_exec_on_handle(
     command: &str,
     timeout: Duration,
 ) -> CoreResult<ExecOutput> {
-    tokio::time::timeout(timeout, async {
-        let mut channel = handle
-            .channel_open_session()
-            .await
-            .map_err(|e| CoreError::Ssh(format!("channel open failed: {e}")))?;
-        channel
-            .exec(true, command)
-            .await
-            .map_err(|e| CoreError::Ssh(format!("exec failed: {e}")))?;
+    let out = run_exec_on_handle_partial(handle, command, timeout).await?;
+    if out.timed_out {
+        return Err(CoreError::Ssh(format!(
+            "remote command timed out after {}ms",
+            timeout.as_millis()
+        )));
+    }
+    Ok(out)
+}
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut exit_code = None;
+pub(crate) async fn run_exec_on_handle_partial(
+    handle: &Handle<PorticoClientHandler>,
+    command: &str,
+    timeout: Duration,
+) -> CoreResult<ExecOutput> {
+    let mut channel = tokio::time::timeout(timeout, handle.channel_open_session())
+        .await
+        .map_err(|_| CoreError::Ssh(format!("channel open timed out after {}ms", timeout.as_millis())))?
+        .map_err(|e| CoreError::Ssh(format!("channel open failed: {e}")))?;
 
+    tokio::time::timeout(timeout, channel.exec(true, command))
+        .await
+        .map_err(|_| CoreError::Ssh(format!("exec dispatch timed out after {}ms", timeout.as_millis())))?
+        .map_err(|e| CoreError::Ssh(format!("exec failed: {e}")))?;
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut exit_code = None;
+
+    let timed_out = tokio::time::timeout(timeout, async {
         while let Some(msg) = channel.wait().await {
             match msg {
                 ChannelMsg::Data { data } => stdout.extend_from_slice(&data),
@@ -1153,13 +1212,18 @@ pub(crate) async fn run_exec_on_handle(
                 _ => {}
             }
         }
-
-        Ok(ExecOutput {
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
-            exit_code,
-        })
     })
     .await
-    .map_err(|_| CoreError::Ssh(format!("remote command timed out after {}ms", timeout.as_millis())))?
+    .is_err();
+
+    if timed_out {
+        let _ = channel.close().await;
+    }
+
+    Ok(ExecOutput {
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        exit_code,
+        timed_out,
+    })
 }
