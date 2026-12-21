@@ -29,23 +29,8 @@ pub struct AiArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AiAction {
-    /// Compact fleet overview (online status, RTT, CPU/Mem/Disk/GPU/Docker, warnings)
-    Overview {
-        /// Force fresh live probes instead of using cached snapshots
-        #[arg(long)]
-        refresh: bool,
-    },
-    /// Inspect one host: live metrics + HostProfile (with cautions) + available atomic commands
-    Inspect {
-        host: String,
-        #[arg(long)]
-        no_refresh: bool,
-        /// Include full container objects instead of compact summaries
-        #[arg(long)]
-        full_containers: bool,
-    },
-    /// Intent-level remote service check (Docker -> systemd -> brew -> launchd -> process + errors)
-    Service { host: String, service: String },
+    #[command(flatten)]
+    Remote(RemoteAction),
     /// List running/starting services and boot/login auto-start services on a host
     Services {
         host: String,
@@ -62,6 +47,30 @@ pub enum AiAction {
         #[arg(long)]
         max_items: Option<usize>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RemoteAction {
+    /// Compact fleet overview (online status, RTT, CPU/Mem/Disk/GPU/Docker, warnings)
+    #[command(alias = "ov")]
+    Overview {
+        /// Force fresh live probes instead of using cached snapshots
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Inspect one host: live metrics + HostProfile (with cautions) + available atomic commands
+    #[command(alias = "info")]
+    Inspect {
+        host: String,
+        #[arg(long)]
+        no_refresh: bool,
+        /// Include full container objects instead of compact summaries
+        #[arg(long)]
+        full_containers: bool,
+    },
+    /// Intent-level remote service check (Docker -> systemd -> brew -> launchd -> process + errors)
+    #[command(alias = "svc")]
+    Service { host: String, service: String },
     /// Read-only remote directory listing
     FsList {
         host: String,
@@ -126,6 +135,7 @@ pub enum AiAction {
         source: Option<String>,
     },
     /// Compact project snapshot: git branch, short status, diff stat, and 2-level tree
+    #[command(alias = "repo")]
     RepoStatus {
         host: String,
         #[arg(long)]
@@ -151,6 +161,7 @@ pub enum AiAction {
     /// Close an active tunnel by ID
     TunnelClose { id: String },
     /// Execute a user-defined atomic command or composed playbook
+    #[command(name = "run", alias = "run-atomic")]
     RunAtomic {
         host: String,
         command: String,
@@ -162,7 +173,8 @@ pub enum AiAction {
         #[arg(long)]
         source: Option<String>,
     },
-    /// Execute a policy-gated command with automatic output compaction & streaming timeout
+    /// Execute a policy-gated remote command with automatic output compaction & streaming timeout
+    #[command(alias = "x")]
     Exec {
         host: String,
         command: String,
@@ -192,6 +204,7 @@ pub enum AiAction {
         source: Option<String>,
     },
     /// Start a long-running remote command asynchronously (returns job_id for incremental polling)
+    #[command(alias = "start")]
     ExecStart {
         host: String,
         command: String,
@@ -207,6 +220,7 @@ pub enum AiAction {
         source: Option<String>,
     },
     /// Poll incremental stdout/stderr lines from an async job started via `exec-start`
+    #[command(alias = "poll")]
     ExecPoll {
         job_id: String,
         #[arg(long, default_value_t = 0)]
@@ -215,8 +229,10 @@ pub enum AiAction {
         max_lines: usize,
     },
     /// Cancel a running async remote job
+    #[command(alias = "cancel")]
     ExecCancel { job_id: String },
     /// Paginate omitted lines from a previous compacted output reference
+    #[command(alias = "out")]
     ReadOutput {
         output_ref: String,
         #[arg(long, alias = "start-line", default_value_t = 1)]
@@ -225,6 +241,7 @@ pub enum AiAction {
         count: usize,
     },
     /// Open an interactive external native terminal for the human user
+    #[command(alias = "open")]
     OpenTerminal {
         host: String,
         #[arg(long)]
@@ -243,39 +260,9 @@ pub enum AiAction {
 }
 
 pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult<()> {
-    let client = IpcClient::new(paths.ipc_endpoint());
     let pretty = args.pretty && !global_json;
-
     match args.action {
-        AiAction::Overview { refresh } => {
-            let res: AiFleetOverview = client
-                .call("ai.overview", json!({ "refresh": refresh }))
-                .await?;
-            emit_ai(&res, pretty)
-        }
-        AiAction::Inspect {
-            host,
-            no_refresh,
-            full_containers,
-        } => {
-            let res: AiHostInspect = client
-                .call(
-                    "ai.inspect",
-                    json!({
-                        "host": host,
-                        "refresh": !no_refresh,
-                        "full_containers": full_containers
-                    }),
-                )
-                .await?;
-            emit_ai(&res, pretty)
-        }
-        AiAction::Service { host, service } => {
-            let res: AiServiceReport = client
-                .call("ai.service", json!({ "host": host, "service": service }))
-                .await?;
-            emit_ai(&res, pretty)
-        }
+        AiAction::Remote(action) => run_remote(action, pretty, paths, global_json).await,
         AiAction::Services {
             host,
             mode,
@@ -283,9 +270,10 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
             query,
             max_items,
         } => {
+            let client = IpcClient::new(paths.ipc_endpoint());
             let res: AiHostServicesReport = client
                 .call(
-                    "ai.services",
+                    "remote.services",
                     json!({
                         "host": host,
                         "mode": mode,
@@ -297,20 +285,62 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::FsList {
+    }
+}
+
+pub async fn run_remote(
+    action: RemoteAction,
+    pretty_flag: bool,
+    paths: &AppPaths,
+    global_json: bool,
+) -> CliResult<()> {
+    let client = IpcClient::new(paths.ipc_endpoint());
+    let pretty = pretty_flag && !global_json;
+
+    match action {
+        RemoteAction::Overview { refresh } => {
+            let res: AiFleetOverview = client
+                .call("fleet.overview", json!({ "refresh": refresh }))
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        RemoteAction::Inspect {
+            host,
+            no_refresh,
+            full_containers,
+        } => {
+            let res: AiHostInspect = client
+                .call(
+                    "host.inspect",
+                    json!({
+                        "host": host,
+                        "refresh": !no_refresh,
+                        "full_containers": full_containers
+                    }),
+                )
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        RemoteAction::Service { host, service } => {
+            let res: AiServiceReport = client
+                .call("host.service", json!({ "host": host, "service": service }))
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        RemoteAction::FsList {
             host,
             path,
             workspace,
         } => {
             let res: AiExecResponse = client
                 .call(
-                    "ai.fs_list",
+                    "remote.fs_list",
                     json!({ "host": host, "path": path, "workspace": workspace }),
                 )
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::FsRead {
+        RemoteAction::FsRead {
             host,
             path,
             workspace,
@@ -319,13 +349,13 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
         } => {
             let res: AiExecResponse = client
                 .call(
-                    "ai.fs_read",
+                    "remote.fs_read",
                     json!({ "host": host, "path": path, "workspace": workspace, "start": start, "count": count }),
                 )
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::FsSearch {
+        RemoteAction::FsSearch {
             host,
             pattern,
             path,
@@ -342,11 +372,11 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 max_results,
             };
             let res: AiFsSearchResponse = client
-                .call("ai.fs_search", serde_json::to_value(req)?)
+                .call("remote.fs_search", serde_json::to_value(req)?)
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::FsPatch {
+        RemoteAction::FsPatch {
             host,
             path,
             old_text,
@@ -366,15 +396,15 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 replace_all,
                 expected_hash,
                 approval_id,
-                source: source.or_else(|| Some("cli-ai".into())),
+                source: source.or_else(|| Some("cli".into())),
                 wait_approval_secs: Some(120),
             };
             let res: AiFsPatchResponse = client
-                .call("ai.fs_patch", serde_json::to_value(req)?)
+                .call("remote.fs_patch", serde_json::to_value(req)?)
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::FsUndo {
+        RemoteAction::FsUndo {
             host,
             path,
             workspace,
@@ -388,28 +418,28 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 workspace,
                 backup_path,
                 approval_id,
-                source: source.or_else(|| Some("cli-ai".into())),
+                source: source.or_else(|| Some("cli".into())),
                 wait_approval_secs: Some(120),
             };
             let res: AiFsPatchResponse = client
-                .call("ai.fs_undo", serde_json::to_value(req)?)
+                .call("remote.fs_undo", serde_json::to_value(req)?)
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::RepoStatus {
+        RemoteAction::RepoStatus {
             host,
             path,
             workspace,
         } => {
             let res: AiRepoStatusResponse = client
                 .call(
-                    "ai.repo_status",
+                    "remote.repo_status",
                     json!({ "host": host, "path": path, "workspace": workspace }),
                 )
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::TunnelOpen {
+        RemoteAction::TunnelOpen {
             host,
             remote_port,
             remote_host,
@@ -426,21 +456,21 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 label,
             };
             let res: AiTunnelInfo = client
-                .call("ai.tunnel_open", serde_json::to_value(req)?)
+                .call("tunnel.open", serde_json::to_value(req)?)
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::TunnelList => {
-            let res: Vec<AiTunnelInfo> = client.call("ai.tunnel_list", json!({})).await?;
+        RemoteAction::TunnelList => {
+            let res: Vec<AiTunnelInfo> = client.call("tunnel.list", json!({})).await?;
             emit_ai(&res, pretty)
         }
-        AiAction::TunnelClose { id } => {
+        RemoteAction::TunnelClose { id } => {
             let res: AiTunnelInfo = client
-                .call("ai.tunnel_close", json!({ "id": id }))
+                .call("tunnel.close", json!({ "id": id }))
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::RunAtomic {
+        RemoteAction::RunAtomic {
             host,
             command,
             params,
@@ -453,15 +483,15 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 command,
                 params: parsed,
                 approval_id,
-                source: source.or_else(|| Some("cli-ai".into())),
+                source: source.or_else(|| Some("cli".into())),
                 wait_approval_secs: Some(120),
             };
             let res: AiExecResponse = client
-                .call("ai.run_atomic", serde_json::to_value(req)?)
+                .call("cmd.run", serde_json::to_value(req)?)
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::Exec {
+        RemoteAction::Exec {
             host,
             command,
             cwd,
@@ -484,11 +514,11 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 max_lines,
                 raw,
                 approval_id,
-                source: source.or_else(|| Some("cli-ai".into())),
+                source: source.or_else(|| Some("cli".into())),
                 wait_approval_secs: if prompt || no_wait { Some(0) } else { Some(120) },
             };
             let res: AiExecResponse = client
-                .call("ai.exec", serde_json::to_value(&req)?)
+                .call("exec.run", serde_json::to_value(&req)?)
                 .await?;
             if prompt && res.status == AiExecStatus::PendingApproval {
                 if let Some(pending_id) = res.approval_id {
@@ -511,7 +541,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                                 .await?;
                             req.approval_id = Some(pending_id);
                             let final_res: AiExecResponse = client
-                                .call("ai.exec", serde_json::to_value(&req)?)
+                                .call("exec.run", serde_json::to_value(&req)?)
                                 .await?;
                             return emit_exec_result(&final_res, pretty, propagate_exit_code);
                         }
@@ -539,7 +569,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
             }
             emit_exec_result(&res, pretty, propagate_exit_code)
         }
-        AiAction::ExecStart {
+        RemoteAction::ExecStart {
             host,
             command,
             cwd,
@@ -555,47 +585,47 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 workspace,
                 timeout_secs,
                 approval_id,
-                source: source.or_else(|| Some("cli-ai".into())),
+                source: source.or_else(|| Some("cli".into())),
                 wait_approval_secs: Some(120),
             };
             let res: AiAsyncJobStatus = client
-                .call("ai.exec_start", serde_json::to_value(req)?)
+                .call("exec.start", serde_json::to_value(req)?)
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::ExecPoll {
+        RemoteAction::ExecPoll {
             job_id,
             cursor,
             max_lines,
         } => {
             let res: AiAsyncJobStatus = client
                 .call(
-                    "ai.exec_poll",
+                    "exec.poll",
                     json!({ "job_id": job_id, "cursor": cursor, "max_lines": max_lines }),
                 )
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::ExecCancel { job_id } => {
+        RemoteAction::ExecCancel { job_id } => {
             let res: AiAsyncJobStatus = client
-                .call("ai.exec_cancel", json!({ "job_id": job_id }))
+                .call("exec.cancel", json!({ "job_id": job_id }))
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::ReadOutput {
+        RemoteAction::ReadOutput {
             output_ref,
             start,
             count,
         } => {
             let res: AiOutputPage = client
                 .call(
-                    "ai.read_output",
+                    "exec.read_output",
                     json!({ "output_ref": output_ref, "start_line": start, "count": count }),
                 )
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::OpenTerminal { host, dir } => {
+        RemoteAction::OpenTerminal { host, dir } => {
             let input = LaunchTerminalInput {
                 host,
                 terminal: TerminalApp::Auto,
@@ -607,7 +637,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::ApprovalMode { mode } => {
+        RemoteAction::ApprovalMode { mode } => {
             let res: AiApprovalPolicyConfig = if let Some(raw_mode) = mode {
                 let parsed = match raw_mode.trim().to_ascii_lowercase().as_str() {
                     "strict" => AiApprovalMode::Strict,
@@ -629,7 +659,7 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
             };
             emit_ai(&res, pretty)
         }
-        AiAction::Activity { limit } => {
+        RemoteAction::Activity { limit } => {
             let res: AiActivitySnapshot = client
                 .call("ai.activity", json!({ "limit": limit }))
                 .await?;
@@ -689,7 +719,7 @@ mod tests {
 
     use crate::{Cli, Command};
 
-    use super::AiAction;
+    use super::{AiAction, RemoteAction};
 
     #[test]
     fn inspect_cli_parses_full_containers_flag() {
@@ -704,11 +734,11 @@ mod tests {
         .unwrap();
         match parsed.command {
             Command::Ai(ai) => match ai.action {
-                AiAction::Inspect {
+                AiAction::Remote(RemoteAction::Inspect {
                     host,
                     no_refresh,
                     full_containers,
-                } => {
+                }) => {
                     assert_eq!(host, "prod-jp");
                     assert!(no_refresh);
                     assert!(full_containers);
@@ -735,11 +765,11 @@ mod tests {
             .unwrap_or_else(|e| panic!("failed to parse {flag}: {e}"));
             match parsed.command {
                 Command::Ai(ai) => match ai.action {
-                    AiAction::ReadOutput {
+                    AiAction::Remote(RemoteAction::ReadOutput {
                         output_ref,
                         start,
                         count,
-                    } => {
+                    }) => {
                         assert_eq!(output_ref, "out_deadbeef");
                         assert_eq!(start, 10);
                         assert_eq!(count, 120);
@@ -764,10 +794,10 @@ mod tests {
         .unwrap();
         match parsed.command {
             Command::Ai(ai) => match ai.action {
-                AiAction::Exec {
+                AiAction::Remote(RemoteAction::Exec {
                     propagate_exit_code,
                     ..
-                } => assert!(propagate_exit_code),
+                }) => assert!(propagate_exit_code),
                 other => panic!("unexpected ai action: {other:?}"),
             },
             other => panic!("unexpected command: {other:?}"),
@@ -789,7 +819,9 @@ mod tests {
             .unwrap_or_else(|e| panic!("exec failed to parse {flag}: {e}"));
             match parsed.command {
                 Command::Ai(ai) => match ai.action {
-                    AiAction::Exec { sample_secs, .. } => assert_eq!(sample_secs, Some(120)),
+                    AiAction::Remote(RemoteAction::Exec { sample_secs, .. }) => {
+                        assert_eq!(sample_secs, Some(120))
+                    }
                     other => panic!("unexpected ai action: {other:?}"),
                 },
                 other => panic!("unexpected command: {other:?}"),
@@ -809,11 +841,58 @@ mod tests {
             .unwrap_or_else(|e| panic!("exec-start failed to parse {flag}: {e}"));
             match parsed.command {
                 Command::Ai(ai) => match ai.action {
-                    AiAction::ExecStart { timeout_secs, .. } => assert_eq!(timeout_secs, Some(300)),
+                    AiAction::Remote(RemoteAction::ExecStart { timeout_secs, .. }) => {
+                        assert_eq!(timeout_secs, Some(300))
+                    }
                     other => panic!("unexpected ai action: {other:?}"),
                 },
                 other => panic!("unexpected command: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn top_level_pssh_short_commands_parse_without_ai_namespace() {
+        let exec_parsed = Cli::try_parse_from(["pssh", "x", "5090", "nvidia-smi"]).unwrap();
+        assert!(matches!(
+            exec_parsed.command,
+            Command::Remote(RemoteAction::Exec { ref host, ref command, .. })
+                if host == "5090" && command == "nvidia-smi"
+        ));
+
+        let ov_parsed = Cli::try_parse_from(["pssh", "ov"]).unwrap();
+        assert!(matches!(
+            ov_parsed.command,
+            Command::Remote(RemoteAction::Overview { refresh: false })
+        ));
+
+        let info_parsed = Cli::try_parse_from(["pssh", "info", "5090"]).unwrap();
+        assert!(matches!(
+            info_parsed.command,
+            Command::Remote(RemoteAction::Inspect { ref host, .. }) if host == "5090"
+        ));
+
+        let open_parsed = Cli::try_parse_from(["pssh", "open", "5090"]).unwrap();
+        assert!(matches!(
+            open_parsed.command,
+            Command::Remote(RemoteAction::OpenTerminal { ref host, .. }) if host == "5090"
+        ));
+
+        let out_parsed = Cli::try_parse_from(["pssh", "out", "out_abcd1234", "--count", "40"]).unwrap();
+        assert!(matches!(
+            out_parsed.command,
+            Command::Remote(RemoteAction::ReadOutput { ref output_ref, count: 40, .. })
+                if output_ref == "out_abcd1234"
+        ));
+
+        let run_parsed = Cli::try_parse_from(["pssh", "run", "5090", "gpu-check"]).unwrap();
+        assert!(matches!(
+            run_parsed.command,
+            Command::Remote(RemoteAction::RunAtomic { ref host, ref command, .. })
+                if host == "5090" && command == "gpu-check"
+        ));
+
+        let svc_parsed = Cli::try_parse_from(["pssh", "services", "5090"]).unwrap();
+        assert!(matches!(svc_parsed.command, Command::Services(_)));
     }
 }

@@ -1026,7 +1026,7 @@ async fn execute_controlled(
                 ));
                 let hint = if let Some(ref ref_id) = output_ref {
                     format!(
-                        "Command timed out (host is reachable). Inspect partial output (`portico ai read-output {ref_id} --start 1 --count 80`), increase --sample-secs (up to 300), or use `portico ai exec-start` + `ai exec-poll`."
+                        "Command timed out (host is reachable). Inspect partial output via `portico_read_output(output_ref=\"{ref_id}\", start_line=1, count=80)` or `pssh read-output {ref_id} --start 1 --count 80`, increase --sample-secs (up to 300), or use `portico_exec_start` / `pssh exec-start` + `exec-poll`."
                     )
                 } else {
                     "Command timed out (host is reachable). Increase --sample-secs (up to 300) or use `portico ai exec-start` + `ai exec-poll` for long-running commands.".into()
@@ -1056,7 +1056,7 @@ async fn execute_controlled(
             let action_hint = if compacted.truncated {
                 output_ref.as_ref().map(|ref_id| {
                     format!(
-                        "Output truncated; run `portico ai read-output {ref_id} --start 1 --count 80` to paginate omitted lines."
+                        "Output truncated; inspect via `portico_read_output(output_ref=\"{ref_id}\", start_line=1, count=80)` or `pssh read-output {ref_id} --start 1 --count 80`."
                     )
                 })
             } else {

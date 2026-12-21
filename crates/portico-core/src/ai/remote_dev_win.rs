@@ -50,6 +50,16 @@ pub fn strip_powershell_clixml(input: &str) -> String {
 }
 
 fn extract_clixml_strings(xml: &str) -> String {
+    // PowerShell `Write-Host` writes an `InformationRecord` CLIXML blob to stderr whose text
+    // was already emitted to stdout; its `<S N="ForegroundColor">Gray</S><S N="User">...</S>`
+    // metadata fields would otherwise turn into garbled noise.
+    if xml.contains("System.Management.Automation.InformationRecord")
+        && !xml.contains("S=\"Error\"")
+        && !xml.contains("S=\"Warning\"")
+    {
+        return String::new();
+    }
+
     let mut out = String::new();
     let mut rest = xml;
     while let Some(s_start) = rest.find("<S ") {
@@ -64,8 +74,21 @@ fn extract_clixml_strings(xml: &str) -> String {
         };
         let payload = &body_start[..close_idx];
         rest = &body_start[close_idx + 4..];
-        // Skip noisy PowerShell progress records.
-        if attrs.contains("S=\"progress\"") {
+
+        // Keep only actual stream text (`S="Error"`, `S="Warning"`, `S="Verbose"`, `S="Debug"`)
+        // or message fields; skip progress records and HostInformationMessage metadata attributes.
+        let is_stream_text = attrs.contains("S=\"Error\"")
+            || attrs.contains("S=\"Warning\"")
+            || attrs.contains("S=\"Verbose\"")
+            || attrs.contains("S=\"Debug\"")
+            || attrs.contains("N=\"Message\"");
+        let is_noisy_meta = attrs.contains("S=\"progress\"")
+            || attrs.contains("N=\"ForegroundColor\"")
+            || attrs.contains("N=\"BackgroundColor\"")
+            || attrs.contains("N=\"Source\"")
+            || attrs.contains("N=\"User\"")
+            || attrs.contains("N=\"Computer\"");
+        if is_noisy_meta || (!is_stream_text && attrs.contains("N=\"")) {
             continue;
         }
         let decoded = payload
@@ -328,6 +351,13 @@ mod tests {
         let cmd = build_win_fs_read_with_hash_command("/C:/Users/alice/测试.txt", 1, 50);
         assert!(cmd.starts_with("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand "));
         assert!(cmd.is_ascii());
+    }
+
+    #[test]
+    fn strips_write_host_information_record_clixml_metadata_noise() {
+        let raw = "#< CLIXML\n<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><Obj S=\"information\" RefId=\"0\"><TN RefId=\"0\"><T>System.Management.Automation.InformationRecord</T></TN><Props><Obj N=\"MessageData\" RefId=\"1\"><Props><S N=\"Message\">qa_exit=1</S><S N=\"ForegroundColor\">Gray</S><S N=\"BackgroundColor\">Black</S></Props></Obj><S N=\"Source\">Write-Host</S><S N=\"User\">DESKTOP-I6U1EDQ\\weiyp</S><S N=\"Computer\">DESKTOP-I6U1EDQ</S></Props></Obj></Objs>";
+        let cleaned = strip_powershell_clixml(raw);
+        assert!(cleaned.is_empty(), "expected Write-Host InformationRecord CLIXML noise to be dropped, got: {cleaned:?}");
     }
 
     #[test]

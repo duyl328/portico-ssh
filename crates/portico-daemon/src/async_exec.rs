@@ -413,7 +413,7 @@ async fn handle_start(
         lines: Vec::new(),
         approval_id: req.approval_id,
         reason: None,
-        action_hint: Some("Poll incremental output via ai.exec_poll with job_id and cursor=next_cursor.".into()),
+        action_hint: Some("Poll incremental output via `portico_exec_poll` / `exec.poll` with job_id and cursor=next_cursor.".into()),
     })
 }
 

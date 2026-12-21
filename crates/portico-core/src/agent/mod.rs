@@ -16,36 +16,34 @@ pub fn render_skill_markdown(portico_bin: &str) -> String {
         r#"---
 name: portico
 description: >-
-  Inspect, debug, and develop on remote servers, VPS, Mac Mini, Jetson,
-  Raspberry Pi, robots, and Docker/system services via local Portico SSH
-  Remote Dev Bridge. Always prefer Portico over raw `ssh` or `interactive-ssh`/tmux
-  wrappers—including `sudo` and password-prompted tasks on Portico-managed hosts.
+  SSH into, connect to, inspect, debug, run commands on, or develop on remote
+  servers, VPS, Mac Mini, Jetson, Raspberry Pi, Windows/Linux hosts, routers,
+  and Docker/system services via local Portico (`pssh` / MCP). Always prefer
+  Portico over raw `ssh` or `interactive-ssh`/tmux—including `sudo` tasks.
 ---
 
-# Portico SSH & Remote Dev Bridge
+# Portico SSH & Remote Dev Bridge (`pssh`)
 
-Prefer registered `portico` MCP tools when available; otherwise run `{portico_bin} ai <subcommand>`.
+Prefer registered `portico` MCP tools; otherwise run `{portico_bin} <subcmd>` (or `pssh <subcmd>`).
 
 ## Workflow (Minimal Tokens)
-1. **Fleet status first**: `portico_overview` / `ai overview` (online status, RTT, CPU/Mem/Disk/GPU/Docker, alerts).
-2. **Host context before actions**: `portico_inspect` / `ai inspect <host> [--full-containers]` (reads `profile.cautions`, `workspaces`, and `atomic_commands`).
+1. **Fleet status first**: `portico_overview` / `pssh ov` (online, RTT, CPU/Mem/Disk/GPU/Docker, alerts). If a host isn't registered, ask user to add/import `~/.ssh/config` in Portico.
+2. **Host context**: `portico_inspect` / `pssh inspect <host> [--full-containers]` (`profile.cautions`, `workspaces`, `atomic_commands`).
 3. **Remote Ops & Diagnostics**:
-   - Services & logs: `portico_service` / `ai service <host> <svc>`; running/autostart list: `portico_services` / `ai services <host> [--mode starting|autostart]`
-   - Saved user recipes: `portico_run_atomic` / `ai run-atomic <host> <name> -p k=v`
-   - Bookmark commands: `portico_save_command` (repeated safe cmds auto-promote)
-   - Remote shell (`workspace`/`cwd`/`raw`): `portico_exec` / `ai exec <host> "<cmd>"`
-   - Long builds/tests (incremental cursor stream): `portico_exec_start` -> `portico_exec_poll(job_id, cursor)` / `ai exec-start` + `ai exec-poll`
-   - Native terminal handover: `portico_open_terminal` / `ai open-terminal <host>`
+   - Services & logs: `portico_service` / `pssh svc <host> <svc>`; running/autostart: `portico_services` / `pssh services <host>`
+   - Saved recipes: `portico_run_atomic` / `pssh run <host> <name> -p k=v`; bookmark via `portico_save_command`
+   - Remote shell (`workspace`/`cwd`/`raw`): `portico_exec` / `pssh exec <host> "<cmd>"`
+   - Long builds/tests: `portico_exec_start` -> `portico_exec_poll(job_id, cursor)` / `pssh start` + `pssh poll`
+   - Interactive user shell: `portico_open_terminal` / `pssh open <host>`
 4. **Remote IDE / Dev Bridge** (pass `workspace` when configured):
-   - Project map: `portico_repo_status` (branch, dirty files, diff stat, 2-level tree)
-   - Code search & bounded read: `portico_fs_search`, `portico_fs_list`, `portico_fs_read` (returns `content_hash`)
-   - Safe patch & rollback: `portico_fs_patch` (with `expected_hash`, atomic `.bak`), `portico_fs_undo`
-   - Loopback preview tunnel: `portico_tunnel_open` (`127.0.0.1` + TTL), `portico_tunnel_list`, `portico_tunnel_close`
-5. **Agent-First Review, `sudo` Handover & Safety Fuse**:
-   - Portico delegates routine review to YOU. Before mutating, destructive, `sudo`, or hardware (`ros2`) actions, check `profile.cautions` and confirm if risky/ambiguous.
-   - **Keep `sudo`/password tasks in Portico**: never fall back to raw `ssh` or `interactive-ssh`/`issh`, and skip `sudo -n` probes. Send the `sudo` command directly to `portico_exec` — its popup offers one-click **"Run in Terminal"** (`approval.handover`) on the verified route.
-   - Gate statuses: `pending_approval` -> wait; `handed_over` -> user took over in terminal, wait and verify read-only (don't re-run); `rejected` -> stop and never bypass.
-   - If `truncated: true`, paginate only what you need via `portico_read_output(output_ref)` / `ai read-output <output_ref>`.
+   - Repo & search: `portico_repo_status`, `portico_fs_search`, `portico_fs_list`, `portico_fs_read` (`content_hash`)
+   - Safe patch & undo: `portico_fs_patch` (`expected_hash`, `.bak`), `portico_fs_undo`
+   - Loopback tunnel: `portico_tunnel_open` (`127.0.0.1` + TTL), `portico_tunnel_list`, `portico_tunnel_close`
+5. **Safety Fuse & `sudo` Handover**:
+   - Check `profile.cautions` and confirm risky/destructive actions.
+   - **Keep `sudo`/password tasks in Portico**: never fall back to raw `ssh` or `interactive-ssh`/`issh`, skip `sudo -n`. Send directly to `portico_exec` — popup offers one-click **"Run in Terminal"** (`approval.handover`).
+   - Statuses: `pending_approval` -> wait; `handed_over` -> user took over, verify read-only (don't re-run); `rejected` -> stop.
+   - If `truncated: true`, paginate via `portico_read_output(output_ref)` / `pssh out <ref>`.
 "#
     )
 }

@@ -9,14 +9,18 @@ mod output;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "portico",
+    name = "pssh",
     version,
-    about = "Portico — lightweight native SSH control plane & AI-ready host manager"
+    about = "Portico (pssh) — lightweight native SSH control plane & remote operations CLI"
 )]
 pub struct Cli {
-    /// Output machine-readable JSON (ideal for scripts and AI agents)
+    /// Output machine-readable JSON (ideal for scripts and agents)
     #[arg(long, global = true)]
     pub json: bool,
+
+    /// Emit pretty-printed JSON for top-level remote operation commands
+    #[arg(long, global = true)]
+    pub pretty: bool,
 
     /// Override Portico data directory
     #[arg(long, global = true, env = "PORTICO_DATA_DIR")]
@@ -48,7 +52,11 @@ pub enum Command {
     Services(commands::connect::ServicesArgs),
     /// First-time password login -> auto-generate, deploy, and verify a per-host Ed25519 key
     EnrollKey(commands::connect::EnrollKeyArgs),
-    /// Token-efficient AI agent workflow commands (overview, inspect, service, exec, pagination)
+    /// First-class remote operations (`exec`/`x`, `overview`/`ov`, `inspect`, `service`, `run`, `open`, ...)
+    #[command(flatten)]
+    Remote(commands::ai::RemoteAction),
+    /// Legacy alias namespace for remote operations (prefer top-level commands like `pssh exec`)
+    #[command(hide = true)]
     Ai(commands::ai::AiArgs),
     /// Run a standard stdio MCP (Model Context Protocol) server backed by porticod
     Mcp,
@@ -91,6 +99,7 @@ async fn main() {
 
     let cli = Cli::parse();
     let json = cli.json;
+    let pretty = cli.pretty;
 
     let result = async {
         let paths = AppPaths::resolve(cli.data_dir, cli.socket)?;
@@ -103,6 +112,7 @@ async fn main() {
             Command::Status(args) => commands::connect::run_status(args, &paths, json).await,
             Command::Services(args) => commands::connect::run_services(args, &paths, json).await,
             Command::EnrollKey(args) => commands::connect::run_enroll_key(args, &paths, json).await,
+            Command::Remote(action) => commands::ai::run_remote(action, pretty, &paths, json).await,
             Command::Ai(args) => commands::ai::run(args, &paths, json).await,
             Command::Mcp => commands::mcp::run(&paths).await,
             Command::Cmd(args) => commands::cmd::run_cmd(args, &paths, json).await,

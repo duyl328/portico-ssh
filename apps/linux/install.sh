@@ -16,6 +16,7 @@ mkdir -p "$BIN_DIR" "$LIB_DIR" "$SHARE_DIR/applications" "$SHARE_DIR/icons/hicol
 
 cp "$ROOT_DIR/target/release/porticod" "$BIN_DIR/porticod"
 cp "$ROOT_DIR/target/release/portico" "$BIN_DIR/portico"
+ln -sf "portico" "$BIN_DIR/pssh"
 rm -rf "$LIB_DIR/portico_linux"
 cp -R "$SCRIPT_DIR/portico_linux" "$LIB_DIR/portico_linux"
 cp "$SCRIPT_DIR/portico-linux" "$LIB_DIR/portico-linux"

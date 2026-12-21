@@ -72,11 +72,40 @@ pub async fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcRes
     }
 }
 
+/// Maps clean domain-oriented RPC names (`exec.run`, `fleet.overview`, `host.inspect`,
+/// `remote.fs_*`, `tunnel.open`, `cmd.run`, etc.) to internal handler keys while preserving
+/// full backwards compatibility for legacy `ai.*` RPC callers.
+pub(crate) fn canonical_rpc_method(method: &str) -> &str {
+    match method {
+        "exec.run" => "ai.exec",
+        "exec.start" => "ai.exec_start",
+        "exec.poll" => "ai.exec_poll",
+        "exec.cancel" => "ai.exec_cancel",
+        "exec.read_output" => "ai.read_output",
+        "fleet.overview" => "ai.overview",
+        "host.inspect" => "ai.inspect",
+        "host.service" => "ai.service",
+        "remote.services" => "ai.services",
+        "cmd.run" => "ai.run_atomic",
+        "remote.fs_list" => "ai.fs_list",
+        "remote.fs_read" => "ai.fs_read",
+        "remote.fs_search" => "ai.fs_search",
+        "remote.fs_patch" => "ai.fs_patch",
+        "remote.fs_undo" => "ai.fs_undo",
+        "remote.repo_status" => "ai.repo_status",
+        "tunnel.open" => "ai.tunnel_open",
+        "tunnel.list" => "ai.tunnel_list",
+        "tunnel.close" => "ai.tunnel_close",
+        other => other,
+    }
+}
+
 async fn dispatch_inner(
     state: &Arc<DaemonState>,
-    method: &str,
+    raw_method: &str,
     params: Value,
 ) -> Result<Value, CoreError> {
+    let method = canonical_rpc_method(raw_method);
     if method.starts_with("telemetry.") {
         return crate::telemetry_dispatch::dispatch(state, method, params).await;
     }
@@ -1090,5 +1119,49 @@ fn error_code(err: &CoreError) -> &'static str {
         CoreError::Unreachable(_) => "unreachable",
         CoreError::Io(_) => "io_error",
         CoreError::Serialization(_) => "serialization_error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use portico_core::AppPaths;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn canonical_rpc_method_maps_clean_names_and_preserves_legacy_ai_aliases() {
+        assert_eq!(canonical_rpc_method("exec.run"), "ai.exec");
+        assert_eq!(canonical_rpc_method("exec.start"), "ai.exec_start");
+        assert_eq!(canonical_rpc_method("exec.poll"), "ai.exec_poll");
+        assert_eq!(canonical_rpc_method("exec.cancel"), "ai.exec_cancel");
+        assert_eq!(canonical_rpc_method("exec.read_output"), "ai.read_output");
+        assert_eq!(canonical_rpc_method("fleet.overview"), "ai.overview");
+        assert_eq!(canonical_rpc_method("host.inspect"), "ai.inspect");
+        assert_eq!(canonical_rpc_method("host.service"), "ai.service");
+        assert_eq!(canonical_rpc_method("cmd.run"), "ai.run_atomic");
+        assert_eq!(canonical_rpc_method("tunnel.open"), "ai.tunnel_open");
+        assert_eq!(canonical_rpc_method("ai.exec"), "ai.exec");
+        assert_eq!(canonical_rpc_method("tunnel.rule_list"), "tunnel.rule_list");
+    }
+
+    #[tokio::test]
+    async fn daemon_status_tracks_in_flight_exec_calls_via_raii_guard() {
+        let dir = tempdir().unwrap();
+        let (state, _rx) = DaemonState::load(AppPaths::from_data_dir(dir.path())).unwrap();
+        assert_eq!(state.status().await.active_exec_calls, 0);
+
+        {
+            let _g1 = state.track_rpc_call("exec.run");
+            let _g2 = state.track_rpc_call("ai.exec");
+            let _g3 = state.track_rpc_call("host.list");
+            assert_eq!(state.active_exec_count(), 2);
+            assert_eq!(state.active_rpc_count(), 3);
+            assert_eq!(state.status().await.active_exec_calls, 2);
+        }
+
+        assert_eq!(state.active_exec_count(), 0);
+        assert_eq!(state.active_rpc_count(), 0);
+        assert_eq!(state.status().await.active_exec_calls, 0);
     }
 }

@@ -500,13 +500,16 @@ struct DaemonStatus: Codable, Equatable {
     let binary_path: String?
     let active_async_jobs: Int?
     let active_transfers: Int?
+    let active_exec_calls: Int?
 
     func supports(_ capability: String) -> Bool {
         capabilities?.contains(capability) ?? false
     }
 
     var hasActiveBackgroundWork: Bool {
-        (active_async_jobs ?? 0) > 0 || (active_transfers ?? 0) > 0
+        (active_async_jobs ?? 0) > 0
+            || (active_transfers ?? 0) > 0
+            || (active_exec_calls ?? 0) > 0
     }
 }
 
@@ -735,6 +738,31 @@ struct AiActivityEntryModel: Codable, Identifiable, Equatable {
         case "handed_over": return "终端接管"
         case "rejected": return "已拒绝"
         default: return "失败"
+        }
+    }
+
+    var actionDisplayLabel: String {
+        switch action.lowercased() {
+        case "exec", "exec.run", "ai.exec": return "远程命令"
+        case "exec_start", "exec.start", "ai.exec_start": return "异步任务"
+        case "exec_poll", "exec.poll", "ai.exec_poll": return "拉取日志"
+        case "exec_cancel", "exec.cancel", "ai.exec_cancel": return "取消任务"
+        case "read_output", "exec.read_output", "ai.read_output": return "读取输出"
+        case "overview", "fleet.overview", "ai.overview": return "主机概览"
+        case "inspect", "host.inspect", "ai.inspect": return "主机巡检"
+        case "service", "host.service", "ai.service": return "服务排查"
+        case "services", "remote.services", "ai.services": return "服务列表"
+        case "run_atomic", "cmd.run", "ai.run_atomic": return "原子指令"
+        case "fs_list", "remote.fs_list", "ai.fs_list": return "列出目录"
+        case "fs_read", "remote.fs_read", "ai.fs_read": return "读取文件"
+        case "fs_search", "remote.fs_search", "ai.fs_search": return "搜索代码"
+        case "fs_patch", "remote.fs_patch", "ai.fs_patch": return "修改文件"
+        case "fs_undo", "remote.fs_undo", "ai.fs_undo": return "撤销修改"
+        case "repo_status", "remote.repo_status", "ai.repo_status": return "仓库状态"
+        case "tunnel_open", "tunnel.open", "ai.tunnel_open": return "开启隧道"
+        case "tunnel_list", "tunnel.list", "ai.tunnel_list": return "隧道列表"
+        case "tunnel_close", "tunnel.close", "ai.tunnel_close": return "关闭隧道"
+        default: return action
         }
     }
 }

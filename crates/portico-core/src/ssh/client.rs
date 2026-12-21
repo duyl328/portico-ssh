@@ -117,7 +117,7 @@ fn load_key_from_file(path: &Path, passphrase: Option<&str>) -> CoreResult<Resol
 struct PooledSession {
     endpoint_id: Uuid,
     fingerprint: String,
-    handle: Arc<Mutex<Handle<PorticoClientHandler>>>,
+    handle: Arc<Handle<PorticoClientHandler>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -431,7 +431,7 @@ impl SshSessionPool {
         let pooled = Arc::new(PooledSession {
             endpoint_id,
             fingerprint,
-            handle: Arc::new(Mutex::new(handle)),
+            handle: Arc::new(handle),
         });
         self.new_handshakes.fetch_add(1, Ordering::Relaxed);
         self.sessions
@@ -456,34 +456,30 @@ impl SshSessionPool {
         timeout: Duration,
     ) -> CoreResult<russh::Channel<russh::client::Msg>> {
         if let Some(pooled) = self.get_cached(host.id, endpoint_id).await {
-            let attempt = {
-                let handle = pooled.handle.lock().await;
-                tokio::time::timeout(
-                    timeout,
-                    handle.channel_open_direct_tcpip(
-                        remote_host,
-                        u32::from(remote_port),
-                        "127.0.0.1",
-                        0,
-                    ),
-                )
-                .await
-            };
+            let attempt = tokio::time::timeout(
+                timeout,
+                pooled.handle.channel_open_direct_tcpip(
+                    remote_host,
+                    u32::from(remote_port),
+                    "127.0.0.1",
+                    0,
+                ),
+            )
+            .await;
             if let Ok(Ok(ch)) = attempt {
                 self.reuse_hits.fetch_add(1, Ordering::Relaxed);
                 return Ok(ch);
             }
             self.reconnects.fetch_add(1, Ordering::Relaxed);
-            self.evict(host.id).await;
+            self.evict_if_same(host.id, &pooled).await;
         }
 
         let pooled = self
             .get_or_connect(host, endpoint_id, address, port, auth, timeout)
             .await?;
-        let handle = pooled.handle.lock().await;
         tokio::time::timeout(
             timeout,
-            handle.channel_open_direct_tcpip(
+            pooled.handle.channel_open_direct_tcpip(
                 remote_host,
                 u32::from(remote_port),
                 "127.0.0.1",
@@ -505,12 +501,9 @@ impl SshSessionPool {
         command: &str,
         timeout: Duration,
     ) -> CoreResult<(ExecOutput, String)> {
-        // First attempt: reuse cached connection if endpoint matches.
+        // First attempt: multiplex concurrently over cached SSH connection without holding a session mutex.
         if let Some(pooled) = self.get_cached(host.id, endpoint_id).await {
-            let attempt = {
-                let handle = pooled.handle.lock().await;
-                run_exec_on_handle(&handle, command, timeout).await
-            };
+            let attempt = run_exec_on_handle(&pooled.handle, command, timeout).await;
             match attempt {
                 Ok(output) => {
                     self.reuse_hits.fetch_add(1, Ordering::Relaxed);
@@ -522,7 +515,7 @@ impl SshSessionPool {
                 }
                 Err(_) => {
                     self.reconnects.fetch_add(1, Ordering::Relaxed);
-                    self.evict(host.id).await;
+                    self.evict_if_same(host.id, &pooled).await;
                 }
             }
         }
@@ -530,8 +523,7 @@ impl SshSessionPool {
         let pooled = self
             .get_or_connect(host, endpoint_id, address, port, auth, timeout)
             .await?;
-        let handle = pooled.handle.lock().await;
-        let output = run_exec_on_handle(&handle, command, timeout).await?;
+        let output = run_exec_on_handle(&pooled.handle, command, timeout).await?;
         Ok((output, pooled.fingerprint.clone()))
     }
 
@@ -549,23 +541,19 @@ impl SshSessionPool {
         timeout: Duration,
     ) -> CoreResult<(ExecOutput, String)> {
         if let Some(pooled) = self.get_cached(host.id, endpoint_id).await {
-            let attempt = {
-                let handle = pooled.handle.lock().await;
-                run_exec_on_handle_partial(&handle, command, timeout).await
-            };
+            let attempt = run_exec_on_handle_partial(&pooled.handle, command, timeout).await;
             if let Ok(output) = attempt {
                 self.reuse_hits.fetch_add(1, Ordering::Relaxed);
                 return Ok((output, pooled.fingerprint.clone()));
             }
             self.reconnects.fetch_add(1, Ordering::Relaxed);
-            self.evict(host.id).await;
+            self.evict_if_same(host.id, &pooled).await;
         }
 
         let pooled = self
             .get_or_connect(host, endpoint_id, address, port, auth, timeout)
             .await?;
-        let handle = pooled.handle.lock().await;
-        let output = run_exec_on_handle_partial(&handle, command, timeout).await?;
+        let output = run_exec_on_handle_partial(&pooled.handle, command, timeout).await?;
         Ok((output, pooled.fingerprint.clone()))
     }
 
@@ -588,7 +576,7 @@ impl SshSessionPool {
         let pooled = Arc::new(PooledSession {
             endpoint_id,
             fingerprint,
-            handle: Arc::new(Mutex::new(handle)),
+            handle: Arc::new(handle),
         });
         self.new_handshakes.fetch_add(1, Ordering::Relaxed);
         self.sessions.lock().await.insert(host_id, pooled);
@@ -602,16 +590,13 @@ impl SshSessionPool {
         timeout: Duration,
     ) -> Option<(ExecOutput, String)> {
         let pooled = self.get_cached(host_id, endpoint_id).await?;
-        let attempt = {
-            let handle = pooled.handle.lock().await;
-            run_exec_on_handle(&handle, command, timeout).await
-        };
+        let attempt = run_exec_on_handle(&pooled.handle, command, timeout).await;
         if let Ok(output) = attempt {
             self.reuse_hits.fetch_add(1, Ordering::Relaxed);
             return Some((output, pooled.fingerprint.clone()));
         }
         self.reconnects.fetch_add(1, Ordering::Relaxed);
-        self.evict(host_id).await;
+        self.evict_if_same(host_id, &pooled).await;
         None
     }
 
@@ -626,21 +611,17 @@ impl SshSessionPool {
     ) -> CoreResult<(russh::Channel<client::Msg>, String)> {
         // First attempt: multiplex a new channel over the cached SSH connection.
         if let Some(pooled) = self.get_cached(host.id, endpoint_id).await {
-            let open_res = {
-                let handle = pooled.handle.lock().await;
-                tokio::time::timeout(timeout, handle.channel_open_session()).await
-            };
+            let open_res = tokio::time::timeout(timeout, pooled.handle.channel_open_session()).await;
             if let Ok(Ok(channel)) = open_res {
                 return Ok((channel, pooled.fingerprint.clone()));
             }
-            self.evict(host.id).await;
+            self.evict_if_same(host.id, &pooled).await;
         }
 
         let pooled = self
             .get_or_connect(host, endpoint_id, address, port, auth, timeout)
             .await?;
-        let handle = pooled.handle.lock().await;
-        let channel = tokio::time::timeout(timeout, handle.channel_open_session())
+        let channel = tokio::time::timeout(timeout, pooled.handle.channel_open_session())
             .await
             .map_err(|_| CoreError::Ssh("opening SSH session channel timed out".into()))?
             .map_err(|e| CoreError::Ssh(format!("channel open failed: {e}")))?;
@@ -655,14 +636,11 @@ impl SshSessionPool {
         timeout: Duration,
     ) -> Option<russh::Channel<client::Msg>> {
         let pooled = { self.sessions.lock().await.get(&host_id).cloned() }?;
-        let open_res = {
-            let handle = pooled.handle.lock().await;
-            tokio::time::timeout(timeout, handle.channel_open_session()).await
-        };
+        let open_res = tokio::time::timeout(timeout, pooled.handle.channel_open_session()).await;
         if let Ok(Ok(channel)) = open_res {
             return Some(channel);
         }
-        self.evict(host_id).await;
+        self.evict_if_same(host_id, &pooled).await;
         None
     }
 
@@ -674,14 +652,11 @@ impl SshSessionPool {
         timeout: Duration,
     ) -> Option<ExecOutput> {
         let pooled = { self.sessions.lock().await.get(&host_id).cloned() }?;
-        let attempt = {
-            let handle = pooled.handle.lock().await;
-            run_exec_on_handle(&handle, command, timeout).await
-        };
+        let attempt = run_exec_on_handle(&pooled.handle, command, timeout).await;
         if let Ok(out) = attempt {
             return Some(out);
         }
-        self.evict(host_id).await;
+        self.evict_if_same(host_id, &pooled).await;
         None
     }
 
@@ -727,6 +702,26 @@ impl SshSessionPool {
         self.sessions.lock().await.remove(&host_id);
         self.sftp_slots.lock().await.remove(&host_id);
         self.sftp_modes.lock().await.remove(&host_id);
+    }
+
+    async fn evict_if_same(&self, host_id: HostId, expected: &Arc<PooledSession>) {
+        let should_evict_sftp = {
+            let mut guard = self.sessions.lock().await;
+            if guard
+                .get(&host_id)
+                .map(|cur| Arc::ptr_eq(cur, expected))
+                .unwrap_or(false)
+            {
+                guard.remove(&host_id);
+                true
+            } else {
+                false
+            }
+        };
+        if should_evict_sftp {
+            self.sftp_slots.lock().await.remove(&host_id);
+            self.sftp_modes.lock().await.remove(&host_id);
+        }
     }
 
     pub async fn evict_all(&self) {

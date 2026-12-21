@@ -12,7 +12,8 @@ use crate::client::{CliResult, IpcClient};
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 const MCP_INSTRUCTIONS: &str = "\
-Portico SSH & Remote Dev Bridge: Start with portico_overview. Call portico_inspect before mutations and strictly obey profile.cautions & workspaces. \
+Portico SSH & Remote Dev Bridge (`pssh`): Start with portico_overview. Call portico_inspect before mutations and strictly obey profile.cautions & workspaces. \
+When a user asks to SSH into or connect to a host, use portico_open_terminal if they want an interactive shell, or portico_inspect/portico_exec if they want you to check status or run tasks (if a host is not yet registered, ask the user to add it or import ~/.ssh/config in Portico). \
 For remote code prefer portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch, and portico_tunnel_open. \
 Use portico_save_command to bookmark genuinely reusable ops/diagnostic commands (Portico also auto-promotes repeated safe commands). \
 Self-review every mutating/high-risk command before calling (ask the user in chat when uncertain or destructive); Portico delegates routine approvals to your host Agent and acts as an optional L3 safety fuse. \
@@ -251,31 +252,31 @@ async fn handle_tool_call(
 
     let rpc_res: Result<Value, String> = match name {
         "portico_overview" => client
-            .call("ai.overview", args)
+            .call("fleet.overview", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_inspect" => client
-            .call("ai.inspect", args)
+            .call("host.inspect", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_service" => client
-            .call("ai.service", args)
+            .call("host.service", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_services" => client
-            .call("ai.services", args)
+            .call("remote.services", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_fs_list" => client
-            .call("ai.fs_list", args)
+            .call("remote.fs_list", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_fs_read" => client
-            .call("ai.fs_read", args)
+            .call("remote.fs_read", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_fs_search" => client
-            .call("ai.fs_search", args)
+            .call("remote.fs_search", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_fs_patch" => {
@@ -284,7 +285,7 @@ async fn handle_tool_call(
                 obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
             }
             client
-                .call("ai.fs_patch", args)
+                .call("remote.fs_patch", args)
                 .await
                 .map_err(|e| e.to_string())
         }
@@ -294,24 +295,24 @@ async fn handle_tool_call(
                 obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
             }
             client
-                .call("ai.fs_undo", args)
+                .call("remote.fs_undo", args)
                 .await
                 .map_err(|e| e.to_string())
         }
         "portico_repo_status" => client
-            .call("ai.repo_status", args)
+            .call("remote.repo_status", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_tunnel_open" => client
-            .call("ai.tunnel_open", args)
+            .call("tunnel.open", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_tunnel_list" => client
-            .call("ai.tunnel_list", args)
+            .call("tunnel.list", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_tunnel_close" => client
-            .call("ai.tunnel_close", args)
+            .call("tunnel.close", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_run_atomic" => {
@@ -320,7 +321,7 @@ async fn handle_tool_call(
                 obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
             }
             client
-                .call("ai.run_atomic", args)
+                .call("cmd.run", args)
                 .await
                 .map_err(|e| e.to_string())
         }
@@ -341,7 +342,7 @@ async fn handle_tool_call(
                 obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
             }
             client
-                .call("ai.exec", args)
+                .call("exec.run", args)
                 .await
                 .map_err(|e| e.to_string())
         }
@@ -351,20 +352,20 @@ async fn handle_tool_call(
                 obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
             }
             client
-                .call("ai.exec_start", args)
+                .call("exec.start", args)
                 .await
                 .map_err(|e| e.to_string())
         }
         "portico_exec_poll" => client
-            .call("ai.exec_poll", args)
+            .call("exec.poll", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_exec_cancel" => client
-            .call("ai.exec_cancel", args)
+            .call("exec.cancel", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_read_output" => client
-            .call("ai.read_output", args)
+            .call("exec.read_output", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_open_terminal" => client

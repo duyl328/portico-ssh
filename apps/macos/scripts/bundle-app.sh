@@ -36,6 +36,7 @@ mkdir -p "$BUNDLE_DIR/Contents/MacOS" "$BUNDLE_DIR/Contents/Resources/helpers"
 cp "$ROOT_DIR/apps/macos/.build/release/PorticoApp" "$BUNDLE_DIR/Contents/MacOS/PorticoApp"
 cp "$ROOT_DIR/target/release/porticod" "$BUNDLE_DIR/Contents/MacOS/porticod"
 cp "$ROOT_DIR/target/release/portico" "$BUNDLE_DIR/Contents/MacOS/portico"
+ln -sf "portico" "$BUNDLE_DIR/Contents/MacOS/pssh"
 if [ -f "$ROOT_DIR/apps/macos/Resources/AppIcon.icns" ]; then
     cp "$ROOT_DIR/apps/macos/Resources/AppIcon.icns" "$BUNDLE_DIR/Contents/Resources/AppIcon.icns"
 fi

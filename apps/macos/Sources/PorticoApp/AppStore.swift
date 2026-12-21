@@ -911,6 +911,7 @@ final class AppStore: ObservableObject {
         guard autoRefreshTask == nil else { return }
         autoRefreshTask = Task { [weak self] in
             var detailSeconds = 0
+            var detailEffectiveInterval = 0
             var overviewSeconds = 0
             var offlineElapsed = 0
             var containerSeconds = 0
@@ -942,11 +943,12 @@ final class AppStore: ObservableObject {
                     if lastDetailHostId != inspected.id {
                         lastDetailHostId = inspected.id
                         detailSeconds = 0
+                        detailEffectiveInterval = 0
                     }
                     overviewSeconds = 0
                     containerSeconds = 0
                     guard inspected.probe_policy.mode == "focus_auto" else { continue }
-                    // Pause automatic 4s polling while waiting for user credentials (password / 1Password)
+                    // Pause automatic polling while waiting for user credentials (password / 1Password)
                     // or fingerprint conflict resolution so we neither wipe user input nor hammer sshd MaxStartups.
                     if let snap = self.snapshots[inspected.id] {
                         if snap.auth_guidance != nil {
@@ -958,16 +960,25 @@ final class AppStore: ObservableObject {
                             continue
                         }
                     }
-                    let interval = self.detailRefreshSeconds
-                    guard interval > 0 else { continue }
+                    let baseInterval = self.detailRefreshSeconds
+                    guard baseInterval > 0 else { continue }
+                    let interval = max(baseInterval, detailEffectiveInterval)
                     detailSeconds += 1
                     if detailSeconds >= interval {
                         detailSeconds = 0
+                        let probeStart = Date()
                         await self.probeHost(inspected, includeDockerStats: false, silent: true)
+                        let probeDuration = Date().timeIntervalSince(probeStart)
+                        // Adaptive backoff for slow hosts (e.g. Windows PowerShell probes taking 6-7s):
+                        // prevent a 4s refresh timer from continuously saturating a 6.5s probe cycle.
+                        detailEffectiveInterval = probeDuration >= 2.0
+                            ? min(30, Int(ceil(probeDuration * 2.0)))
+                            : 0
                     }
                 } else if self.activeSection == .status {
                     lastDetailHostId = nil
                     detailSeconds = 0
+                    detailEffectiveInterval = 0
                     containerSeconds = 0
                     let interval = self.overviewRefreshSeconds
                     guard interval > 0 else { continue }

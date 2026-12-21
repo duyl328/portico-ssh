@@ -28,6 +28,8 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet build failed" }
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 Copy-Item (Join-Path $RepoRoot "target\release\porticod.exe") (Join-Path $BinDir "porticod.exe") -Force
 Copy-Item (Join-Path $RepoRoot "target\release\portico.exe") (Join-Path $BinDir "portico.exe") -Force
+# Short `pssh` shim delegating to `portico.exe` with zero duplicate binary size
+Set-Content -Path (Join-Path $BinDir "pssh.cmd") -Value "@echo off`r`n`"%~dp0portico.exe`" %*" -Encoding Ascii
 
 # Keep Rust CLI/daemon exclusively in $BinDir to avoid NTFS case-insensitive collision
 # between WPF GUI `Portico.exe` and Rust CLI `portico.exe` inside $AppDir.
