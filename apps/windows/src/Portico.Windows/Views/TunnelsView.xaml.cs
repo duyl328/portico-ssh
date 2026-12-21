@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 
@@ -11,12 +12,14 @@ public partial class TunnelsView : UserControl
 {
     private DaemonClient? _client;
     private HostItem? _host;
+    private string _mode = "local";
 
     public event Action<string>? ToastRequested;
 
     public TunnelsView()
     {
         InitializeComponent();
+        UpdateModeUi();
     }
 
     public void Attach(DaemonClient client) => _client = client;
@@ -24,18 +27,33 @@ public partial class TunnelsView : UserControl
     public void SetHost(HostItem? host)
     {
         _host = host;
-        TxtHeader.Text = host is null ? "Ports & Loopback Tunnels" : $"Ports · {host.Name}";
+        TxtHeader.Text = host is null ? "端口转发与动态代理" : $"端口转发与代理 · {host.Name}";
+    }
+
+    public void LoadFixture(List<PortForwardRuleStatusModel> rules, List<TunnelInfo> tunnels, List<ListeningPort> ports)
+    {
+        RenderSavedRules(rules);
+        RenderTunnels(tunnels);
+        RenderPorts(ports);
     }
 
     public async Task RefreshAsync()
     {
         if (_client is null) return;
+
+        try
+        {
+            var rules = await _client.CallAsync<List<PortForwardRuleStatusModel>>("tunnel.rule_list");
+            RenderSavedRules(rules);
+        }
+        catch { RenderSavedRules(new()); }
+
         try
         {
             var tunnels = await _client.CallAsync<List<TunnelInfo>>("ai.tunnel_list");
             RenderTunnels(tunnels);
         }
-        catch { }
+        catch { RenderTunnels(new()); }
 
         if (_host is null)
         {
@@ -52,18 +70,168 @@ public partial class TunnelsView : UserControl
         }
         catch (Exception ex)
         {
-            ToastRequested?.Invoke($"Port discovery failed: {ex.Message}");
+            ToastRequested?.Invoke($"端口探测失败: {ex.Message}");
+        }
+    }
+
+    private void RenderSavedRules(List<PortForwardRuleStatusModel> rules)
+    {
+        SavedRulesPanel.Children.Clear();
+        var visible = _host is null
+            ? rules
+            : rules.Where(r => string.Equals(r.Rule.HostId, _host.Id, StringComparison.OrdinalIgnoreCase)).ToList();
+        TxtSavedRulesTitle.Text = $"已保存的持久转发规则（{visible.Count}）";
+
+        if (visible.Count == 0)
+        {
+            SavedRulesPanel.Children.Add(new TextBlock
+            {
+                Text = "暂无持久转发规则。勾选「保存为持久规则」后，重启 Portico 或休眠唤醒均可自动恢复。",
+                Foreground = (Brush)FindResource("TextMutedBrush"),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap
+            });
+            return;
+        }
+
+        foreach (var item in visible)
+        {
+            var r = item.Rule;
+            var row = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(11, 9, 11, 9),
+                Margin = new Thickness(0, 0, 0, 7),
+                Background = (Brush)FindResource("SurfaceAltBgBrush")
+            };
+
+            var dock = new DockPanel();
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+            var btnCopy = new Button
+            {
+                Content = "复制地址",
+                Style = (Style)FindResource("SecondaryButton"),
+                Padding = new Thickness(8, 2.5, 8, 2.5),
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 5, 0)
+            };
+            btnCopy.Click += (_, _) =>
+            {
+                string val = string.IsNullOrWhiteSpace(item.AccessUrl) ? r.RouteDescription : item.AccessUrl;
+                Clipboard.SetText(val);
+                ToastRequested?.Invoke($"已复制 {val}");
+            };
+            btns.Children.Add(btnCopy);
+
+            var btnToggle = new Button
+            {
+                Content = item.Active ? "停止" : "启动",
+                Style = (Style)FindResource(item.Active ? "SecondaryButton" : "PrimaryButton"),
+                Padding = new Thickness(9, 2.5, 9, 2.5),
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 5, 0)
+            };
+            btnToggle.Click += async (_, _) => await ToggleRuleAsync(r.Id, item.Active);
+            btns.Children.Add(btnToggle);
+
+            var btnDel = new Button
+            {
+                Content = "删除",
+                Style = (Style)FindResource("DangerButton"),
+                Padding = new Thickness(8, 2.5, 8, 2.5),
+                FontSize = 11
+            };
+            btnDel.Click += async (_, _) => await DeleteRuleAsync(r.Id);
+            btns.Children.Add(btnDel);
+
+            DockPanel.SetDock(btns, Dock.Right);
+            dock.Children.Add(btns);
+
+            var info = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            titleRow.Children.Add(new Ellipse
+            {
+                Width = 7, Height = 7, Margin = new Thickness(0, 0, 7, 0),
+                Fill = (Brush)FindResource(item.Active ? "SuccessBrush" : "TextMutedBrush")
+            });
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(r.Label) ? r.KindLabel : r.Label,
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = (Brush)FindResource("TextPrimaryBrush"),
+                Margin = new Thickness(0, 0, 6, 0)
+            });
+            titleRow.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(6, 1, 6, 1),
+                Margin = new Thickness(0, 0, 5, 0),
+                Background = (Brush)FindResource("SurfaceBgBrush"),
+                Child = new TextBlock
+                {
+                    Text = r.KindFlag,
+                    FontSize = 10,
+                    FontWeight = FontWeights.SemiBold,
+                    FontFamily = (FontFamily)FindResource("MonoFont"),
+                    Foreground = (Brush)FindResource("GpuAccentBrush")
+                }
+            });
+            if (r.AutoStart)
+            {
+                titleRow.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(6, 1, 6, 1),
+                    Background = (Brush)FindResource("SuccessSoftBrush"),
+                    Child = new TextBlock
+                    {
+                        Text = "自动恢复",
+                        FontSize = 10,
+                        Foreground = (Brush)FindResource("SuccessBrush")
+                    }
+                });
+            }
+            info.Children.Add(titleRow);
+
+            string sub = $"{r.RouteDescription}" + (item.Active && item.ActiveConnections > 0 ? $" · {item.ActiveConnections} 活跃连接" : "");
+            info.Children.Add(new TextBlock
+            {
+                Text = sub,
+                FontFamily = (FontFamily)FindResource("MonoFont"),
+                FontSize = 11,
+                Foreground = (Brush)FindResource("TextSecondaryBrush"),
+                Margin = new Thickness(14, 3, 0, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            if (!string.IsNullOrWhiteSpace(item.LastError))
+            {
+                info.Children.Add(new TextBlock
+                {
+                    Text = item.LastError,
+                    FontSize = 10.5,
+                    Foreground = (Brush)FindResource("DangerBrush"),
+                    Margin = new Thickness(14, 2, 0, 0),
+                    TextWrapping = TextWrapping.Wrap
+                });
+            }
+
+            dock.Children.Add(info);
+            row.Child = dock;
+            SavedRulesPanel.Children.Add(row);
         }
     }
 
     private void RenderTunnels(List<TunnelInfo> tunnels)
     {
         TunnelsPanel.Children.Clear();
+        TxtTempTunnelsTitle.Text = $"临时回环隧道（{tunnels.Count}）";
         if (tunnels.Count == 0)
         {
             TunnelsPanel.Children.Add(new TextBlock
             {
-                Text = "No active loopback tunnels.",
+                Text = "当前无临时隧道。",
                 Foreground = (Brush)FindResource("TextMutedBrush"),
                 FontSize = 12
             });
@@ -83,7 +251,7 @@ public partial class TunnelsView : UserControl
             var btns = new StackPanel { Orientation = Orientation.Horizontal };
             var btnOpen = new Button
             {
-                Content = "Browser",
+                Content = "浏览器打开",
                 Style = (Style)FindResource("SecondaryButton"),
                 Padding = new Thickness(8, 2, 8, 2),
                 FontSize = 11,
@@ -96,7 +264,7 @@ public partial class TunnelsView : UserControl
             };
             var btnClose = new Button
             {
-                Content = "Close",
+                Content = "关闭",
                 Style = (Style)FindResource("DangerButton"),
                 Padding = new Thickness(8, 2, 8, 2),
                 FontSize = 11
@@ -110,7 +278,7 @@ public partial class TunnelsView : UserControl
             var sp = new StackPanel();
             sp.Children.Add(new TextBlock
             {
-                Text = $"127.0.0.1:{t.LocalPort}  ->  {t.HostName} ({t.RemoteHost}:{t.RemotePort})",
+                Text = $"127.0.0.1:{t.LocalPort} → {t.HostName} ({t.RemoteHost}:{t.RemotePort})",
                 FontFamily = (FontFamily)FindResource("MonoFont"),
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
@@ -135,7 +303,7 @@ public partial class TunnelsView : UserControl
         {
             PortsPanel.Children.Add(new TextBlock
             {
-                Text = _host is null ? "Select a host to discover listening ports." : "No listening TCP ports discovered.",
+                Text = _host is null ? "请先选择主机以探测监听端口。" : "未探测到远端 TCP 监听端口。",
                 Foreground = (Brush)FindResource("TextMutedBrush"),
                 FontSize = 12
             });
@@ -154,12 +322,12 @@ public partial class TunnelsView : UserControl
             var dock = new DockPanel();
             var btnFwd = new Button
             {
-                Content = "Forward",
+                Content = "映射 (-L)",
                 Style = (Style)FindResource("SecondaryButton"),
                 Padding = new Thickness(8, 2, 8, 2),
                 FontSize = 11
             };
-            btnFwd.Click += async (_, _) => await OpenTunnelAsync(p.Port, "127.0.0.1", p.Port);
+            btnFwd.Click += async (_, _) => await OpenQuickLocalTunnelAsync(p.Port, p.Container ?? p.Process);
             DockPanel.SetDock(btnFwd, Dock.Right);
             dock.Children.Add(btnFwd);
 
@@ -177,7 +345,7 @@ public partial class TunnelsView : UserControl
             });
             sp.Children.Add(new TextBlock
             {
-                Text = $"bind {p.BindAddress}" + (p.Pid is not null ? $" · pid {p.Pid}" : ""),
+                Text = $"监听 {p.BindAddress}" + (p.Pid is not null ? $" · pid {p.Pid}" : ""),
                 FontSize = 11,
                 Foreground = (Brush)FindResource("TextMutedBrush")
             });
@@ -187,26 +355,79 @@ public partial class TunnelsView : UserControl
         }
     }
 
-    private async Task OpenTunnelAsync(int localPort, string remoteHost, int remotePort)
+    private async Task OpenQuickLocalTunnelAsync(int port, string? serviceName)
     {
         if (_client is null || _host is null) return;
+        bool persistent = ChkSavePersistent.IsChecked == true;
+        if (persistent)
+        {
+            await AddPersistentRuleAsync("local", port, "127.0.0.1", port,
+                string.IsNullOrWhiteSpace(serviceName) ? $"{_host.Name} :{port}" : $"{serviceName} :{port}");
+            return;
+        }
         try
         {
             await _client.CallRawAsync("ai.tunnel_open", new Dictionary<string, object?>
             {
                 ["host"] = _host.Id,
-                ["local_port"] = localPort,
-                ["remote_host"] = remoteHost,
-                ["remote_port"] = remotePort,
+                ["local_port"] = port,
+                ["remote_host"] = "127.0.0.1",
+                ["remote_port"] = port,
                 ["ttl_secs"] = 3600
             });
-            ToastRequested?.Invoke($"Opened 127.0.0.1:{localPort} -> {remoteHost}:{remotePort}");
+            ToastRequested?.Invoke($"已开启 127.0.0.1:{port} → 127.0.0.1:{port}");
             await RefreshAsync();
         }
-        catch (Exception ex)
+        catch (Exception ex) { ToastRequested?.Invoke($"隧道开启失败: {ex.Message}"); }
+    }
+
+    private async Task AddPersistentRuleAsync(string kind, int localPort, string remoteHost, int remotePort, string label)
+    {
+        if (_client is null || _host is null) return;
+        string bindAddr = ChkBindLan.IsChecked == true ? "0.0.0.0" : "127.0.0.1";
+        try
         {
-            ToastRequested?.Invoke($"Tunnel open failed: {ex.Message}");
+            await _client.CallRawAsync("tunnel.rule_add", new Dictionary<string, object?>
+            {
+                ["host"] = _host.Id,
+                ["kind"] = kind,
+                ["label"] = label,
+                ["bind_address"] = bindAddr,
+                ["local_port"] = localPort,
+                ["remote_host"] = string.IsNullOrWhiteSpace(remoteHost) ? "127.0.0.1" : remoteHost,
+                ["remote_port"] = kind == "dynamic_socks5" ? 0 : remotePort,
+                ["auto_start"] = ChkAutoStart.IsChecked == true,
+                ["start_now"] = true
+            });
+            ToastRequested?.Invoke($"已保存并启动规则「{label}」");
+            await RefreshAsync();
         }
+        catch (Exception ex) { ToastRequested?.Invoke($"创建转发规则失败: {ex.Message}"); }
+    }
+
+    private async Task ToggleRuleAsync(string id, bool currentlyActive)
+    {
+        if (_client is null) return;
+        try
+        {
+            await _client.CallRawAsync(currentlyActive ? "tunnel.rule_stop" : "tunnel.rule_start",
+                new Dictionary<string, object?> { ["id"] = id });
+            ToastRequested?.Invoke(currentlyActive ? "已停止转发规则" : "已启动转发规则");
+            await RefreshAsync();
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"规则操作失败: {ex.Message}"); }
+    }
+
+    private async Task DeleteRuleAsync(string id)
+    {
+        if (_client is null) return;
+        try
+        {
+            await _client.CallRawAsync("tunnel.rule_remove", new Dictionary<string, object?> { ["id"] = id });
+            ToastRequested?.Invoke("已删除持久转发规则");
+            await RefreshAsync();
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"删除规则失败: {ex.Message}"); }
     }
 
     private async Task CloseTunnelAsync(string id)
@@ -215,23 +436,122 @@ public partial class TunnelsView : UserControl
         try
         {
             await _client.CallRawAsync("ai.tunnel_close", new Dictionary<string, object?> { ["id"] = id });
-            ToastRequested?.Invoke("Tunnel closed");
+            ToastRequested?.Invoke("已关闭临时隧道");
             await RefreshAsync();
         }
-        catch (Exception ex)
+        catch (Exception ex) { ToastRequested?.Invoke($"关闭隧道失败: {ex.Message}"); }
+    }
+
+    private void UpdateModeUi()
+    {
+        if (!IsInitialized || ModeLocalRadio is null || RemoteFieldsPanel is null || SocksPreviewBar is null) return;
+        _mode = ModeSocks5Radio.IsChecked == true ? "dynamic_socks5"
+            : ModeRemoteRadio.IsChecked == true ? "remote" : "local";
+
+        RemoteFieldsPanel.Visibility = _mode == "dynamic_socks5" ? Visibility.Collapsed : Visibility.Visible;
+        SocksPreviewBar.Visibility = _mode == "dynamic_socks5" ? Visibility.Visible : Visibility.Collapsed;
+        TxtLocalPortLabel.Text = _mode == "remote" ? "本机目标端口" : "本地监听端口";
+        TxtRemotePortLabel.Text = _mode == "remote" ? "远端暴露端口" : "远端目标端口";
+        TxtModeHint.Text = _mode switch
         {
-            ToastRequested?.Invoke($"Close tunnel failed: {ex.Message}");
-        }
+            "dynamic_socks5" => "开启本地 SOCKS5 代理（支持远端 DNS 解析 socks5h）",
+            "remote" => "将本机服务暴露到远端主机端口（SSH -R）",
+            _ => "将远端服务安全映射到本机端口访问（SSH -L）"
+        };
+
+        if (_mode == "dynamic_socks5" && LocalPortBox.Text == "8080")
+            LocalPortBox.Text = "1080";
+        else if (_mode != "dynamic_socks5" && LocalPortBox.Text == "1080")
+            LocalPortBox.Text = "8080";
+
+        UpdateOptionsUi();
+    }
+
+    private void UpdateOptionsUi()
+    {
+        if (!IsInitialized || ChkSavePersistent is null || BtnCreateTunnel is null || ChkAutoStart is null || TxtSocksPreview is null) return;
+        bool persistent = ChkSavePersistent.IsChecked == true;
+        ChkAutoStart.Visibility = persistent ? Visibility.Visible : Visibility.Collapsed;
+        BtnCreateTunnel.Content = persistent ? "保存并启动" : "立即开启";
+
+        string bind = ChkBindLan.IsChecked == true ? "0.0.0.0" : "127.0.0.1";
+        string port = string.IsNullOrWhiteSpace(LocalPortBox.Text) ? "1080" : LocalPortBox.Text.Trim();
+        TxtSocksPreview.Text = $"socks5h://{bind}:{port}   ·   export ALL_PROXY=socks5h://{bind}:{port}";
+    }
+
+    private void OnModeChanged(object sender, RoutedEventArgs e) => UpdateModeUi();
+    private void OnOptionsChanged(object sender, RoutedEventArgs e) => UpdateOptionsUi();
+    private void OnFieldTextChanged(object sender, TextChangedEventArgs e) => UpdateOptionsUi();
+
+    private void OnCopySocksEnvClick(object sender, RoutedEventArgs e)
+    {
+        string bind = ChkBindLan.IsChecked == true ? "0.0.0.0" : "127.0.0.1";
+        string port = string.IsNullOrWhiteSpace(LocalPortBox.Text) ? "1080" : LocalPortBox.Text.Trim();
+        string cmd = $"export ALL_PROXY=socks5h://{bind}:{port}";
+        Clipboard.SetText(cmd);
+        ToastRequested?.Invoke($"已复制 {cmd}");
     }
 
     private async void OnOpenTunnelClick(object sender, RoutedEventArgs e)
     {
-        if (!int.TryParse(LocalPortBox.Text, out int lp) || !int.TryParse(RemotePortBox.Text, out int rp))
+        if (_host is null)
         {
-            ToastRequested?.Invoke("Invalid port number");
+            ToastRequested?.Invoke("请先选择一台主机");
             return;
         }
-        await OpenTunnelAsync(lp, RemoteHostBox.Text.Trim(), rp);
+        if (!int.TryParse(LocalPortBox.Text.Trim(), out int lp) || lp is < 1 or > 65535)
+        {
+            ToastRequested?.Invoke("请输入有效的端口（1–65535）");
+            return;
+        }
+        int rp = 0;
+        if (_mode != "dynamic_socks5")
+        {
+            if (!int.TryParse(RemotePortBox.Text.Trim(), out rp) || rp is < 1 or > 65535)
+            {
+                ToastRequested?.Invoke("请输入有效的远端端口（1–65535）");
+                return;
+            }
+        }
+
+        string label = string.IsNullOrWhiteSpace(LabelBox.Text)
+            ? (_mode == "dynamic_socks5" ? $"{_host.Name} · SOCKS5 :{lp}" : $"{_host.Name} :{lp}")
+            : LabelBox.Text.Trim();
+
+        if (ChkSavePersistent.IsChecked == true || _mode != "local")
+        {
+            await AddPersistentRuleAsync(_mode, lp, RemoteHostBox.Text.Trim(), rp, label);
+        }
+        else
+        {
+            if (_client is null) return;
+            try
+            {
+                await _client.CallRawAsync("ai.tunnel_open", new Dictionary<string, object?>
+                {
+                    ["host"] = _host.Id,
+                    ["local_port"] = lp,
+                    ["remote_host"] = RemoteHostBox.Text.Trim(),
+                    ["remote_port"] = rp,
+                    ["ttl_secs"] = 3600
+                });
+                ToastRequested?.Invoke($"已开启 127.0.0.1:{lp} → {RemoteHostBox.Text.Trim()}:{rp}");
+                await RefreshAsync();
+            }
+            catch (Exception ex) { ToastRequested?.Invoke($"开启隧道失败: {ex.Message}"); }
+        }
+    }
+
+    private async void OnReconnectAllClick(object sender, RoutedEventArgs e)
+    {
+        if (_client is null) return;
+        try
+        {
+            await _client.CallRawAsync("tunnel.reconnect_all");
+            ToastRequested?.Invoke("已重连所有自动恢复规则");
+            await RefreshAsync();
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"重连失败: {ex.Message}"); }
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();

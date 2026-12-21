@@ -21,13 +21,14 @@ public partial class AiCenterView : UserControl
     public AiCenterView()
     {
         InitializeComponent();
+        SetPolicyMode("guard_high_risk");
     }
 
     public void Attach(DaemonClient client) => _client = client;
 
     public void LoadFixture(string mode, List<ApprovalRecord> approvals, AiActivitySnapshot activity)
     {
-        SetPolicyRadio(mode);
+        SetPolicyMode(mode);
         RenderApprovals(approvals, notifyNew: false);
         RenderActivity(activity);
     }
@@ -46,7 +47,7 @@ public partial class AiCenterView : UserControl
 
         try
         {
-            var snap = await _client.CallAsync<AiActivitySnapshot>("ai.activity");
+            var snap = await _client.CallAsync<AiActivitySnapshot>("ai.activity", new Dictionary<string, object?> { ["limit"] = 60 });
             RenderActivity(snap);
         }
         catch { }
@@ -55,25 +56,39 @@ public partial class AiCenterView : UserControl
         {
             JsonNode? pol = await _client.CallRawAsync("config.ai_approval.get");
             string mode = pol?["mode"]?.GetValue<string>() ?? "guard_high_risk";
-            SetPolicyRadio(mode);
+            SetPolicyMode(mode);
+        }
+        catch { }
+
+        if (TabAgents.IsChecked == true)
+            await RefreshAgentsAsync();
+    }
+
+    private async Task RefreshAgentsAsync()
+    {
+        if (_client is null) return;
+        try
+        {
+            var agents = await _client.CallAsync<List<DetectedAgentInfo>>("agent.detect");
+            RenderAgents(agents);
         }
         catch { }
     }
 
-    private void SetPolicyRadio(string mode)
+    private void SetPolicyMode(string mode)
     {
         _suppressPolicyEvent = true;
         try
         {
-            ModeGuardHighRisk.IsChecked = mode == "guard_high_risk";
-            ModeStrict.IsChecked = mode == "strict";
-            ModeDelegate.IsChecked = mode == "delegate_to_agent";
-            TxtPolicyDesc.Text = mode switch
+            for (int i = 0; i < PolicyModeCombo.Items.Count; i++)
             {
-                "strict" => "Strict: both L2 controlled mutations and L3 high-risk commands require explicit desktop approval.",
-                "delegate_to_agent" => "Pure Bridge: delegates approval decisions to your calling AI Agent (audit trail stays active).",
-                _ => "L3 Safety Fuse (Recommended): L1/L2 delegated to host Agent; L3 destructive/sudo commands require approval."
-            };
+                if (PolicyModeCombo.Items[i] is ComboBoxItem item && string.Equals(item.Tag?.ToString(), mode, StringComparison.OrdinalIgnoreCase))
+                {
+                    PolicyModeCombo.SelectedIndex = i;
+                    return;
+                }
+            }
+            PolicyModeCombo.SelectedIndex = 0;
         }
         finally
         {
@@ -85,7 +100,7 @@ public partial class AiCenterView : UserControl
     {
         ApprovalsPanel.Children.Clear();
         var pending = records.Where(r => r.State.Equals("pending", StringComparison.OrdinalIgnoreCase)).ToList();
-        TxtApprovalsTitle.Text = $"PENDING APPROVALS ({pending.Count})";
+        TxtApprovalsTitle.Text = $"待审批请求（{pending.Count}）";
 
         if (notifyNew)
         {
@@ -100,7 +115,7 @@ public partial class AiCenterView : UserControl
         {
             ApprovalsPanel.Children.Add(new TextBlock
             {
-                Text = "No pending or recent AI approval requests.",
+                Text = "当前没有待确认或近期审批记录。",
                 Foreground = (Brush)FindResource("TextMutedBrush"),
                 FontSize = 12
             });
@@ -168,11 +183,11 @@ public partial class AiCenterView : UserControl
             if (isPending)
             {
                 var btns = new StackPanel { Orientation = Orientation.Horizontal };
-                var btnApprove = new Button { Content = "Approve", Style = (Style)FindResource("PrimaryButton"), Padding = new Thickness(11, 4, 11, 4), Margin = new Thickness(0, 0, 6, 0) };
+                var btnApprove = new Button { Content = "批准执行", Style = (Style)FindResource("PrimaryButton"), Padding = new Thickness(11, 4, 11, 4), Margin = new Thickness(0, 0, 6, 0) };
                 btnApprove.Click += async (_, _) => await DecideAsync(rec.Id, true);
-                var btnHandover = new Button { Content = "Terminal Handover", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 6, 0) };
+                var btnHandover = new Button { Content = "终端接管", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 6, 0) };
                 btnHandover.Click += async (_, _) => await HandoverAsync(rec.Id);
-                var btnReject = new Button { Content = "Reject", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(10, 4, 10, 4) };
+                var btnReject = new Button { Content = "拒绝", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(10, 4, 10, 4) };
                 btnReject.Click += async (_, _) => await DecideAsync(rec.Id, false);
                 btns.Children.Add(btnApprove);
                 btns.Children.Add(btnHandover);
@@ -192,7 +207,7 @@ public partial class AiCenterView : UserControl
         {
             SessionsWrap.Children.Add(new TextBlock
             {
-                Text = "No active MCP / AI CLI clients connected right now",
+                Text = "当前暂无在线 MCP / AI CLI 会话",
                 FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush")
             });
         }
@@ -209,7 +224,7 @@ public partial class AiCenterView : UserControl
                 sp.Children.Add(new Ellipse { Width = 7, Height = 7, Fill = (Brush)FindResource("SuccessBrush"), Margin = new Thickness(0, 0, 6, 0) });
                 sp.Children.Add(new TextBlock
                 {
-                    Text = $"{s.ClientName} ({s.Transport}) · {s.CallCount} calls",
+                    Text = $"{s.ClientName} ({s.Transport}) · {s.CallCount} 次",
                     FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("SuccessBrush")
                 });
                 pill.Child = sp;
@@ -218,51 +233,178 @@ public partial class AiCenterView : UserControl
         }
 
         ActivityPanel.Children.Clear();
-        TxtActivityTitle.Text = $"RECENT AI ACTIVITY ({snap.TotalCalls} TOTAL)";
+        TxtActivityTitle.Text = $"实时调用记录（累计 {snap.TotalCalls} 次）";
         if (snap.RecentEvents.Count == 0)
         {
             ActivityPanel.Children.Add(new TextBlock
             {
-                Text = "No AI calls recorded in this session yet.",
+                Text = "尚无 AI 调用记录。",
                 Foreground = (Brush)FindResource("TextMutedBrush"), FontSize = 12
             });
             return;
         }
-        foreach (var ev in snap.RecentEvents.Take(30))
+        foreach (var ev in snap.RecentEvents.Take(35))
         {
             var row = new Border
             {
-                CornerRadius = new CornerRadius(7), Padding = new Thickness(10, 6.5, 10, 6.5), Margin = new Thickness(0, 0, 0, 5),
+                CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, 0, 0, 6),
                 Background = (Brush)FindResource("SurfaceAltBgBrush")
             };
             var sp = new StackPanel();
             var top = new DockPanel();
-            var dur = new TextBlock
+            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (!string.IsNullOrWhiteSpace(ev.Command) && ev.Action.Contains("exec", StringComparison.OrdinalIgnoreCase))
+            {
+                var btnBookmark = new Button
+                {
+                    Content = "收藏",
+                    ToolTip = "收藏为原子指令以便后续复用",
+                    Style = (Style)FindResource("SecondaryButton"),
+                    Padding = new Thickness(7, 1.5, 7, 1.5),
+                    FontSize = 10,
+                    Margin = new Thickness(0, 0, 6, 0)
+                };
+                btnBookmark.Click += async (_, _) => await BookmarkEventCommandAsync(ev);
+                right.Children.Add(btnBookmark);
+            }
+            right.Children.Add(new TextBlock
             {
                 Text = ev.DurationMs is not null ? $"{ev.DurationMs}ms" : ev.Status,
                 FontSize = 10.5, FontFamily = (FontFamily)FindResource("MonoFont"),
-                Foreground = (Brush)FindResource("TextMutedBrush")
-            };
-            DockPanel.SetDock(dur, Dock.Right);
-            top.Children.Add(dur);
+                Foreground = (Brush)FindResource("TextMutedBrush"),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            DockPanel.SetDock(right, Dock.Right);
+            top.Children.Add(right);
             top.Children.Add(new TextBlock
             {
                 Text = $"{ev.Action}{(string.IsNullOrWhiteSpace(ev.Host) ? "" : $" · {ev.Host}")}",
                 FontSize = 12, FontFamily = (FontFamily)FindResource("MonoFont"), FontWeight = FontWeights.SemiBold,
-                Foreground = (Brush)FindResource("TextPrimaryBrush")
+                Foreground = (Brush)FindResource("TextPrimaryBrush"),
+                VerticalAlignment = VerticalAlignment.Center
             });
             sp.Children.Add(top);
+            if (!string.IsNullOrWhiteSpace(ev.Command))
+            {
+                sp.Children.Add(new TextBlock
+                {
+                    Text = ev.Command, FontSize = 11, FontFamily = (FontFamily)FindResource("MonoFont"),
+                    Foreground = (Brush)FindResource("TextSecondaryBrush"),
+                    TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0)
+                });
+            }
             if (!string.IsNullOrWhiteSpace(ev.ResultSummary))
             {
                 sp.Children.Add(new TextBlock
                 {
-                    Text = ev.ResultSummary, FontSize = 11, Foreground = (Brush)FindResource("TextSecondaryBrush"),
-                    TextTrimming = TextTrimming.CharacterEllipsis
+                    Text = ev.ResultSummary, FontSize = 11, Foreground = (Brush)FindResource("TextMutedBrush"),
+                    TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0)
                 });
             }
             row.Child = sp;
             ActivityPanel.Children.Add(row);
         }
+    }
+
+    private void RenderAgents(List<DetectedAgentInfo> agents)
+    {
+        AgentsPanel.Children.Clear();
+        if (agents.Count == 0)
+        {
+            AgentsPanel.Children.Add(new TextBlock
+            {
+                Text = "未检测到本机已安装的 AI Agent，或尚未连接守护进程。",
+                Foreground = (Brush)FindResource("TextMutedBrush"), FontSize = 12
+            });
+            return;
+        }
+        foreach (var ag in agents)
+        {
+            var row = new Border
+            {
+                CornerRadius = new CornerRadius(9), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 0, 0, 8),
+                Background = (Brush)FindResource("SurfaceAltBgBrush")
+            };
+            var dock = new DockPanel();
+            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            right.Children.Add(BuildStatusPill(ag.SkillInstalled ? "Skill 已装" : "Skill 未装", ag.SkillInstalled));
+            right.Children.Add(BuildStatusPill(ag.McpInstalled ? "MCP 已装" : "MCP 未装", ag.McpInstalled));
+            var btnSync = new Button
+            {
+                Content = ag.SkillInstalled && ag.McpInstalled ? "重新同步" : "安装集成",
+                Style = (Style)FindResource("SecondaryButton"),
+                Padding = new Thickness(9, 3, 9, 3),
+                FontSize = 11,
+                Margin = new Thickness(6, 0, 0, 0)
+            };
+            btnSync.Click += async (_, _) => await InstallAgentAsync([ag.Id]);
+            right.Children.Add(btnSync);
+            DockPanel.SetDock(right, Dock.Right);
+            dock.Children.Add(right);
+
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(new TextBlock
+            {
+                Text = ag.DisplayName, FontSize = 13, FontWeight = FontWeights.SemiBold,
+                Foreground = (Brush)FindResource("TextPrimaryBrush")
+            });
+            left.Children.Add(new TextBlock
+            {
+                Text = ag.Detected ? $"已检测到本机配置 ({ag.Id})" : $"未检测到目录 ({ag.Id})",
+                FontSize = 11, Foreground = (Brush)FindResource("TextMutedBrush")
+            });
+            dock.Children.Add(left);
+            row.Child = dock;
+            AgentsPanel.Children.Add(row);
+        }
+    }
+
+    private Border BuildStatusPill(string text, bool ok) => new()
+    {
+        CornerRadius = new CornerRadius(9),
+        Padding = new Thickness(7, 2, 7, 2),
+        Margin = new Thickness(0, 0, 5, 0),
+        Background = (Brush)FindResource(ok ? "SuccessSoftBrush" : "SurfaceBgBrush"),
+        Child = new TextBlock
+        {
+            Text = text, FontSize = 10.5,
+            Foreground = (Brush)FindResource(ok ? "SuccessBrush" : "TextMutedBrush")
+        }
+    };
+
+    private async Task BookmarkEventCommandAsync(AiActivityEvent ev)
+    {
+        if (_client is null) return;
+        string suggested = string.IsNullOrWhiteSpace(ev.Host) ? "ai-cmd" : $"ai-{ev.Host}";
+        var dlg = new Dialogs.TextPromptDialog("收藏为原子指令", $"模板：{ev.Command}\n请输入指令名称:", suggested);
+        if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Value)) return;
+        try
+        {
+            await _client.CallRawAsync("cmd.add", new Dictionary<string, object?>
+            {
+                ["name"] = dlg.Value.Trim(),
+                ["command_template"] = ev.Command,
+                ["description"] = $"收藏自 AI 实时调用 ({ev.Source})",
+                ["risk_level"] = "read_only",
+                ["target_tags"] = new[] { "ai" }
+            });
+            ToastRequested?.Invoke($"已收藏原子指令「{dlg.Value.Trim()}」");
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"收藏失败: {ex.Message}"); }
+    }
+
+    private async Task InstallAgentAsync(List<string>? agentIds)
+    {
+        if (_client is null) return;
+        try
+        {
+            var args = new Dictionary<string, object?> { ["install_skill"] = true, ["install_mcp"] = true };
+            if (agentIds is not null) args["agents"] = agentIds;
+            await _client.CallRawAsync("agent.install", args);
+            ToastRequested?.Invoke("已完成 Skill 与 MCP 增量同步");
+            await RefreshAgentsAsync();
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"同步失败: {ex.Message}"); }
     }
 
     public async Task DecideAsync(string id, bool approve)
@@ -271,10 +413,10 @@ public partial class AiCenterView : UserControl
         try
         {
             await _client.CallRawAsync("approval.decide", new Dictionary<string, object?> { ["id"] = id, ["approve"] = approve });
-            ToastRequested?.Invoke(approve ? "Approved AI request" : "Rejected AI request");
+            ToastRequested?.Invoke(approve ? "已批准 AI 请求" : "已拒绝 AI 请求");
             await RefreshAsync(notifyPopup: false);
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"Approval update failed: {ex.Message}"); }
+        catch (Exception ex) { ToastRequested?.Invoke($"审批提交失败: {ex.Message}"); }
     }
 
     public async Task HandoverAsync(string id)
@@ -283,24 +425,36 @@ public partial class AiCenterView : UserControl
         try
         {
             await _client.CallRawAsync("approval.handover", new Dictionary<string, object?> { ["id"] = id, ["terminal"] = "windows_terminal" });
-            ToastRequested?.Invoke("Handed over command to Windows Terminal");
+            ToastRequested?.Invoke("已移交至 Windows Terminal 人工接管");
             await RefreshAsync(notifyPopup: false);
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"Handover failed: {ex.Message}"); }
+        catch (Exception ex) { ToastRequested?.Invoke($"终端接管失败: {ex.Message}"); }
     }
 
-    private async void OnPolicyModeChanged(object sender, RoutedEventArgs e)
+    private async void OnAiTabChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized || ActivityTabGrid is null || AgentsTabCard is null || BtnClearLog is null) return;
+        bool showAgents = TabAgents.IsChecked == true;
+        ActivityTabGrid.Visibility = showAgents ? Visibility.Collapsed : Visibility.Visible;
+        AgentsTabCard.Visibility = showAgents ? Visibility.Visible : Visibility.Collapsed;
+        BtnClearLog.Visibility = showAgents ? Visibility.Collapsed : Visibility.Visible;
+        if (showAgents)
+            await RefreshAgentsAsync();
+    }
+
+    private async void OnPolicyComboChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressPolicyEvent || _client is null) return;
-        if (sender is not RadioButton rb || rb.Tag is not string mode) return;
+        if (PolicyModeCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string mode) return;
         try
         {
             await _client.CallRawAsync("config.ai_approval.set", new Dictionary<string, object?> { ["mode"] = mode });
-            SetPolicyRadio(mode);
-            ToastRequested?.Invoke($"AI approval policy set to {mode}");
+            ToastRequested?.Invoke($"AI 审批策略已切换为 {item.Content}");
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"Policy update failed: {ex.Message}"); }
+        catch (Exception ex) { ToastRequested?.Invoke($"策略更新失败: {ex.Message}"); }
     }
+
+    private async void OnInstallAllAgentsClick(object sender, RoutedEventArgs e) => await InstallAgentAsync(null);
 
     private async void OnClearActivityClick(object sender, RoutedEventArgs e)
     {

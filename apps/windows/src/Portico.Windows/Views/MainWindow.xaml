@@ -12,8 +12,10 @@
                  WindowCornerPreference="Round"
                  Background="{DynamicResource WindowBgBrush}"
                  UseLayoutRounding="True"
-                 TextOptions.TextFormattingMode="Ideal"
-                 TextOptions.TextRenderingMode="Grayscale"
+                 SnapsToDevicePixels="True"
+                 TextOptions.TextFormattingMode="Display"
+                 TextOptions.TextRenderingMode="ClearType"
+                 RenderOptions.ClearTypeHint="Enabled"
                  RenderOptions.BitmapScalingMode="HighQuality"
                  StateChanged="OnWindowStateChanged"
                  KeyDown="OnWindowKeyDown">
@@ -98,8 +100,19 @@
                 </Button.Template>
             </Button>
 
-            <!-- Titlebar Right: Quiet Tools + Norn Pure-Vector Windows Caption Buttons (46x38 each, #C42B1C close hover) -->
+            <!-- Titlebar Right: Compact Pending Approval Pill + Quiet Tools + Norn Pure-Vector Windows Caption Buttons -->
             <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <Border x:Name="ApprovalPill" Visibility="Collapsed" VerticalAlignment="Center"
+                        CornerRadius="12" Padding="9,3.5" Margin="0,0,8,0" Cursor="Hand"
+                        Background="{DynamicResource WarningSoftBrush}"
+                        BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1"
+                        MouseLeftButtonDown="OnApprovalPillClick">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="6.5" Height="6.5" Fill="{DynamicResource WarningBrush}" Margin="0,0,6,0"/>
+                        <TextBlock x:Name="TxtApprovalPill" Text="待审批 AI 请求 (1)" FontSize="11.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource WarningBrush}"/>
+                    </StackPanel>
+                </Border>
                 <Button Style="{StaticResource GhostIconButton}" Width="28" Height="28" Margin="0,0,2,0"
                         ToolTip="切换浅色 / 深色主题" Click="OnToggleThemeClick">
                     <controls:CrispIcon x:Name="IconThemeToggle" Kind="Moon" IconSize="14"/>
@@ -226,7 +239,8 @@
                                         <Button.ContextMenu>
                                             <ContextMenu x:Name="DetailMoreMenu">
                                                 <MenuItem Header="在 Windows Terminal 中打开" Click="OnMoreExternalTerminalClick"/>
-                                                <MenuItem Header="端口映射 / 内网共享" Click="OnMorePortsClick"/>
+                                                <MenuItem Header="复制 SSH 命令（自动隔离 known_hosts）" Click="OnMoreCopySshCommandClick"/>
+                                                <MenuItem Header="端口映射 / SOCKS5 (-D) / 持久规则" Click="OnMorePortsClick"/>
                                                 <MenuItem Header="首次自动建钥 / 认证助手" Click="OnMoreAuthClick"/>
                                                 <MenuItem Header="刷新多入口延迟探测" Click="OnMoreProbeEndpointsClick"/>
                                                 <Separator/>
@@ -244,8 +258,6 @@
                                 <StackPanel x:Name="HeaderTerminalActions" Visibility="Collapsed" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Button Content="收回到主机详情" Style="{StaticResource SecondaryButton}" Padding="10,4.5" FontSize="11.5"
                                             Margin="0,0,6,0" Click="OnShrinkTerminalToDetailClick"/>
-                                    <Button Content="Windows Terminal" Style="{StaticResource SecondaryButton}" Padding="10,4.5" FontSize="11.5"
-                                            Margin="0,0,6,0" Click="OnMoreExternalTerminalClick"/>
                                     <Button Style="{StaticResource SecondaryButton}" Width="28" Height="27" Padding="0"
                                             ToolTip="退出全屏终端" Click="OnCloseFullTerminalClick">
                                         <controls:CrispIcon Kind="Close" IconSize="12"/>
@@ -329,20 +341,9 @@
                         <views:VaultView x:Name="VaultView" Visibility="Collapsed"/>
                         <views:SettingsView x:Name="SettingsView" Visibility="Collapsed"/>
 
-                        <!-- Floating Bottom-Right Capsules -->
-                        <StackPanel x:Name="FloatingCapsulesStack" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,20,18">
-                            <Border x:Name="ApprovalPill" Visibility="Collapsed" HorizontalAlignment="Right"
-                                    CornerRadius="16" Padding="14,7" Margin="0,0,0,8" Cursor="Hand"
-                                    Background="{DynamicResource SurfaceBgBrush}"
-                                    BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1"
-                                    MouseLeftButtonDown="OnApprovalPillClick">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse Width="7" Height="7" Fill="{DynamicResource WarningBrush}" Margin="0,0,7,0"/>
-                                    <TextBlock x:Name="TxtApprovalPill" Text="待审批 AI 请求 (1)" FontSize="12" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextPrimaryBrush}"/>
-                                </StackPanel>
-                            </Border>
-
+                        <!-- Transient Toast Capsule -->
+                        <StackPanel x:Name="FloatingCapsulesStack" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                    Margin="0,0,20,18" IsHitTestVisible="False">
                             <Border x:Name="ToastBorder" Visibility="Collapsed" HorizontalAlignment="Right"
                                     CornerRadius="16" Padding="14,7"
                                     Background="{DynamicResource SurfaceBgBrush}"

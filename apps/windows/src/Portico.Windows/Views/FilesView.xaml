@@ -3,7 +3,12 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:Portico.Windows.Controls"
              Background="{DynamicResource WorkspaceBgBrush}"
-             AllowDrop="True" Drop="OnFilesDrop" KeyDown="OnViewKeyDown">
+             AllowDrop="True"
+             PreviewDragEnter="OnFilesDragEnter"
+             PreviewDragOver="OnFilesDragOver"
+             PreviewDragLeave="OnFilesDragLeave"
+             Drop="OnFilesDrop"
+             KeyDown="OnViewKeyDown">
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -209,15 +214,51 @@
                         </Grid>
                     </Border>
 
-                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer x:Name="ListScrollViewer" Grid.Row="1" VerticalScrollBarVisibility="Auto" Background="Transparent">
+                        <ScrollViewer.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="新建文件夹" Click="OnNewFolderClick"/>
+                                <MenuItem Header="新建空文件" Click="OnNewFileClick"/>
+                                <MenuItem Header="上传本地文件…" Click="OnUploadClick"/>
+                                <Separator/>
+                                <MenuItem Header="在此目录打开终端" Click="OnTerminalHereClick"/>
+                                <MenuItem Header="显示 / 隐藏点文件" Click="OnToggleHiddenClick"/>
+                                <MenuItem Header="刷新当前目录" Click="OnRefreshClick"/>
+                            </ContextMenu>
+                        </ScrollViewer.ContextMenu>
                         <StackPanel x:Name="ListEntriesPanel"/>
                     </ScrollViewer>
                 </Grid>
 
                 <!-- Grid Mode (matches macOS RemoteFilesGridModeView) -->
-                <ScrollViewer x:Name="GridModeContainer" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="18,14">
+                <ScrollViewer x:Name="GridModeContainer" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="18,14" Background="Transparent">
+                    <ScrollViewer.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="新建文件夹" Click="OnNewFolderClick"/>
+                            <MenuItem Header="新建空文件" Click="OnNewFileClick"/>
+                            <MenuItem Header="上传本地文件…" Click="OnUploadClick"/>
+                            <Separator/>
+                            <MenuItem Header="在此目录打开终端" Click="OnTerminalHereClick"/>
+                            <MenuItem Header="显示 / 隐藏点文件" Click="OnToggleHiddenClick"/>
+                            <MenuItem Header="刷新当前目录" Click="OnRefreshClick"/>
+                        </ContextMenu>
+                    </ScrollViewer.ContextMenu>
                     <WrapPanel x:Name="GridEntriesPanel" Orientation="Horizontal"/>
                 </ScrollViewer>
+
+                <!-- Visual Drag & Drop Upload Overlay -->
+                <Border x:Name="DropOverlayBorder" Visibility="Collapsed" IsHitTestVisible="False"
+                        Margin="16" CornerRadius="12"
+                        Background="{DynamicResource AccentSoftBrush}"
+                        BorderBrush="{DynamicResource AccentBrush}" BorderThickness="2" Opacity="0.94">
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <controls:CrispIcon Kind="Upload" IconSize="28" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8"/>
+                        <TextBlock x:Name="TxtDropOverlayTitle" Text="释放即可上传至当前目录" FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center"/>
+                        <TextBlock Text="支持多文件与文件夹直接拖入，也可拖到具体子目录行中上传" FontSize="11.5"
+                                   Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Border>
             </Grid>
 
             <!-- Divider -->

@@ -57,6 +57,7 @@ public partial class MainWindow : FluentWindow
         _terminalView.Attach(client);
         ContainersView.Attach(client);
         FilesView.Attach(client, _editWatcher);
+        HostDetailView.Attach(client);
         TunnelsView.Attach(client);
         CommandsView.Attach(client);
         AiCenterView.Attach(client);
@@ -127,6 +128,44 @@ public partial class MainWindow : FluentWindow
         Sidebar.AiActivityRequested += () => SelectSection("ai");
         Sidebar.DragWindowRequested += HandleTitlebarDrag;
 
+        var hostMenuCallbacks = new HostMenuCallbacks
+        {
+            OpenDetail = h => OpenHostDetail(h.Id, "overview"),
+            OpenTerminal = async h => await OpenDockedTerminalForHostAsync(h),
+            OpenExternalTerminal = async h => { _terminalView.SetHost(h); await _terminalView.LaunchExternalTerminalAsync(h.Profile.WorkDir); },
+            OpenFiles = h => OpenHostDetail(h.Id, "files"),
+            OpenTunnels = h => OpenHostDetail(h.Id, "tunnels"),
+            ProbeHost = async h => await ProbeSingleHostAsync(h.Id),
+            OpenAuth = OpenAuthAssistant,
+            CopySshCommand = h =>
+            {
+                _snapshots.TryGetValue(h.Id, out var snap);
+                string cmd = DisplayFormatters.FormatSshCommand(h, snap, _hosts);
+                Clipboard.SetText(cmd);
+                ShowToast($"已复制：{cmd}");
+            },
+            CopyAddress = h =>
+            {
+                string addr = (_snapshots.TryGetValue(h.Id, out var s) ? s.ActiveEndpoint?.Address : null) ?? h.Endpoints.FirstOrDefault()?.Address ?? "";
+                if (!string.IsNullOrEmpty(addr)) { Clipboard.SetText(addr); ShowToast($"已复制地址 {addr}"); }
+            },
+            EditHost = OpenHostForm,
+            DeleteHost = async h => await ConfirmDeleteHostAsync(h)
+        };
+        Sidebar.SetHostMenuCallbacks(hostMenuCallbacks);
+        FleetView.SetHostMenuCallbacks(hostMenuCallbacks);
+
+        Sidebar.FilesDroppedOnHost += async (h, files) =>
+        {
+            OpenHostDetail(h.Id, "files");
+            await FilesView.UploadExternalFilesAsync(h, files);
+        };
+        FleetView.FilesDroppedOnHost += async (h, files) =>
+        {
+            OpenHostDetail(h.Id, "files");
+            await FilesView.UploadExternalFilesAsync(h, files);
+        };
+
         FleetView.HostSelected += id => OpenHostDetail(id, "overview");
         FleetView.FilesRequested += h => OpenHostDetail(h.Id, "files");
         FleetView.TerminalRequested += async h => await OpenDockedTerminalForHostAsync(h);
@@ -135,6 +174,13 @@ public partial class MainWindow : FluentWindow
         FleetView.ManageVaultRequested += () => SelectSection("vault");
 
         HostDetailView.AuthRequested += OpenAuthAssistant;
+        HostDetailView.AuthResolvedRequested += async h => { await ReloadHostsAsync(); await ProbeSingleHostAsync(h.Id); };
+        HostDetailView.VaultUnlockRequested += async h =>
+        {
+            OpenVaultDialog();
+            await ReloadHostsAsync();
+            await ProbeSingleHostAsync(h.Id);
+        };
         HostDetailView.ProbeEndpointsRequested += async h => await ProbeEndpointsAsync(h);
         HostDetailView.LockEndpointRequested += async (h, lbl) => await ToggleLockEndpointAsync(h, lbl);
         HostDetailView.CloneForFingerprintRequested += async (h, newName, fp) => await CloneHostForFingerprintAsync(h, newName, fp);
@@ -235,7 +281,10 @@ public partial class MainWindow : FluentWindow
         List<PlaybookItem> samplePlaybooks,
         List<PolicyRuleItem> samplePolicies,
         List<TelemetryLogEntryModel> sampleLogs,
-        string? dockerInspectText = null)
+        string? dockerInspectText = null,
+        List<PortForwardRuleStatusModel>? sampleTunnelRules = null,
+        List<TunnelInfo>? sampleTunnels = null,
+        List<ListeningPort>? samplePorts = null)
     {
         _hosts = hosts;
         _snapshots = snapshots;
@@ -251,6 +300,9 @@ public partial class MainWindow : FluentWindow
         {
             FilesView.LoadFixture(active, "/srv/portico-prod", sampleFiles, sampleTransfers);
             _terminalView.LoadQaFixture(active, _prefs.TerminalTheme);
+            TunnelsView.SetHost(active);
+            if (sampleTunnelRules is not null && sampleTunnels is not null && samplePorts is not null)
+                TunnelsView.LoadFixture(sampleTunnelRules, sampleTunnels, samplePorts);
         }
         _fullScreenTerminalId = fullScreenTerminal ? _terminalView.ActiveSessionId : null;
         if (!string.IsNullOrWhiteSpace(dockerInspectText))
@@ -670,7 +722,7 @@ public partial class MainWindow : FluentWindow
         ContainersView.UpdateData(active, snap);
         FilesView.SetHost(active, _hosts);
         TunnelsView.SetHost(active);
-        CommandsView.SetHost(active);
+        CommandsView.SetHosts(_hosts, active);
     }
 
     private async Task OpenDockedTerminalForHostAsync(HostItem host, string? workingDir = null)
@@ -698,8 +750,9 @@ public partial class MainWindow : FluentWindow
 
     private async Task ConfirmDeleteHostAsync(HostItem host)
     {
-        if (System.Windows.MessageBox.Show($"确定从 Portico 移除主机「{host.Name}」？\n（不会改动远端服务器或 ~/.ssh/config）",
-                "移除主机", System.Windows.MessageBoxButton.YesNo, MessageBoxImage.Warning) != System.Windows.MessageBoxResult.Yes)
+        if (!ConfirmDialog.ShowConfirm(this, "移除主机",
+                $"确定从 Portico 移除主机「{host.Name}」？\n（不会改动远端服务器或 ~/.ssh/config）",
+                confirmLabel: "移除主机", isDestructive: true))
             return;
         try
         {
@@ -804,6 +857,19 @@ public partial class MainWindow : FluentWindow
         IconMaximize.Kind = maximized ? "Restore" : "Square";
         WindowOuterGrid.Margin = maximized ? new Thickness(6) : new Thickness(0);
     }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        ThemeManager.ApplyDpiAwareRendering(this, ThemeManager.Current, newDpi);
+        // Re-apply host cards & detail view so low-PPI contrast brushes and vector rings redraw immediately.
+        FleetView.UpdateData(_hosts, _snapshots);
+        if (CurrentInspectedHost is not null)
+        {
+            _snapshots.TryGetValue(CurrentInspectedHost.Id, out var snap);
+            HostDetailView.UpdateHost(CurrentInspectedHost, snap, _hosts);
+        }
+    }
     private void OnQuickJumpClick(object sender, RoutedEventArgs e) => OpenQuickJump();
     private void OnAddHostClick(object sender, RoutedEventArgs e) => OpenHostForm(null);
     private async void OnImportSshClick(object sender, RoutedEventArgs e) => await ImportSshConfigAsync();
@@ -855,6 +921,16 @@ public partial class MainWindow : FluentWindow
             _terminalView.SetHost(h);
             await _terminalView.LaunchExternalTerminalAsync(h.Profile.WorkDir);
         }
+    }
+
+    private void OnMoreCopySshCommandClick(object sender, RoutedEventArgs e)
+    {
+        var h = CurrentInspectedHost;
+        if (h is null) return;
+        _snapshots.TryGetValue(h.Id, out var snap);
+        string cmd = DisplayFormatters.FormatSshCommand(h, snap, _hosts);
+        Clipboard.SetText(cmd);
+        ShowToast($"已复制：{cmd}");
     }
 
     private void OnMorePortsClick(object sender, RoutedEventArgs e)

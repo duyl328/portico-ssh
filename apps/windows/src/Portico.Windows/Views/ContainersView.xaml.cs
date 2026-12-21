@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 
@@ -80,7 +81,7 @@ public partial class ContainersView : UserControl
                 Style = (Style)FindResource("CardBorder"),
                 Child = new TextBlock
                 {
-                    Text = _containers.Count == 0 ? "No Docker containers detected on this host." : "No containers match your filter.",
+                    Text = _containers.Count == 0 ? "当前主机未检测到 Docker 容器。" : "没有匹配筛选条件的容器。",
                     Foreground = (Brush)FindResource("TextMutedBrush"),
                     FontSize = 12.5
                 }
@@ -102,22 +103,33 @@ public partial class ContainersView : UserControl
         {
             Style = (Style)FindResource("CardBorder"),
             Margin = new Thickness(0, 0, 0, 8),
-            Padding = new Thickness(14, 10, 14, 10)
+            Padding = new Thickness(14, 10, 14, 10),
+            ContextMenu = BuildContainerContextMenu(c, running)
+        };
+        card.MouseEnter += (_, _) =>
+        {
+            card.Background = (Brush)FindResource("SurfaceHoverBrush");
+            card.BorderBrush = (Brush)FindResource("BorderStrongBrush");
+        };
+        card.MouseLeave += (_, _) =>
+        {
+            card.Background = (Brush)FindResource("SurfaceBgBrush");
+            card.BorderBrush = (Brush)FindResource("BorderSubtleBrush");
         };
 
         var dock = new DockPanel();
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        AddActionBtn(actions, "Inspect", () => InspectContainerAsync(c));
+        AddActionBtn(actions, "详情", () => InspectContainerAsync(c));
         if (running)
         {
-            AddActionBtn(actions, "Restart", () => RunContainerActionAsync(c, "restart"));
-            AddActionBtn(actions, "Stop", () => RunContainerActionAsync(c, "stop"));
+            AddActionBtn(actions, "重启", () => RunContainerActionAsync(c, "restart"));
+            AddActionBtn(actions, "停止", () => RunContainerActionAsync(c, "stop"));
         }
         else
         {
-            AddActionBtn(actions, "Start", () => RunContainerActionAsync(c, "start"));
+            AddActionBtn(actions, "启动", () => RunContainerActionAsync(c, "start"));
         }
-        AddActionBtn(actions, "Logs", () => OpenLogsAsync(c));
+        AddActionBtn(actions, "日志", () => OpenLogsAsync(c));
         DockPanel.SetDock(actions, Dock.Right);
         dock.Children.Add(actions);
 
@@ -153,6 +165,28 @@ public partial class ContainersView : UserControl
 
         card.Child = dock;
         return card;
+    }
+
+    private ContextMenu BuildContainerContextMenu(ContainerSummary c, bool running)
+    {
+        var menu = new ContextMenu();
+        Brush iconBrush = (Brush)FindResource("TextSecondaryBrush");
+        menu.Items.Add(HostContextMenuFactory.MakeItem("查看容器详情 (Inspect)", "Eye", iconBrush, () => _ = InspectContainerAsync(c)));
+        menu.Items.Add(HostContextMenuFactory.MakeItem("打开终端查看日志", "Terminal", iconBrush, () => _ = OpenLogsAsync(c)));
+        menu.Items.Add(new Separator());
+        if (running)
+        {
+            menu.Items.Add(HostContextMenuFactory.MakeItem("重启容器", "Refresh", iconBrush, () => _ = RunContainerActionAsync(c, "restart")));
+            menu.Items.Add(HostContextMenuFactory.MakeItem("停止容器", "Close", (Brush)FindResource("DangerBrush"), () => _ = RunContainerActionAsync(c, "stop")));
+        }
+        else
+        {
+            menu.Items.Add(HostContextMenuFactory.MakeItem("启动容器", "Plus", (Brush)FindResource("SuccessBrush"), () => _ = RunContainerActionAsync(c, "start")));
+        }
+        menu.Items.Add(new Separator());
+        menu.Items.Add(HostContextMenuFactory.MakeItem("复制容器名称", "Copy", iconBrush, () => { Clipboard.SetText(c.Name); ToastRequested?.Invoke($"已复制容器名 {c.Name}"); }));
+        menu.Items.Add(HostContextMenuFactory.MakeItem("复制容器 ID", "Link", iconBrush, () => { Clipboard.SetText(c.Id); ToastRequested?.Invoke($"已复制 ID {c.Id}"); }));
+        return menu;
     }
 
     private void AddActionBtn(Panel panel, string label, Func<Task> handler)

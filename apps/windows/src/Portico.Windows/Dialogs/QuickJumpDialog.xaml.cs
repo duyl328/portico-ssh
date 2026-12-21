@@ -2,12 +2,13 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Themes;
 
 namespace Portico.Windows.Dialogs;
 
-public partial class QuickJumpDialog : Window
+public partial class QuickJumpDialog : Wpf.Ui.Controls.FluentWindow
 {
     private readonly List<HostItem> _hosts;
     private List<HostItem> _filtered = new();
@@ -27,15 +28,49 @@ public partial class QuickJumpDialog : Window
         };
     }
 
-    private void OnQueryChanged(object sender, TextChangedEventArgs e) => RenderResults();
+    private void OnHeaderDragMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.LeftButton == MouseButtonState.Pressed && e.OriginalSource is not TextBox)
+            DragMove();
+    }
+
+    private void OnQueryChanged(object sender, TextChangedEventArgs e)
+    {
+        TxtPlaceholder.Visibility = string.IsNullOrEmpty(QueryBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        RenderResults();
+    }
 
     private void RenderResults()
     {
         _filtered = _hosts.Where(h => DisplayFormatters.HostMatchesQuery(h, QueryBox.Text)).ToList();
         ResultsList.Items.Clear();
+        TxtCount.Text = $"{_filtered.Count} 台主机";
+
         foreach (var h in _filtered)
         {
-            var sp = new StackPanel { Margin = new Thickness(4, 3, 4, 3) };
+            var dp = new DockPanel();
+            var grpBadge = new Border
+            {
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(7, 2, 7, 2),
+                Background = (Brush)FindResource("SurfaceAltBgBrush"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = DisplayFormatters.HostDisplayGroup(h),
+                    FontSize = 11,
+                    Foreground = (Brush)FindResource("TextSecondaryBrush")
+                }
+            };
+            DockPanel.SetDock(grpBadge, Dock.Right);
+            dp.Children.Add(grpBadge);
+
+            var icon = CrispIcon.Create("Server", 14, (Brush)FindResource("TextSecondaryBrush"));
+            icon.Margin = new Thickness(0, 0, 10, 0);
+            DockPanel.SetDock(icon, Dock.Left);
+            dp.Children.Add(icon);
+
+            var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             sp.Children.Add(new TextBlock
             {
                 Text = h.Name,
@@ -45,12 +80,14 @@ public partial class QuickJumpDialog : Window
             });
             sp.Children.Add(new TextBlock
             {
-                Text = $"{h.Username}@{DisplayFormatters.PrimaryEndpointLabel(h)} · {DisplayFormatters.HostDisplayGroup(h)}",
-                FontSize = 11,
+                Text = $"{h.Username}@{DisplayFormatters.PrimaryEndpointLabel(h)}",
+                FontSize = 11.5,
                 FontFamily = (FontFamily)FindResource("MonoFont"),
                 Foreground = (Brush)FindResource("TextMutedBrush")
             });
-            ResultsList.Items.Add(new ListBoxItem { Content = sp, Tag = h });
+            dp.Children.Add(sp);
+
+            ResultsList.Items.Add(new ListBoxItem { Content = dp, Tag = h });
         }
         if (ResultsList.Items.Count > 0)
             ResultsList.SelectedIndex = 0;
@@ -72,11 +109,13 @@ public partial class QuickJumpDialog : Window
         if (e.Key == Key.Down && ResultsList.Items.Count > 0)
         {
             ResultsList.SelectedIndex = Math.Min(ResultsList.Items.Count - 1, ResultsList.SelectedIndex + 1);
+            ResultsList.ScrollIntoView(ResultsList.SelectedItem);
             e.Handled = true;
         }
         else if (e.Key == Key.Up && ResultsList.Items.Count > 0)
         {
             ResultsList.SelectedIndex = Math.Max(0, ResultsList.SelectedIndex - 1);
+            ResultsList.ScrollIntoView(ResultsList.SelectedItem);
             e.Handled = true;
         }
         else if (e.Key == Key.Enter)

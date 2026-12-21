@@ -25,6 +25,10 @@ public sealed class DaemonStatus
     [JsonPropertyName("vault_unlocked")] public bool VaultUnlocked { get; set; }
     [JsonPropertyName("active_tunnels")] public int ActiveTunnels { get; set; }
     [JsonPropertyName("pending_approvals")] public int PendingApprovals { get; set; }
+    [JsonPropertyName("active_async_jobs")] public int? ActiveAsyncJobs { get; set; }
+    [JsonPropertyName("active_transfers")] public int? ActiveTransfers { get; set; }
+
+    [JsonIgnore] public bool HasActiveBackgroundWork => (ActiveAsyncJobs ?? 0) > 0 || (ActiveTransfers ?? 0) > 0;
 }
 
 public sealed class HostEndpoint
@@ -105,27 +109,61 @@ public sealed class ConnectPlan
 
 public sealed class UsageBytes
 {
+    private double? _percentOverride;
     [JsonPropertyName("used_bytes")] public ulong UsedBytes { get; set; }
     [JsonPropertyName("total_bytes")] public ulong TotalBytes { get; set; }
-    [JsonPropertyName("percent")] public double Percent { get; set; }
+    [JsonPropertyName("percent")]
+    public double Percent
+    {
+        get => _percentOverride ?? (TotalBytes > 0 ? UsedBytes * 100.0 / TotalBytes : 0.0);
+        set => _percentOverride = value;
+    }
 }
 
 public sealed class DiskUsage
 {
-    [JsonPropertyName("mount")] public string Mount { get; set; } = "";
+    private double? _percentOverride;
+    [JsonPropertyName("mount_point")] public string Mount { get; set; } = "";
     [JsonPropertyName("filesystem")] public string? Filesystem { get; set; }
     [JsonPropertyName("used_bytes")] public ulong UsedBytes { get; set; }
     [JsonPropertyName("total_bytes")] public ulong TotalBytes { get; set; }
-    [JsonPropertyName("percent")] public double Percent { get; set; }
+    [JsonPropertyName("percent")]
+    public double Percent
+    {
+        get => _percentOverride ?? (TotalBytes > 0 ? UsedBytes * 100.0 / TotalBytes : 0.0);
+        set => _percentOverride = value;
+    }
 }
 
 public sealed class GpuUsage
 {
     [JsonPropertyName("name")] public string Name { get; set; } = "";
     [JsonPropertyName("utilization_percent")] public double? UtilizationPercent { get; set; }
-    [JsonPropertyName("temperature_c")] public double? TemperatureC { get; set; }
+    [JsonPropertyName("temperature_celsius")] public double? TemperatureC { get; set; }
     [JsonPropertyName("memory_used_mb")] public ulong? MemoryUsedMb { get; set; }
     [JsonPropertyName("memory_total_mb")] public ulong? MemoryTotalMb { get; set; }
+}
+
+public sealed class NetworkThroughput
+{
+    [JsonPropertyName("rx_bytes_per_sec")] public double? RxBytesPerSec { get; set; }
+    [JsonPropertyName("tx_bytes_per_sec")] public double? TxBytesPerSec { get; set; }
+    [JsonPropertyName("rx_bytes_total")] public ulong RxBytesTotal { get; set; }
+    [JsonPropertyName("tx_bytes_total")] public ulong TxBytesTotal { get; set; }
+}
+
+public sealed class AuthFailureGuidance
+{
+    [JsonPropertyName("tried_sources")] public List<string> TriedSources { get; set; } = new();
+    [JsonPropertyName("vault_locked")] public bool VaultLocked { get; set; }
+    [JsonPropertyName("vault_key_count")] public int VaultKeyCount { get; set; }
+    [JsonPropertyName("local_key_count")] public int LocalKeyCount { get; set; }
+    [JsonPropertyName("system_agent_available")] public bool SystemAgentAvailable { get; set; }
+    [JsonPropertyName("one_password_agent_available")] public bool OnePasswordAgentAvailable { get; set; }
+    [JsonPropertyName("one_password_key_matched")] public bool OnePasswordKeyMatched { get; set; }
+    [JsonPropertyName("remote_allows_password")] public bool RemoteAllowsPassword { get; set; }
+    [JsonPropertyName("recommended_action")] public string RecommendedAction { get; set; } = "";
+    [JsonPropertyName("summary")] public string Summary { get; set; } = "";
 }
 
 public sealed class ContainerSummary
@@ -157,13 +195,17 @@ public sealed class HostSnapshot
     [JsonPropertyName("host_name")] public string HostName { get; set; } = "";
     [JsonPropertyName("reachable")] public bool Reachable { get; set; }
     [JsonPropertyName("active_endpoint")] public EndpointHit? ActiveEndpoint { get; set; }
-    [JsonPropertyName("system")] public SystemInfo? System { get; set; }
+    [JsonPropertyName("system_info")] public SystemInfo? System { get; set; }
     [JsonPropertyName("cpu_percent")] public double? CpuPercent { get; set; }
     [JsonPropertyName("memory")] public UsageBytes? Memory { get; set; }
     [JsonPropertyName("disks")] public List<DiskUsage> Disks { get; set; } = new();
     [JsonPropertyName("gpus")] public List<GpuUsage> Gpus { get; set; } = new();
+    [JsonPropertyName("network")] public NetworkThroughput? Network { get; set; }
     [JsonPropertyName("containers")] public List<ContainerSummary> Containers { get; set; } = new();
+    [JsonPropertyName("docker_error")] public string? DockerError { get; set; }
     [JsonPropertyName("error")] public string? Error { get; set; }
+    [JsonPropertyName("auth_guidance")] public AuthFailureGuidance? AuthGuidance { get; set; }
+    [JsonPropertyName("auto_bound_label")] public string? AutoBoundLabel { get; set; }
 }
 
 public sealed record FingerprintMismatchInfo(string Expected, string Actual)
@@ -237,6 +279,55 @@ public sealed class TunnelInfo
     [JsonPropertyName("remote_port")] public int RemotePort { get; set; }
     [JsonPropertyName("ttl_secs")] public int? TtlSecs { get; set; }
     [JsonPropertyName("created_at")] public string? CreatedAt { get; set; }
+}
+
+public sealed class PortForwardRuleModel
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("host_id")] public string HostId { get; set; } = "";
+    [JsonPropertyName("host_name")] public string HostName { get; set; } = "";
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "local";
+    [JsonPropertyName("label")] public string Label { get; set; } = "";
+    [JsonPropertyName("bind_address")] public string BindAddress { get; set; } = "127.0.0.1";
+    [JsonPropertyName("local_port")] public int LocalPort { get; set; }
+    [JsonPropertyName("remote_host")] public string RemoteHost { get; set; } = "127.0.0.1";
+    [JsonPropertyName("remote_port")] public int RemotePort { get; set; }
+    [JsonPropertyName("target_host_id")] public string? TargetHostId { get; set; }
+    [JsonPropertyName("auto_start")] public bool AutoStart { get; set; } = true;
+    [JsonPropertyName("created_at")] public string? CreatedAt { get; set; }
+
+    [JsonIgnore]
+    public string KindFlag => Kind switch
+    {
+        "remote" => "-R",
+        "dynamic_socks5" => "-D",
+        _ => "-L"
+    };
+
+    [JsonIgnore]
+    public string KindLabel => Kind switch
+    {
+        "remote" => "远程暴露 (-R)",
+        "dynamic_socks5" => "SOCKS5 (-D)",
+        _ => "本地映射 (-L)"
+    };
+
+    [JsonIgnore]
+    public string RouteDescription => Kind switch
+    {
+        "dynamic_socks5" => $"SOCKS5 {BindAddress}:{LocalPort} → {HostName}",
+        "remote" => $"{HostName}:{RemotePort} ← {RemoteHost}:{LocalPort}",
+        _ => $"{BindAddress}:{LocalPort} → {HostName} ({RemoteHost}:{RemotePort})"
+    };
+}
+
+public sealed class PortForwardRuleStatusModel
+{
+    [JsonPropertyName("rule")] public PortForwardRuleModel Rule { get; set; } = new();
+    [JsonPropertyName("active")] public bool Active { get; set; }
+    [JsonPropertyName("active_connections")] public ulong ActiveConnections { get; set; }
+    [JsonPropertyName("access_url")] public string AccessUrl { get; set; } = "";
+    [JsonPropertyName("last_error")] public string? LastError { get; set; }
 }
 
 public sealed class ApprovalRecord

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using Microsoft.Win32;
 using Wpf.Ui.Appearance;
 using Wpf.Ui.Controls;
@@ -18,8 +19,10 @@ public static class ThemeManager
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwcpRound = 2;
+    public const double LowPpiScaleThreshold = 1.25;
 
     private static bool _systemObserverInstalled;
+    private static readonly HashSet<int> DpiHookedWindows = new();
 
     public static string PreferenceMode { get; private set; } = "system"; // system | light | dark
     public static AppThemeMode Current { get; private set; } = AppThemeMode.Light;
@@ -103,8 +106,63 @@ public static class ThemeManager
         EffectiveThemeChanged?.Invoke(mode);
     }
 
+    /// <summary>
+    /// On low/standard-PPI displays (&lt;= 125% / 120 DPI, e.g. 27" 1440p/1080p monitors),
+    /// WPF Display formatting snaps 11–14px glyph stems to the physical pixel grid, eliminating
+    /// subpixel smear. On high-PPI displays (&gt; 125%, e.g. 16" 2560x1600 @ 150–175%), Ideal
+    /// formatting preserves crisp proportional kerning alongside ClearType subpixel AA.
+    /// </summary>
+    public static TextFormattingMode ResolveTextFormattingMode(double dpiScale)
+        => dpiScale <= LowPpiScaleThreshold + 0.001
+            ? TextFormattingMode.Display
+            : TextFormattingMode.Ideal;
+
+    public static void ApplyDpiAwareRendering(Window window, AppThemeMode? themeOverride = null, DpiScale? dpiOverride = null)
+    {
+        var dpi = dpiOverride ?? VisualTreeHelper.GetDpi(window);
+        double scale = Math.Max(1.0, dpi.DpiScaleX);
+        bool isLowPpi = scale <= LowPpiScaleThreshold + 0.001;
+        var mode = themeOverride ?? Current;
+
+        window.UseLayoutRounding = true;
+        window.SnapsToDevicePixels = true;
+        TextOptions.SetTextRenderingMode(window, TextRenderingMode.ClearType);
+        TextOptions.SetTextFormattingMode(window, ResolveTextFormattingMode(scale));
+        RenderOptions.SetClearTypeHint(window, ClearTypeHint.Enabled);
+
+        // Low-PPI display (<= 1.25x) contrast compensation: deepen secondary & muted text
+        // so 12px labels never wash out after ClearType edge blending on 96–120 DPI panels.
+        if (isLowPpi)
+        {
+            var secBrush = new SolidColorBrush(mode == AppThemeMode.Dark
+                ? Color.FromRgb(0xC2, 0xCA, 0xD6)
+                : Color.FromRgb(0x3B, 0x44, 0x54));
+            var mutedBrush = new SolidColorBrush(mode == AppThemeMode.Dark
+                ? Color.FromRgb(0x9C, 0xA6, 0xB8)
+                : Color.FromRgb(0x52, 0x5E, 0x70));
+            secBrush.Freeze();
+            mutedBrush.Freeze();
+            window.Resources["TextSecondaryBrush"] = secBrush;
+            window.Resources["TextMutedBrush"] = mutedBrush;
+        }
+        else
+        {
+            window.Resources.Remove("TextSecondaryBrush");
+            window.Resources.Remove("TextMutedBrush");
+        }
+    }
+
     public static void ApplyWindowChrome(Window window, AppThemeMode mode)
     {
+        ApplyDpiAwareRendering(window, mode);
+
+        int key = window.GetHashCode();
+        if (DpiHookedWindows.Add(key))
+        {
+            window.DpiChanged += (_, args) => ApplyDpiAwareRendering(window, Current, args.NewDpi);
+            window.Closed += (_, _) => DpiHookedWindows.Remove(key);
+        }
+
         try
         {
             IntPtr hwnd = new WindowInteropHelper(window).Handle;

@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Input;
 using Portico.Windows.Models;
 using Portico.Windows.Themes;
 
@@ -12,25 +13,37 @@ public enum ApprovalPopupChoice
     Reject
 }
 
-public partial class ApprovalPopupWindow : Window
+public partial class ApprovalPopupWindow : Wpf.Ui.Controls.FluentWindow
 {
     public ApprovalPopupChoice Choice { get; private set; } = ApprovalPopupChoice.Dismissed;
 
     public ApprovalPopupWindow(ApprovalRecord rec)
     {
         InitializeComponent();
-        TxtRisk.Text = rec.Risk.ToUpperInvariant();
-        TxtMeta.Text = $"Target Host: {rec.HostName}   ·   Source: {rec.Source ?? "AI Agent"}";
+        TxtRisk.Text = rec.Risk.ToLowerInvariant() switch
+        {
+            "critical" => "极高风险",
+            "high" => "高风险",
+            "medium" => "中风险",
+            _ => rec.Risk.ToUpperInvariant()
+        };
+        TxtMeta.Text = $"目标主机：{rec.HostName}   ·   来源：{rec.Source ?? "AI Agent"}";
         CommandBox.Text = rec.Command;
-        TxtReason.Text = $"Reason: {rec.Reason}";
+        TxtReason.Text = $"触发原因：{rec.Reason}";
 
         if (rec.HostCautions.Count > 0)
         {
             CautionsBorder.Visibility = Visibility.Visible;
-            TxtCautions.Text = "Host Cautions: " + string.Join(" · ", rec.HostCautions);
+            TxtCautions.Text = "主机安全禁忌：" + string.Join(" · ", rec.HostCautions);
         }
 
         Loaded += (_, _) => ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
+    }
+
+    private void OnHeaderDragMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.LeftButton == MouseButtonState.Pressed)
+            DragMove();
     }
 
     private void OnApproveClick(object sender, RoutedEventArgs e) { Choice = ApprovalPopupChoice.Approve; Close(); }

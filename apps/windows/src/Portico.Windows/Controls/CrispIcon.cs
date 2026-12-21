@@ -55,6 +55,8 @@ public sealed class CrispIcon : ContentControl
     {
         Focusable = false;
         IsHitTestVisible = false;
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
         HorizontalAlignment = HorizontalAlignment.Center;
         VerticalAlignment = VerticalAlignment.Center;
         Rebuild();
@@ -148,6 +150,10 @@ public sealed class CrispIcon : ContentControl
         "ChevronRight" => "M9 6 L15 12 L9 18",
         "ChevronDown" => "M6 9 L12 15 L18 9",
         "ChevronUp" => "M6 15 L12 9 L18 15",
+        "ArrowDown" => "M12 5 V19 M6.5 13.5 L12 19 L17.5 13.5",
+        "ArrowUp" => "M12 19 V5 M6.5 10.5 L12 5 L17.5 10.5",
+        "Network" => "M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M3.5 12 H20.5 M12 3 C14.8 6 15.8 9 15.8 12 C15.8 15 14.8 18 12 21 C9.2 18 8.2 15 8.2 12 C8.2 9 9.2 6 12 3 Z",
+        "Bookmark" => "M6 4 A1.5 1.5 0 0 1 7.5 2.5 H16.5 A1.5 1.5 0 0 1 18 4 V21 L12 17 L6 21 Z",
         "BarChart" => "M5 20 V13 M12 20 V5 M19 20 V9",
         "Eye" => "M2 12 C4.5 7 8 5 12 5 C16 5 19.5 7 22 12 C19.5 17 16 19 12 19 C8 19 4.5 17 2 12 Z M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9 Z",
         "EyeOff" => "M3 3 L21 21 M10.6 10.6 A3 3 0 0 0 13.4 13.4 M6.5 6.8 C4.5 8 3 9.8 2 12 C4.5 17 8 19 12 19 C14 19 15.8 18.4 17.4 17.3 M9.9 5.2 C10.6 5.1 11.3 5 12 5 C16 5 19.5 7 22 12 C21.3 13.4 20.5 14.6 19.5 15.6",

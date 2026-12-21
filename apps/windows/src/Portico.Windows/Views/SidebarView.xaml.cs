@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using Portico.Windows.Controls;
 using Portico.Windows.Models;
 
 namespace Portico.Windows.Views;
@@ -18,16 +19,24 @@ public partial class SidebarView : UserControl
     private string? _activeFullScreenTermId;
     private bool _showQuickDevices;
     private bool _suppressNavEvent;
+    private HostMenuCallbacks? _menuCallbacks;
 
     public event Action<string>? SectionSelected;
     public event Action<string>? HostSelected;
     public event Action<HostItem>? HostActivated;
+    public event Action<HostItem, string[]>? FilesDroppedOnHost;
     public event Action<string>? TerminalSelected;
     public event Action<string>? TerminalCloseRequested;
     public event Action? ToggleSidebarRequested;
     public event Action? BackToOverviewRequested;
     public event Action? AiActivityRequested;
     public event Action<MouseButtonEventArgs>? DragWindowRequested;
+
+    public void SetHostMenuCallbacks(HostMenuCallbacks callbacks)
+    {
+        _menuCallbacks = callbacks;
+        if (_hosts.Count > 0) RenderQuickDevices();
+    }
 
     public SidebarView()
     {
@@ -156,6 +165,14 @@ public partial class SidebarView : UserControl
             });
 
             row.Child = dock;
+            var termCtx = new ContextMenu();
+            Brush iconBrush = (Brush)FindResource("TextSecondaryBrush");
+            Brush dangerBrush = (Brush)FindResource("DangerBrush");
+            termCtx.Items.Add(HostContextMenuFactory.MakeItem("切换到此终端", "Terminal", iconBrush, () => TerminalSelected?.Invoke(term.Id)));
+            var closeMi = HostContextMenuFactory.MakeItem("关闭终端", "Close", dangerBrush, () => TerminalCloseRequested?.Invoke(term.Id));
+            closeMi.Foreground = dangerBrush;
+            termCtx.Items.Add(closeMi);
+            row.ContextMenu = termCtx;
             row.MouseEnter += (_, _) => { if (!selected) row.Background = (Brush)FindResource("NavHoverBrush"); };
             row.MouseLeave += (_, _) => { if (!selected) row.Background = Brushes.Transparent; };
             row.MouseLeftButtonDown += (_, _) => TerminalSelected?.Invoke(term.Id);
@@ -191,8 +208,13 @@ public partial class SidebarView : UserControl
                 Padding = new Thickness(10, 6.5, 10, 6.5),
                 Margin = new Thickness(0, 1, 0, 1),
                 Cursor = Cursors.Hand,
+                AllowDrop = true,
+                BorderThickness = new Thickness(1),
+                BorderBrush = Brushes.Transparent,
                 Background = selected ? (Brush)FindResource("NavActiveBrush") : Brushes.Transparent
             };
+            if (_menuCallbacks is not null)
+                row.ContextMenu = HostContextMenuFactory.Build(this, host, _menuCallbacks);
 
             var dock = new DockPanel();
             if (snap?.ActiveEndpoint is not null && snap.Reachable)
@@ -259,6 +281,36 @@ public partial class SidebarView : UserControl
             {
                 if (args.ClickCount >= 2) HostActivated?.Invoke(host);
                 else HostSelected?.Invoke(host.Id);
+            };
+            row.DragEnter += (_, e) =>
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    e.Effects = DragDropEffects.Copy;
+                    row.Background = (Brush)FindResource("AccentSoftBrush");
+                    row.BorderBrush = (Brush)FindResource("AccentBrush");
+                    e.Handled = true;
+                }
+            };
+            row.DragOver += (_, e) =>
+            {
+                e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+                e.Handled = true;
+            };
+            row.DragLeave += (_, _) =>
+            {
+                row.Background = selected ? (Brush)FindResource("NavActiveBrush") : Brushes.Transparent;
+                row.BorderBrush = Brushes.Transparent;
+            };
+            row.Drop += (_, e) =>
+            {
+                row.Background = selected ? (Brush)FindResource("NavActiveBrush") : Brushes.Transparent;
+                row.BorderBrush = Brushes.Transparent;
+                if (e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+                {
+                    e.Handled = true;
+                    FilesDroppedOnHost?.Invoke(host, files);
+                }
             };
 
             DevicesPanel.Children.Add(row);

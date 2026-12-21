@@ -1,12 +1,13 @@
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Input;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
 
 namespace Portico.Windows.Dialogs;
 
-public partial class AuthAssistantDialog : Window
+public partial class AuthAssistantDialog : Wpf.Ui.Controls.FluentWindow
 {
     private readonly DaemonClient _client;
     private readonly HostItem _host;
@@ -18,57 +19,109 @@ public partial class AuthAssistantDialog : Window
         InitializeComponent();
         _client = client;
         _host = host;
-        TxtHeading.Text = $"Auth Assistant · {host.Name}";
+        TxtHeading.Text = $"智能认证助手 · {host.Name}";
         Loaded += (_, _) => ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
     }
 
-    private async void OnAutoAuthClick(object sender, RoutedEventArgs e)
+    private void OnHeaderDragMouseDown(object sender, MouseButtonEventArgs e)
     {
-        BtnAutoAuth.IsEnabled = false;
-        TxtResult.Text = "Running smart SSH authentication cascade…";
+        if (e.LeftButton == MouseButtonState.Pressed)
+            DragMove();
+    }
+
+    private void SetStatus(string text)
+    {
+        TxtResult.Text = text;
+        ResultBanner.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void SetButtonsEnabled(bool enabled)
+    {
+        BtnOnePasswordAuth.IsEnabled = enabled;
+        BtnAutoAuth.IsEnabled = enabled;
+        BtnUpgradeKey.IsEnabled = enabled;
+        BtnPasswordConnect.IsEnabled = enabled;
+    }
+
+    private async void OnOnePasswordAuthClick(object sender, RoutedEventArgs e)
+    {
+        SetButtonsEnabled(false);
+        SetStatus("正在请求 1Password / Windows SSH Agent 授权（如弹出 Windows Hello / 1Password 确认请点击允许）…");
         try
         {
             JsonNode? res = await _client.CallRawAsync("host.auto_auth", new Dictionary<string, object?>
             {
-                ["host"] = _host.Id
-            }, TimeSpan.FromSeconds(30));
+                ["host"] = _host.Id,
+                ["allow_interactive_agent"] = true,
+                ["enroll_dedicated_key"] = ChkAutoEnroll.IsChecked == true,
+                ["trust_new_fingerprint"] = true
+            }, TimeSpan.FromSeconds(45));
             bool ok = res?["authenticated"]?.GetValue<bool>() == true;
             string msg = res?["message"]?.GetValue<string>()
                          ?? res?["guidance"]?["summary"]?.GetValue<string>()
-                         ?? (ok ? "Authenticated successfully." : "Authentication requires credentials.");
-            TxtResult.Text = msg;
+                         ?? (ok ? "1Password / SSH Agent 认证成功。" : "未能通过 1Password / Agent 认证，请确认已在 1Password 设置中开启 SSH Agent。");
+            SetStatus(msg);
             if (ok) AuthChanged = true;
         }
         catch (Exception ex)
         {
-            TxtResult.Text = $"Auto-auth failed: {ex.Message}";
+            SetStatus($"1Password / Agent 授权失败：{ex.Message}");
         }
         finally
         {
-            BtnAutoAuth.IsEnabled = true;
+            SetButtonsEnabled(true);
+        }
+    }
+
+    private async void OnAutoAuthClick(object sender, RoutedEventArgs e)
+    {
+        SetButtonsEnabled(false);
+        SetStatus("正在执行静默 SSH 认证探测（Vault + 本机密钥 + Agent）…");
+        try
+        {
+            JsonNode? res = await _client.CallRawAsync("host.auto_auth", new Dictionary<string, object?>
+            {
+                ["host"] = _host.Id,
+                ["allow_interactive_agent"] = false,
+                ["trust_new_fingerprint"] = true
+            }, TimeSpan.FromSeconds(30));
+            bool ok = res?["authenticated"]?.GetValue<bool>() == true;
+            string msg = res?["message"]?.GetValue<string>()
+                         ?? res?["guidance"]?["summary"]?.GetValue<string>()
+                         ?? (ok ? "认证成功。" : "未找到可用免密凭据，请使用 1Password / Agent 授权或输入密码。");
+            SetStatus(msg);
+            if (ok) AuthChanged = true;
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"自动探测失败：{ex.Message}");
+        }
+        finally
+        {
+            SetButtonsEnabled(true);
         }
     }
 
     private async void OnUpgradeKeyClick(object sender, RoutedEventArgs e)
     {
-        BtnUpgradeKey.IsEnabled = false;
-        TxtResult.Text = "Generating & verifying dedicated Ed25519 key…";
+        SetButtonsEnabled(false);
+        SetStatus("正在生成、部署并验证独立 Ed25519 密钥…");
         try
         {
             await _client.CallRawAsync("host.upgrade_to_dedicated_key", new Dictionary<string, object?>
             {
                 ["host"] = _host.Id
             }, TimeSpan.FromSeconds(35));
-            TxtResult.Text = "Dedicated Ed25519 key deployed, verified, and bound to host.";
+            SetStatus("独立 Ed25519 密钥已部署、验证通过并绑定至该主机。");
             AuthChanged = true;
         }
         catch (Exception ex)
         {
-            TxtResult.Text = $"Key upgrade failed: {ex.Message}";
+            SetStatus($"升级独立密钥失败：{ex.Message}");
         }
         finally
         {
-            BtnUpgradeKey.IsEnabled = true;
+            SetButtonsEnabled(true);
         }
     }
 
@@ -77,32 +130,33 @@ public partial class AuthAssistantDialog : Window
         string pw = PasswordBox.Password;
         if (string.IsNullOrEmpty(pw))
         {
-            TxtResult.Text = "Please enter the SSH password first.";
+            SetStatus("请先输入 SSH 登录密码。");
             return;
         }
-        BtnPasswordConnect.IsEnabled = false;
-        TxtResult.Text = "Authenticating with password…";
+        SetButtonsEnabled(false);
+        SetStatus("正在使用密码认证…");
         try
         {
             await _client.CallRawAsync("host.connect_with_password", new Dictionary<string, object?>
             {
                 ["host"] = _host.Id,
                 ["password"] = pw,
-                ["save_password"] = true,
-                ["upgrade_to_key"] = ChkAutoEnroll.IsChecked == true,
+                ["save_mode"] = ChkAutoEnroll.IsChecked == true ? "enroll_key" : "save_password",
                 ["trust_new_fingerprint"] = true
             }, TimeSpan.FromSeconds(35));
             PasswordBox.Clear();
-            TxtResult.Text = "Connected and credentials updated in encrypted Vault.";
+            SetStatus(ChkAutoEnroll.IsChecked == true
+                ? "连接成功，已自动签发独立 Ed25519 密钥并存入加密 Vault。"
+                : "连接成功，密码已加密存入本地 Vault。");
             AuthChanged = true;
         }
         catch (Exception ex)
         {
-            TxtResult.Text = $"Password connect failed: {ex.Message}";
+            SetStatus($"密码连接失败：{ex.Message}");
         }
         finally
         {
-            BtnPasswordConnect.IsEnabled = true;
+            SetButtonsEnabled(true);
         }
     }
 }

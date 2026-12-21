@@ -349,11 +349,19 @@ fn discover_local_private_keys(
 }
 
 /// Discovers `(system_agent_socket, one_password_agent_socket)` on the current host.
+///
+/// On macOS/Linux this inspects `~/.ssh/config` `IdentityAgent`, known 1Password Unix socket
+/// paths, and `SSH_AUTH_SOCK`. On Windows, 1Password for Windows takes over the standard
+/// OpenSSH Authentication Agent named pipe (`\\.\pipe\openssh-ssh-agent`), so we detect that
+/// pipe and classify it as 1Password when the 1Password desktop IPC pipe is present.
 pub fn discover_agent_sockets() -> (Option<String>, Option<String>) {
     let mut system_sock: Option<String> = None;
     let mut op_sock: Option<String> = None;
 
-    if let Ok(home) = std::env::var("HOME") {
+    if let Some(home) = std::env::var("HOME")
+        .ok()
+        .or_else(|| std::env::var("USERPROFILE").ok())
+    {
         let config_path = Path::new(&home).join(".ssh").join("config");
         for agent_path in discover_identity_agents_from_ssh_config(&config_path) {
             if Path::new(&agent_path).exists() {
@@ -387,6 +395,20 @@ pub fn discover_agent_sockets() -> (Option<String>, Option<String>) {
                 op_sock.get_or_insert_with(|| trimmed.to_string());
             } else {
                 system_sock.get_or_insert_with(|| trimmed.to_string());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        const WIN_OPENSSH_AGENT_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
+        if Path::new(WIN_OPENSSH_AGENT_PIPE).exists() {
+            let one_password_active = Path::new(r"\\.\pipe\1Password").exists()
+                || Path::new(r"\\.\pipe\1password-sdk-integrations").exists();
+            if one_password_active {
+                op_sock.get_or_insert_with(|| WIN_OPENSSH_AGENT_PIPE.to_string());
+            } else {
+                system_sock.get_or_insert_with(|| WIN_OPENSSH_AGENT_PIPE.to_string());
             }
         }
     }

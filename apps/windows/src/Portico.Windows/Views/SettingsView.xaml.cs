@@ -44,10 +44,10 @@ public partial class SettingsView : UserControl
     public void SetHotkeyRegistered(bool ok)
     {
         TxtHotkeyStatus.Text = !_prefs.GlobalHotkeyEnabled
-            ? "Global hotkey disabled"
+            ? "全局快捷键已关闭"
             : ok
-                ? $"Registered globally ({_prefs.GlobalHotkeyPreset}) — summon/hide Portico from any app"
-                : $"Conflict detected for {_prefs.GlobalHotkeyPreset} — pick another preset";
+                ? $"已注册全局快捷键（{_prefs.GlobalHotkeyPreset}），可在任意应用前一键呼出"
+                : $"快捷键 {_prefs.GlobalHotkeyPreset} 被其它程序占用，请切换其它组合";
         TxtHotkeyStatus.Foreground = (Brush)FindResource(ok || !_prefs.GlobalHotkeyEnabled ? "TextMutedBrush" : "DangerBrush");
     }
 
@@ -56,11 +56,11 @@ public partial class SettingsView : UserControl
         _prefs = prefs;
         _logs = sampleLogs;
         SyncControlsFromPrefs();
-        TxtKeystore.Text = "Windows DPAPI (CurrentUser Encrypted)";
-        TxtPipeInfo.Text = @"Named Pipe: \\.\pipe\portico-daemon-b4cb36e7764c8cd0";
-        TxtHelpers.Text = "Bundled static SFTP helpers: linux-x86_64 (390 KiB) · linux-aarch64 (376 KiB)";
-        TxtAgents.Text = "Antigravity [Skill/MCP] · OpenAI Codex [Skill/MCP] · Claude Code [Skill/MCP]";
-        TxtTelemetryStats.Text = "7d summary · SSH pool reuse 94% · 142 AI calls · ~68% tokens saved · 0 crashes";
+        TxtKeystore.Text = "Windows DPAPI 硬件级加密托管";
+        TxtPipeInfo.Text = @"守护进程管道 \\.\pipe\portico-daemon-b4cb36e7764c8cd0";
+        TxtHelpers.Text = "已内置静态 SFTP 组件：linux-x86_64 (390 KiB)、linux-aarch64 (376 KiB) · 支持 1Password SSH Agent";
+        TxtAgents.Text = "Antigravity（已装 Skill & MCP） · Codex（已装 Skill & MCP） · Claude Code（已装 Skill & MCP）";
+        TxtTelemetryStats.Text = "近 7 天本地统计：SSH 连接池复用率 94% · 142 次 AI 调用 · 0 次崩溃";
         RenderLogs();
     }
 
@@ -91,22 +91,22 @@ public partial class SettingsView : UserControl
         foreach (var preset in GlobalHotkeyService.Presets)
         {
             bool active = string.Equals(_prefs.GlobalHotkeyPreset, preset, StringComparison.OrdinalIgnoreCase);
-            var btn = new Button
+            var rb = new RadioButton
             {
                 Content = preset,
-                Style = (Style)FindResource(active ? "PrimaryButton" : "SecondaryButton"),
-                Padding = new Thickness(9, 3.5, 9, 3.5),
-                FontSize = 11,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                Margin = new Thickness(4, 0, 0, 0)
+                GroupName = "HotkeyPresetGroup",
+                Style = (Style)FindResource("SegmentedButton"),
+                IsChecked = active,
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 11.5
             };
-            btn.Click += (_, _) =>
+            rb.Checked += (_, _) =>
             {
+                if (_suppress) return;
                 _prefs.GlobalHotkeyPreset = preset;
-                RenderHotkeyPresets();
                 PreferencesChanged?.Invoke(_prefs);
             };
-            HotkeyPresetsPanel.Children.Add(btn);
+            HotkeyPresetsPanel.Children.Add(rb);
         }
     }
 
@@ -116,22 +116,22 @@ public partial class SettingsView : UserControl
         foreach (double sz in new[] { 11.0, 12.0, 13.0, 14.0, 16.0 })
         {
             bool active = Math.Abs(_prefs.TerminalFontSize - sz) < 0.1;
-            var btn = new Button
+            var rb = new RadioButton
             {
-                Content = $"{sz:F0}px",
-                Style = (Style)FindResource(active ? "PrimaryButton" : "SecondaryButton"),
-                Padding = new Thickness(8, 3, 8, 3),
-                FontSize = 11,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                Margin = new Thickness(4, 0, 0, 0)
+                Content = $"{sz:F0}",
+                GroupName = "TermFontSizeGroup",
+                Style = (Style)FindResource("SegmentedButton"),
+                IsChecked = active,
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 11.5
             };
-            btn.Click += (_, _) =>
+            rb.Checked += (_, _) =>
             {
+                if (_suppress) return;
                 _prefs.TerminalFontSize = sz;
-                RenderFontSizes();
                 PreferencesChanged?.Invoke(_prefs);
             };
-            FontSizePanel.Children.Add(btn);
+            FontSizePanel.Children.Add(rb);
         }
     }
 
@@ -162,7 +162,7 @@ public partial class SettingsView : UserControl
             });
             sp.Children.Add(new TextBlock
             {
-                Text = pal.Title, FontSize = 11.5, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+                Text = pal.Title, FontSize = 12, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
                 Foreground = (Brush)FindResource("TextPrimaryBrush"), VerticalAlignment = VerticalAlignment.Center
             });
             card.Child = sp;
@@ -193,8 +193,8 @@ public partial class SettingsView : UserControl
         {
             var helpers = await _client.CallAsync<List<BundledHelperInfo>>("sftp.bundled_helpers");
             TxtHelpers.Text = helpers.Count == 0
-                ? "Bundled static SFTP helpers: none bundled in this dev build"
-                : "Bundled SFTP helpers: " + string.Join(" · ", helpers.Select(h => $"{h.Os}-{h.Arch} ({DisplayFormatters.FormatBytes(h.SizeBytes)})"));
+                ? "当前开发构建未内嵌静态 SFTP 二进制 · 已启用 Windows 1Password / OpenSSH Agent 管道支持"
+                : "内置 SFTP 助手：" + string.Join("、", helpers.Select(h => $"{h.Os}-{h.Arch} ({DisplayFormatters.FormatBytes(h.SizeBytes)})"));
         }
         catch { }
 
@@ -203,8 +203,8 @@ public partial class SettingsView : UserControl
             var agents = await _client.CallAsync<List<DetectedAgentInfo>>("agent.detect");
             var detected = agents.Where(a => a.Detected).ToList();
             TxtAgents.Text = detected.Count == 0
-                ? "No local AI agents detected (Codex, Claude Code, Cursor, Antigravity)."
-                : string.Join(" · ", detected.Select(a => $"{a.DisplayName} [{(a.SkillInstalled ? "Skill" : "—")}/{(a.McpInstalled ? "MCP" : "—")}]"));
+                ? "未检测到已安装的 AI Agent（支持 Codex、Claude Code、Cursor、Antigravity）"
+                : string.Join(" · ", detected.Select(a => $"{a.DisplayName}（{(a.SkillInstalled ? "Skill" : "未装")} / {(a.McpInstalled ? "MCP" : "未装")}）"));
         }
         catch { }
 
@@ -223,7 +223,7 @@ public partial class SettingsView : UserControl
             long calls = stats?["totals"]?["ai_calls"]?.GetValue<long>() ?? 0;
             long errors = stats?["totals"]?["errors"]?.GetValue<long>() ?? 0;
             long poolHits = stats?["totals"]?["ssh_pool_hits"]?.GetValue<long>() ?? 0;
-            TxtTelemetryStats.Text = $"7d local stats · {calls} AI calls · {poolHits} pooled SSH reuses · {errors} errors";
+            TxtTelemetryStats.Text = $"近 7 天本地统计：{calls} 次 AI 调用 · {poolHits} 次连接池复用 · {errors} 条错误";
         }
         catch { }
 
@@ -252,8 +252,8 @@ public partial class SettingsView : UserControl
         {
             LogsPanel.Children.Add(new TextBlock
             {
-                Text = onlyErr ? "No errors or warnings recorded today." : "No log entries yet.",
-                FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush")
+                Text = onlyErr ? "今日暂无告警或错误记录。" : "暂无运行日志。",
+                FontSize = 12, Foreground = (Brush)FindResource("TextMutedBrush")
             });
             return;
         }

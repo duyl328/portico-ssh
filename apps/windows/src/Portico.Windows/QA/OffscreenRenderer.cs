@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
@@ -33,7 +34,14 @@ public static class OffscreenRenderer
             ("07-host-files-dark.png", AppThemeMode.Dark, "status", "h-5090", "files", false, false, false, "grid", null),
             ("08-vault-light.png", AppThemeMode.Light, "vault", null, "overview", false, false, false, "grid", null),
             ("09-fullscreen-term-dark.png", AppThemeMode.Dark, "status", "h-5090", "overview", false, true, false, "grid", null),
-            ("10-fingerprint-conflict-dark.png", AppThemeMode.Dark, "status", "h-router", "overview", false, false, false, "grid", null)
+            ("10-fingerprint-conflict-dark.png", AppThemeMode.Dark, "status", "h-router", "overview", false, false, false, "grid", null),
+            ("11-containers-dark.png", AppThemeMode.Dark, "containers", null, "overview", false, false, false, "grid", fx.DockerInspect),
+            ("12-commands-light.png", AppThemeMode.Light, "snippets", null, "overview", false, false, false, "grid", null),
+            ("13-ai-center-dark.png", AppThemeMode.Dark, "ai", null, "overview", false, false, false, "grid", null),
+            ("14-tunnels-light.png", AppThemeMode.Light, "status", "h-5090", "tunnels", false, false, false, "grid", null),
+            ("15-settings-dark.png", AppThemeMode.Dark, "settings", null, "overview", false, false, false, "grid", null),
+            ("16-auth-guidance-light.png", AppThemeMode.Light, "status", "h-auth", "overview", false, false, false, "grid", null),
+            ("17-host-files-light.png", AppThemeMode.Light, "status", "h-5090", "files", false, false, false, "grid", null)
         };
 
         foreach (var (fileName, theme, section, hostId, detailTab, dockedTerm, fullTerm, emptyHosts, layout, dockerInspect) in scenarios)
@@ -68,7 +76,10 @@ public static class OffscreenRenderer
                 fx.Playbooks,
                 fx.Policies,
                 fx.Logs,
-                dockerInspect);
+                dockerInspect,
+                fx.TunnelRules,
+                fx.Tunnels,
+                fx.Ports);
 
             var root = (FrameworkElement)win.Content;
             win.Content = null;
@@ -91,6 +102,39 @@ public static class OffscreenRenderer
             using var fs = File.Create(Path.Combine(outputDir, fileName));
             encoder.Save(fs);
         }
+
+        // Render modernized frameless dialogs for visual QA
+        ThemeManager.Apply(AppThemeMode.Light, app);
+        RenderDialogSnapshot(new AuthAssistantDialog(dummyClient, fx.Hosts[0]), 540, 440, Path.Combine(outputDir, "18-dialog-auth-light.png"), app);
+        ThemeManager.Apply(AppThemeMode.Dark, app);
+        RenderDialogSnapshot(new HostFormDialog(dummyClient, fx.Hosts[0]), 600, 560, Path.Combine(outputDir, "19-dialog-hostform-dark.png"), app);
+    }
+
+    private static void RenderDialogSnapshot(Window dlg, int width, int height, string outPath, Application app)
+    {
+        var root = (FrameworkElement)dlg.Content;
+        dlg.Content = null;
+        var wrapper = new Border
+        {
+            Width = width,
+            Height = height,
+            CornerRadius = new CornerRadius(10),
+            BorderBrush = (Brush)app.FindResource("BorderStrongBrush"),
+            BorderThickness = new Thickness(1),
+            Background = (Brush)app.FindResource("WorkspaceBgBrush"),
+            ClipToBounds = true,
+            Child = root
+        };
+        wrapper.Measure(new Size(width, height));
+        wrapper.Arrange(new Rect(0, 0, width, height));
+        wrapper.UpdateLayout();
+
+        var rtb = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(wrapper);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(rtb));
+        using var fs = File.Create(outPath);
+        encoder.Save(fs);
     }
 
     private sealed record QaFixture(
@@ -104,7 +148,10 @@ public static class OffscreenRenderer
         List<PlaybookItem> Playbooks,
         List<PolicyRuleItem> Policies,
         List<TelemetryLogEntryModel> Logs,
-        string DockerInspect);
+        string DockerInspect,
+        List<PortForwardRuleStatusModel> TunnelRules,
+        List<TunnelInfo> Tunnels,
+        List<ListeningPort> Ports);
 
     private static QaFixture BuildSampleFixtures()
     {
@@ -126,7 +173,7 @@ public static class OffscreenRenderer
                     Hardware = "RTX 5090 32GB · 60 GiB RAM · 24C",
                     OsHint = "Ubuntu 26.04.1 LTS",
                     Cautions = ["Active PyTorch training jobs run overnight — never reboot without checking nvidia-smi"],
-                    Workspaces = [new HostWorkspace { Name = "portico-linux", Root = "/home/jimmy/src/portico-linux" }]
+                    Workspaces = [new HostWorkspace { Name = "portico-linux", Root = "/home/dev/src/portico-linux" }]
                 }
             },
             new()
@@ -150,6 +197,13 @@ public static class OffscreenRenderer
                 Fingerprint = "SHA256:rNR2ZTQjX4R2iCpTxuESy1P5xAqZL16n95oQomXiTDw",
                 Endpoints = [new HostEndpoint { Label = "LAN", Address = "192.168.8.1", Port = 22, Priority = 0 }],
                 Profile = new HostProfile { Purpose = "Home OpenWrt router", OsHint = "OpenWrt 24.10" }
+            },
+            new()
+            {
+                Id = "h-auth", Name = "mt6000-office", Group = "Network", Username = "root",
+                Tags = ["openwrt"], Auth = new HostAuthRef { Type = "agent_or_default" },
+                Endpoints = [new HostEndpoint { Label = "LAN", Address = "192.168.8.1", Port = 22, Priority = 0 }],
+                Profile = new HostProfile { Purpose = "Office OpenWrt router (needs auth)", OsHint = "OpenWrt 24.10" }
             }
         };
 
@@ -168,6 +222,7 @@ public static class OffscreenRenderer
                     new DiskUsage { Mount = "/data", UsedBytes = 1_420_000_000_000, TotalBytes = 4_000_000_000_000, Percent = 35.5 }
                 ],
                 Gpus = [new GpuUsage { Name = "NVIDIA GeForce RTX 5090", UtilizationPercent = 42, TemperatureC = 54, MemoryUsedMb = 11240, MemoryTotalMb = 32607 }],
+                Network = new NetworkThroughput { RxBytesPerSec = 18_400_000, TxBytesPerSec = 4_250_000, RxBytesTotal = 148_200_000_000, TxBytesTotal = 62_800_000_000 },
                 Containers =
                 [
                     new ContainerSummary { Id = "c1a2b3", Name = "vllm-inference", Image = "vllm/vllm-openai:latest", State = "running", Status = "Up 6 days", CpuPercent = 12.4, MemoryUsage = "4.2 GiB" },
@@ -184,6 +239,7 @@ public static class OffscreenRenderer
                 Memory = new UsageBytes { UsedBytes = 21_400_000_000, TotalBytes = 34_000_000_000, Percent = 63.0 },
                 Disks = [new DiskUsage { Mount = @"C:\", UsedBytes = 417_600_000_000, TotalBytes = 500_000_000_000, Percent = 83.5 }],
                 Gpus = [new GpuUsage { Name = "NVIDIA GeForce RTX 5060 Laptop", UtilizationPercent = 4, TemperatureC = 44 }],
+                Network = new NetworkThroughput { RxBytesPerSec = 640_000, TxBytesPerSec = 128_000, RxBytesTotal = 12_400_000_000, TxBytesTotal = 4_900_000_000 },
                 Containers = [new ContainerSummary { Id = "c4", Name = "dev-caddy-gateway", Image = "caddy:2", State = "running", Status = "Up 3 days" }]
             },
             ["h-jp"] = new()
@@ -194,12 +250,24 @@ public static class OffscreenRenderer
                 CpuPercent = 11.2,
                 Memory = new UsageBytes { UsedBytes = 2_300_000_000, TotalBytes = 4_200_000_000, Percent = 54.8 },
                 Disks = [new DiskUsage { Mount = "/", UsedBytes = 32_000_000_000, TotalBytes = 50_000_000_000, Percent = 64.0 }],
+                Network = new NetworkThroughput { RxBytesPerSec = 2_150_000, TxBytesPerSec = 1_890_000, RxBytesTotal = 89_500_000_000, TxBytesTotal = 71_300_000_000 },
                 Containers = [new ContainerSummary { Id = "c5", Name = "trace-gateway", Image = "ghcr.io/portico/trace:1.4", State = "running", Status = "Up 18 days" }]
             },
             ["h-router"] = new()
             {
                 HostId = "h-router", HostName = "mt6000-home", Reachable = false,
                 Error = "host fingerprint mismatch for 'mt6000-home': expected SHA256:rNR2ZTQjX4R2iCpTxuESy1P5xAqZL16n95oQomXiTDw, got SHA256:wWi7W4SJS8mmb3ttlo2ITnA7YjgCzSldsvsZlLq4d00"
+            },
+            ["h-auth"] = new()
+            {
+                HostId = "h-auth", HostName = "mt6000-office", Reachable = false,
+                AuthGuidance = new AuthFailureGuidance
+                {
+                    VaultLocked = false,
+                    RemoteAllowsPassword = true,
+                    TriedSources = ["已绑定凭证（~/.ssh/id_ed25519_mt6000）"],
+                    Summary = "已绑定凭证（~/.ssh/id_ed25519_mt6000）被远端拒绝；请输入登录密码重新验证。"
+                }
             }
         };
 
@@ -281,6 +349,40 @@ public static class OffscreenRenderer
 
         string dockerInspect = "{\n  \"name\": \"vllm-inference\",\n  \"image\": \"vllm/vllm-openai:latest\",\n  \"state\": \"running\",\n  \"restart_policy\": \"unless-stopped\",\n  \"gpu_vram_mb\": 11240,\n  \"ports\": [\"127.0.0.1:8000->8000/tcp\"],\n  \"mounts\": [\"/data/models:/models:ro\"]\n}";
 
-        return new QaFixture(hosts, snaps, files, transfers, approvals, activity, commands, playbooks, policies, logs, dockerInspect);
+        var tunnelRules = new List<PortForwardRuleStatusModel>
+        {
+            new()
+            {
+                Rule = new PortForwardRuleModel
+                {
+                    Id = "r1", HostId = "h-5090", HostName = "5090-gpu-lab", Kind = "local",
+                    Label = "vLLM API", BindAddress = "127.0.0.1", LocalPort = 8000, RemoteHost = "127.0.0.1", RemotePort = 8000, AutoStart = true
+                },
+                Active = true, ActiveConnections = 4, AccessUrl = "http://127.0.0.1:8000"
+            },
+            new()
+            {
+                Rule = new PortForwardRuleModel
+                {
+                    Id = "r2", HostId = "h-5090", HostName = "5090-gpu-lab", Kind = "dynamic_socks5",
+                    Label = "实验室 SOCKS5 代理", BindAddress = "127.0.0.1", LocalPort = 1080, AutoStart = true
+                },
+                Active = true, ActiveConnections = 2, AccessUrl = "socks5h://127.0.0.1:1080"
+            }
+        };
+
+        var tunnels = new List<TunnelInfo>
+        {
+            new() { Id = "tun-1", HostName = "5090-gpu-lab", LocalPort = 6006, RemoteHost = "127.0.0.1", RemotePort = 6006, TtlSecs = 1800 }
+        };
+
+        var ports = new List<ListeningPort>
+        {
+            new() { Proto = "tcp", BindAddress = "0.0.0.0", Port = 8000, Container = "vllm-inference", Pid = 4120 },
+            new() { Proto = "tcp", BindAddress = "127.0.0.1", Port = 6006, Process = "tensorboard", Pid = 9812 },
+            new() { Proto = "tcp", BindAddress = "0.0.0.0", Port = 443, Container = "caddy-proxy", Pid = 2210 }
+        };
+
+        return new QaFixture(hosts, snaps, files, transfers, approvals, activity, commands, playbooks, policies, logs, dockerInspect, tunnelRules, tunnels, ports);
     }
 }

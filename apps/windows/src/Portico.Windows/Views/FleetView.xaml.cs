@@ -15,13 +15,21 @@ public partial class FleetView : UserControl
     private List<HostItem> _hosts = new();
     private Dictionary<string, HostSnapshot> _snapshots = new();
     private bool _listMode;
+    private HostMenuCallbacks? _menuCallbacks;
 
     public event Action<string>? HostSelected;
     public event Action<HostItem>? FilesRequested;
     public event Action<HostItem>? TerminalRequested;
+    public event Action<HostItem, string[]>? FilesDroppedOnHost;
     public event Action? AddHostRequested;
     public event Action? ImportSshRequested;
     public event Action? ManageVaultRequested;
+
+    public void SetHostMenuCallbacks(HostMenuCallbacks callbacks)
+    {
+        _menuCallbacks = callbacks;
+        if (_hosts.Count > 0) RenderHosts();
+    }
 
     public FleetView()
     {
@@ -115,32 +123,47 @@ public partial class FleetView : UserControl
         var card = new Border
         {
             Style = (Style)FindResource("CardBorder"),
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(20, 18, 20, 18),
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(18, 16, 18, 16),
             Margin = new Thickness(0, 0, 14, 14),
-            Cursor = Cursors.Hand
+            Cursor = Cursors.Hand,
+            AllowDrop = true
         };
-        card.MouseEnter += (_, _) => card.Background = (Brush)FindResource("SurfaceHoverBrush");
-        card.MouseLeave += (_, _) => card.Background = (Brush)FindResource("SurfaceBgBrush");
+        if (_menuCallbacks is not null)
+            card.ContextMenu = HostContextMenuFactory.Build(this, host, _menuCallbacks);
 
         var root = new StackPanel();
 
         // Top Row: OS Badge + Name + RTT + Hardware Pill + Action Buttons
-        var topDock = new DockPanel { Margin = new Thickness(0, 0, 0, 18) };
+        var topDock = new DockPanel { Margin = new Thickness(0, 0, 0, 16) };
 
-        var rightActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+        var rightActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Opacity = 0.78 };
+        card.MouseEnter += (_, _) =>
+        {
+            card.Background = (Brush)FindResource("SurfaceHoverBrush");
+            card.BorderBrush = (Brush)FindResource("BorderStrongBrush");
+            rightActions.Opacity = 1.0;
+        };
+        card.MouseLeave += (_, _) =>
+        {
+            card.Background = (Brush)FindResource("SurfaceBgBrush");
+            card.BorderBrush = (Brush)FindResource("BorderSubtleBrush");
+            rightActions.Opacity = 0.78;
+        };
+        AttachHostFileDrop(card, host, "SurfaceBgBrush", "BorderSubtleBrush");
         if (failed)
         {
             bool isFp = FingerprintMismatchInfo.Parse(snap?.Error) is not null;
+            bool needsAuth = snap?.AuthGuidance is not null;
             rightActions.Children.Add(new System.Windows.Controls.TextBlock
             {
-                Text = isFp ? "指纹冲突" : "连接失败",
+                Text = isFp ? "指纹冲突" : (needsAuth ? "需要认证" : "连接失败"),
                 FontSize = 11.5,
                 FontWeight = FontWeights.Medium,
                 Foreground = (Brush)FindResource("WarningBrush"),
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 8, 0),
-                ToolTip = snap?.Error
+                ToolTip = snap?.AuthGuidance?.Summary ?? snap?.Error
             });
         }
         else if (exitedContainers > 0)
@@ -196,7 +219,7 @@ public partial class FleetView : UserControl
             titleRow.Children.Add(new System.Windows.Controls.TextBlock
             {
                 Text = $"{routePrefix}{snap.ActiveEndpoint.RttMs}ms",
-                FontSize = 10.5,
+                FontSize = 11.5,
                 FontWeight = FontWeights.Medium,
                 FontFamily = (FontFamily)FindResource("MonoFont"),
                 Foreground = LatencyBrush(snap.ActiveEndpoint.RttMs),
@@ -217,7 +240,7 @@ public partial class FleetView : UserControl
                 Child = new System.Windows.Controls.TextBlock
                 {
                     Text = shortHw,
-                    FontSize = 10.5,
+                    FontSize = 11.5,
                     Foreground = (Brush)FindResource("TextSecondaryBrush"),
                     MaxWidth = 115,
                     TextTrimming = TextTrimming.CharacterEllipsis
@@ -229,10 +252,12 @@ public partial class FleetView : UserControl
         string addrLine = connected && snap?.ActiveEndpoint is not null
             ? $"{host.Username}@{snap.ActiveEndpoint.Address}{(snap.ActiveEndpoint.Port == 22 ? "" : $":{snap.ActiveEndpoint.Port}")}"
             : $"{host.Username}@{DisplayFormatters.PrimaryEndpointLabel(host)}";
+        if (!string.IsNullOrWhiteSpace(host.ProxyJump))
+            addrLine += $" · 跳板 {host.ProxyJump}";
         leftHeader.Children.Add(new System.Windows.Controls.TextBlock
         {
             Text = addrLine,
-            FontSize = 11,
+            FontSize = 12,
             FontFamily = (FontFamily)FindResource("MonoFont"),
             Foreground = (Brush)FindResource("TextMutedBrush"),
             Margin = new Thickness(0, 3, 8, 0),
@@ -258,6 +283,57 @@ public partial class FleetView : UserControl
         telemetryGrid.Children.Add(BuildContainerOrGpuStackedColumn(snap));
 
         root.Children.Add(telemetryGrid);
+
+        // Live Network Bandwidth Footer Strip (matches macOS StatusHostCard)
+        if (connected && snap?.Network is not null)
+        {
+            var net = snap.Network;
+            root.Children.Add(new Border
+            {
+                Height = 1,
+                Background = (Brush)FindResource("BorderSubtleBrush"),
+                Margin = new Thickness(0, 14, 0, 10)
+            });
+
+            var netDock = new DockPanel();
+            var totalText = new System.Windows.Controls.TextBlock
+            {
+                Text = $"累计 ↓{DisplayFormatters.FormatBytes(net.RxBytesTotal)} · ↑{DisplayFormatters.FormatBytes(net.TxBytesTotal)}",
+                FontSize = 11,
+                FontFamily = (FontFamily)FindResource("MonoFont"),
+                Foreground = (Brush)FindResource("TextMutedBrush"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(totalText, Dock.Right);
+            netDock.Children.Add(totalText);
+
+            var speeds = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            speeds.Children.Add(CrispIcon.Create("ArrowDown", 11, (Brush)FindResource("SuccessBrush"), stroke: 2.1));
+            speeds.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = DisplayFormatters.FormatNetworkSpeed(net.RxBytesPerSec),
+                FontSize = 11.5,
+                FontWeight = FontWeights.Medium,
+                FontFamily = (FontFamily)FindResource("MonoFont"),
+                Foreground = (Brush)FindResource("TextPrimaryBrush"),
+                Margin = new Thickness(4, 0, 12, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            speeds.Children.Add(CrispIcon.Create("ArrowUp", 11, (Brush)FindResource("GpuAccentBrush"), stroke: 2.1));
+            speeds.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = DisplayFormatters.FormatNetworkSpeed(net.TxBytesPerSec),
+                FontSize = 11.5,
+                FontWeight = FontWeights.Medium,
+                FontFamily = (FontFamily)FindResource("MonoFont"),
+                Foreground = (Brush)FindResource("TextPrimaryBrush"),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            netDock.Children.Add(speeds);
+            root.Children.Add(netDock);
+        }
+
         card.Child = root;
         card.MouseLeftButtonDown += (_, _) => HostSelected?.Invoke(host.Id);
         return card;
@@ -276,7 +352,7 @@ public partial class FleetView : UserControl
         sp.Children.Add(new System.Windows.Controls.TextBlock
         {
             Text = caption,
-            FontSize = 11,
+            FontSize = 12,
             Foreground = (Brush)FindResource("TextSecondaryBrush"),
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 6, 0, 0)
@@ -359,7 +435,7 @@ public partial class FleetView : UserControl
         block.Children.Add(new System.Windows.Controls.TextBlock
         {
             Text = label,
-            FontSize = 10.5,
+            FontSize = 11.5,
             Foreground = (Brush)FindResource("TextMutedBrush"),
             HorizontalAlignment = HorizontalAlignment.Center
         });
@@ -373,10 +449,16 @@ public partial class FleetView : UserControl
         {
             Padding = new Thickness(18, 12, 18, 12),
             Background = Brushes.Transparent,
-            Cursor = Cursors.Hand
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            AllowDrop = true
         };
+        if (_menuCallbacks is not null)
+            row.ContextMenu = HostContextMenuFactory.Build(this, host, _menuCallbacks);
         row.MouseEnter += (_, _) => row.Background = (Brush)FindResource("NavHoverBrush");
         row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+        AttachHostFileDrop(row, host, null, null);
 
         var dock = new DockPanel();
 
@@ -406,6 +488,8 @@ public partial class FleetView : UserControl
                 metrics.Children.Add(InlineMonoMetric($"CPU {snap.CpuPercent:F0}%", UsageBrush(snap.CpuPercent.Value / 100.0)));
             if (snap.Memory is not null)
                 metrics.Children.Add(InlineMonoMetric($"RAM {snap.Memory.Percent:F0}%", UsageBrush(snap.Memory.Percent / 100.0)));
+            if (snap.Network is not null && (snap.Network.RxBytesPerSec is not null || snap.Network.TxBytesPerSec is not null))
+                metrics.Children.Add(InlineMonoMetric($"↓{DisplayFormatters.FormatNetworkSpeed(snap.Network.RxBytesPerSec)} ↑{DisplayFormatters.FormatNetworkSpeed(snap.Network.TxBytesPerSec)}", (Brush)FindResource("TextSecondaryBrush")));
             if (snap.ActiveEndpoint is not null)
                 metrics.Children.Add(InlineMonoMetric($"{snap.ActiveEndpoint.Label} · {snap.ActiveEndpoint.RttMs}ms", LatencyBrush(snap.ActiveEndpoint.RttMs)));
         }
@@ -441,7 +525,7 @@ public partial class FleetView : UserControl
         info.Children.Add(new System.Windows.Controls.TextBlock
         {
             Text = $"{host.Username}@{DisplayFormatters.PrimaryEndpointLabel(host)}{(host.Endpoints.Count > 1 ? $" · +{host.Endpoints.Count - 1} 备用入口" : "")}",
-            FontSize = 11, FontFamily = (FontFamily)FindResource("MonoFont"),
+            FontSize = 12, FontFamily = (FontFamily)FindResource("MonoFont"),
             Foreground = (Brush)FindResource("TextMutedBrush"), Margin = new Thickness(0, 2, 0, 0)
         });
         left.Children.Add(info);
@@ -465,7 +549,7 @@ public partial class FleetView : UserControl
     private System.Windows.Controls.TextBlock InlineMonoMetric(string text, Brush brush) => new()
     {
         Text = text,
-        FontSize = 11,
+        FontSize = 11.5,
         FontFamily = (FontFamily)FindResource("MonoFont"),
         Foreground = brush,
         Margin = new Thickness(12, 0, 0, 0)
@@ -485,6 +569,44 @@ public partial class FleetView : UserControl
         if (bytes >= tib) return ($"{bytes / tib:F1}", "T");
         if (bytes >= gib) return ($"{bytes / gib:F0}", "G");
         return ($"{bytes / mib:F0}", "M");
+    }
+
+    private void AttachHostFileDrop(Border target, HostItem host, string? normalBgKey, string? normalBorderKey)
+    {
+        target.DragEnter += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = DragDropEffects.Copy;
+                target.Background = (Brush)FindResource("AccentSoftBrush");
+                target.BorderBrush = (Brush)FindResource("AccentBrush");
+                e.Handled = true;
+            }
+            else
+            {
+                e.Effects = DragDropEffects.None;
+            }
+        };
+        target.DragOver += (_, e) =>
+        {
+            e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        };
+        target.DragLeave += (_, _) =>
+        {
+            target.Background = normalBgKey is not null ? (Brush)FindResource(normalBgKey) : Brushes.Transparent;
+            target.BorderBrush = normalBorderKey is not null ? (Brush)FindResource(normalBorderKey) : Brushes.Transparent;
+        };
+        target.Drop += (_, e) =>
+        {
+            target.Background = normalBgKey is not null ? (Brush)FindResource(normalBgKey) : Brushes.Transparent;
+            target.BorderBrush = normalBorderKey is not null ? (Brush)FindResource(normalBorderKey) : Brushes.Transparent;
+            if (e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+            {
+                e.Handled = true;
+                FilesDroppedOnHost?.Invoke(host, files);
+            }
+        };
     }
 
     private void OnAddHostClick(object sender, RoutedEventArgs e) => AddHostRequested?.Invoke();
