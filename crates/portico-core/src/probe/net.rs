@@ -11,32 +11,24 @@ pub fn parse_network_section(
     prev: Option<(u64, u64, DateTime<Utc>)>,
     now: DateTime<Utc>,
 ) -> (Option<NetworkThroughput>, Option<(u64, u64, DateTime<Utc>)>) {
-    let mut tool = "";
-    let mut body_lines = Vec::new();
-    for line in section.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(t) = trimmed.strip_prefix("NET_TOOL=") {
-            tool = t.trim();
-            continue;
-        }
-        body_lines.push(trimmed);
-    }
+    parse_network_section_with_pre(None, section, prev, now)
+}
 
-    let totals = match tool {
-        "proc" => parse_linux_proc_net_dev(&body_lines),
-        "darwin_netstat" => parse_darwin_netstat(&body_lines),
-        "win_net" => parse_windows_net_stats(&body_lines),
-        _ => None,
-    };
-
-    let Some((rx_total, tx_total)) = totals else {
+/// Same as `parse_network_section`, with an optional in-script `---PORTICO:NET_PRE---` baseline
+/// so even the very first probe after startup immediately yields real-time RX/TX rates.
+pub fn parse_network_section_with_pre(
+    pre_section: Option<&str>,
+    section: &str,
+    prev: Option<(u64, u64, DateTime<Utc>)>,
+    now: DateTime<Utc>,
+) -> (Option<NetworkThroughput>, Option<(u64, u64, DateTime<Utc>)>) {
+    let Some((rx_total, tx_total, post_ts_ms)) = parse_net_sample(section) else {
         return (None, prev);
     };
 
-    let (rx_rate, tx_rate) = if let Some((prev_rx, prev_tx, prev_ts)) = prev {
+    // Prefer the daemon's multi-second cached delta when available (smoothest reading);
+    // fall back to the in-script NET_PRE -> NET window on first probe or after counter reset.
+    let (mut rx_rate, mut tx_rate) = if let Some((prev_rx, prev_tx, prev_ts)) = prev {
         let dt_ms = now.signed_duration_since(prev_ts).num_milliseconds();
         if dt_ms >= 250 && rx_total >= prev_rx && tx_total >= prev_tx {
             let dt_secs = dt_ms as f64 / 1000.0;
@@ -51,6 +43,19 @@ pub fn parse_network_section(
         (None, None)
     };
 
+    if rx_rate.is_none() || tx_rate.is_none() {
+        if let (Some(pre_str), Some(end_ms)) = (pre_section, post_ts_ms) {
+            if let Some((pre_rx, pre_tx, Some(start_ms))) = parse_net_sample(pre_str) {
+                let dt_ms = end_ms.saturating_sub(start_ms);
+                if dt_ms >= 40 && rx_total >= pre_rx && tx_total >= pre_tx {
+                    let dt_secs = dt_ms as f64 / 1000.0;
+                    rx_rate = Some((rx_total - pre_rx) as f64 / dt_secs);
+                    tx_rate = Some((tx_total - pre_tx) as f64 / dt_secs);
+                }
+            }
+        }
+    }
+
     (
         Some(NetworkThroughput {
             rx_bytes_per_sec: rx_rate,
@@ -60,6 +65,48 @@ pub fn parse_network_section(
         }),
         Some((rx_total, tx_total, now)),
     )
+}
+
+fn parse_net_sample(section: &str) -> Option<(u64, u64, Option<u64>)> {
+    let mut tool = "";
+    let mut ts_ms: Option<u64> = None;
+    let mut body_lines = Vec::new();
+    for line in section.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(t) = trimmed.strip_prefix("NET_TOOL=") {
+            tool = t.trim();
+            continue;
+        }
+        if let Some(raw_ms) = trimmed.strip_prefix("NET_TS_MS=") {
+            if let Ok(v) = raw_ms.trim().parse::<u64>() {
+                ts_ms = Some(v);
+            }
+            continue;
+        }
+        if let Some(raw_up) = trimmed.strip_prefix("NET_UPTIME=") {
+            if let Some(first) = raw_up.split_whitespace().next() {
+                if let Ok(secs) = first.parse::<f64>() {
+                    if secs >= 0.0 {
+                        ts_ms = Some((secs * 1000.0).round() as u64);
+                    }
+                }
+            }
+            continue;
+        }
+        body_lines.push(trimmed);
+    }
+
+    let totals = match tool {
+        "proc" => parse_linux_proc_net_dev(&body_lines),
+        "darwin_netstat" => parse_darwin_netstat(&body_lines),
+        "win_net" => parse_windows_net_stats(&body_lines),
+        _ => None,
+    };
+
+    totals.map(|(rx, tx)| (rx, tx, ts_ms))
 }
 
 fn is_ignored_linux_iface(iface: &str) -> bool {
@@ -232,5 +279,30 @@ en0        1500  192.168.1     192.168.1.5        20000     0    4000000    1000
         let w = wnet.unwrap();
         assert!((w.rx_bytes_per_sec.unwrap() - 2_000_000.0).abs() < 1.0);
         assert!((w.tx_bytes_per_sec.unwrap() - 500_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn computes_first_probe_rate_from_in_script_pre_and_post_samples() {
+        let pre = "\
+NET_UPTIME=12345.00 98765.00
+NET_TOOL=proc
+  eth0: 1000000    100    0    0    0     0          0         0  200000    50    0    0    0     0       0          0
+";
+        let post = "\
+NET_UPTIME=12345.25 98765.50
+NET_TOOL=proc
+  eth0: 1100000    120    0    0    0     0          0         0  225000    60    0    0    0     0       0          0
+";
+        let (net, _) = parse_network_section_with_pre(Some(pre), post, None, Utc::now());
+        let n = net.unwrap();
+        assert!((n.rx_bytes_per_sec.unwrap() - 400_000.0).abs() < 1.0);
+        assert!((n.tx_bytes_per_sec.unwrap() - 100_000.0).abs() < 1.0);
+
+        let win_pre = "NET_TOOL=win_net\nNET_TS_MS=1700000000000\n5000000|1000000\n";
+        let win_post = "NET_TOOL=win_net\nNET_TS_MS=1700000000500\n5250000|1050000\n";
+        let (wnet, _) = parse_network_section_with_pre(Some(win_pre), win_post, None, Utc::now());
+        let w = wnet.unwrap();
+        assert!((w.rx_bytes_per_sec.unwrap() - 500_000.0).abs() < 1.0);
+        assert!((w.tx_bytes_per_sec.unwrap() - 100_000.0).abs() < 1.0);
     }
 }

@@ -172,6 +172,7 @@ pub async fn probe_host_snapshot_with_hint(
         collect_docker_stats,
         include_static_hw,
         has_prev_cpu_sample: hint.prev_cpu_sample.is_some(),
+        has_prev_net_sample: hint.prev_net_sample.is_some(),
     };
     let script = if is_windows {
         build_windows_probe_script(opts)
@@ -378,6 +379,7 @@ pub async fn probe_host_snapshot_with_cascade(
         collect_docker_stats,
         include_static_hw,
         has_prev_cpu_sample: hint.prev_cpu_sample.is_some(),
+        has_prev_net_sample: hint.prev_net_sample.is_some(),
     };
     let script = if is_windows {
         build_windows_probe_script(opts)

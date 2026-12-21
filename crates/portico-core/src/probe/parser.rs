@@ -138,9 +138,10 @@ pub fn parse_probe_output_with_net(
     }
 
     let now = Utc::now();
+    let pre_net = sections.get("NET_PRE").map(String::as_str);
     let network = sections
         .get("NET")
-        .and_then(|s| crate::probe::net::parse_network_section(s, prev_net, now).0);
+        .and_then(|s| crate::probe::net::parse_network_section_with_pre(pre_net, s, prev_net, now).0);
 
     (
         HostSnapshot {
