@@ -11,21 +11,25 @@
 
         <DockPanel Grid.Row="0" Margin="0,0,0,12">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                <RadioButton x:Name="RadAll" Content="All" GroupName="DockerFilter" IsChecked="True" Style="{StaticResource NavTabButton}" Checked="OnStateFilterChanged" Tag="all"/>
-                <RadioButton x:Name="RadRunning" Content="Running" GroupName="DockerFilter" Style="{StaticResource NavTabButton}" Checked="OnStateFilterChanged" Tag="running"/>
-                <RadioButton x:Name="RadExited" Content="Stopped" GroupName="DockerFilter" Style="{StaticResource NavTabButton}" Checked="OnStateFilterChanged" Tag="stopped"/>
-                <Button Content="Refresh" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Click="OnRefreshClick"/>
+                <Border Style="{StaticResource SegmentedPillBorder}" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="RadAll" Content="全部" GroupName="DockerFilter" IsChecked="True" Style="{StaticResource SegmentedButton}" Checked="OnStateFilterChanged" Tag="all"/>
+                        <RadioButton x:Name="RadRunning" Content="运行中" GroupName="DockerFilter" Style="{StaticResource SegmentedButton}" Checked="OnStateFilterChanged" Tag="running"/>
+                        <RadioButton x:Name="RadExited" Content="已停止" GroupName="DockerFilter" Style="{StaticResource SegmentedButton}" Checked="OnStateFilterChanged" Tag="stopped"/>
+                    </StackPanel>
+                </Border>
+                <Button Content="刷新" Style="{StaticResource SecondaryButton}" Height="30" Margin="8,0,0,0" Click="OnRefreshClick"/>
             </StackPanel>
             <StackPanel>
-                <TextBlock x:Name="TxtHeader" Text="Docker Containers" Style="{StaticResource PageTitle}"/>
-                <TextBlock x:Name="TxtSub" Text="Inspect and manage containers over SSH" FontSize="12"
+                <TextBlock x:Name="TxtHeader" Text="Docker 容器" Style="{StaticResource PageTitle}"/>
+                <TextBlock x:Name="TxtSub" Text="通过 SSH 查看、启停与检查远端容器状态" FontSize="12"
                            Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
             </StackPanel>
         </DockPanel>
 
         <Grid Grid.Row="1" Margin="0,0,0,12">
-            <TextBox x:Name="FilterBox" Style="{StaticResource ModernTextBox}" TextChanged="OnFilterChanged"/>
-            <TextBlock x:Name="FilterHint" Text="Filter containers by name, image, or status…"
+            <TextBox x:Name="FilterBox" Height="34" Padding="10,4" VerticalContentAlignment="Center" Style="{StaticResource ModernTextBox}" TextChanged="OnFilterChanged"/>
+            <TextBlock x:Name="FilterHint" Text="按容器名、镜像或状态筛选…"
                        Foreground="{DynamicResource TextMutedBrush}" FontSize="12" Margin="11,0,0,0"
                        VerticalAlignment="Center" IsHitTestVisible="False"/>
         </Grid>

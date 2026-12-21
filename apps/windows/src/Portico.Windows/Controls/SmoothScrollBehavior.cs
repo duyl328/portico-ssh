@@ -27,6 +27,16 @@ public static class SmoothScrollBehavior
     public static bool GetIsEnabled(DependencyObject obj) => (bool)obj.GetValue(IsEnabledProperty);
     public static void SetIsEnabled(DependencyObject obj, bool value) => obj.SetValue(IsEnabledProperty, value);
 
+    /// <summary>
+    /// Snaps a WPF logical scroll offset to the nearest physical device pixel for the active
+    /// monitor DPI so scrolled text never rests on fractional pixels (subpixel blur trap at 125%/150%/175%).
+    /// </summary>
+    public static double SnapOffsetToDevicePixels(double offset, double dpiScale)
+    {
+        double scale = Math.Max(1.0, dpiScale);
+        return Math.Round(offset * scale, MidpointRounding.AwayFromZero) / scale;
+    }
+
     private static void OnIsEnabledChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is not ScrollViewer sv) return;
@@ -127,16 +137,19 @@ public static class SmoothScrollBehavior
 
             double current = _sv.VerticalOffset;
             double diff = _targetOffset - current;
+            double dpiY = VisualTreeHelper.GetDpi(_sv).DpiScaleY;
             if (Math.Abs(diff) < 0.35)
             {
-                _sv.ScrollToVerticalOffset(_targetOffset);
+                _sv.ScrollToVerticalOffset(SnapOffsetToDevicePixels(_targetOffset, dpiY));
                 StopAnimation();
                 return;
             }
 
-            // Frame-rate-independent crisp exponential smoothing (snappy ~65ms half-life, zero floaty lag).
+            // Frame-rate-independent crisp exponential smoothing (snappy ~65ms half-life, zero floaty lag),
+            // snapped to physical device pixels to keep ClearType text sharp during & after scrolling.
             double factor = 1.0 - Math.Exp(-18.0 * dt);
-            _sv.ScrollToVerticalOffset(current + diff * factor);
+            double next = SnapOffsetToDevicePixels(current + diff * factor, dpiY);
+            _sv.ScrollToVerticalOffset(next);
         }
     }
 }

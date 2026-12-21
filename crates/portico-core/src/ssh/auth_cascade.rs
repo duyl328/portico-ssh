@@ -5,14 +5,12 @@ use std::time::Duration;
 use portico_protocol::{AuthFailureGuidance, AuthRecommendedAction, AuthRef, Host};
 use russh::MethodKind;
 use russh::client::{AuthResult, Handle};
-#[cfg(unix)]
-use russh::keys::HashAlg;
-use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
+use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg};
 
 use crate::CoreError;
-#[cfg(unix)]
-use crate::ssh::auth_discovery::score_key_relevance;
-use crate::ssh::auth_discovery::{AuthCandidatePlan, AuthCascadeOptions, MatchedCredential};
+use crate::ssh::auth_discovery::{
+    AuthCandidatePlan, AuthCascadeOptions, MatchedCredential, score_key_relevance,
+};
 use crate::ssh::client::{
     PorticoClientHandler, ResolvedAuth, SshSessionPool, open_ssh_handshake,
 };
@@ -159,12 +157,11 @@ pub async fn connect_ssh_with_cascade_in_pool(
             None => {}
         }
 
-        #[cfg(unix)]
         if let Some(ref sock) = plan.one_password_agent_socket {
             if options.allow_interactive_agent {
                 tried_sources.push("1Password SSH Agent".into());
                 let mut op_seen = tried_fps.clone();
-                match try_unix_agent(
+                match try_ssh_agent(
                     host,
                     &mut handle,
                     &mut observed,
@@ -196,7 +193,7 @@ pub async fn connect_ssh_with_cascade_in_pool(
             } else if options.probe_one_password_silently {
                 let mut op_seen = tried_fps.clone();
                 if matches!(
-                    try_unix_agent(
+                    try_ssh_agent(
                         host,
                         &mut handle,
                         &mut observed,
@@ -313,10 +310,9 @@ pub async fn connect_ssh_with_cascade_in_pool(
     }
 
     // --- Tier 2b: Silent System SSH Agent (non-1Password) ---
-    #[cfg(unix)]
     if let Some(ref sock) = plan.system_agent_socket {
         tried_sources.push("系统 SSH Agent".into());
-        if let AgentTryOutcome::Authenticated(comment) = try_unix_agent(
+        if let AgentTryOutcome::Authenticated(comment) = try_ssh_agent(
             host,
             &mut handle,
             &mut observed,
@@ -341,13 +337,12 @@ pub async fn connect_ssh_with_cascade_in_pool(
         }
     }
 
-    // --- Tier 3: 1Password SSH Agent ---
-    #[cfg(unix)]
+    // --- Tier 3: 1Password SSH Agent (Unix socket on macOS/Linux, Named Pipe on Windows) ---
     if let Some(ref sock) = plan.one_password_agent_socket {
         if options.allow_interactive_agent {
             tried_sources.push("1Password SSH Agent".into());
             let mut op_seen = tried_fps.clone();
-            match try_unix_agent(
+            match try_ssh_agent(
                 host,
                 &mut handle,
                 &mut observed,
@@ -379,7 +374,7 @@ pub async fn connect_ssh_with_cascade_in_pool(
         } else if options.probe_one_password_silently {
             let mut op_seen = tried_fps.clone();
             if matches!(
-                try_unix_agent(
+                try_ssh_agent(
                     host,
                     &mut handle,
                     &mut observed,
@@ -573,30 +568,25 @@ async fn try_private_key(
         .map_err(|_| russh::Error::Disconnect)?
 }
 
-#[cfg(unix)]
 enum AgentTryOutcome {
     Authenticated(String),
     ProbeMatched,
     NoMatch,
 }
 
-#[cfg(unix)]
 #[derive(Debug)]
 struct ProbeAborted;
 
-#[cfg(unix)]
 impl From<russh::SendError> for ProbeAborted {
     fn from(_: russh::SendError) -> Self {
         Self
     }
 }
 
-#[cfg(unix)]
 struct ProbeOnlySigner {
     matched: bool,
 }
 
-#[cfg(unix)]
 impl russh::Signer for ProbeOnlySigner {
     type Error = ProbeAborted;
 
@@ -611,9 +601,8 @@ impl russh::Signer for ProbeOnlySigner {
     }
 }
 
-#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
-async fn try_unix_agent<F, Fut>(
+async fn try_ssh_agent<F, Fut>(
     host: &Host,
     handle: &mut Handle<PorticoClientHandler>,
     observed: &mut Arc<std::sync::Mutex<Option<String>>>,
@@ -644,12 +633,12 @@ where
     } else {
         Duration::from_millis(1200)
     };
-    let Ok(Ok(mut agent)) = tokio::time::timeout(
-        connect_timeout,
-        russh::keys::agent::client::AgentClient::connect_uds(socket_path),
-    )
-    .await
-    else {
+    #[cfg(unix)]
+    let connect_fut = russh::keys::agent::client::AgentClient::connect_uds(socket_path);
+    #[cfg(windows)]
+    let connect_fut = russh::keys::agent::client::AgentClient::connect_named_pipe(socket_path);
+
+    let Ok(Ok(mut agent)) = tokio::time::timeout(connect_timeout, connect_fut).await else {
         return AgentTryOutcome::NoMatch;
     };
     let Ok(Ok(identities)) = tokio::time::timeout(connect_timeout, agent.request_identities()).await

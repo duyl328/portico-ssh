@@ -26,6 +26,9 @@ public partial class FilesView : UserControl
     private List<RemoteFileEntry> _entries = new();
     private List<TransferJob> _jobs = new();
 
+    private const string RemoteEntryDragFormat = "PorticoRemoteEntryPath";
+    private Point _dragStartPoint;
+    private RemoteFileEntry? _dragCandidate;
     private string? _selectedPath;
     private bool _gridMode;
     private bool _showHidden;
@@ -387,7 +390,13 @@ public partial class FilesView : UserControl
         grid.Children.Add(kind);
 
         row.Child = grid;
-        row.MouseLeftButtonDown += async (_, args) => await HandleEntryClickAsync(entry, args.ClickCount);
+        AttachEntryDragAndDrop(row, entry, selected, baseBg);
+        row.MouseLeftButtonDown += async (_, args) =>
+        {
+            _dragStartPoint = args.GetPosition(row);
+            _dragCandidate = entry;
+            await HandleEntryClickAsync(entry, args.ClickCount);
+        };
         return row;
     }
 
@@ -424,7 +433,13 @@ public partial class FilesView : UserControl
             Margin = new Thickness(0, 7, 0, 0)
         });
         tile.Child = sp;
-        tile.MouseLeftButtonDown += async (_, args) => await HandleEntryClickAsync(entry, args.ClickCount);
+        AttachEntryDragAndDrop(tile, entry, selected, Brushes.Transparent);
+        tile.MouseLeftButtonDown += async (_, args) =>
+        {
+            _dragStartPoint = args.GetPosition(tile);
+            _dragCandidate = entry;
+            await HandleEntryClickAsync(entry, args.ClickCount);
+        };
         return tile;
     }
 
@@ -544,27 +559,120 @@ public partial class FilesView : UserControl
     private ContextMenu BuildEntryContextMenu(RemoteFileEntry entry)
     {
         var ctx = new ContextMenu();
-        if (entry.IsDir) AddMenuItem(ctx, "进入目录", () => _ = NavigateToAsync(entry.Path));
-        else AddMenuItem(ctx, "打开并自动回传", () => _ = DownloadAndOpenAsync(entry));
-        AddMenuItem(ctx, "复制远端路径", () => { Clipboard.SetText(entry.Path); ToastRequested?.Invoke($"已复制路径 {entry.Path}"); });
-        AddMenuItem(ctx, "重命名…", () => _ = RenameEntryAsync(entry));
-        AddMenuItem(ctx, "修改权限 (chmod)…", () => _ = ChmodEntryAsync(entry));
-        AddMenuItem(ctx, "压缩 (.tar.gz)", () => _ = CompressEntryAsync(entry));
+        Brush iconBrush = (Brush)FindResource("TextSecondaryBrush");
+        Brush dangerBrush = (Brush)FindResource("DangerBrush");
+
+        if (entry.IsDir)
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("进入目录", "Folder", iconBrush, () => _ = NavigateToAsync(entry.Path)));
+        else
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("打开并自动回传", "FileText", iconBrush, () => _ = DownloadAndOpenAsync(entry)));
+
+        ctx.Items.Add(HostContextMenuFactory.MakeItem("复制远端路径", "Copy", iconBrush, () => { Clipboard.SetText(entry.Path); ToastRequested?.Invoke($"已复制路径 {entry.Path}"); }));
+        ctx.Items.Add(HostContextMenuFactory.MakeItem("重命名…", "Pencil", iconBrush, () => _ = RenameEntryAsync(entry), "F2"));
+        ctx.Items.Add(HostContextMenuFactory.MakeItem("修改权限 (chmod)…", "Lock", iconBrush, () => _ = ChmodEntryAsync(entry)));
+        ctx.Items.Add(HostContextMenuFactory.MakeItem("压缩 (.tar.gz)", "Archive", iconBrush, () => _ = CompressEntryAsync(entry)));
         if (!entry.IsDir && (entry.Name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) || entry.Name.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase) || entry.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
-            AddMenuItem(ctx, "解压到当前目录", () => _ = ExtractEntryAsync(entry));
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("解压到当前目录", "Download", iconBrush, () => _ = ExtractEntryAsync(entry)));
         if (_allHosts.Count > 1)
-            AddMenuItem(ctx, "跨主机流式传输…", () => _ = CrossHostTransferAsync(entry));
-        AddMenuItem(ctx, "在此打开终端", () => OpenTerminalHereRequested?.Invoke(entry.IsDir ? entry.Path : _currentPath));
+            ctx.Items.Add(HostContextMenuFactory.MakeItem("跨主机流式传输…", "Network", iconBrush, () => _ = CrossHostTransferAsync(entry)));
+        ctx.Items.Add(HostContextMenuFactory.MakeItem("在此打开终端", "Terminal", iconBrush, () => OpenTerminalHereRequested?.Invoke(entry.IsDir ? entry.Path : _currentPath)));
         ctx.Items.Add(new Separator());
-        AddMenuItem(ctx, "删除", () => _ = DeleteEntryAsync(entry));
+        var delItem = HostContextMenuFactory.MakeItem("删除", "Close", dangerBrush, () => _ = DeleteEntryAsync(entry), "Del");
+        delItem.Foreground = dangerBrush;
+        ctx.Items.Add(delItem);
         return ctx;
     }
 
-    private static void AddMenuItem(ContextMenu menu, string header, Action onClick)
+    private void AttachEntryDragAndDrop(Border target, RemoteFileEntry entry, bool selected, Brush baseBg)
     {
-        var item = new MenuItem { Header = header };
-        item.Click += (_, _) => onClick();
-        menu.Items.Add(item);
+        target.MouseMove += (_, e) =>
+        {
+            if (e.LeftButton != MouseButtonState.Pressed || _dragCandidate is null || !ReferenceEquals(_dragCandidate, entry))
+                return;
+            var pos = e.GetPosition(target);
+            if (Math.Abs(pos.X - _dragStartPoint.X) < 6 && Math.Abs(pos.Y - _dragStartPoint.Y) < 6)
+                return;
+
+            _dragCandidate = null;
+            var data = new DataObject();
+            data.SetData(RemoteEntryDragFormat, entry.Path);
+            DragDrop.DoDragDrop(target, data, DragDropEffects.Move);
+        };
+
+        if (!entry.IsDir)
+            return;
+
+        target.AllowDrop = true;
+        target.DragEnter += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(RemoteEntryDragFormat) || e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                DropOverlayBorder.Visibility = Visibility.Collapsed;
+                target.Background = (Brush)FindResource("AccentSoftBrush");
+                e.Effects = e.Data.GetDataPresent(RemoteEntryDragFormat) ? DragDropEffects.Move : DragDropEffects.Copy;
+                e.Handled = true;
+            }
+        };
+        target.DragOver += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(RemoteEntryDragFormat) || e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                DropOverlayBorder.Visibility = Visibility.Collapsed;
+                e.Effects = e.Data.GetDataPresent(RemoteEntryDragFormat) ? DragDropEffects.Move : DragDropEffects.Copy;
+                e.Handled = true;
+            }
+        };
+        target.DragLeave += (_, _) => target.Background = selected ? (Brush)FindResource("NavActiveBrush") : baseBg;
+        target.Drop += async (_, e) =>
+        {
+            target.Background = selected ? (Brush)FindResource("NavActiveBrush") : baseBg;
+            DropOverlayBorder.Visibility = Visibility.Collapsed;
+            if (e.Data.GetDataPresent(RemoteEntryDragFormat) && e.Data.GetData(RemoteEntryDragFormat) is string srcPath)
+            {
+                e.Handled = true;
+                await MoveRemoteEntryAsync(srcPath, entry.Path);
+            }
+            else if (e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] files)
+            {
+                e.Handled = true;
+                await UploadPathsAsync(files, entry.Path);
+            }
+        };
+    }
+
+    private async Task MoveRemoteEntryAsync(string srcPath, string targetDir)
+    {
+        if (_client is null || _host is null) return;
+        string trimmedSrc = srcPath.TrimEnd('/');
+        string trimmedDir = targetDir.TrimEnd('/');
+        if (string.Equals(trimmedSrc, trimmedDir, StringComparison.Ordinal) || trimmedDir.StartsWith(trimmedSrc + "/", StringComparison.Ordinal))
+            return;
+
+        string name = trimmedSrc.Contains('/') ? trimmedSrc[(trimmedSrc.LastIndexOf('/') + 1)..] : trimmedSrc;
+        string newPath = $"{trimmedDir}/{name}";
+        if (string.Equals(newPath, trimmedSrc, StringComparison.Ordinal)) return;
+
+        try
+        {
+            await _client.CallRawAsync("sftp.rename", new Dictionary<string, object?>
+            {
+                ["host"] = _host.Id,
+                ["old_path"] = srcPath,
+                ["new_path"] = newPath
+            });
+            ToastRequested?.Invoke($"已移动 {name} → {targetDir}");
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            ToastRequested?.Invoke($"移动失败: {ex.Message}");
+        }
+    }
+
+    public async Task UploadExternalFilesAsync(HostItem host, string[] files)
+    {
+        SetHost(host, _allHosts);
+        await UploadPathsAsync(files);
     }
 
     private void RenderTransfers()
@@ -742,7 +850,9 @@ public partial class FilesView : UserControl
     private async Task DeleteEntryAsync(RemoteFileEntry entry)
     {
         if (_client is null || _host is null) return;
-        if (MessageBox.Show($"确定删除远端「{entry.Name}」？\n删除后无法恢复。", "确认删除", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        if (!ConfirmDialog.ShowConfirm(Window.GetWindow(this), "确认删除",
+                $"确定删除远端「{entry.Name}」？\n删除后无法恢复。",
+                confirmLabel: "确认删除", isDestructive: true))
             return;
         try
         {
@@ -754,16 +864,17 @@ public partial class FilesView : UserControl
         catch (Exception ex) { ToastRequested?.Invoke($"删除失败: {ex.Message}"); }
     }
 
-    private async Task UploadPathsAsync(string[] files)
+    private async Task UploadPathsAsync(string[] files, string? targetDir = null)
     {
         if (_client is null || _host is null || files.Length == 0) return;
+        string dest = string.IsNullOrWhiteSpace(targetDir) ? _currentPath : targetDir;
         foreach (string file in files)
         {
-            try { await _client.CallRawAsync("transfer.upload", new Dictionary<string, object?> { ["host"] = _host.Id, ["local_path"] = file, ["remote_dir"] = _currentPath }); }
+            try { await _client.CallRawAsync("transfer.upload", new Dictionary<string, object?> { ["host"] = _host.Id, ["local_path"] = file, ["remote_dir"] = dest }); }
             catch (Exception ex) { ToastRequested?.Invoke($"上传失败: {ex.Message}"); }
         }
         _transferDrawerOpen = true;
-        ToastRequested?.Invoke($"已提交 {files.Length} 个上传任务");
+        ToastRequested?.Invoke($"已提交 {files.Length} 个上传任务 → {dest}");
         await RefreshAsync();
     }
 
@@ -939,10 +1050,70 @@ public partial class FilesView : UserControl
         {
             if (e.Key == Key.L) { BeginPathEdit(); e.Handled = true; }
             else if (e.Key == Key.I) { OnToggleInspectorClick(sender, e); e.Handled = true; }
+            return;
+        }
+        if (e.Key == Key.F2 && !string.IsNullOrEmpty(_selectedPath))
+        {
+            var sel = _entries.FirstOrDefault(x => string.Equals(x.Path, _selectedPath, StringComparison.Ordinal));
+            if (sel is not null) { _ = RenameEntryAsync(sel); e.Handled = true; }
+        }
+        else if (e.Key == Key.Delete && !string.IsNullOrEmpty(_selectedPath))
+        {
+            var sel = _entries.FirstOrDefault(x => string.Equals(x.Path, _selectedPath, StringComparison.Ordinal));
+            if (sel is not null) { _ = DeleteEntryAsync(sel); e.Handled = true; }
         }
     }
 
-    private async void OnFilesDrop(object sender, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] files) await UploadPathsAsync(files); }
+    private void OnFilesDragEnter(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            e.Effects = DragDropEffects.Copy;
+            TxtDropOverlayTitle.Text = $"释放即可上传至 {_currentPath}";
+            DropOverlayBorder.Visibility = Visibility.Visible;
+        }
+        else if (e.Data.GetDataPresent(RemoteEntryDragFormat))
+        {
+            e.Effects = DragDropEffects.Move;
+        }
+        else
+        {
+            e.Effects = DragDropEffects.None;
+        }
+    }
+
+    private void OnFilesDragOver(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            e.Effects = DragDropEffects.Copy;
+            if (DropOverlayBorder.Visibility != Visibility.Visible)
+            {
+                TxtDropOverlayTitle.Text = $"释放即可上传至 {_currentPath}";
+                DropOverlayBorder.Visibility = Visibility.Visible;
+            }
+        }
+        else if (e.Data.GetDataPresent(RemoteEntryDragFormat))
+        {
+            e.Effects = DragDropEffects.Move;
+        }
+        else
+        {
+            e.Effects = DragDropEffects.None;
+        }
+    }
+
+    private void OnFilesDragLeave(object sender, DragEventArgs e)
+    {
+        DropOverlayBorder.Visibility = Visibility.Collapsed;
+    }
+
+    private async void OnFilesDrop(object sender, DragEventArgs e)
+    {
+        DropOverlayBorder.Visibility = Visibility.Collapsed;
+        if (e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] files)
+            await UploadPathsAsync(files);
+    }
     private async void OnUploadClick(object sender, RoutedEventArgs e) { var dlg = new OpenFileDialog { Title = "选择要上传的文件", Multiselect = true }; if (dlg.ShowDialog() == true) await UploadPathsAsync(dlg.FileNames); }
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
     private void OnTerminalHereClick(object sender, RoutedEventArgs e) => OpenTerminalHereRequested?.Invoke(_currentPath);
@@ -975,13 +1146,17 @@ public partial class FilesView : UserControl
             bool installed = st?["installed"]?.GetValue<bool>() == true;
             if (installed)
             {
-                if (MessageBox.Show("当前主机已注入 Portico 轻量 SFTP Helper（~/.portico/bin/），是否移除？", "SFTP Helper", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
+                if (ConfirmDialog.ShowConfirm(Window.GetWindow(this), "SFTP Helper",
+                        "当前主机已注入 Portico 轻量 SFTP Helper（~/.portico/bin/），是否移除？",
+                        confirmLabel: "移除 Helper", isDestructive: true))
                 {
                     await _client.CallRawAsync("sftp.remove_helper", new Dictionary<string, object?> { ["host"] = _host.Id });
                     ToastRequested?.Invoke("已移除远端 SFTP Helper");
                 }
             }
-            else if (MessageBox.Show("是否向 ~/.portico/bin/ 注入轻量静态 SFTP Helper（无需 root 权限）？", "SFTP Helper", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
+            else if (ConfirmDialog.ShowConfirm(Window.GetWindow(this), "SFTP Helper",
+                         "是否向 ~/.portico/bin/ 注入轻量静态 SFTP Helper（无需 root 权限）？",
+                         confirmLabel: "注入 Helper"))
             {
                 await _client.CallRawAsync("sftp.inject_helper", new Dictionary<string, object?> { ["host"] = _host.Id });
                 ToastRequested?.Invoke("已注入轻量 SFTP Helper");

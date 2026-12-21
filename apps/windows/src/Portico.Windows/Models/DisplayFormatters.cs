@@ -27,6 +27,68 @@ public static partial class DisplayFormatters
         return $"{FormatBytes(bps)}/s";
     }
 
+    /// <summary>Matches macOS `formatNetworkSpeed(_:)` for live host RX/TX indicators.</summary>
+    public static string FormatNetworkSpeed(double? bytesPerSec)
+    {
+        if (bytesPerSec is null || double.IsNaN(bytesPerSec.Value) || bytesPerSec.Value < 0)
+            return "—";
+        double bps = bytesPerSec.Value;
+        if (bps >= 1024.0 * 1024 * 1024) return $"{bps / (1024.0 * 1024 * 1024):F1} GB/s";
+        if (bps >= 1024.0 * 1024) return $"{bps / (1024.0 * 1024):F1} MB/s";
+        if (bps >= 1024.0) return $"{bps / 1024.0:F1} KB/s";
+        return $"{bps:F0} B/s";
+    }
+
+    /// <summary>
+    /// Matches macOS `AppStore.sshCommand(for:endpoint:)` and Rust `build_ssh_args_with_options`:
+    /// isolates `~/.ssh/known_hosts` with `HostKeyAlias=portico-&lt;id&gt;` + `CheckHostIP=no` whenever
+    /// a host has multiple endpoints or shares an IP:port with another registered device.
+    /// </summary>
+    public static string FormatSshCommand(
+        HostItem host,
+        HostSnapshot? snap,
+        IReadOnlyList<HostItem> allHosts,
+        HostEndpoint? endpoint = null)
+    {
+        string address = endpoint?.Address
+            ?? snap?.ActiveEndpoint?.Address
+            ?? host.Endpoints.FirstOrDefault()?.Address
+            ?? "";
+        int port = endpoint?.Port
+            ?? snap?.ActiveEndpoint?.Port
+            ?? host.Endpoints.FirstOrDefault()?.Port
+            ?? 22;
+
+        bool sharesEndpoint = !string.IsNullOrWhiteSpace(address) && allHosts.Any(other =>
+            !string.Equals(other.Id, host.Id, StringComparison.OrdinalIgnoreCase) &&
+            other.Endpoints.Any(ep =>
+                string.Equals(ep.Address, address, StringComparison.OrdinalIgnoreCase) && ep.Port == port));
+
+        var opts = new List<string>();
+        if (host.Endpoints.Count > 1 || sharesEndpoint)
+        {
+            opts.Add($"-o HostKeyAlias=portico-{host.Id}");
+            opts.Add("-o CheckHostIP=no");
+        }
+        if (port != 22)
+        {
+            opts.Add($"-p {port}");
+        }
+        string prefix = opts.Count == 0 ? "ssh" : "ssh " + string.Join(" ", opts);
+        return $"{prefix} {host.Username}@{address}";
+    }
+
+    /// <summary>Matches macOS `AuthGuidanceCard.triedSummaryLine`.</summary>
+    public static string FormatAuthGuidanceSummary(AuthFailureGuidance guidance)
+    {
+        if (guidance.VaultLocked)
+            return "解锁密钥库后将自动匹配已存密钥";
+        string? first = guidance.TriedSources.FirstOrDefault();
+        if (!string.IsNullOrEmpty(first) && first.StartsWith("已绑定凭证", StringComparison.Ordinal))
+            return $"{first}未匹配，请选择登录方式";
+        return "本地密钥未匹配，请选择登录方式";
+    }
+
     public static string FormatUptime(long? seconds)
     {
         if (seconds is null || seconds < 0)

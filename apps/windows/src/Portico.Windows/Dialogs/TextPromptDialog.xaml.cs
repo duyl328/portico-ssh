@@ -1,9 +1,10 @@
 using System.Windows;
+using System.Windows.Input;
 using Portico.Windows.Themes;
 
 namespace Portico.Windows.Dialogs;
 
-public partial class TextPromptDialog : Window
+public partial class TextPromptDialog : Wpf.Ui.Controls.FluentWindow
 {
     public string Value => InputBox.Text;
 
@@ -11,6 +12,7 @@ public partial class TextPromptDialog : Window
     {
         InitializeComponent();
         Title = title;
+        TxtTitle.Text = title;
         TxtPrompt.Text = prompt;
         InputBox.Text = initial;
         Loaded += (_, _) =>
@@ -19,6 +21,12 @@ public partial class TextPromptDialog : Window
             InputBox.Focus();
             InputBox.SelectAll();
         };
+    }
+
+    private void OnHeaderDragMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.LeftButton == MouseButtonState.Pressed)
+            DragMove();
     }
 
     private void OnOkClick(object sender, RoutedEventArgs e)

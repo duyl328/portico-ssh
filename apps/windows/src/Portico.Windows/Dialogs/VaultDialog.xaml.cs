@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
 using Portico.Windows.Services;
@@ -8,7 +9,7 @@ using Portico.Windows.Themes;
 
 namespace Portico.Windows.Dialogs;
 
-public partial class VaultDialog : Window
+public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
 {
     private readonly DaemonClient _client;
     private readonly WindowsKeyStore _keyStore;
@@ -26,6 +27,12 @@ public partial class VaultDialog : Window
         };
     }
 
+    private void OnHeaderDragMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.LeftButton == MouseButtonState.Pressed)
+            DragMove();
+    }
+
     private async Task RefreshAsync()
     {
         try
@@ -35,16 +42,16 @@ public partial class VaultDialog : Window
             bool unlocked = st?["unlocked"]?.GetValue<bool>() == true;
             int count = st?["secret_count"]?.GetValue<int>() ?? 0;
             TxtVaultState.Text = !_initialized
-                ? "Not initialized yet · Click DPAPI Auto or enter a passphrase to initialize"
+                ? "尚未初始化 · 点击「DPAPI 自动」或输入主密码完成初始化"
                 : unlocked
-                    ? $"Unlocked · {count} stored secret(s) · Protected by Argon2id + XChaCha20-Poly1305"
-                    : "Locked · Unlock to access managed keys & passwords";
-            BtnUnlock.Content = _initialized ? "Unlock" : "Initialize";
+                    ? $"已解锁 · 共保存 {count} 条加密凭据 · Argon2id + XChaCha20-Poly1305 保护"
+                    : "已锁定 · 解锁后可管理托管密钥与密码";
+            BtnUnlock.Content = _initialized ? "解锁" : "初始化";
             await RefreshSecretsAsync(unlocked);
         }
         catch (Exception ex)
         {
-            TxtVaultState.Text = $"Status error: {ex.Message}";
+            TxtVaultState.Text = $"状态读取失败：{ex.Message}";
         }
     }
 
@@ -55,7 +62,7 @@ public partial class VaultDialog : Window
         {
             SecretsPanel.Children.Add(new TextBlock
             {
-                Text = "Vault is locked.",
+                Text = "密钥库当前处于锁定状态。",
                 Foreground = (Brush)FindResource("TextMutedBrush"),
                 FontSize = 12
             });
@@ -69,7 +76,7 @@ public partial class VaultDialog : Window
             {
                 SecretsPanel.Children.Add(new TextBlock
                 {
-                    Text = "No secrets stored yet.",
+                    Text = "尚未保存任何密钥或凭据。",
                     Foreground = (Brush)FindResource("TextMutedBrush"),
                     FontSize = 12
                 });
@@ -79,16 +86,22 @@ public partial class VaultDialog : Window
             foreach (var item in items)
             {
                 string id = item?["id"]?.GetValue<string>() ?? "";
-                string name = item?["name"]?.GetValue<string>() ?? "Secret";
+                string name = item?["name"]?.GetValue<string>() ?? "凭据";
                 string kind = item?["kind"]?.GetValue<string>() ?? "key";
 
-                var dp = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+                var rowBorder = new Border
+                {
+                    BorderBrush = (Brush)FindResource("BorderSubtleBrush"),
+                    BorderThickness = new Thickness(0, 0, 0, 1),
+                    Padding = new Thickness(2, 7, 2, 7)
+                };
+                var dp = new DockPanel();
                 var btnDel = new Button
                 {
-                    Content = "Remove",
+                    Content = "删除",
                     Style = (Style)FindResource("DangerButton"),
-                    Padding = new Thickness(8, 2, 8, 2),
-                    FontSize = 11
+                    Padding = new Thickness(9, 2.5, 9, 2.5),
+                    FontSize = 11.5
                 };
                 btnDel.Click += async (_, _) =>
                 {
@@ -105,7 +118,8 @@ public partial class VaultDialog : Window
                     VerticalAlignment = VerticalAlignment.Center,
                     Foreground = (Brush)FindResource("TextPrimaryBrush")
                 });
-                SecretsPanel.Children.Add(dp);
+                rowBorder.Child = dp;
+                SecretsPanel.Children.Add(rowBorder);
             }
         }
         catch { }
@@ -116,7 +130,7 @@ public partial class VaultDialog : Window
         string pw = PassBox.Password;
         if (string.IsNullOrEmpty(pw))
         {
-            MessageBox.Show("Enter a passphrase or click DPAPI Auto.", "Vault");
+            ConfirmDialog.ShowInfo(this, "凭据密钥库", "请输入主密码，或点击「DPAPI 自动」。");
             return;
         }
         try
@@ -128,7 +142,7 @@ public partial class VaultDialog : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, "Vault Error");
+            ConfirmDialog.ShowInfo(this, "密钥库错误", ex.Message);
         }
     }
 
@@ -143,7 +157,7 @@ public partial class VaultDialog : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, "DPAPI Unlock Error");
+            ConfirmDialog.ShowInfo(this, "DPAPI 解锁失败", ex.Message);
         }
     }
 
@@ -156,15 +170,15 @@ public partial class VaultDialog : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, "Vault Lock Error");
+            ConfirmDialog.ShowInfo(this, "锁定失败", ex.Message);
         }
     }
 
     private async void OnExportClick(object sender, RoutedEventArgs e)
     {
-        var dlg = new SaveFileDialog { Filter = "Portico Backup (*.portico.backup.json)|*.json", FileName = "portico-backup.json" };
+        var dlg = new SaveFileDialog { Filter = "Portico 加密备份 (*.portico.backup.json)|*.json", FileName = "portico-backup.json" };
         if (dlg.ShowDialog() != true) return;
-        var pwDlg = new TextPromptDialog("Export Backup", "Passphrase to encrypt portable backup:");
+        var pwDlg = new TextPromptDialog("导出加密备份", "请输入用于加密迁移备份文件的密码：") { Owner = this };
         if (pwDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(pwDlg.Value)) return;
         try
         {
@@ -173,19 +187,19 @@ public partial class VaultDialog : Window
                 ["path"] = dlg.FileName,
                 ["passphrase"] = pwDlg.Value
             });
-            MessageBox.Show($"Exported backup to {dlg.FileName}", "Vault Backup");
+            ConfirmDialog.ShowInfo(this, "密钥库备份", $"已导出加密备份至：\n{dlg.FileName}");
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, "Export Error");
+            ConfirmDialog.ShowInfo(this, "导出失败", ex.Message);
         }
     }
 
     private async void OnImportClick(object sender, RoutedEventArgs e)
     {
-        var dlg = new OpenFileDialog { Filter = "Portico Backup (*.json)|*.json" };
+        var dlg = new OpenFileDialog { Filter = "Portico 加密备份 (*.json)|*.json" };
         if (dlg.ShowDialog() != true) return;
-        var pwDlg = new TextPromptDialog("Import Backup", "Backup decryption passphrase:");
+        var pwDlg = new TextPromptDialog("导入加密备份", "请输入该备份文件的解密密码：") { Owner = this };
         if (pwDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(pwDlg.Value)) return;
         try
         {
@@ -198,7 +212,7 @@ public partial class VaultDialog : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, "Import Error");
+            ConfirmDialog.ShowInfo(this, "导入失败", ex.Message);
         }
     }
 }

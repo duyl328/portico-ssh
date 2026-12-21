@@ -1,15 +1,22 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
+using Portico.Windows.Themes;
 
 namespace Portico.Windows.Controls;
 
 /// <summary>
 /// Portico signature single or dual concentric telemetry ring matching macOS MetricRingView.
-/// Caches DrawingGroup / Pen / Geometry between layout passes so scrolling stays locked at 120fps.
+/// Caches DrawingGroup / Pen / Geometry between layout passes so scrolling stays locked at 120fps,
+/// and invalidates automatically on Per-Monitor DPI changes with pixel-snapped center typography.
 /// </summary>
 public sealed class MetricRingControl : FrameworkElement
 {
+    public MetricRingControl()
+    {
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
+    }
     public static readonly DependencyProperty PrimaryProgressProperty =
         DependencyProperty.Register(nameof(PrimaryProgress), typeof(double?), typeof(MetricRingControl),
             new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, OnVisualPropChanged));
@@ -61,6 +68,13 @@ public sealed class MetricRingControl : FrameworkElement
     }
 
     protected override Size MeasureOverride(Size availableSize) => new(RingSize, RingSize);
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        _cachedDrawing = null;
+        InvalidateVisual();
+    }
 
     public Brush ResolveUsageBrush(double ratio, bool isSecondary)
     {
@@ -132,15 +146,18 @@ public sealed class MetricRingControl : FrameworkElement
                 ? $"{Math.Round(Math.Clamp(PrimaryProgress.Value, 0, 1) * 100):F0}%"
                 : "-";
             Brush labelBrush = PrimaryProgress.HasValue ? CenterLabelBrush(PrimaryProgress.Value, textPrimary) : textMuted;
-            double fontSize = hasDual ? 9.5 : 11.0;
+            double fontSize = hasDual ? 10.5 : 12.0;
             var typeface = new Typeface(
                 TryFindResource("UiFont") as FontFamily ?? new FontFamily("Segoe UI"),
                 FontStyles.Normal,
                 FontWeights.SemiBold,
                 FontStretches.Normal);
 
-            var formatted = new FormattedText(label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, fontSize, labelBrush, null, TextFormattingMode.Ideal, dpi);
-            dc.DrawText(formatted, new Point(center.X - formatted.Width / 2.0, center.Y - formatted.Height / 2.0));
+            var fmtMode = ThemeManager.ResolveTextFormattingMode(dpi);
+            var formatted = new FormattedText(label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, fontSize, labelBrush, null, fmtMode, dpi);
+            double textX = Math.Round((center.X - formatted.Width / 2.0) * dpi) / dpi;
+            double textY = Math.Round((center.Y - formatted.Height / 2.0) * dpi) / dpi;
+            dc.DrawText(formatted, new Point(textX, textY));
         }
 
         if (group.CanFreeze)

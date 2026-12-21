@@ -45,6 +45,14 @@
             <RadioButton x:Name="NavAi" GroupName="SidebarNav" Style="{StaticResource SidebarNavButton}"
                          Tag="ai" Checked="OnNavChecked">
                 <DockPanel>
+                    <Border x:Name="BadgeAiPending" DockPanel.Dock="Right" Visibility="Collapsed"
+                            CornerRadius="9" Padding="6,1" VerticalAlignment="Center"
+                            Background="{DynamicResource WarningSoftBrush}">
+                        <TextBlock x:Name="TxtAiPending" Text="0" FontSize="10.5" FontWeight="SemiBold"
+                                   FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource WarningBrush}"/>
+                    </Border>
+                    <Ellipse x:Name="DotAiOnline" DockPanel.Dock="Right" Width="7" Height="7"
+                             Fill="{DynamicResource SuccessBrush}" VerticalAlignment="Center" Visibility="Visible"/>
                     <controls:CrispIcon DockPanel.Dock="Left" Kind="Sparkle" IconSize="14.5" Margin="0,0,9,0"/>
                     <TextBlock Text="AI 接入" VerticalAlignment="Center"/>
                 </DockPanel>
@@ -74,24 +82,9 @@
             </StackPanel>
         </ScrollViewer>
 
-        <!-- Bottom Pinned Footer: AI Activity + Vault + Settings -->
+        <!-- Bottom Pinned Footer: Vault + Settings (AI deduplicated into primary NavAi above, matching macOS) -->
         <StackPanel Grid.Row="2" Margin="8,0,8,8">
             <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="6,0,6,8"/>
-
-            <Button Style="{StaticResource SidebarActionButton}" Click="OnAiActivityClick">
-                <DockPanel>
-                    <Border x:Name="BadgeAiPending" DockPanel.Dock="Right" Visibility="Collapsed"
-                            CornerRadius="9" Padding="6,1" VerticalAlignment="Center"
-                            Background="{DynamicResource WarningSoftBrush}">
-                        <TextBlock x:Name="TxtAiPending" Text="0" FontSize="10.5" FontWeight="SemiBold"
-                                   FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource WarningBrush}"/>
-                    </Border>
-                    <Ellipse x:Name="DotAiOnline" DockPanel.Dock="Right" Width="7" Height="7"
-                             Fill="{DynamicResource SuccessBrush}" VerticalAlignment="Center" Visibility="Visible"/>
-                    <controls:CrispIcon DockPanel.Dock="Left" Kind="Shield" IconSize="14.5" Margin="0,0,9,0"/>
-                    <TextBlock Text="AI 安全与活动" FontSize="12.5" VerticalAlignment="Center"/>
-                </DockPanel>
-            </Button>
 
             <RadioButton x:Name="NavVault" GroupName="SidebarNav" Style="{StaticResource SidebarNavButton}"
                          Tag="vault" Checked="OnNavChecked">

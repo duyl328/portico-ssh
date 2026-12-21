@@ -5,76 +5,92 @@
     <Grid Margin="20,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <DockPanel Grid.Row="0" Margin="0,0,0,12">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <Button Content="Clear Log" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Click="OnClearActivityClick"/>
-                <Button Content="Refresh" Style="{StaticResource SecondaryButton}" Click="OnRefreshClick"/>
+        <!-- macOS AiActivitySheet (Embedded Page) Header Bar -->
+        <DockPanel Grid.Row="0" Margin="0,0,0,14">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <ComboBox x:Name="PolicyModeCombo" Width="195" Height="34" Padding="10,4" FontSize="12" VerticalContentAlignment="Center"
+                          Margin="0,0,8,0" SelectionChanged="OnPolicyComboChanged">
+                    <ComboBoxItem Content="L3 安全熔断（推荐）" Tag="guard_high_risk"/>
+                    <ComboBoxItem Content="严格审批 (L2 + L3)" Tag="strict"/>
+                    <ComboBoxItem Content="纯桥接（托管给 Agent）" Tag="delegate_to_agent"/>
+                </ComboBox>
+                <Button x:Name="BtnClearLog" Content="清空日志" Style="{StaticResource SecondaryButton}" Height="32" Margin="0,0,8,0" Click="OnClearActivityClick"/>
+                <Button Content="刷新" Style="{StaticResource SecondaryButton}" Height="32" Click="OnRefreshClick"/>
             </StackPanel>
-            <StackPanel>
-                <TextBlock Text="AI Safety &amp; Activity Center" Style="{StaticResource PageTitle}"/>
-                <TextBlock Text="Approve L2/L3 commands, hand over sudo to Windows Terminal, and audit connected AI agents"
-                           FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
-            </StackPanel>
+
+            <Border Style="{StaticResource SegmentedPillBorder}" HorizontalAlignment="Left" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="TabActivity" GroupName="AiCenterTab" Content="实时调用与审批"
+                                 Style="{StaticResource SegmentedButton}" IsChecked="True" Checked="OnAiTabChanged"/>
+                    <RadioButton x:Name="TabAgents" GroupName="AiCenterTab" Content="本机 Agent"
+                                 Style="{StaticResource SegmentedButton}" Checked="OnAiTabChanged"/>
+                </StackPanel>
+            </Border>
         </DockPanel>
 
-        <!-- Delegation Policy Switcher (matches porticod AiApprovalMode) -->
-        <Border Grid.Row="1" Style="{StaticResource CardBorder}" Margin="0,0,0,12">
-            <DockPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                    <RadioButton x:Name="ModeGuardHighRisk" Content="L3 Safety Fuse" GroupName="AiPolicy"
-                                 Style="{StaticResource NavTabButton}" Checked="OnPolicyModeChanged" Tag="guard_high_risk"/>
-                    <RadioButton x:Name="ModeStrict" Content="Strict (L2 + L3)" GroupName="AiPolicy"
-                                 Style="{StaticResource NavTabButton}" Checked="OnPolicyModeChanged" Tag="strict"/>
-                    <RadioButton x:Name="ModeDelegate" Content="Delegate to Agent" GroupName="AiPolicy"
-                                 Style="{StaticResource NavTabButton}" Checked="OnPolicyModeChanged" Tag="delegate_to_agent"/>
-                </StackPanel>
-                <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                    <TextBlock Text="AI APPROVAL POLICY MODE" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}"/>
-                    <TextBlock x:Name="TxtPolicyDesc" Text="L1/L2 delegated to host Agent; L3 destructive/sudo commands hit deterministic local fuse."
-                               FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                </StackPanel>
-            </DockPanel>
-        </Border>
+        <!-- Tab 1: Live Activity, Sessions & Approvals -->
+        <Grid x:Name="ActivityTabGrid" Grid.Row="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
 
-        <!-- Live Connected AI Sessions Strip -->
-        <Border Grid.Row="2" Style="{StaticResource CardBorder}" Margin="0,0,0,12" Padding="14,10">
-            <DockPanel>
-                <TextBlock DockPanel.Dock="Left" Text="CONNECTED AI CLIENTS" FontSize="10.5" FontWeight="SemiBold"
-                           Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,14,0"/>
-                <WrapPanel x:Name="SessionsWrap" VerticalAlignment="Center"/>
-            </DockPanel>
-        </Border>
-
-        <!-- Split: Pending Approvals | Live AI Activity Audit -->
-        <Grid Grid.Row="3">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="1.15*"/>
-                <ColumnDefinition Width="14"/>
-                <ColumnDefinition Width="*"/>
-            </Grid.ColumnDefinitions>
-
-            <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+            <!-- Live Connected AI Sessions Strip -->
+            <Border Grid.Row="0" Style="{StaticResource CardBorder}" Margin="0,0,0,12" Padding="14,10">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" x:Name="TxtApprovalsTitle" Text="PENDING APPROVALS" Style="{StaticResource SectionTitle}"/>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <StackPanel x:Name="ApprovalsPanel"/>
-                    </ScrollViewer>
+                    <TextBlock DockPanel.Dock="Left" Text="在线 AI 客户端" FontSize="11" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                    <WrapPanel x:Name="SessionsWrap" VerticalAlignment="Center"/>
                 </DockPanel>
             </Border>
 
-            <Border Grid.Column="2" Style="{StaticResource CardBorder}">
-                <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" x:Name="TxtActivityTitle" Text="RECENT AI ACTIVITY" Style="{StaticResource SectionTitle}"/>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <StackPanel x:Name="ActivityPanel"/>
-                    </ScrollViewer>
-                </DockPanel>
-            </Border>
+            <!-- Split: Pending Approvals | Live AI Activity Audit -->
+            <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.1*"/>
+                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" x:Name="TxtApprovalsTitle" Text="待审批与历史记录" Style="{StaticResource SectionTitle}"/>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="ApprovalsPanel"/>
+                        </ScrollViewer>
+                    </DockPanel>
+                </Border>
+
+                <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" x:Name="TxtActivityTitle" Text="实时调用记录" Style="{StaticResource SectionTitle}"/>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="ActivityPanel"/>
+                        </ScrollViewer>
+                    </DockPanel>
+                </Border>
+            </Grid>
         </Grid>
+
+        <!-- Tab 2: Local AI Agents (Skill + MCP One-Click Install) -->
+        <Border x:Name="AgentsTabCard" Grid.Row="1" Style="{StaticResource CardBorder}" Visibility="Collapsed">
+            <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                    <Button DockPanel.Dock="Right" Content="全部一键同步 Skill + MCP" Style="{StaticResource PrimaryButton}"
+                            Padding="11,4.5" FontSize="11.5" Click="OnInstallAllAgentsClick"/>
+                    <StackPanel>
+                        <TextBlock Text="本机已检测到的 AI Agent" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                        <TextBlock Text="一键增量写入 Portico Skill 与 MCP 工具配置，不覆盖你原有的其它 MCP 服务器"
+                                   FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="AgentsPanel"/>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
     </Grid>
 </UserControl>

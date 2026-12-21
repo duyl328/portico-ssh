@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
@@ -197,6 +198,80 @@ await RunTest("DaemonClient JSON-RPC over real Windows NamedPipeServerStream", a
     Assert(status.Pid == 4242, "pid mismatch");
     Assert(status.HostCount == 3, "host_count mismatch");
     Assert(status.VaultUnlocked, "vault_unlocked mismatch");
+});
+
+await RunTest("macOS parity: HostKeyAlias SSH command, network speed, auth guidance & Rust snapshot JSON", () =>
+{
+    Assert(DisplayFormatters.FormatNetworkSpeed(null) == "—", "null net speed");
+    Assert(DisplayFormatters.FormatNetworkSpeed(512) == "512 B/s", "B/s");
+    Assert(DisplayFormatters.FormatNetworkSpeed(2048) == "2.0 KB/s", "KB/s");
+    Assert(DisplayFormatters.FormatNetworkSpeed(3 * 1024 * 1024) == "3.0 MB/s", "MB/s");
+
+    var homeRouter = new HostItem
+    {
+        Id = "id-home", Name = "mt6000-home", Username = "root",
+        Endpoints = [new HostEndpoint { Label = "LAN", Address = "192.168.8.1", Port = 22, Priority = 0 }]
+    };
+    var officeRouter = new HostItem
+    {
+        Id = "id-office", Name = "mt6000-office", Username = "root",
+        Endpoints = [new HostEndpoint { Label = "LAN", Address = "192.168.8.1", Port = 22, Priority = 0 }]
+    };
+    var uniqueBox = new HostItem
+    {
+        Id = "id-unique", Name = "solo", Username = "dev",
+        Endpoints = [new HostEndpoint { Label = "LAN", Address = "10.0.0.9", Port = 2222, Priority = 0 }]
+    };
+
+    string sharedCmd = DisplayFormatters.FormatSshCommand(officeRouter, null, [homeRouter, officeRouter, uniqueBox]);
+    Assert(sharedCmd == "ssh -o HostKeyAlias=portico-id-office -o CheckHostIP=no root@192.168.8.1",
+        $"unexpected shared-IP ssh cmd: {sharedCmd}");
+
+    string soloCmd = DisplayFormatters.FormatSshCommand(uniqueBox, null, [homeRouter, officeRouter, uniqueBox]);
+    Assert(soloCmd == "ssh -p 2222 dev@10.0.0.9", $"unexpected solo ssh cmd: {soloCmd}");
+
+    Assert(DisplayFormatters.FormatAuthGuidanceSummary(new AuthFailureGuidance { VaultLocked = true })
+        .Contains("解锁密钥库"), "vault locked guidance");
+    Assert(DisplayFormatters.FormatAuthGuidanceSummary(new AuthFailureGuidance
+        {
+            TriedSources = ["已绑定凭证（~/.ssh/id_mt6000）"]
+        }).StartsWith("已绑定凭证（~/.ssh/id_mt6000）未匹配"), "explicit bound guidance");
+
+    const string rustSnapJson = """
+    {
+      "host_id": "h1",
+      "reachable": true,
+      "system_info": { "os_name": "Ubuntu 24.04", "cpu_cores": 16, "uptime_secs": 3600 },
+      "cpu_percent": 12.5,
+      "memory": { "used_bytes": 4096, "total_bytes": 8192 },
+      "disks": [{ "mount_point": "/", "used_bytes": 500, "total_bytes": 1000 }],
+      "gpus": [{ "name": "RTX 5090", "utilization_percent": 30, "temperature_celsius": 55 }],
+      "network": { "rx_bytes_per_sec": 1048576.0, "tx_bytes_per_sec": 2048.0, "rx_bytes_total": 9000, "tx_bytes_total": 4000 },
+      "auth_guidance": { "vault_locked": false, "tried_sources": ["已绑定凭证（key1）"], "summary": "need pwd" }
+    }
+    """;
+    var decoded = JsonSerializer.Deserialize<HostSnapshot>(rustSnapJson, PorticoJson.Options)!;
+    Assert(decoded.System?.OsName == "Ubuntu 24.04" && decoded.System.CpuCores == 16, "system_info decode");
+    Assert(Math.Abs(decoded.Memory!.Percent - 50.0) < 0.01, "computed memory percent");
+    Assert(decoded.Disks.Count == 1 && decoded.Disks[0].Mount == "/" && Math.Abs(decoded.Disks[0].Percent - 50.0) < 0.01, "disk mount_point + percent");
+    Assert(decoded.Gpus.Count == 1 && decoded.Gpus[0].TemperatureC == 55, "gpu temperature_celsius");
+    Assert(decoded.Network is not null && decoded.Network.RxBytesTotal == 9000, "network throughput decode");
+    Assert(decoded.AuthGuidance is not null && decoded.AuthGuidance.TriedSources.Count == 1, "auth_guidance decode");
+    return Task.CompletedTask;
+});
+
+await RunTest("Multi-monitor PerMonitorV2 text formatting & device-pixel scroll snapping", () =>
+{
+    Assert(ThemeManager.ResolveTextFormattingMode(1.0) == System.Windows.Media.TextFormattingMode.Display, "100% scale uses Display");
+    Assert(ThemeManager.ResolveTextFormattingMode(1.25) == System.Windows.Media.TextFormattingMode.Display, "125% scale uses Display");
+    Assert(ThemeManager.ResolveTextFormattingMode(1.5) == System.Windows.Media.TextFormattingMode.Ideal, "150% scale uses Ideal");
+    Assert(ThemeManager.ResolveTextFormattingMode(1.75) == System.Windows.Media.TextFormattingMode.Ideal, "175% scale uses Ideal");
+
+    double snapped125 = SmoothScrollBehavior.SnapOffsetToDevicePixels(100.37, 1.25);
+    Assert(Math.Abs(snapped125 * 1.25 - Math.Round(snapped125 * 1.25)) < 1e-6, $"125% scroll offset not snapped: {snapped125}");
+    double snapped150 = SmoothScrollBehavior.SnapOffsetToDevicePixels(42.22, 1.5);
+    Assert(Math.Abs(snapped150 * 1.5 - Math.Round(snapped150 * 1.5)) < 1e-6, $"150% scroll offset not snapped: {snapped150}");
+    return Task.CompletedTask;
 });
 
 Console.WriteLine($"\nResult: {passed} passed, {failed} failed.");

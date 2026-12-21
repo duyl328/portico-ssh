@@ -12,12 +12,18 @@ public partial class CommandsView : UserControl
 {
     private DaemonClient? _client;
     private HostItem? _host;
+    private List<HostItem> _hosts = new();
+    private List<AtomicCommandItem> _commands = new();
+    private List<PlaybookItem> _playbooks = new();
+    private List<PolicyRuleItem> _policies = new();
+    private string _activeTab = "commands";
 
     public event Action<string>? ToastRequested;
 
     public CommandsView()
     {
         InitializeComponent();
+        UpdateTabUi();
     }
 
     public void Attach(DaemonClient client) => _client = client;
@@ -25,11 +31,33 @@ public partial class CommandsView : UserControl
     public void SetHost(HostItem? host)
     {
         _host = host;
-        TxtHeader.Text = host is null ? "Atomic Commands & Policy Rules" : $"Commands · {host.Name}";
+        SyncHostPickerSelection();
+    }
+
+    public void SetHosts(List<HostItem> hosts, HostItem? preferred = null)
+    {
+        _hosts = hosts;
+        HostPicker.ItemsSource = null;
+        HostPicker.ItemsSource = _hosts;
+        if (preferred is not null) _host = preferred;
+        else if (_host is null || !_hosts.Any(h => h.Id == _host.Id)) _host = _hosts.FirstOrDefault();
+        SyncHostPickerSelection();
+    }
+
+    private void SyncHostPickerSelection()
+    {
+        if (_host is not null && _hosts.Count > 0)
+        {
+            var match = _hosts.FirstOrDefault(h => h.Id == _host.Id);
+            if (match is not null) HostPicker.SelectedItem = match;
+        }
     }
 
     public void LoadFixture(List<AtomicCommandItem> cmds, List<PlaybookItem> playbooks, List<PolicyRuleItem> rules)
     {
+        _commands = cmds;
+        _playbooks = playbooks;
+        _policies = rules;
         RenderCommands(cmds);
         RenderPlaybooks(playbooks);
         RenderPolicies(rules);
@@ -40,22 +68,22 @@ public partial class CommandsView : UserControl
         if (_client is null) return;
         try
         {
-            var cmds = await _client.CallAsync<List<AtomicCommandItem>>("cmd.list");
-            RenderCommands(cmds);
+            _commands = await _client.CallAsync<List<AtomicCommandItem>>("cmd.list");
+            RenderCommands(_commands);
         }
         catch { }
 
         try
         {
-            var pbs = await _client.CallAsync<List<PlaybookItem>>("cmd.playbook_list");
-            RenderPlaybooks(pbs);
+            _playbooks = await _client.CallAsync<List<PlaybookItem>>("cmd.playbook_list");
+            RenderPlaybooks(_playbooks);
         }
         catch { }
 
         try
         {
-            var rules = await _client.CallAsync<List<PolicyRuleItem>>("cmd.policy_list");
-            RenderPolicies(rules);
+            _policies = await _client.CallAsync<List<PolicyRuleItem>>("cmd.policy_list");
+            RenderPolicies(_policies);
         }
         catch { }
     }
@@ -63,12 +91,12 @@ public partial class CommandsView : UserControl
     private void RenderCommands(List<AtomicCommandItem> cmds)
     {
         CommandsPanel.Children.Clear();
-        TxtCmdTitle.Text = $"ATOMIC COMMANDS ({cmds.Count})";
+        TabCommands.Content = $"原子指令 ({cmds.Count})";
         if (cmds.Count == 0)
         {
             CommandsPanel.Children.Add(new TextBlock
             {
-                Text = "No atomic commands saved yet. Add reusable operational recipes shared with AI agents.",
+                Text = "尚未保存原子指令。点击右上角「+ 新建指令」添加人与 AI 共享的可复用运维模板。",
                 Foreground = (Brush)FindResource("TextMutedBrush"),
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap
@@ -80,16 +108,16 @@ public partial class CommandsView : UserControl
         {
             var row = new Border
             {
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(11, 9, 11, 9),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(12, 10, 12, 10),
                 Margin = new Thickness(0, 0, 0, 8),
                 Background = (Brush)FindResource("SurfaceAltBgBrush")
             };
             var dock = new DockPanel();
             var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var btnRun = new Button { Content = "Run", Style = (Style)FindResource("PrimaryButton"), Padding = new Thickness(10, 3.5, 10, 3.5), FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
+            var btnRun = new Button { Content = "执行", Style = (Style)FindResource("PrimaryButton"), Padding = new Thickness(10, 3.5, 10, 3.5), FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
             btnRun.Click += async (_, _) => await RunAtomicAsync(cmd);
-            var btnDel = new Button { Content = "Remove", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(8, 3.5, 8, 3.5), FontSize = 11 };
+            var btnDel = new Button { Content = "删除", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(8, 3.5, 8, 3.5), FontSize = 11 };
             btnDel.Click += async (_, _) => await RemoveCommandAsync(cmd);
             btns.Children.Add(btnRun);
             btns.Children.Add(btnDel);
@@ -103,28 +131,19 @@ public partial class CommandsView : UserControl
                 Text = cmd.Name, FontWeight = FontWeights.SemiBold, FontSize = 13,
                 Foreground = (Brush)FindResource("TextPrimaryBrush")
             });
-            string riskBg = cmd.RiskLevel.Contains("high", StringComparison.OrdinalIgnoreCase) ? "DangerSoftBrush"
-                : cmd.RiskLevel.Contains("read", StringComparison.OrdinalIgnoreCase) ? "SuccessSoftBrush" : "WarningSoftBrush";
-            string riskFg = cmd.RiskLevel.Contains("high", StringComparison.OrdinalIgnoreCase) ? "DangerBrush"
-                : cmd.RiskLevel.Contains("read", StringComparison.OrdinalIgnoreCase) ? "SuccessBrush" : "WarningBrush";
-            top.Children.Add(new Border
-            {
-                CornerRadius = new CornerRadius(9), Padding = new Thickness(6, 1, 6, 1), Margin = new Thickness(8, 0, 0, 0),
-                Background = (Brush)FindResource(riskBg),
-                Child = new TextBlock { Text = cmd.RiskLevel.ToUpperInvariant(), FontSize = 9.5, FontWeight = FontWeights.Bold, Foreground = (Brush)FindResource(riskFg) }
-            });
+            top.Children.Add(BuildRiskPill(cmd.RiskLevel));
             sp.Children.Add(top);
             sp.Children.Add(new TextBlock
             {
                 Text = cmd.CommandTemplate, FontFamily = (FontFamily)FindResource("MonoFont"),
-                FontSize = 11, Foreground = (Brush)FindResource("TextSecondaryBrush"),
-                TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 3, 0, 2)
+                FontSize = 11.5, Foreground = (Brush)FindResource("TextSecondaryBrush"),
+                TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 4, 0, 2)
             });
             if (!string.IsNullOrWhiteSpace(cmd.Description))
             {
                 sp.Children.Add(new TextBlock
                 {
-                    Text = cmd.Description, FontSize = 11, Foreground = (Brush)FindResource("TextMutedBrush"),
+                    Text = cmd.Description, FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush"),
                     TextTrimming = TextTrimming.CharacterEllipsis
                 });
             }
@@ -137,11 +156,12 @@ public partial class CommandsView : UserControl
     private void RenderPlaybooks(List<PlaybookItem> playbooks)
     {
         PlaybooksPanel.Children.Clear();
+        TabPlaybooks.Content = $"组合流程 ({playbooks.Count})";
         if (playbooks.Count == 0)
         {
             PlaybooksPanel.Children.Add(new TextBlock
             {
-                Text = "No playbooks configured yet (create via `portico cmd playbook-add`).",
+                Text = "尚未配置组合流程（Playbook）。可将多条原子指令串成标准诊断或发布步骤。",
                 Foreground = (Brush)FindResource("TextMutedBrush"), FontSize = 12, TextWrapping = TextWrapping.Wrap
             });
             return;
@@ -150,14 +170,40 @@ public partial class CommandsView : UserControl
         {
             var row = new Border
             {
-                CornerRadius = new CornerRadius(7), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, 0, 0, 6),
+                CornerRadius = new CornerRadius(9), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 0, 0, 8),
                 Background = (Brush)FindResource("SurfaceAltBgBrush")
             };
-            var sp = new StackPanel();
-            sp.Children.Add(new TextBlock { Text = $"{pb.Name} ({pb.Steps.Count} steps)", FontWeight = FontWeights.SemiBold, FontSize = 12.5, Foreground = (Brush)FindResource("TextPrimaryBrush") });
+            var dock = new DockPanel();
+            var btnDel = new Button { Content = "删除", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(8, 3, 8, 3), FontSize = 11 };
+            btnDel.Click += async (_, _) => await RemovePlaybookAsync(pb);
+            DockPanel.SetDock(btnDel, Dock.Right);
+            dock.Children.Add(btnDel);
+
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+            sp.Children.Add(new TextBlock
+            {
+                Text = $"{pb.Name}（{pb.Steps.Count} 步）",
+                FontWeight = FontWeights.SemiBold, FontSize = 13,
+                Foreground = (Brush)FindResource("TextPrimaryBrush")
+            });
             if (!string.IsNullOrWhiteSpace(pb.Description))
-                sp.Children.Add(new TextBlock { Text = pb.Description, FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush") });
-            row.Child = sp;
+                sp.Children.Add(new TextBlock { Text = pb.Description, FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush"), Margin = new Thickness(0, 2, 0, 0) });
+            if (pb.Steps.Count > 0)
+            {
+                string stepSummary = string.Join(" → ", pb.Steps.Select(s =>
+                    _commands.FirstOrDefault(c => c.Id == s.CommandId)?.Name ?? s.CommandId));
+                sp.Children.Add(new TextBlock
+                {
+                    Text = stepSummary,
+                    FontFamily = (FontFamily)FindResource("MonoFont"),
+                    FontSize = 11,
+                    Foreground = (Brush)FindResource("TextSecondaryBrush"),
+                    Margin = new Thickness(0, 4, 0, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+            }
+            dock.Children.Add(sp);
+            row.Child = dock;
             PlaybooksPanel.Children.Add(row);
         }
     }
@@ -165,11 +211,12 @@ public partial class CommandsView : UserControl
     private void RenderPolicies(List<PolicyRuleItem> rules)
     {
         PoliciesPanel.Children.Clear();
+        TabPolicies.Content = $"安全策略 ({rules.Count})";
         if (rules.Count == 0)
         {
             PoliciesPanel.Children.Add(new TextBlock
             {
-                Text = "No custom policy rules. Built-in L1/L2/L3 safety analyzer is active.",
+                Text = "暂无自定义策略规则（内置 L1/L2/L3 风险分析器已启用）。可在上方快捷栏添加需强制拦截或放行的命令模式。",
                 Foreground = (Brush)FindResource("TextMutedBrush"), FontSize = 12, TextWrapping = TextWrapping.Wrap
             });
             return;
@@ -178,34 +225,91 @@ public partial class CommandsView : UserControl
         {
             var row = new Border
             {
-                CornerRadius = new CornerRadius(7), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, 0, 0, 6),
+                CornerRadius = new CornerRadius(9), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 0, 0, 8),
                 Background = (Brush)FindResource("SurfaceAltBgBrush")
             };
-            var sp = new StackPanel();
-            sp.Children.Add(new TextBlock
+            var dock = new DockPanel();
+            var btnDel = new Button { Content = "删除", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(8, 3, 8, 3), FontSize = 11 };
+            btnDel.Click += async (_, _) => await RemovePolicyAsync(r);
+            DockPanel.SetDock(btnDel, Dock.Right);
+            dock.Children.Add(btnDel);
+
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+            var top = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            top.Children.Add(new TextBlock
             {
-                Text = $"[{r.RiskLevel.ToUpperInvariant()}] {r.Pattern}",
-                FontFamily = (FontFamily)FindResource("MonoFont"), FontSize = 11.5, FontWeight = FontWeights.SemiBold,
+                Text = r.Pattern,
+                FontFamily = (FontFamily)FindResource("MonoFont"), FontSize = 12, FontWeight = FontWeights.SemiBold,
                 Foreground = (Brush)FindResource("TextPrimaryBrush")
             });
+            top.Children.Add(BuildRiskPill(r.RiskLevel));
+            sp.Children.Add(top);
             if (!string.IsNullOrWhiteSpace(r.Reason))
-                sp.Children.Add(new TextBlock { Text = r.Reason, FontSize = 11, Foreground = (Brush)FindResource("TextMutedBrush") });
-            row.Child = sp;
+                sp.Children.Add(new TextBlock { Text = r.Reason, FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush"), Margin = new Thickness(0, 3, 0, 0) });
+            dock.Children.Add(sp);
+            row.Child = dock;
             PoliciesPanel.Children.Add(row);
         }
+    }
+
+    private Border BuildRiskPill(string riskLevel)
+    {
+        string riskBg = riskLevel.Contains("high", StringComparison.OrdinalIgnoreCase) ? "DangerSoftBrush"
+            : riskLevel.Contains("read", StringComparison.OrdinalIgnoreCase) ? "SuccessSoftBrush" : "WarningSoftBrush";
+        string riskFg = riskLevel.Contains("high", StringComparison.OrdinalIgnoreCase) ? "DangerBrush"
+            : riskLevel.Contains("read", StringComparison.OrdinalIgnoreCase) ? "SuccessBrush" : "WarningBrush";
+        string text = riskLevel.Contains("high", StringComparison.OrdinalIgnoreCase) ? "L3 高危"
+            : riskLevel.Contains("read", StringComparison.OrdinalIgnoreCase) ? "L1 只读" : "L2 受控";
+        return new Border
+        {
+            CornerRadius = new CornerRadius(9), Padding = new Thickness(6, 1, 6, 1), Margin = new Thickness(8, 0, 0, 0),
+            Background = (Brush)FindResource(riskBg),
+            Child = new TextBlock { Text = text, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource(riskFg) }
+        };
+    }
+
+    private void UpdateTabUi()
+    {
+        if (!IsInitialized || TabCommands is null || CommandsScroll is null || PlaybooksScroll is null || PoliciesScroll is null) return;
+        _activeTab = TabPolicies.IsChecked == true ? "policies"
+            : TabPlaybooks.IsChecked == true ? "playbooks" : "commands";
+
+        CommandsScroll.Visibility = _activeTab == "commands" ? Visibility.Visible : Visibility.Collapsed;
+        PlaybooksScroll.Visibility = _activeTab == "playbooks" ? Visibility.Visible : Visibility.Collapsed;
+        PoliciesScroll.Visibility = _activeTab == "policies" ? Visibility.Visible : Visibility.Collapsed;
+        PolicyQuickAddBar.Visibility = _activeTab == "policies" ? Visibility.Visible : Visibility.Collapsed;
+
+        bool showHost = _activeTab != "policies";
+        TxtTargetHostLabel.Visibility = showHost ? Visibility.Visible : Visibility.Collapsed;
+        HostPicker.Visibility = showHost ? Visibility.Visible : Visibility.Collapsed;
+
+        BtnPrimaryAction.Content = _activeTab switch
+        {
+            "playbooks" => "+ 新建流程",
+            "policies" => "+ 弹窗新建",
+            _ => "+ 新建指令"
+        };
+    }
+
+    private void OnSubTabChanged(object sender, RoutedEventArgs e) => UpdateTabUi();
+
+    private void OnHostPickerChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (HostPicker.SelectedItem is HostItem h)
+            _host = h;
     }
 
     private async Task RunAtomicAsync(AtomicCommandItem cmd)
     {
         if (_client is null || _host is null)
         {
-            ToastRequested?.Invoke("Select a host first to run an atomic command");
+            ToastRequested?.Invoke("请先在右上角选择要执行的主机");
             return;
         }
         var paramMap = new Dictionary<string, string>();
         foreach (var p in cmd.Params)
         {
-            var dlg = new TextPromptDialog($"Param: {p.Name}", p.Description ?? $"Value for {p.Name}:", p.DefaultValue ?? "");
+            var dlg = new TextPromptDialog($"参数：{p.Name}", p.Description ?? $"请输入 {p.Name} 的值:", p.DefaultValue ?? "");
             if (dlg.ShowDialog() != true) return;
             paramMap[p.Name] = dlg.Value.Trim();
         }
@@ -217,13 +321,13 @@ public partial class CommandsView : UserControl
                 ["name"] = cmd.Name,
                 ["params"] = paramMap
             }, TimeSpan.FromSeconds(45));
-            TxtOutputTitle.Text = $"OUTPUT · {cmd.Name} @ {_host.Name}";
+            TxtOutputTitle.Text = $"执行输出 · {cmd.Name} @ {_host.Name}";
             var lines = res?["lines"]?.AsArray()?.Select(x => DisplayFormatters.StripAnsi(x?.GetValue<string>() ?? "")) ?? Array.Empty<string>();
             RunOutputBox.Text = string.Join("\r\n", lines);
             OutputCard.Visibility = Visibility.Visible;
-            ToastRequested?.Invoke($"Ran '{cmd.Name}' on {_host.Name}");
+            ToastRequested?.Invoke($"已在 {_host.Name} 执行「{cmd.Name}」");
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"Run failed: {ex.Message}"); }
+        catch (Exception ex) { ToastRequested?.Invoke($"执行失败: {ex.Message}"); }
     }
 
     private async Task RemoveCommandAsync(AtomicCommandItem cmd)
@@ -234,17 +338,48 @@ public partial class CommandsView : UserControl
             await _client.CallRawAsync("cmd.remove", new Dictionary<string, object?> { ["query"] = cmd.Name });
             await RefreshAsync();
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"Remove failed: {ex.Message}"); }
+        catch (Exception ex) { ToastRequested?.Invoke($"删除失败: {ex.Message}"); }
     }
 
-    private async void OnAddCommandClick(object sender, RoutedEventArgs e)
+    private async Task RemovePlaybookAsync(PlaybookItem pb)
     {
         if (_client is null) return;
-        var nameDlg = new TextPromptDialog("New Atomic Command", "Command name (e.g. gpu-check):");
+        try
+        {
+            await _client.CallRawAsync("cmd.playbook_remove", new Dictionary<string, object?> { ["query"] = pb.Name });
+            ToastRequested?.Invoke($"已删除流程「{pb.Name}」");
+            await RefreshAsync();
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"删除流程失败: {ex.Message}"); }
+    }
+
+    private async Task RemovePolicyAsync(PolicyRuleItem r)
+    {
+        if (_client is null) return;
+        try
+        {
+            await _client.CallRawAsync("cmd.policy_remove", new Dictionary<string, object?> { ["id"] = r.Id });
+            ToastRequested?.Invoke("已删除策略规则");
+            await RefreshAsync();
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"删除规则失败: {ex.Message}"); }
+    }
+
+    private void OnPrimaryActionClick(object sender, RoutedEventArgs e)
+    {
+        if (_activeTab == "playbooks") OnAddPlaybookClick();
+        else if (_activeTab == "policies") OnAddPolicyClick();
+        else OnAddCommandClick();
+    }
+
+    private async void OnAddCommandClick()
+    {
+        if (_client is null) return;
+        var nameDlg = new TextPromptDialog("新建原子指令", "指令名称（如 gpu-check）:");
         if (nameDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(nameDlg.Value)) return;
-        var tplDlg = new TextPromptDialog("Command Template", "Shell template (use {{param}} for placeholders):", "nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu --format=csv");
+        var tplDlg = new TextPromptDialog("命令模板", "Shell 命令模板（参数可用 {{param}}）:", "nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu --format=csv");
         if (tplDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(tplDlg.Value)) return;
-        var descDlg = new TextPromptDialog("Description", "Short description for humans & AI:", "Check GPU load and temperature");
+        var descDlg = new TextPromptDialog("用途说明", "供人与 AI 阅读的简短说明:", "查看 GPU 利用率与温度");
         if (descDlg.ShowDialog() != true) return;
 
         try
@@ -256,32 +391,96 @@ public partial class CommandsView : UserControl
                 ["description"] = descDlg.Value.Trim(),
                 ["risk_level"] = "read_only"
             });
-            ToastRequested?.Invoke($"Saved atomic command '{nameDlg.Value.Trim()}'");
+            ToastRequested?.Invoke($"已保存原子指令「{nameDlg.Value.Trim()}」");
             await RefreshAsync();
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"Add command failed: {ex.Message}"); }
+        catch (Exception ex) { ToastRequested?.Invoke($"新建指令失败: {ex.Message}"); }
     }
 
-    private async void OnAddPolicyClick(object sender, RoutedEventArgs e)
+    private async void OnAddPlaybookClick()
     {
         if (_client is null) return;
-        var patDlg = new TextPromptDialog("New Safety Policy Rule", "Command prefix / regex pattern to guard (e.g. ros2 topic pub):");
-        if (patDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(patDlg.Value)) return;
-        var reasonDlg = new TextPromptDialog("Reason", "Why this command requires approval:", "Hardware / production safety guard");
-        if (reasonDlg.ShowDialog() != true) return;
+        if (_commands.Count == 0)
+        {
+            ToastRequested?.Invoke("请先至少创建一条原子指令后再组合流程");
+            return;
+        }
+        var nameDlg = new TextPromptDialog("新建组合流程", "流程名称（如 daily-healthcheck）:");
+        if (nameDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(nameDlg.Value)) return;
+        string available = string.Join(", ", _commands.Select(c => c.Name));
+        var stepsDlg = new TextPromptDialog("步骤编排", $"按执行顺序填写原子指令名（逗号分隔，可选：{available}）:", _commands[0].Name);
+        if (stepsDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(stepsDlg.Value)) return;
+        var descDlg = new TextPromptDialog("流程说明", "简短描述此组合流程的用途:", "一键例行巡检");
+        if (descDlg.ShowDialog() != true) return;
 
+        var stepNames = stepsDlg.Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var steps = new List<Dictionary<string, object?>>();
+        foreach (string sn in stepNames)
+        {
+            var matched = _commands.FirstOrDefault(c => c.Name.Equals(sn, StringComparison.OrdinalIgnoreCase) || c.Id == sn);
+            if (matched is not null)
+                steps.Add(new Dictionary<string, object?> { ["command_id"] = matched.Id, ["stop_on_error"] = true });
+        }
+        if (steps.Count == 0)
+        {
+            ToastRequested?.Invoke("未匹配到有效的原子指令名称");
+            return;
+        }
+
+        try
+        {
+            await _client.CallRawAsync("cmd.playbook_add", new Dictionary<string, object?>
+            {
+                ["name"] = nameDlg.Value.Trim(),
+                ["description"] = descDlg.Value.Trim(),
+                ["steps"] = steps
+            });
+            ToastRequested?.Invoke($"已创建组合流程「{nameDlg.Value.Trim()}」");
+            await RefreshAsync();
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"创建流程失败: {ex.Message}"); }
+    }
+
+    private async void OnAddPolicyClick()
+    {
+        if (_client is null) return;
+        var patDlg = new TextPromptDialog("新建安全策略规则", "要匹配的命令前缀或关键字（如 ros2 topic pub）:");
+        if (patDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(patDlg.Value)) return;
+        var reasonDlg = new TextPromptDialog("拦截说明", "需要人工确认的原因:", "生产/硬件安全保护");
+        if (reasonDlg.ShowDialog() != true) return;
+        await SavePolicyRuleAsync(patDlg.Value.Trim(), "high_risk", reasonDlg.Value.Trim());
+    }
+
+    private async void OnQuickAddPolicyClick(object sender, RoutedEventArgs e)
+    {
+        string pat = PolicyPatternBox.Text.Trim();
+        if (string.IsNullOrEmpty(pat))
+        {
+            ToastRequested?.Invoke("请输入命令前缀或匹配关键字");
+            return;
+        }
+        string risk = (PolicyRiskCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "high_risk";
+        string reason = PolicyReasonBox.Text.Trim();
+        await SavePolicyRuleAsync(pat, risk, reason);
+        PolicyPatternBox.Clear();
+        PolicyReasonBox.Clear();
+    }
+
+    private async Task SavePolicyRuleAsync(string pattern, string riskLevel, string reason)
+    {
+        if (_client is null) return;
         try
         {
             await _client.CallRawAsync("cmd.policy_add", new Dictionary<string, object?>
             {
-                ["pattern"] = patDlg.Value.Trim(),
-                ["risk_level"] = "high_risk",
-                ["reason"] = reasonDlg.Value.Trim()
+                ["pattern"] = pattern,
+                ["risk_level"] = riskLevel,
+                ["reason"] = reason
             });
-            ToastRequested?.Invoke("Added high-risk policy rule");
+            ToastRequested?.Invoke($"已添加策略规则「{pattern}」");
             await RefreshAsync();
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"Add rule failed: {ex.Message}"); }
+        catch (Exception ex) { ToastRequested?.Invoke($"添加规则失败: {ex.Message}"); }
     }
 
     private void OnHideOutputClick(object sender, RoutedEventArgs e) => OutputCard.Visibility = Visibility.Collapsed;

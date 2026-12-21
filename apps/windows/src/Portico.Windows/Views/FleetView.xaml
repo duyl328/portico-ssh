@@ -45,11 +45,11 @@
                                 Background="{DynamicResource SurfaceAltBgBrush}" Margin="0,0,12,0" VerticalAlignment="Center">
                             <controls:CrispIcon Kind="Key" IconSize="17" Foreground="{DynamicResource GpuAccentBrush}"/>
                         </Border>
-                        <StackPanel VerticalAlignment="Center">
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
                             <TextBlock Text="Windows DPAPI 加密密钥库已自动就绪" FontSize="13" FontWeight="Medium"
                                        Foreground="{DynamicResource TextPrimaryBrush}"/>
                             <TextBlock Text="私钥直接读入内存，通过 Named Pipe 隔离单密钥注入，全程零明文落盘" FontSize="11.5"
-                                       Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+                                       Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                         </StackPanel>
                     </DockPanel>
                 </Border>

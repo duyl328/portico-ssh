@@ -3,19 +3,25 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using Portico.Windows.Controls;
 using Portico.Windows.Models;
+using Portico.Windows.Services;
 
 namespace Portico.Windows.Views;
 
 public partial class HostDetailView : UserControl
 {
+    private DaemonClient? _client;
     private HostItem? _host;
+    private string? _lastHostId;
     private List<HostItem> _allHosts = new();
     private FingerprintMismatchInfo? _mismatch;
     private HostItem? _matchedSibling;
     private bool _specsExpanded;
 
     public event Action<HostItem>? AuthRequested;
+    public event Action<HostItem>? AuthResolvedRequested;
+    public event Action<HostItem>? VaultUnlockRequested;
     public event Action<HostItem>? ProbeEndpointsRequested;
     public event Action<HostItem, string>? LockEndpointRequested;
     public event Action<HostItem, string, string>? CloneForFingerprintRequested;
@@ -31,11 +37,22 @@ public partial class HostDetailView : UserControl
         InitializeComponent();
     }
 
+    public void Attach(DaemonClient client) => _client = client;
+
     public void UpdateHost(HostItem? host, HostSnapshot? snap, List<HostItem>? allHosts = null)
     {
+        bool switchedHost = host is not null && !string.Equals(_lastHostId, host.Id, StringComparison.OrdinalIgnoreCase);
         _host = host;
+        _lastHostId = host?.Id;
         if (allHosts is not null) _allHosts = allHosts;
         if (host is null) return;
+
+        if (switchedHost)
+        {
+            GuidancePasswordBox.Clear();
+            TxtGuidanceInlineError.Text = "";
+            TxtGuidanceInlineError.Visibility = Visibility.Collapsed;
+        }
 
         RenderAlerts(host, snap);
         RenderSpecsCard(host, snap);
@@ -48,6 +65,27 @@ public partial class HostDetailView : UserControl
     private void RenderAlerts(HostItem host, HostSnapshot? snap)
     {
         _mismatch = FingerprintMismatchInfo.Parse(snap?.Error);
+        if (snap?.AuthGuidance is not null)
+        {
+            var g = snap.AuthGuidance;
+            FingerprintCard.Visibility = Visibility.Collapsed;
+            ErrorBanner.Visibility = Visibility.Collapsed;
+            AuthGuidanceCard.Visibility = Visibility.Visible;
+
+            string target = $"{host.Username}@{DisplayFormatters.PrimaryEndpointLabel(host)}";
+            IconGuidance.Kind = g.VaultLocked ? "Lock" : "Key";
+            TxtGuidanceTitle.Text = g.VaultLocked ? "密钥库已锁定，解锁后可自动连接" : $"需要验证身份 · {target}";
+            TxtGuidanceSummary.Text = DisplayFormatters.FormatAuthGuidanceSummary(g);
+            BtnGuidanceUnlockVault.Visibility = g.VaultLocked ? Visibility.Visible : Visibility.Collapsed;
+            BtnGuidanceOnePassword.Visibility = g.OnePasswordAgentAvailable ? Visibility.Visible : Visibility.Collapsed;
+            DotGuidanceOpMatched.Visibility = g.OnePasswordKeyMatched ? Visibility.Visible : Visibility.Collapsed;
+            TxtGuidanceOnePassword.Text = g.OnePasswordKeyMatched
+                ? "使用 1Password 匹配密钥授权连接"
+                : "使用 1Password SSH Agent 授权连接";
+            return;
+        }
+
+        AuthGuidanceCard.Visibility = Visibility.Collapsed;
         if (_mismatch is not null)
         {
             ErrorBanner.Visibility = Visibility.Collapsed;
@@ -218,6 +256,19 @@ public partial class HostDetailView : UserControl
         {
             StorageLegendPanel.Children.Add(BuildLegendLine((Brush)FindResource("RingTrackBrush"), "磁盘 -"));
         }
+
+        // Live Network Bandwidth Strip (matches macOS HostTelemetrySection)
+        if (snap?.Network is not null)
+        {
+            TelemetryNetStrip.Visibility = Visibility.Visible;
+            TxtNetRxSpeed.Text = DisplayFormatters.FormatNetworkSpeed(snap.Network.RxBytesPerSec);
+            TxtNetTxSpeed.Text = DisplayFormatters.FormatNetworkSpeed(snap.Network.TxBytesPerSec);
+            TxtNetTotals.Text = $"累计 ↓{DisplayFormatters.FormatBytes(snap.Network.RxBytesTotal)} · ↑{DisplayFormatters.FormatBytes(snap.Network.TxBytesTotal)}";
+        }
+        else
+        {
+            TelemetryNetStrip.Visibility = Visibility.Collapsed;
+        }
     }
 
     private StackPanel BuildLegendLine(Brush dotBrush, string text)
@@ -227,7 +278,7 @@ public partial class HostDetailView : UserControl
         sp.Children.Add(new System.Windows.Controls.TextBlock
         {
             Text = text,
-            FontSize = 11,
+            FontSize = 12,
             FontFamily = (FontFamily)FindResource("MonoFont"),
             Foreground = (Brush)FindResource("TextSecondaryBrush"),
             TextTrimming = TextTrimming.CharacterEllipsis
@@ -256,7 +307,7 @@ public partial class HostDetailView : UserControl
             var right = new System.Windows.Controls.TextBlock
             {
                 Text = $"{DisplayFormatters.FormatBytes(d.UsedBytes)} / {DisplayFormatters.FormatBytes(d.TotalBytes)} · 可用 {DisplayFormatters.FormatBytes(free)} ({d.Percent:F0}%)",
-                FontSize = 11,
+                FontSize = 11.5,
                 FontFamily = (FontFamily)FindResource("MonoFont"),
                 Foreground = (Brush)FindResource("TextSecondaryBrush")
             };
@@ -285,6 +336,8 @@ public partial class HostDetailView : UserControl
     private void RenderProfileAndWorkspaces(HostItem host)
     {
         ProfilePanel.Children.Clear();
+        if (!string.IsNullOrWhiteSpace(host.ProxyJump))
+            AddKeyValue(ProfilePanel, "跳板机", host.ProxyJump, mono: true);
         if (!string.IsNullOrWhiteSpace(host.Profile.Hardware)) AddKeyValue(ProfilePanel, "硬件", host.Profile.Hardware);
         if (!string.IsNullOrWhiteSpace(host.Profile.Purpose)) AddKeyValue(ProfilePanel, "用途", host.Profile.Purpose);
         if (!string.IsNullOrWhiteSpace(host.Profile.WorkDir)) AddKeyValue(ProfilePanel, "工作目录", host.Profile.WorkDir, mono: true);
@@ -371,6 +424,23 @@ public partial class HostDetailView : UserControl
                     VerticalAlignment = VerticalAlignment.Center
                 });
             }
+            var btnCopySsh = new System.Windows.Controls.Button
+            {
+                Content = "SSH",
+                ToolTip = "复制该入口的 SSH 命令（多入口/同 IP 自动隔离 known_hosts）",
+                Style = (Style)FindResource("SecondaryButton"),
+                Padding = new Thickness(7, 2.5, 7, 2.5),
+                FontSize = 10.5,
+                Margin = new Thickness(0, 0, 5, 0)
+            };
+            btnCopySsh.Click += (_, _) =>
+            {
+                string cmd = DisplayFormatters.FormatSshCommand(host, snap, _allHosts, ep);
+                Clipboard.SetText(cmd);
+                ToastRequested?.Invoke($"已复制：{cmd}");
+            };
+            right.Children.Add(btnCopySsh);
+
             var btnLock = new System.Windows.Controls.Button
             {
                 Content = ep.Locked ? "解锁" : "锁定",
@@ -396,7 +466,7 @@ public partial class HostDetailView : UserControl
             });
             left.Children.Add(new System.Windows.Controls.TextBlock
             {
-                Text = $"{ep.Address}:{ep.Port}", FontSize = 11, FontFamily = (FontFamily)FindResource("MonoFont"),
+                Text = $"{ep.Address}:{ep.Port}", FontSize = 11.5, FontFamily = (FontFamily)FindResource("MonoFont"),
                 Foreground = (Brush)FindResource("TextSecondaryBrush")
             });
             dock.Children.Add(left);
@@ -443,6 +513,95 @@ public partial class HostDetailView : UserControl
     }
 
     private void OnAuthClick(object sender, RoutedEventArgs e) { if (_host is not null) AuthRequested?.Invoke(_host); }
+    private void OnGuidanceRetryClick(object sender, RoutedEventArgs e) { if (_host is not null) AuthResolvedRequested?.Invoke(_host); }
+    private void OnGuidanceUnlockVaultClick(object sender, RoutedEventArgs e) { if (_host is not null) VaultUnlockRequested?.Invoke(_host); }
+
+    private void OnGuidancePasswordKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+            OnGuidancePasswordConnectClick(sender, e);
+    }
+
+    private async void OnGuidancePasswordConnectClick(object sender, RoutedEventArgs e)
+    {
+        if (_host is null || _client is null) return;
+        string pwd = GuidancePasswordBox.Password;
+        if (string.IsNullOrEmpty(pwd))
+        {
+            TxtGuidanceInlineError.Text = "请输入登录密码";
+            TxtGuidanceInlineError.Visibility = Visibility.Visible;
+            return;
+        }
+        BtnGuidanceLogin.IsEnabled = false;
+        BtnGuidanceLogin.Content = "连接中…";
+        TxtGuidanceInlineError.Visibility = Visibility.Collapsed;
+        try
+        {
+            await _client.CallRawAsync("host.connect_with_password", new Dictionary<string, object?>
+            {
+                ["host"] = _host.Id,
+                ["password"] = pwd,
+                ["save_mode"] = ChkGuidanceEnrollKey.IsChecked == true ? "enroll_key" : "save_password"
+            }, TimeSpan.FromSeconds(35));
+            GuidancePasswordBox.Clear();
+            ToastRequested?.Invoke($"已通过身份验证并连接「{_host.Name}」");
+            AuthResolvedRequested?.Invoke(_host);
+        }
+        catch (Exception ex)
+        {
+            TxtGuidanceInlineError.Text = ex.Message;
+            TxtGuidanceInlineError.Visibility = Visibility.Visible;
+        }
+        finally
+        {
+            BtnGuidanceLogin.IsEnabled = true;
+            BtnGuidanceLogin.Content = "验证并连接";
+        }
+    }
+
+    private async void OnGuidanceOnePasswordClick(object sender, RoutedEventArgs e)
+    {
+        if (_host is null || _client is null) return;
+        BtnGuidanceOnePassword.IsEnabled = false;
+        TxtGuidanceOnePassword.Text = "正在等待 1Password 授权…";
+        TxtGuidanceInlineError.Visibility = Visibility.Collapsed;
+        try
+        {
+            var res = await _client.CallRawAsync("host.auto_auth", new Dictionary<string, object?>
+            {
+                ["host"] = _host.Id,
+                ["allow_interactive_agent"] = true,
+                ["auto_bind"] = true,
+                ["enroll_dedicated_key"] = ChkGuidanceEnrollKey.IsChecked == true,
+                ["trust_new_fingerprint"] = true
+            }, TimeSpan.FromSeconds(60));
+            bool ok = res?["authenticated"]?.GetValue<bool>() == true;
+            if (ok)
+            {
+                ToastRequested?.Invoke($"已通过 1Password 验证并连接「{_host.Name}」");
+                AuthResolvedRequested?.Invoke(_host);
+            }
+            else
+            {
+                string err = res?["error"]?.GetValue<string>()
+                    ?? res?["guidance"]?["summary"]?.GetValue<string>()
+                    ?? "1Password 授权未匹配或已取消";
+                TxtGuidanceInlineError.Text = err;
+                TxtGuidanceInlineError.Visibility = Visibility.Visible;
+            }
+        }
+        catch (Exception ex)
+        {
+            TxtGuidanceInlineError.Text = ex.Message;
+            TxtGuidanceInlineError.Visibility = Visibility.Visible;
+        }
+        finally
+        {
+            BtnGuidanceOnePassword.IsEnabled = true;
+            TxtGuidanceOnePassword.Text = "使用 1Password 授权连接";
+        }
+    }
+
     private void OnProbeEndpointsClick(object sender, RoutedEventArgs e) { if (_host is not null) ProbeEndpointsRequested?.Invoke(_host); }
     private void OnSwitchSiblingClick(object sender, RoutedEventArgs e) { if (_matchedSibling is not null) SwitchHostRequested?.Invoke(_matchedSibling.Id); }
 

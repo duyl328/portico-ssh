@@ -1,22 +1,22 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <!-- Norn-Inspired Windows Dark Palette (Deep Charcoal Outer Frame + Opaque Floating Cards) -->
-    <Color x:Key="WindowBgColor">#111317</Color>
-    <Color x:Key="SidebarBgColor">#1A1C22</Color>
-    <Color x:Key="WorkspaceBgColor">#1A1C22</Color>
-    <Color x:Key="SurfaceBgColor">#22252D</Color>
-    <Color x:Key="SurfaceAltBgColor">#282C35</Color>
-    <Color x:Key="SurfaceHoverColor">#2C303A</Color>
-    <Color x:Key="SurfaceSelectedColor">#323743</Color>
+    <!-- Commercial Norn + macOS Dark Surface Ladder -->
+    <Color x:Key="WindowBgColor">#0E1014</Color>
+    <Color x:Key="SidebarBgColor">#15181E</Color>
+    <Color x:Key="WorkspaceBgColor">#171A21</Color>
+    <Color x:Key="SurfaceBgColor">#1E222B</Color>
+    <Color x:Key="SurfaceAltBgColor">#242934</Color>
+    <Color x:Key="SurfaceHoverColor">#282E3B</Color>
+    <Color x:Key="SurfaceSelectedColor">#2F3645</Color>
     <Color x:Key="NavHoverColor">#10FFFFFF</Color>
     <Color x:Key="NavActiveColor">#1AFFFFFF</Color>
-    <Color x:Key="BorderSubtleColor">#19FFFFFF</Color>
-    <Color x:Key="BorderStrongColor">#2BFFFFFF</Color>
+    <Color x:Key="BorderSubtleColor">#16FFFFFF</Color>
+    <Color x:Key="BorderStrongColor">#2EFFFFFF</Color>
     <Color x:Key="RingTrackColor">#1AFFFFFF</Color>
 
     <Color x:Key="TextPrimaryColor">#EEF0F4</Color>
-    <Color x:Key="TextSecondaryColor">#9CA3AF</Color>
-    <Color x:Key="TextMutedColor">#707785</Color>
+    <Color x:Key="TextSecondaryColor">#B0B8C5</Color>
+    <Color x:Key="TextMutedColor">#8C95A6</Color>
 
     <Color x:Key="PrimaryBtnBgColor">#F1F2F5</Color>
     <Color x:Key="PrimaryBtnHoverColor">#DCE0E8</Color>
