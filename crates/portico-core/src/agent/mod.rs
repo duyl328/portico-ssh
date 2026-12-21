@@ -27,7 +27,7 @@ Prefer registered `portico` MCP tools when available; otherwise run `{portico_bi
 
 ## Workflow (Minimal Tokens)
 1. **Fleet status first**: `portico_overview` / `ai overview` (online status, RTT, CPU/Mem/Disk/GPU/Docker, alerts).
-2. **Host context before actions**: `portico_inspect` / `ai inspect <host>` (reads `profile.cautions`, `workspaces`, and `atomic_commands`).
+2. **Host context before actions**: `portico_inspect` / `ai inspect <host> [--full-containers]` (reads `profile.cautions`, `workspaces`, and `atomic_commands`).
 3. **Remote Ops & Diagnostics**:
    - Service/container + compacted logs: `portico_service` / `ai service <host> <svc>`
    - Saved user recipes: `portico_run_atomic` / `ai run-atomic <host> <name> -p k=v`
@@ -41,7 +41,7 @@ Prefer registered `portico` MCP tools when available; otherwise run `{portico_bi
 5. **Agent-First Review & Safety Fuse**:
    - Portico delegates routine review to YOU (the user's host Agent). Before any mutating, destructive, `sudo`, or physical-hardware (`ros2`) action, check `profile.cautions`, assess blast radius, and confirm with the user if risky or ambiguous.
    - If Portico's local safety fuse returns `pending_approval` + `approval_id`, wait for user approval (Touch ID / Desktop / CLI) and never bypass rejections.
-   - If `truncated: true`, paginate only what you need via `portico_read_output(output_ref)`.
+   - If `truncated: true`, paginate only what you need via `portico_read_output(output_ref)` / `ai read-output <output_ref>`.
 "#
     )
 }
@@ -125,8 +125,10 @@ fn candidate_agents(home: &Path) -> Vec<AgentSpec> {
                 .join("portico")
                 .join("SKILL.md"),
             legacy_skill_dirs: Vec::new(),
-            mcp_config_path: None,
-            mcp_kind: McpConfigKind::None,
+            mcp_config_path: Some(
+                home.join(".gemini").join("config").join("mcp_config.json"),
+            ),
+            mcp_kind: McpConfigKind::JsonMcpServers,
         },
         AgentSpec {
             id: "opencode",
@@ -450,6 +452,9 @@ fn upsert_json_mcp(path: &Path, portico_bin: &str) -> CoreResult<bool> {
 
 fn remove_json_mcp(path: &Path) -> CoreResult<bool> {
     let raw = std::fs::read_to_string(path)?;
+    if raw.trim().is_empty() {
+        return Ok(false);
+    }
     let mut root: Value = serde_json::from_str(&raw)?;
     let removed = root
         .as_object_mut()
@@ -533,5 +538,88 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&claude_json).unwrap()).unwrap();
         assert!(json_final["mcpServers"]["existing"].is_object());
         assert!(json_final["mcpServers"].get("portico").is_none());
+    }
+
+    #[test]
+    fn antigravity_install_and_uninstall_manages_mcp_config_including_empty_file() {
+        let home = tempdir().unwrap();
+        let gemini_cfg_dir = home.path().join(".gemini").join("config");
+        std::fs::create_dir_all(&gemini_cfg_dir).unwrap();
+        let mcp_cfg = gemini_cfg_dir.join("mcp_config.json");
+        // Reproduce a 0-byte empty mcp_config.json as present on real machines.
+        std::fs::write(&mcp_cfg, "").unwrap();
+
+        let detected = detect_agents(home.path());
+        let agy = detected
+            .iter()
+            .find(|a| a.id == "antigravity")
+            .expect("antigravity agent spec missing");
+        assert!(agy.detected);
+        assert_eq!(
+            agy.mcp_config_path.as_deref(),
+            Some(mcp_cfg.to_string_lossy().as_ref())
+        );
+        assert!(!agy.mcp_installed);
+
+        // Uninstalling against an empty mcp_config.json must not fail.
+        let pre_un = uninstall_agents(home.path(), &["antigravity".into()]).unwrap();
+        assert!(pre_un.results.is_empty());
+
+        // Install into Antigravity should write both SKILL.md and mcp_config.json.
+        let report1 = install_agents(
+            home.path(),
+            "/usr/local/bin/portico",
+            &["antigravity".into()],
+            true,
+        )
+        .unwrap();
+        assert_eq!(report1.results.len(), 1);
+        assert!(report1.results[0].skill_updated);
+        assert!(report1.results[0].mcp_updated);
+        assert!(gemini_cfg_dir
+            .join("skills")
+            .join("portico")
+            .join("SKILL.md")
+            .is_file());
+
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_cfg).unwrap()).unwrap();
+        assert_eq!(
+            parsed["mcpServers"]["portico"]["command"],
+            "/usr/local/bin/portico"
+        );
+        assert_eq!(parsed["mcpServers"]["portico"]["args"], json!(["mcp"]));
+
+        // Detect reports MCP installed and second install is strictly idempotent.
+        let detected_after = detect_agents(home.path());
+        let agy_after = detected_after
+            .iter()
+            .find(|a| a.id == "antigravity")
+            .unwrap();
+        assert!(agy_after.skill_installed);
+        assert!(agy_after.mcp_installed);
+
+        let report2 = install_agents(
+            home.path(),
+            "/usr/local/bin/portico",
+            &["antigravity".into()],
+            true,
+        )
+        .unwrap();
+        assert!(!report2.results[0].skill_updated);
+        assert!(!report2.results[0].mcp_updated);
+
+        // Preserve unrelated user MCP servers on uninstall.
+        let mut with_other = parsed;
+        with_other["mcpServers"]["other"] = json!({"command": "other-mcp"});
+        std::fs::write(&mcp_cfg, serde_json::to_vec_pretty(&with_other).unwrap()).unwrap();
+
+        let un = uninstall_agents(home.path(), &["antigravity".into()]).unwrap();
+        assert_eq!(un.results.len(), 1);
+        assert!(un.results[0].mcp_updated);
+        let final_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_cfg).unwrap()).unwrap();
+        assert!(final_json["mcpServers"].get("portico").is_none());
+        assert!(final_json["mcpServers"]["other"].is_object());
     }
 }

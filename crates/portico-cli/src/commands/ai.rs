@@ -38,6 +38,9 @@ pub enum AiAction {
         host: String,
         #[arg(long)]
         no_refresh: bool,
+        /// Include full container objects instead of compact summaries
+        #[arg(long)]
+        full_containers: bool,
     },
     /// Intent-level remote service check (Docker -> systemd -> brew -> launchd -> process + errors)
     Service { host: String, service: String },
@@ -198,9 +201,20 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 .await?;
             emit_ai(&res, pretty)
         }
-        AiAction::Inspect { host, no_refresh } => {
+        AiAction::Inspect {
+            host,
+            no_refresh,
+            full_containers,
+        } => {
             let res: AiHostInspect = client
-                .call("ai.inspect", json!({ "host": host, "refresh": !no_refresh }))
+                .call(
+                    "ai.inspect",
+                    json!({
+                        "host": host,
+                        "refresh": !no_refresh,
+                        "full_containers": full_containers
+                    }),
+                )
                 .await?;
             emit_ai(&res, pretty)
         }
@@ -475,4 +489,41 @@ fn parse_kv_params(items: &[String]) -> CliResult<BTreeMap<String, String>> {
         map.insert(k.trim().to_string(), v.to_string());
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use crate::{Cli, Command};
+
+    use super::AiAction;
+
+    #[test]
+    fn inspect_cli_parses_full_containers_flag() {
+        let parsed = Cli::try_parse_from([
+            "portico",
+            "ai",
+            "inspect",
+            "prod-jp",
+            "--no-refresh",
+            "--full-containers",
+        ])
+        .unwrap();
+        match parsed.command {
+            Command::Ai(ai) => match ai.action {
+                AiAction::Inspect {
+                    host,
+                    no_refresh,
+                    full_containers,
+                } => {
+                    assert_eq!(host, "prod-jp");
+                    assert!(no_refresh);
+                    assert!(full_containers);
+                }
+                other => panic!("unexpected ai action: {other:?}"),
+            },
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
 }
