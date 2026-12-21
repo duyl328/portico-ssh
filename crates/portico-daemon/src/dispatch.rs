@@ -112,6 +112,20 @@ async fn dispatch_inner(
     if method.starts_with("tunnel.") {
         return crate::tunnel_dispatch::dispatch(state, method, params).await;
     }
+    if matches!(method, "remote.cp" | "remote.sync") {
+        let started = std::time::Instant::now();
+        let ps = params.clone();
+        let res = crate::sync_dispatch::dispatch(state, method, params).await;
+        crate::activity_hook::record_ai_rpc_call(
+            state,
+            method,
+            &ps,
+            &res,
+            started.elapsed().as_millis() as u64,
+        )
+        .await;
+        return res;
+    }
     if matches!(
         method,
         "ai.session_register"

@@ -4,17 +4,17 @@ use std::time::{Duration, Instant};
 
 use portico_core::CoreError;
 use portico_core::ai::{ApprovalWaitOutcome, classify_command};
-use portico_core::ai::remote_dev::{resolve_workspace_and_path, wrap_command_with_context};
-use portico_core::ai::remote_dev_win::wrap_win_command_with_context;
+use portico_core::ai::remote_dev::{resolve_workspace_and_path, wrap_command_with_env};
+use portico_core::ai::remote_dev_win::wrap_win_command_with_env;
 use portico_core::sftp::open_exec_channel_for_host;
 use portico_core::ssh::resolve_host_auth;
 use portico_protocol::{
-    AiAsyncJobStartRequest, AiAsyncJobStatus, AiExecStatus, ApprovalState, RiskLevel,
+    AiAsyncJobStartRequest, AiAsyncJobStatus, AiExecStatus, ApprovalState, Host, RiskLevel,
 };
 use russh::ChannelMsg;
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -32,8 +32,11 @@ struct AsyncJobEntry {
     finished_elapsed_ms: Option<u64>,
     running: bool,
     exit_code: Option<i32>,
+    timed_out: bool,
     lines: Vec<String>,
     pending_line: String,
+    raw_stdout: Vec<u8>,
+    raw_stderr: Vec<u8>,
     error_reason: Option<String>,
     handle: Option<JoinHandle<()>>,
 }
@@ -284,25 +287,57 @@ async fn handle_start(
         None
     };
     let exec_cmd = if is_host_windows(state, &host).await {
-        wrap_win_command_with_context(
+        wrap_win_command_with_env(
             &req.command,
             ctx.as_ref().and_then(|c| c.cwd.as_deref()),
             ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
+            &req.env,
         )
     } else {
-        wrap_command_with_context(
+        wrap_command_with_env(
             &req.command,
             ctx.as_ref().and_then(|c| c.cwd.as_deref()),
             ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
+            &req.env,
         )
     };
     let timeout = Duration::from_secs(req.timeout_secs.unwrap_or(900).clamp(5, 3600));
+    let (job_id, _done) = spawn_streaming_job(state, &host, &exec_cmd, eval.risk, timeout).await?;
+
+    Ok(AiAsyncJobStatus {
+        job_id,
+        host: host.name,
+        status: AiExecStatus::Ok,
+        risk: eval.risk,
+        running: true,
+        exit_code: None,
+        elapsed_ms: 0,
+        cursor: 0,
+        next_cursor: 0,
+        total_lines: 0,
+        lines: Vec::new(),
+        approval_id: req.approval_id,
+        reason: None,
+        action_hint: Some("Poll incremental output via `portico_exec_poll` / `exec.poll` with job_id and cursor=next_cursor.".into()),
+    })
+}
+
+/// Spawns a streaming background SSH exec job registered in `state.async_jobs`, returning
+/// `(job_id, done_notify)` so callers can either detach immediately (`exec.start`) or wait
+/// briefly and auto-promote to async if still running (`exec.run` with `auto_async=true`).
+pub(crate) async fn spawn_streaming_job(
+    state: &Arc<DaemonState>,
+    host: &Host,
+    exec_cmd: &str,
+    risk: RiskLevel,
+    timeout: Duration,
+) -> Result<(String, Arc<Notify>), CoreError> {
     let auth = {
         let vault = state.vault.read().await;
-        resolve_host_auth(&host, &vault)?
+        resolve_host_auth(host, &vault)?
     };
     let mut channel =
-        open_exec_channel_for_host(&host, &state.ssh_pool, &auth, Duration::from_secs(15)).await?;
+        open_exec_channel_for_host(host, &state.ssh_pool, &auth, Duration::from_secs(15)).await?;
     channel
         .exec(true, exec_cmd.as_bytes())
         .await
@@ -311,6 +346,8 @@ async fn handle_start(
     let job_id = format!("job_{}", &Uuid::new_v4().simple().to_string()[..8]);
     let job_id_bg = job_id.clone();
     let state_bg = Arc::clone(state);
+    let done_notify = Arc::new(Notify::new());
+    let done_bg = Arc::clone(&done_notify);
 
     {
         let mut map = state.async_jobs.jobs.lock().await;
@@ -329,13 +366,16 @@ async fn handle_start(
             AsyncJobEntry {
                 job_id: job_id.clone(),
                 host: host.name.clone(),
-                risk: eval.risk,
+                risk,
                 started: Instant::now(),
                 finished_elapsed_ms: None,
                 running: true,
                 exit_code: None,
+                timed_out: false,
                 lines: Vec::new(),
                 pending_line: String::new(),
+                raw_stdout: Vec::new(),
+                raw_stderr: Vec::new(),
                 error_reason: None,
                 handle: None,
             },
@@ -359,10 +399,23 @@ async fn handle_start(
                 break;
             };
             match msg {
-                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                ChannelMsg::Data { data } => {
                     let text = String::from_utf8_lossy(&data);
                     let mut map = state_bg.async_jobs.jobs.lock().await;
                     if let Some(entry) = map.get_mut(&job_id_bg) {
+                        if entry.raw_stdout.len() < 2 * 1024 * 1024 {
+                            entry.raw_stdout.extend_from_slice(&data);
+                        }
+                        push_streaming_text(entry, &text);
+                    }
+                }
+                ChannelMsg::ExtendedData { data, ext } => {
+                    let text = String::from_utf8_lossy(&data);
+                    let mut map = state_bg.async_jobs.jobs.lock().await;
+                    if let Some(entry) = map.get_mut(&job_id_bg) {
+                        if ext == 1 && entry.raw_stderr.len() < 2 * 1024 * 1024 {
+                            entry.raw_stderr.extend_from_slice(&data);
+                        }
                         push_streaming_text(entry, &text);
                     }
                 }
@@ -375,21 +428,29 @@ async fn handle_start(
             }
         }
 
-        let mut map = state_bg.async_jobs.jobs.lock().await;
-        if let Some(entry) = map.get_mut(&job_id_bg) {
-            if !entry.pending_line.trim().is_empty() {
-                let tail = std::mem::take(&mut entry.pending_line);
-                if entry.lines.len() < MAX_LINES_PER_JOB {
-                    entry.lines.push(tail);
+        if timed_out {
+            let _ = channel.close().await;
+        }
+
+        {
+            let mut map = state_bg.async_jobs.jobs.lock().await;
+            if let Some(entry) = map.get_mut(&job_id_bg) {
+                if !entry.pending_line.trim().is_empty() {
+                    let tail = std::mem::take(&mut entry.pending_line);
+                    if entry.lines.len() < MAX_LINES_PER_JOB {
+                        entry.lines.push(tail);
+                    }
+                }
+                entry.running = false;
+                entry.exit_code = exit_code;
+                entry.timed_out = timed_out;
+                entry.finished_elapsed_ms = Some(entry.started.elapsed().as_millis() as u64);
+                if timed_out {
+                    entry.error_reason = Some(format!("timed out after {}s", timeout.as_secs()));
                 }
             }
-            entry.running = false;
-            entry.exit_code = exit_code;
-            entry.finished_elapsed_ms = Some(entry.started.elapsed().as_millis() as u64);
-            if timed_out {
-                entry.error_reason = Some(format!("timed out after {}s", timeout.as_secs()));
-            }
         }
+        done_bg.notify_waiters();
     });
 
     {
@@ -399,22 +460,38 @@ async fn handle_start(
         }
     }
 
-    Ok(AiAsyncJobStatus {
-        job_id,
-        host: host.name,
-        status: AiExecStatus::Ok,
-        risk: eval.risk,
-        running: true,
-        exit_code: None,
-        elapsed_ms: 0,
-        cursor: 0,
-        next_cursor: 0,
-        total_lines: 0,
-        lines: Vec::new(),
-        approval_id: req.approval_id,
-        reason: None,
-        action_hint: Some("Poll incremental output via `portico_exec_poll` / `exec.poll` with job_id and cursor=next_cursor.".into()),
-    })
+    Ok((job_id, done_notify))
+}
+
+/// Removes and returns raw `(stdout, stderr, exit_code, timed_out)` if `job_id` has already finished.
+pub(crate) async fn take_finished_output(
+    state: &Arc<DaemonState>,
+    job_id: &str,
+) -> Option<(String, String, Option<u32>, bool)> {
+    let mut map = state.async_jobs.jobs.lock().await;
+    if map.get(job_id).map(|e| !e.running).unwrap_or(false) {
+        let entry = map.remove(job_id)?;
+        return Some((
+            String::from_utf8_lossy(&entry.raw_stdout).into_owned(),
+            String::from_utf8_lossy(&entry.raw_stderr).into_owned(),
+            entry.exit_code.map(|c| c as u32),
+            entry.timed_out,
+        ));
+    }
+    None
+}
+
+/// Snapshots buffered lines for a still-running job without mutating its cursor state.
+pub(crate) async fn snapshot_running_job(
+    state: &Arc<DaemonState>,
+    job_id: &str,
+    max_lines: usize,
+) -> Option<(Vec<String>, usize)> {
+    let map = state.async_jobs.jobs.lock().await;
+    let entry = map.get(job_id)?;
+    let total = entry.lines.len();
+    let start = total.saturating_sub(max_lines);
+    Some((entry.lines[start..total].to_vec(), total))
 }
 
 async fn handle_poll(

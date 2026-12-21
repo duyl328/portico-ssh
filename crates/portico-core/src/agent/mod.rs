@@ -32,12 +32,11 @@ Prefer registered `portico` MCP tools; otherwise run `{portico_bin} <subcmd>` (o
 3. **Remote Ops & Diagnostics**:
    - Services & logs: `portico_service` / `pssh svc <host> <svc>`; running/autostart: `portico_services` / `pssh services <host>`
    - Saved recipes: `portico_run_atomic` / `pssh run <host> <name> -p k=v`; bookmark via `portico_save_command`
-   - Remote shell (`workspace`/`cwd`/`raw`): `portico_exec` / `pssh exec <host> "<cmd>"`
-   - Long builds/tests: `portico_exec_start` -> `portico_exec_poll(job_id, cursor)` / `pssh start` + `pssh poll`
+   - Remote shell (`workspace`/`cwd`/`env`/`raw`): `portico_exec` / `pssh exec <host> "<cmd>"` (auto-promotes long runs to `status=running` + `job_id`, poll via `portico_exec_poll`)
    - Interactive user shell: `portico_open_terminal` / `pssh open <host>`
 4. **Remote IDE / Dev Bridge** (pass `workspace` when configured):
    - Repo & search: `portico_repo_status`, `portico_fs_search`, `portico_fs_list`, `portico_fs_read` (`content_hash`)
-   - Safe patch & undo: `portico_fs_patch` (`expected_hash`, `.bak`), `portico_fs_undo`
+   - Safe patch & sync: `portico_fs_patch` (`expected_hash`, `.bak`), `portico_fs_undo`, `portico_cp`, `portico_sync` (tar+SFTP, auto-excludes build dirs)
    - Loopback tunnel: `portico_tunnel_open` (`127.0.0.1` + TTL), `portico_tunnel_list`, `portico_tunnel_close`
 5. **Safety Fuse & `sudo` Handover**:
    - Check `profile.cautions` and confirm risky/destructive actions.

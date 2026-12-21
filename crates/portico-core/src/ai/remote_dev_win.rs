@@ -1,5 +1,9 @@
+use std::collections::BTreeMap;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+
+use crate::ai::remote_dev::is_valid_env_key;
 
 /// Encodes an internal Portico PowerShell helper script as UTF-16LE Base64 for
 /// `powershell -OutputFormat Text -EncodedCommand` with UTF-8 stdout forced so Windows
@@ -312,11 +316,22 @@ pub fn wrap_win_command_with_context(
     cwd: Option<&str>,
     env_bootstrap: Option<&str>,
 ) -> String {
+    wrap_win_command_with_env(command, cwd, env_bootstrap, &BTreeMap::new())
+}
+
+pub fn wrap_win_command_with_env(
+    command: &str,
+    cwd: Option<&str>,
+    env_bootstrap: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> String {
     let has_cwd = cwd.map(str::trim).filter(|s| !s.is_empty()).is_some();
     let has_boot = env_bootstrap.map(str::trim).filter(|s| !s.is_empty()).is_some();
+    let has_env = env.keys().any(|k| is_valid_env_key(k));
     let trimmed_cmd = command.trim_start();
     if !has_cwd
         && !has_boot
+        && !has_env
         && (trimmed_cmd.starts_with("powershell -NoProfile -NonInteractive -EncodedCommand ")
             || trimmed_cmd
                 .starts_with("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand "))
@@ -324,6 +339,12 @@ pub fn wrap_win_command_with_context(
         return command.to_string();
     }
     let mut parts = Vec::new();
+    for (k, v) in env {
+        if is_valid_env_key(k) {
+            let escaped = v.replace('\'', "''");
+            parts.push(format!("$env:{k} = '{escaped}'"));
+        }
+    }
     if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(format!("Set-Location -LiteralPath {}", ps_path_expr(dir)));
     }

@@ -9,7 +9,7 @@ use portico_protocol::{
     AiFsPatchRequest, AiFsPatchResponse, AiFsSearchRequest, AiFsSearchResponse, AiFsUndoRequest,
     AiHostInspect, AiHostServicesReport, AiOutputPage, AiRepoStatusResponse, AiRunAtomicRequest,
     AiServiceReport, AiTunnelInfo, AiTunnelOpenRequest, ApprovalHandoverResult, ApprovalRecord,
-    LaunchTerminalInput, LaunchTerminalResult, TerminalApp,
+    LaunchTerminalInput, LaunchTerminalResult, RemoteSyncRequest, RemoteSyncResponse, TerminalApp,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -182,6 +182,9 @@ pub enum RemoteAction {
         cwd: Option<String>,
         #[arg(long)]
         workspace: Option<String>,
+        /// Cross-platform environment variables in `KEY=VALUE` format (repeatable)
+        #[arg(long = "env", short = 'e')]
+        env: Vec<String>,
         #[arg(long, aliases = ["timeout-secs", "timeout"])]
         sample_secs: Option<u64>,
         #[arg(long)]
@@ -189,6 +192,9 @@ pub enum RemoteAction {
         /// Disable structural/spike folding and return exact cleaned lines
         #[arg(long)]
         raw: bool,
+        /// Auto-promote to background async job (`job_id`) if still running after `--sample-secs`
+        #[arg(long)]
+        auto_async: bool,
         /// Exit with the remote command's non-zero exit code (or 1 on error/timeout) after printing JSON
         #[arg(long)]
         propagate_exit_code: bool,
@@ -212,12 +218,36 @@ pub enum RemoteAction {
         cwd: Option<String>,
         #[arg(long)]
         workspace: Option<String>,
+        /// Cross-platform environment variables in `KEY=VALUE` format (repeatable)
+        #[arg(long = "env", short = 'e')]
+        env: Vec<String>,
         #[arg(long, aliases = ["sample-secs", "timeout"])]
         timeout_secs: Option<u64>,
         #[arg(long)]
         approval_id: Option<Uuid>,
         #[arg(long)]
         source: Option<String>,
+    },
+    /// Sync a local directory (or git-changed files) into a remote workspace/dir via compressed SFTP
+    Sync {
+        host: String,
+        local_dir: String,
+        #[arg(long)]
+        workspace: Option<String>,
+        #[arg(long)]
+        remote_dir: Option<String>,
+        /// Optional subpaths relative to `local_dir` (repeatable)
+        #[arg(long = "path", short = 'p')]
+        paths: Vec<String>,
+        /// Additional exclude patterns (repeatable)
+        #[arg(long = "exclude")]
+        exclude: Vec<String>,
+        /// Sync only git-modified and untracked files
+        #[arg(long)]
+        only_git_changed: bool,
+        /// Preview file list without uploading
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Poll incremental stdout/stderr lines from an async job started via `exec-start`
     #[command(alias = "poll")]
@@ -496,15 +526,18 @@ pub async fn run_remote(
             command,
             cwd,
             workspace,
+            env,
             sample_secs,
             max_lines,
             raw,
+            auto_async,
             propagate_exit_code,
             approval_id,
             prompt,
             no_wait,
             source,
         } => {
+            let parsed_env = parse_kv_params(&env)?;
             let mut req = AiExecRequest {
                 host,
                 command,
@@ -513,6 +546,8 @@ pub async fn run_remote(
                 sample_secs,
                 max_lines,
                 raw,
+                env: parsed_env,
+                auto_async: if auto_async { Some(true) } else { None },
                 approval_id,
                 source: source.or_else(|| Some("cli".into())),
                 wait_approval_secs: if prompt || no_wait { Some(0) } else { Some(120) },
@@ -574,15 +609,18 @@ pub async fn run_remote(
             command,
             cwd,
             workspace,
+            env,
             timeout_secs,
             approval_id,
             source,
         } => {
+            let parsed_env = parse_kv_params(&env)?;
             let req = AiAsyncJobStartRequest {
                 host,
                 command,
                 cwd,
                 workspace,
+                env: parsed_env,
                 timeout_secs,
                 approval_id,
                 source: source.or_else(|| Some("cli".into())),
@@ -590,6 +628,31 @@ pub async fn run_remote(
             };
             let res: AiAsyncJobStatus = client
                 .call("exec.start", serde_json::to_value(req)?)
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        RemoteAction::Sync {
+            host,
+            local_dir,
+            workspace,
+            remote_dir,
+            paths,
+            exclude,
+            only_git_changed,
+            dry_run,
+        } => {
+            let req = RemoteSyncRequest {
+                host,
+                local_dir,
+                workspace,
+                remote_dir,
+                paths,
+                exclude,
+                only_git_changed,
+                dry_run,
+            };
+            let res: RemoteSyncResponse = client
+                .call("remote.sync", serde_json::to_value(req)?)
                 .await?;
             emit_ai(&res, pretty)
         }
@@ -894,5 +957,41 @@ mod tests {
 
         let svc_parsed = Cli::try_parse_from(["pssh", "services", "5090"]).unwrap();
         assert!(matches!(svc_parsed.command, Command::Services(_)));
+
+        let env_exec = Cli::try_parse_from([
+            "pssh",
+            "exec",
+            "5090",
+            "cargo test",
+            "-e",
+            "RUST_LOG=debug",
+            "--auto-async",
+        ])
+        .unwrap();
+        assert!(matches!(
+            env_exec.command,
+            Command::Remote(RemoteAction::Exec { ref env, auto_async: true, .. })
+                if env == &vec!["RUST_LOG=debug".to_string()]
+        ));
+
+        let sync_parsed = Cli::try_parse_from([
+            "pssh",
+            "sync",
+            "主 windows",
+            ".",
+            "--workspace",
+            "portico-windows",
+            "--only-git-changed",
+            "--dry-run",
+        ])
+        .unwrap();
+        assert!(matches!(
+            sync_parsed.command,
+            Command::Remote(RemoteAction::Sync {
+                only_git_changed: true,
+                dry_run: true,
+                ..
+            })
+        ));
     }
 }

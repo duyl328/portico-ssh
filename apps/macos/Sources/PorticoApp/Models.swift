@@ -734,6 +734,7 @@ struct AiActivityEntryModel: Codable, Identifiable, Equatable {
     var statusLabel: String {
         switch status {
         case "ok": return "成功"
+        case "running": return "运行中"
         case "pending_approval": return "待审批"
         case "handed_over": return "终端接管"
         case "rejected": return "已拒绝"
@@ -762,6 +763,8 @@ struct AiActivityEntryModel: Codable, Identifiable, Equatable {
         case "tunnel_open", "tunnel.open", "ai.tunnel_open": return "开启隧道"
         case "tunnel_list", "tunnel.list", "ai.tunnel_list": return "隧道列表"
         case "tunnel_close", "tunnel.close", "ai.tunnel_close": return "关闭隧道"
+        case "cp", "remote.cp": return "传输文件"
+        case "sync", "remote.sync": return "同步目录"
         default: return action
         }
     }

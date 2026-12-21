@@ -171,6 +171,8 @@ impl DaemonState {
                 | "fs.patch"
                 | "ai.fs_undo"
                 | "fs.undo"
+                | "remote.cp"
+                | "remote.sync"
         );
         self.in_flight_rpcs.fetch_add(1, Ordering::AcqRel);
         let execs = if is_exec {

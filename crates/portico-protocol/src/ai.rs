@@ -180,6 +180,13 @@ pub struct AiExecRequest {
     /// Skip structural folding and return exact cleaned lines (still bounded by budget/pagination).
     #[serde(default)]
     pub raw: bool,
+    /// Optional cross-platform environment variables injected before running the command.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// When true and the command outlives `sample_secs`, keep it running in the background and
+    /// return `status="running"` with `job_id` + `next_cursor` instead of aborting on timeout.
+    #[serde(default)]
+    pub auto_async: Option<bool>,
     /// If an approval was already granted, caller can supply its approval_id.
     #[serde(default)]
     pub approval_id: Option<Uuid>,
@@ -196,6 +203,7 @@ pub struct AiExecRequest {
 #[serde(rename_all = "snake_case")]
 pub enum AiExecStatus {
     Ok,
+    Running,
     PendingApproval,
     HandedOver,
     Rejected,
@@ -222,6 +230,12 @@ pub struct AiExecResponse {
     /// Optimistic lock hash returned by `ai.fs_read` so callers can pass `expected_hash` to `ai.fs_patch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
+    /// Populated when `status == Running` (auto-promoted from sync exec to background async job).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    /// Next 0-based line cursor to pass to `exec.poll` when `status == Running`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -563,6 +577,9 @@ pub struct AiAsyncJobStartRequest {
     pub cwd: Option<String>,
     #[serde(default)]
     pub workspace: Option<String>,
+    /// Optional cross-platform environment variables injected before running the command.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
     #[serde(default)]
@@ -595,6 +612,67 @@ pub struct AiAsyncJobStatus {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_hint: Option<String>,
+}
+
+/// Request for MCP/CLI single-file or directory upload/download via Portico's SFTP transfer engine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteCpRequest {
+    pub host: String,
+    /// `"upload"` (local -> remote) or `"download"` (remote -> local).
+    pub direction: String,
+    pub local_path: String,
+    /// Remote destination/source path (absolute or relative to `workspace` / `work_dir`).
+    pub remote_path: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteCpResponse {
+    pub host: String,
+    pub direction: String,
+    pub local_path: String,
+    pub remote_path: String,
+    pub bytes_transferred: u64,
+    pub duration_ms: u64,
+    pub status: String,
+}
+
+/// Request to sync a local project directory into a remote host directory/workspace via a single
+/// compressed archive upload (automatically excluding build artifacts, `.git`, and macOS `._*`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteSyncRequest {
+    pub host: String,
+    pub local_dir: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub remote_dir: Option<String>,
+    /// Optional subpaths relative to `local_dir` (e.g. `["crates", "apps/windows"]`).
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Additional glob/name exclude patterns appended to the smart defaults.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// When true, sync only git-modified and untracked files under `local_dir`.
+    #[serde(default)]
+    pub only_git_changed: bool,
+    /// When true, compute file list without uploading or extracting.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteSyncResponse {
+    pub host: String,
+    pub local_dir: String,
+    pub remote_dir: String,
+    pub files_synced: usize,
+    pub archive_bytes: u64,
+    pub duration_ms: u64,
+    pub dry_run: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sample_files: Vec<String>,
 }
 
 fn default_loopback() -> String {

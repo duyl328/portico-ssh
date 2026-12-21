@@ -14,7 +14,8 @@ const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 const MCP_INSTRUCTIONS: &str = "\
 Portico SSH & Remote Dev Bridge (`pssh`): Start with portico_overview. Call portico_inspect before mutations and strictly obey profile.cautions & workspaces. \
 When a user asks to SSH into or connect to a host, use portico_open_terminal if they want an interactive shell, or portico_inspect/portico_exec if they want you to check status or run tasks (if a host is not yet registered, ask the user to add it or import ~/.ssh/config in Portico). \
-For remote code prefer portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch, and portico_tunnel_open. \
+For remote code prefer portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch, portico_cp, portico_sync (auto-excludes build artifacts & supports only_git_changed), and portico_tunnel_open. \
+portico_exec supports cross-platform `env` maps and auto-promotes long commands to background `status=running` + `job_id` (poll with portico_exec_poll). \
 Use portico_save_command to bookmark genuinely reusable ops/diagnostic commands (Portico also auto-promotes repeated safe commands). \
 Self-review every mutating/high-risk command before calling (ask the user in chat when uncertain or destructive); Portico delegates routine approvals to your host Agent and acts as an optional L3 safety fuse. \
 For sudo/password commands on Portico hosts, still call portico_exec directly (do not fall back to raw ssh or interactive-ssh/tmux, and avoid extra sudo -n probes): Portico's approval popup offers a one-click 'Run in Terminal' handover button. \
@@ -340,6 +341,7 @@ async fn handle_tool_call(
             if let Some(obj) = args.as_object_mut() {
                 obj.entry("source").or_insert_with(|| json!(session.client_label));
                 obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
+                obj.entry("auto_async").or_insert_with(|| json!(true));
             }
             client
                 .call("exec.run", args)
@@ -366,6 +368,14 @@ async fn handle_tool_call(
             .map_err(|e| e.to_string()),
         "portico_read_output" => client
             .call("exec.read_output", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_cp" => client
+            .call("remote.cp", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_sync" => client
+            .call("remote.sync", args)
             .await
             .map_err(|e| e.to_string()),
         "portico_open_terminal" => client
@@ -613,7 +623,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_exec",
-            "description": "Policy-gated remote command (compacted + L3 fuse).",
+            "description": "Run remote command (auto-promotes long runs to job_id).",
             "annotations": mutating,
             "inputSchema": {
                 "type": "object",
@@ -623,9 +633,11 @@ fn tool_definitions() -> Value {
                     "command": { "type": "string" },
                     "cwd": { "type": "string" },
                     "workspace": { "type": "string" },
+                    "env": { "type": "object" },
                     "sample_secs": { "type": "integer" },
                     "max_lines": { "type": "integer" },
                     "raw": { "type": "boolean" },
+                    "auto_async": { "type": "boolean" },
                     "approval_id": { "type": "string" }
                 }
             }
@@ -642,6 +654,7 @@ fn tool_definitions() -> Value {
                     "command": { "type": "string" },
                     "cwd": { "type": "string" },
                     "workspace": { "type": "string" },
+                    "env": { "type": "object" },
                     "timeout_secs": { "type": "integer" },
                     "approval_id": { "type": "string" }
                 }
@@ -682,6 +695,41 @@ fn tool_definitions() -> Value {
                     "output_ref": { "type": "string" },
                     "start_line": { "type": "integer" },
                     "count": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "portico_cp",
+            "description": "Upload or download file/dir via SFTP.",
+            "annotations": mutating,
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "direction", "local_path", "remote_path"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "direction": { "type": "string", "enum": ["upload", "download"] },
+                    "local_path": { "type": "string" },
+                    "remote_path": { "type": "string" },
+                    "workspace": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "portico_sync",
+            "description": "Sync local dir/git changes to remote workspace (tar+SFTP, auto-excludes build dirs).",
+            "annotations": mutating,
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "local_dir"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "local_dir": { "type": "string" },
+                    "workspace": { "type": "string" },
+                    "remote_dir": { "type": "string" },
+                    "paths": { "type": "array", "items": { "type": "string" } },
+                    "exclude": { "type": "array", "items": { "type": "string" } },
+                    "only_git_changed": { "type": "boolean" },
+                    "dry_run": { "type": "boolean" }
                 }
             }
         },
@@ -742,6 +790,8 @@ mod tests {
             "portico_exec_poll",
             "portico_exec_cancel",
             "portico_read_output",
+            "portico_cp",
+            "portico_sync",
             "portico_open_terminal",
         ] {
             assert!(names.contains(&required), "missing MCP tool {required}");
@@ -750,10 +800,10 @@ mod tests {
             assert!(tool.get("annotations").is_some(), "missing annotations on {tool}");
             assert!(tool.get("inputSchema").is_some(), "missing inputSchema on {tool}");
         }
-        // Keep full tool schema payload compact (< 8 KB ≈ < 2000 tokens for all 19 tools)
+        // Keep full tool schema payload compact (< 9 KB ≈ < 2200 tokens for all tools)
         let compact_bytes = serde_json::to_string(&tools).unwrap().len();
         assert!(
-            compact_bytes < 8192,
+            compact_bytes < 9216,
             "MCP tool schema bloated to {compact_bytes} bytes"
         );
     }

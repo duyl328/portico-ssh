@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use portico_protocol::{AiFsSearchHit, Host, WorkspaceProfile};
@@ -76,6 +78,16 @@ fn is_absolute_remote_path(p: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
+/// Validates an environment variable identifier (`[A-Za-z_][A-Za-z0-9_]*`) to block shell injection.
+pub fn is_valid_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Wraps a remote command with non-interactive PATH bootstrap, optional `cd <cwd>`, and
 /// optional workspace `env_bootstrap` (e.g. ROS2 `setup.bash` or Python venv).
 pub fn wrap_command_with_context(
@@ -83,7 +95,22 @@ pub fn wrap_command_with_context(
     cwd: Option<&str>,
     env_bootstrap: Option<&str>,
 ) -> String {
+    wrap_command_with_env(command, cwd, env_bootstrap, &BTreeMap::new())
+}
+
+/// Same as [`wrap_command_with_context`], additionally exporting cross-platform `env` key/value pairs.
+pub fn wrap_command_with_env(
+    command: &str,
+    cwd: Option<&str>,
+    env_bootstrap: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> String {
     let mut prefix = format!("PATH=\"{DEFAULT_TOOL_PATH}\"; export PATH");
+    for (k, v) in env {
+        if is_valid_env_key(k) {
+            prefix.push_str(&format!("; export {k}={}", shell_quote(v)));
+        }
+    }
     if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
         prefix.push_str(&format!("; cd {} || exit 1", shell_quote(dir)));
     }
@@ -588,5 +615,20 @@ mod tests {
         assert_eq!(dirty, vec![" M src/app.rs"]);
         assert_eq!(diff, vec![" src/app.rs | 2 +-"]);
         assert_eq!(tree.len(), 3);
+    }
+
+    #[test]
+    fn wrap_command_with_env_quotes_values_and_rejects_injection_keys() {
+        let mut env = BTreeMap::new();
+        env.insert("RUST_LOG".into(), "debug,portico=trace".into());
+        env.insert("APP_NOTE".into(), "hello world".into());
+        env.insert("BAD;rm -rf /".into(), "evil".into());
+        env.insert("1INVALID".into(), "nope".into());
+
+        let wrapped = wrap_command_with_env("cargo test", Some("/srv/app"), None, &env);
+        assert!(wrapped.contains("export RUST_LOG="), "missing RUST_LOG export in {wrapped}");
+        assert!(wrapped.contains("export APP_NOTE='hello world'"), "missing quoted APP_NOTE in {wrapped}");
+        assert!(!wrapped.contains("rm -rf"));
+        assert!(!wrapped.contains("1INVALID"));
     }
 }

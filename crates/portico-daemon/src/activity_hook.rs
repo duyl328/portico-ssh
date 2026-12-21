@@ -403,6 +403,21 @@ fn summarize_request_command(action: &str, params: &Value) -> String {
         "exec" | "exec_start" => str_field("command").to_string(),
         "exec_poll" => format!("poll {}", str_field("job_id")),
         "exec_cancel" => format!("cancel {}", str_field("job_id")),
+        "remote.cp" | "cp" => format!(
+            "cp {} {} <-> {}",
+            str_field("direction"),
+            str_field("local_path"),
+            str_field("remote_path")
+        ),
+        "remote.sync" | "sync" => format!(
+            "sync {} -> {}",
+            str_field("local_dir"),
+            if !str_field("workspace").is_empty() {
+                str_field("workspace")
+            } else {
+                str_field("remote_dir")
+            }
+        ),
         _ => action.to_string(),
     }
 }
@@ -415,7 +430,9 @@ fn extract_result_details(
         .get("risk")
         .and_then(|v| serde_json::from_value::<RiskLevel>(v.clone()).ok())
         .unwrap_or_else(|| match action {
-            "fs_patch" | "fs_undo" => RiskLevel::Controlled,
+            "fs_patch" | "fs_undo" | "remote.cp" | "cp" | "remote.sync" | "sync" => {
+                RiskLevel::Controlled
+            }
             _ => RiskLevel::ReadOnly,
         });
     let status = val
