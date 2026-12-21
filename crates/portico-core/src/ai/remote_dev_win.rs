@@ -1,0 +1,261 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+
+/// Encodes a PowerShell script as UTF-16LE Base64 for `powershell -EncodedCommand`
+/// with UTF-8 stdout forced so Windows `cmd.exe` and GBK locales never mangle quotes or Unicode.
+pub fn encode_powershell(ps_body: &str) -> String {
+    let full = format!(
+        "$ErrorActionPreference='SilentlyContinue'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; {ps_body}"
+    );
+    let utf16: Vec<u8> = full.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = B64.encode(utf16);
+    format!("powershell -NoProfile -NonInteractive -EncodedCommand {encoded}")
+}
+
+/// Normalizes SFTP-style `/C:/Users/alice` or forward-slash paths to native Windows paths (`C:\Users\alice`).
+pub fn normalize_win_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "." {
+        return ".".to_string();
+    }
+    if trimmed == "~" {
+        return "$env:USERPROFILE".to_string();
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        return format!("$env:USERPROFILE\\{}", rest.replace('/', "\\"));
+    }
+    let bytes = trimmed.as_bytes();
+    // Convert `/C:/foo` -> `C:\foo`
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        return trimmed[1..].replace('/', "\\");
+    }
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return trimmed.replace('/', "\\");
+    }
+    trimmed.replace('/', "\\")
+}
+
+fn ps_path_expr(raw: &str) -> String {
+    let norm = normalize_win_path(raw);
+    if let Some(rest) = norm.strip_prefix("$env:USERPROFILE") {
+        let escaped = rest.replace('\'', "''");
+        if escaped.is_empty() {
+            "$env:USERPROFILE".to_string()
+        } else {
+            format!("($env:USERPROFILE + '{escaped}')")
+        }
+    } else {
+        format!("'{}'", norm.replace('\'', "''"))
+    }
+}
+
+fn ps_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+pub fn build_win_fs_list_command(path: &str) -> String {
+    if path.trim() == "/" {
+        return encode_powershell(
+            "Get-PSDrive -PSProvider FileSystem | Sort-Object Name | ForEach-Object { Write-Output (\"d`t-`t$($_.Name):\\\") }",
+        );
+    }
+    let p = ps_path_expr(path);
+    encode_powershell(&format!(
+        "$p={p}; if(!(Test-Path -LiteralPath $p)){{ [Console]::Error.WriteLine('path not found: '+$p); exit 1 }}; \
+         Get-ChildItem -LiteralPath $p -Force | Sort-Object @{{e={{!$_.PSIsContainer}}}}, Name | ForEach-Object {{ \
+           $t=if($_.PSIsContainer){{'d'}}else{{'-'}}; $sz=if($_.PSIsContainer){{'-'}}else{{$_.Length}}; \
+           Write-Output (\"$t`t$sz`t$($_.Name)\") }}"
+    ))
+}
+
+pub fn build_win_fs_read_with_hash_command(path: &str, start: usize, end: usize) -> String {
+    let p = ps_path_expr(path);
+    encode_powershell(&format!(
+        "$p={p}; if(!(Test-Path -LiteralPath $p -PathType Leaf)){{ [Console]::Error.WriteLine('file not found: '+$p); exit 1 }}; \
+         $h=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower(); \
+         Write-Output ('PORTICO_HASH='+$h); \
+         $lines=Get-Content -LiteralPath $p -Encoding UTF8; \
+         if($null -eq $lines){{ exit 0 }}; \
+         if($lines -is [string]){{ $lines=@($lines) }}; \
+         $s=[Math]::Max(1,{start})-1; $e=[Math]::Min($lines.Count,{end})-1; \
+         for($i=$s; $i -le $e; $i++){{ Write-Output $lines[$i] }}"
+    ))
+}
+
+pub fn build_win_fs_fetch_b64_command(path: &str) -> String {
+    let p = ps_path_expr(path);
+    encode_powershell(&format!(
+        "$p={p}; if(!(Test-Path -LiteralPath $p -PathType Leaf)){{ [Console]::Error.WriteLine('file not found: '+$p); exit 1 }}; \
+         $item=Get-Item -LiteralPath $p; \
+         if($item.Length -gt 1048576){{ [Console]::Error.WriteLine('file exceeds 1MiB patch limit'); exit 2 }}; \
+         $h=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower(); \
+         Write-Output ('PORTICO_HASH='+$h); \
+         $b=[IO.File]::ReadAllBytes($item.FullName); \
+         Write-Output ([Convert]::ToBase64String($b))"
+    ))
+}
+
+pub fn build_win_atomic_write_b64_command(
+    target_path: &str,
+    new_content: &[u8],
+    backup_path: &str,
+) -> String {
+    let encoded = B64.encode(new_content);
+    let p = ps_path_expr(target_path);
+    let b = ps_path_expr(backup_path);
+    let b64 = ps_single_quote(&encoded);
+    encode_powershell(&format!(
+        "$ErrorActionPreference='Stop'; \
+         $p={p}; $bak={b}; \
+         $bdir=Split-Path -Parent $bak; if($bdir -and !(Test-Path -LiteralPath $bdir)){{ New-Item -ItemType Directory -Force -Path $bdir | Out-Null }}; \
+         if(Test-Path -LiteralPath $p -PathType Leaf){{ Copy-Item -LiteralPath $p -Destination $bak -Force }}; \
+         $bytes=[Convert]::FromBase64String({b64}); \
+         $tmp=$p+'.portico.tmp.'+$PID; \
+         [IO.File]::WriteAllBytes($tmp,$bytes); \
+         Move-Item -LiteralPath $tmp -Destination $p -Force; \
+         $h=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower(); \
+         Write-Output ('PORTICO_HASH='+$h)"
+    ))
+}
+
+pub fn build_win_fs_undo_command(target_path: &str, backup_path: &str) -> String {
+    let p = ps_path_expr(target_path);
+    let b = ps_path_expr(backup_path);
+    encode_powershell(&format!(
+        "$ErrorActionPreference='Stop'; \
+         $p={p}; $bak={b}; \
+         if(!(Test-Path -LiteralPath $bak -PathType Leaf)){{ [Console]::Error.WriteLine('backup not found: '+$bak); exit 1 }}; \
+         Copy-Item -LiteralPath $bak -Destination $p -Force; \
+         $h=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower(); \
+         Write-Output ('PORTICO_HASH='+$h)"
+    ))
+}
+
+pub fn build_win_fs_search_command(
+    root: &str,
+    pattern: &str,
+    glob: Option<&str>,
+    max_results: usize,
+) -> String {
+    let p = ps_path_expr(root);
+    let pat = ps_single_quote(pattern);
+    let cap = max_results.saturating_add(1);
+    let glob_filter = glob
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|g| format!("-Include {}", ps_single_quote(g)))
+        .unwrap_or_default();
+    let rg_glob = glob
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|g| format!("-g {}", ps_single_quote(g)))
+        .unwrap_or_default();
+
+    encode_powershell(&format!(
+        "$root={p}; $pat={pat}; \
+         if(Get-Command rg -ErrorAction SilentlyContinue){{ \
+           Write-Output 'PORTICO_TOOL=rg'; \
+           rg -n --no-heading --color never --fixed-strings --max-columns 200 {rg_glob} -- $pat $root 2>$null | Select-Object -First {cap} \
+         }} else {{ \
+           Write-Output 'PORTICO_TOOL=select-string'; \
+           Get-ChildItem -LiteralPath $root -Recurse -File {glob_filter} -ErrorAction SilentlyContinue | \
+             Where-Object {{ $_.FullName -notmatch '\\\\(\\.git|node_modules|target|build|__pycache__)\\\\' }} | \
+             Select-String -SimpleMatch -Pattern $pat -ErrorAction SilentlyContinue | \
+             Select-Object -First {cap} | ForEach-Object {{ Write-Output (\"$($_.Path):$($_.LineNumber):$($_.Line)\") }} \
+         }}"
+    ))
+}
+
+pub fn build_win_repo_status_command(root: &str) -> String {
+    let p = ps_path_expr(root);
+    encode_powershell(&format!(
+        "$r={p}; if(!(Test-Path -LiteralPath $r)){{ [Console]::Error.WriteLine('directory not found: '+$r); exit 1 }}; \
+         Set-Location -LiteralPath $r; \
+         Write-Output '---BRANCH---'; \
+         if(Get-Command git -ErrorAction SilentlyContinue){{ git rev-parse --abbrev-ref HEAD 2>$null }}; \
+         Write-Output '---STATUS---'; \
+         if(Get-Command git -ErrorAction SilentlyContinue){{ git status --short 2>$null | Select-Object -First 40 }}; \
+         Write-Output '---DIFF---'; \
+         if(Get-Command git -ErrorAction SilentlyContinue){{ git diff --stat 2>$null | Select-Object -Last 20 }}; \
+         Write-Output '---TREE---'; \
+         Get-ChildItem -Force -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -notin @('.git','node_modules','target','__pycache__') }} | Select-Object -First 60 | ForEach-Object {{ \
+           if($_.PSIsContainer){{ Write-Output ('./'+$_.Name+'/') }} else {{ Write-Output ('./'+$_.Name) }} \
+         }}"
+    ))
+}
+
+pub fn build_win_service_command(service: &str) -> String {
+    let svc = ps_single_quote(service);
+    encode_powershell(&format!(
+        "$svc={svc}; \
+         $dline=$null; \
+         if(Get-Command docker -ErrorAction SilentlyContinue){{ \
+           $dline=(docker ps -a --format '{{{{.Names}}}}\\t{{{{.State}}}}\\t{{{{.Status}}}}' 2>$null | Where-Object {{ $_ -like ('*'+$svc+'*') }} | Select-Object -First 1) \
+         }}; \
+         if($dline){{ \
+           $parts=$dline -split \"`t\"; \
+           Write-Output 'KIND=docker'; Write-Output ('STATE='+$parts[1]); Write-Output ('DETAIL='+$parts[2]); Write-Output '---LOGS---'; \
+           docker logs --tail 60 $parts[0] 2>&1 \
+         }} else {{ \
+           $ws=Get-Service -Name ('*'+$svc+'*') -ErrorAction SilentlyContinue | Select-Object -First 1; \
+           if($ws){{ \
+             Write-Output 'KIND=windows_service'; Write-Output ('STATE='+$ws.Status.ToString().ToLower()); Write-Output ('DETAIL='+$ws.DisplayName); Write-Output '---LOGS---'; \
+             Get-EventLog -LogName Application -Newest 20 -ErrorAction SilentlyContinue | Where-Object {{ $_.Source -like ('*'+$svc+'*') }} | ForEach-Object {{ Write-Output ($_.TimeGenerated.ToString('s')+' '+$_.EntryType+' '+$_.Message) }} \
+           }} else {{ \
+             $procs=Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.ProcessName -like ('*'+$svc+'*') }} | Select-Object -First 10; \
+             if($procs){{ \
+               Write-Output 'KIND=process'; Write-Output 'STATE=running'; Write-Output 'DETAIL=matched Windows process'; Write-Output '---LOGS---'; \
+               $procs | ForEach-Object {{ Write-Output (\"PID=$($_.Id) $($_.ProcessName) WS=$([int]($_.WorkingSet64/1MB))MB\") }} \
+             }} else {{ \
+               Write-Output 'KIND=unknown'; Write-Output 'STATE=not_found'; Write-Output 'DETAIL=no matching docker/windows_service/process found'; Write-Output '---LOGS---' \
+             }} \
+           }} \
+         }}"
+    ))
+}
+
+pub fn wrap_win_command_with_context(
+    command: &str,
+    cwd: Option<&str>,
+    env_bootstrap: Option<&str>,
+) -> String {
+    let has_cwd = cwd.map(str::trim).filter(|s| !s.is_empty()).is_some();
+    let has_boot = env_bootstrap.map(str::trim).filter(|s| !s.is_empty()).is_some();
+    if !has_cwd
+        && !has_boot
+        && command
+            .trim_start()
+            .starts_with("powershell -NoProfile -NonInteractive -EncodedCommand ")
+    {
+        return command.to_string();
+    }
+    let mut parts = Vec::new();
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("Set-Location -LiteralPath {}", ps_path_expr(dir)));
+    }
+    if let Some(boot) = env_bootstrap.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(boot.to_string());
+    }
+    parts.push(command.to_string());
+    encode_powershell(&parts.join("; "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_sftp_and_windows_drive_paths() {
+        assert_eq!(normalize_win_path("/C:/Users/alice/app"), r"C:\Users\alice\app");
+        assert_eq!(normalize_win_path("D:/work/repo"), r"D:\work\repo");
+        assert_eq!(normalize_win_path("~/Documents"), r"$env:USERPROFILE\Documents");
+        assert_eq!(normalize_win_path("."), ".");
+    }
+
+    #[test]
+    fn encodes_powershell_commands_as_pure_ascii_base64() {
+        let cmd = build_win_fs_read_with_hash_command("/C:/Users/alice/测试.txt", 1, 50);
+        assert!(cmd.starts_with("powershell -NoProfile -NonInteractive -EncodedCommand "));
+        assert!(cmd.is_ascii());
+    }
+}

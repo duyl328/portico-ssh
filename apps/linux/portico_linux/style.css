@@ -1,0 +1,122 @@
+/* Portico Linux GTK4 + Libadwaita polish stylesheet.
+ * Uses semantic Libadwaita CSS variables so Light & Dark modes adapt automatically.
+ */
+
+.portico-mono {
+    font-family: "JetBrains Mono", "Adwaita Mono", "Ubuntu Sans Mono", monospace;
+    font-variant-numeric: tabular-nums;
+}
+
+.portico-metric-card {
+    background-color: var(--card-bg-color);
+    border-radius: 12px;
+    padding: 14px 16px;
+    border: 1px solid alpha(var(--card-shade-color), 0.7);
+}
+
+.portico-metric-title {
+    font-size: 0.82em;
+    font-weight: 600;
+    opacity: 0.72;
+    letter-spacing: 0.02em;
+}
+
+.portico-metric-value {
+    font-size: 1.55em;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.portico-metric-sub {
+    font-size: 0.84em;
+    opacity: 0.72;
+    font-variant-numeric: tabular-nums;
+}
+
+.portico-status-dot {
+    min-width: 9px;
+    min-height: 9px;
+    border-radius: 99px;
+}
+
+.portico-dot-online {
+    background-color: var(--success-color);
+}
+
+.portico-dot-offline {
+    background-color: var(--error-color);
+}
+
+.portico-dot-unknown {
+    background-color: alpha(currentColor, 0.30);
+}
+
+.portico-pill {
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 0.80em;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.portico-pill-ok {
+    background-color: alpha(var(--success-color), 0.16);
+    color: var(--success-color);
+}
+
+.portico-pill-warn {
+    background-color: alpha(var(--warning-color), 0.18);
+    color: var(--warning-color);
+}
+
+.portico-pill-danger {
+    background-color: alpha(var(--error-color), 0.16);
+    color: var(--error-color);
+}
+
+.portico-pill-accent {
+    background-color: alpha(var(--accent-bg-color), 0.16);
+    color: var(--accent-color);
+}
+
+.portico-sidebar-group {
+    font-size: 0.76em;
+    font-weight: 700;
+    opacity: 0.58;
+    letter-spacing: 0.04em;
+    margin-top: 10px;
+    margin-bottom: 4px;
+    margin-left: 8px;
+}
+
+.portico-terminal-output {
+    font-family: "JetBrains Mono", "Adwaita Mono", "Ubuntu Sans Mono", monospace;
+    font-size: 0.92em;
+    background-color: alpha(var(--shade-color), 0.35);
+    border-radius: 10px;
+    padding: 10px;
+}
+
+.portico-approval-banner {
+    background-color: alpha(var(--warning-color), 0.14);
+    border-top: 1px solid alpha(var(--warning-color), 0.35);
+    padding: 8px 14px;
+}
+
+progressbar.portico-bar trough {
+    min-height: 6px;
+    border-radius: 99px;
+}
+
+progressbar.portico-bar progress {
+    min-height: 6px;
+    border-radius: 99px;
+}
+
+progressbar.portico-bar-warn progress {
+    background-color: var(--warning-color);
+}
+
+progressbar.portico-bar-danger progress {
+    background-color: var(--error-color);
+}

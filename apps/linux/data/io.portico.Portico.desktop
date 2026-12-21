@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Portico
+GenericName=SSH Control Plane
+Comment=Lightweight native GTK4 SSH control plane, telemetry workbench & AI safety gate
+Exec=portico-linux
+Icon=io.portico.Portico
+Terminal=false
+Categories=Network;RemoteAccess;System;Development;
+Keywords=ssh;terminal;sftp;docker;server;remote;devops;
+StartupNotify=true
+StartupWMClass=io.portico.Portico

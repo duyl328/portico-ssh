@@ -3,24 +3,30 @@ use std::time::Duration;
 
 use portico_core::agent::{detect_agents, install_agents, uninstall_agents, user_home_dir};
 use portico_core::ai::remote_dev::{
-    build_fs_read_with_hash_command, resolve_workspace_and_path, split_hash_prefix,
-    wrap_command_with_context,
+    build_fs_read_with_hash_command, build_service_probe_command, resolve_workspace_and_path,
+    split_hash_prefix, wrap_command_with_context,
 };
-use portico_core::ai::{classify_command, compact_output, compact_output_with_options};
-use portico_core::ssh::terminal::shell_quote;
+use portico_core::ai::remote_dev_win::{
+    build_win_fs_list_command, build_win_fs_read_with_hash_command, build_win_service_command,
+    wrap_win_command_with_context,
+};
+use portico_core::ai::{
+    build_handover_remote_command, classify_command, compact_output, compact_output_with_options,
+};
+use portico_core::ssh::terminal::{launch_external_terminal, shell_quote};
 use portico_core::ssh::{resolve_host_auth, select_endpoint};
 use portico_core::{CommandStore, CoreError};
 use portico_protocol::{
     AiAtomicBrief, AiContainerBrief, AiExecRequest, AiExecResponse, AiExecStatus, AiFleetOverview,
     AiHostBrief, AiHostInspect, AiPlaybookBrief, AiRunAtomicRequest, AiServiceReport,
-    ApprovalState, CreateAtomicCommandInput, CreatePlaybookInput, Host, HostSnapshot, ProbeMode,
-    RiskLevel,
+    ApprovalHandoverResult, ApprovalState, CreateAtomicCommandInput, CreatePlaybookInput, Host,
+    HostSnapshot, ProbeMode, RiskLevel, TerminalApp,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::dispatch::run_and_cache_probe;
+use crate::dispatch::{build_connect_plan, run_and_cache_probe};
 use crate::state::DaemonState;
 
 pub async fn dispatch(
@@ -80,23 +86,24 @@ pub async fn dispatch(
                 None,
                 p.path.as_deref(),
             )?;
-            let cmd = format!("ls -la {}", shell_quote(&ctx.target_path));
-            let resp = execute_controlled(
+            let cmd = if is_host_windows(state, &host_obj).await {
+                build_win_fs_list_command(&ctx.target_path)
+            } else {
+                format!("ls -la {}", shell_quote(&ctx.target_path))
+            };
+            let (stdout, stderr, exit_code) =
+                run_raw_ssh(state, &host_obj, &cmd, Duration::from_secs(8)).await?;
+            let resp = build_readonly_fs_response(
                 state,
-                AiExecRequest {
-                    host: p.host,
-                    command: cmd,
-                    cwd: None,
-                    workspace: None,
-                    sample_secs: Some(6),
-                    max_lines: Some(60),
-                    raw: true,
-                    approval_id: None,
-                    source: Some("ai.fs_list".into()),
-                },
-                Some(RiskLevel::ReadOnly),
+                host_obj.name,
+                stdout,
+                stderr,
+                exit_code,
+                60,
+                None,
+                format!("path={}", ctx.target_path),
             )
-            .await?;
+            .await;
             Ok(serde_json::to_value(resp)?)
         }
         "ai.fs_read" => {
@@ -122,48 +129,25 @@ pub async fn dispatch(
             let start = p.start.max(1);
             let count = p.count.clamp(1, 200);
             let end = start + count - 1;
-            let cmd = build_fs_read_with_hash_command(&ctx.target_path, start, end);
+            let cmd = if is_host_windows(state, &host_obj).await {
+                build_win_fs_read_with_hash_command(&ctx.target_path, start, end)
+            } else {
+                build_fs_read_with_hash_command(&ctx.target_path, start, end)
+            };
             let (stdout, stderr, exit_code) =
                 run_raw_ssh(state, &host_obj, &cmd, Duration::from_secs(8)).await?;
             let (content_hash, body) = split_hash_prefix(&stdout);
-            let combined = if stderr.trim().is_empty() {
-                body
-            } else if body.trim().is_empty() {
-                stderr
-            } else {
-                format!("{body}\n--- stderr ---\n{stderr}")
-            };
-            let compacted = compact_output_with_options(&combined, Some(count), true);
-            let output_ref = if compacted.truncated || compacted.total_lines > 20 {
-                Some(state.output_buffer.store(compacted.full_cleaned_lines).await)
-            } else {
-                None
-            };
-            let resp = AiExecResponse {
-                status: if exit_code.unwrap_or(0) == 0 {
-                    AiExecStatus::Ok
-                } else {
-                    AiExecStatus::Error
-                },
-                host: host_obj.name,
-                risk: RiskLevel::ReadOnly,
+            let resp = build_readonly_fs_response(
+                state,
+                host_obj.name,
+                body,
+                stderr,
                 exit_code,
-                summary: Some(format!(
-                    "path={} lines={}-{}",
-                    ctx.target_path,
-                    start,
-                    start + compacted.total_lines.saturating_sub(1)
-                )),
-                errors: compacted.errors,
-                lines: compacted.lines,
-                total_lines: compacted.total_lines,
-                truncated: compacted.truncated,
-                output_ref,
+                count,
                 content_hash,
-                approval_id: None,
-                reason: None,
-                action_hint: None,
-            };
+                format!("path={} start={}", ctx.target_path, start),
+            )
+            .await;
             Ok(serde_json::to_value(resp)?)
         }
         "ai.exec" => {
@@ -254,6 +238,27 @@ pub async fn dispatch(
             let list = state.approvals.list(p.only_pending).await;
             Ok(serde_json::to_value(list)?)
         }
+        "approval.get" => {
+            #[derive(Deserialize, Default)]
+            struct Params {
+                #[serde(default)]
+                id: Option<Uuid>,
+            }
+            let p: Params = parse_params_or_default(params)?;
+            let rec = match p.id {
+                Some(id) => state
+                    .approvals
+                    .get(id)
+                    .await
+                    .ok_or_else(|| CoreError::NotFound(format!("approval '{id}'")))?,
+                None => state
+                    .approvals
+                    .latest_pending()
+                    .await
+                    .ok_or_else(|| CoreError::NotFound("no pending approvals".into()))?,
+            };
+            Ok(serde_json::to_value(rec)?)
+        }
         "approval.decide" => {
             #[derive(Deserialize)]
             struct Params {
@@ -266,6 +271,61 @@ pub async fn dispatch(
                 .telemetry
                 .record_approval_outcome(if p.approve { "approved" } else { "rejected" });
             Ok(serde_json::to_value(rec)?)
+        }
+        "approval.handover" => {
+            #[derive(Deserialize, Default)]
+            struct Params {
+                #[serde(default)]
+                id: Option<Uuid>,
+                #[serde(default)]
+                terminal: TerminalApp,
+            }
+            let p: Params = parse_params_or_default(params)?;
+            let rec = match p.id {
+                Some(id) => state
+                    .approvals
+                    .get(id)
+                    .await
+                    .ok_or_else(|| CoreError::NotFound(format!("approval '{id}'")))?,
+                None => state
+                    .approvals
+                    .latest_pending()
+                    .await
+                    .ok_or_else(|| CoreError::NotFound("no pending approvals".into()))?,
+            };
+            // Mark pending request as rejected for AI execution so the AI does not double-run it
+            // after the human takes over interactively in their own SSH terminal.
+            let final_rec = if rec.state == ApprovalState::Pending {
+                state.approvals.decide(rec.id, false).await?
+            } else {
+                rec
+            };
+            state.telemetry.record_approval_outcome("handover");
+
+            let remote_cmd = build_handover_remote_command(&final_rec.command);
+            let plan = build_connect_plan(
+                state,
+                &final_rec.host_name,
+                None,
+                Some(&remote_cmd),
+            )
+            .await?;
+            let terminal_used = launch_external_terminal(
+                &plan,
+                p.terminal,
+                &state.portico_bin,
+                &state.paths.data_dir().to_string_lossy(),
+                &state.paths.ipc_endpoint(),
+            )?;
+            let res = ApprovalHandoverResult {
+                approval: final_rec,
+                launched: true,
+                terminal_used,
+                host_name: plan.host_name,
+                endpoint_label: plan.endpoint.label,
+                endpoint_address: plan.endpoint.address,
+            };
+            Ok(serde_json::to_value(res)?)
         }
 
         // --- Auto-Detection & Incremental Agent Installer ---
@@ -501,40 +561,11 @@ async fn handle_ai_service(
     if svc.is_empty() {
         return Err(CoreError::InvalidInput("service name cannot be empty".into()));
     }
-    let q_svc = shell_quote(svc);
-
-    // Strictly read-only multi-OS service probe (Docker -> systemd -> brew/launchctl -> process).
-    // Prepend common macOS/Homebrew/Docker/OrbStack paths because non-interactive SSH omits login PATH.
-    let script = format!(
-        "sh -c 'PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin:$HOME/.docker/bin:$HOME/.orbstack/bin:$HOME/.rd/bin:/Applications/Docker.app/Contents/Resources/bin\"; export PATH; \
-         SVC={q_svc}; \
-         if command -v docker >/dev/null 2>&1; then \
-           LINE=$(docker ps -a --format \"{{{{.Names}}}}\\t{{{{.State}}}}\\t{{{{.Status}}}}\" 2>/dev/null | grep -iF \"$SVC\" | head -n 1); \
-         else \
-           LINE=\"\"; \
-         fi; \
-         if [ -n \"$LINE\" ]; then \
-           NAME=$(printf \"%s\" \"$LINE\" | cut -f1); STATE=$(printf \"%s\" \"$LINE\" | cut -f2); DETAIL=$(printf \"%s\" \"$LINE\" | cut -f3); \
-           printf \"KIND=docker\\nSTATE=%s\\nDETAIL=%s\\n---LOGS---\\n\" \"$STATE\" \"$DETAIL\"; \
-           docker logs --tail 60 \"$NAME\" 2>&1; \
-         elif command -v systemctl >/dev/null 2>&1 && systemctl status \"$SVC\" --no-pager 2>&1 | head -n 12 | grep -q \"Loaded:\"; then \
-           STATE=$(systemctl is-active \"$SVC\" 2>/dev/null || echo unknown); \
-           printf \"KIND=systemd\\nSTATE=%s\\nDETAIL=systemd unit\\n---LOGS---\\n\" \"$STATE\"; \
-           journalctl -u \"$SVC\" -n 60 --no-pager 2>&1 || systemctl status \"$SVC\" --no-pager 2>&1; \
-         elif command -v brew >/dev/null 2>&1 && brew services list 2>/dev/null | grep -iF \"$SVC\" >/dev/null 2>&1; then \
-           LINE=$(brew services list 2>/dev/null | grep -iF \"$SVC\" | head -n 1); \
-           STATE=$(printf \"%s\" \"$LINE\" | awk \"{{print \\$2}}\"); \
-           printf \"KIND=brew_service\\nSTATE=%s\\nDETAIL=%s\\n---LOGS---\\n\" \"$STATE\" \"$LINE\"; \
-         elif command -v launchctl >/dev/null 2>&1 && launchctl list 2>/dev/null | grep -iF \"$SVC\" >/dev/null 2>&1; then \
-           LINE=$(launchctl list 2>/dev/null | grep -iF \"$SVC\" | head -n 1); \
-           printf \"KIND=launchd\\nSTATE=loaded\\nDETAIL=%s\\n---LOGS---\\n\" \"$LINE\"; \
-         elif pgrep -af \"$SVC\" 2>/dev/null | grep -v \"sh -c\" >/dev/null 2>&1; then \
-           PROCS=$(pgrep -af \"$SVC\" 2>/dev/null | grep -v \"sh -c\" | head -n 10); \
-           printf \"KIND=process\\nSTATE=running\\nDETAIL=matched process\\n---LOGS---\\n%s\\n\" \"$PROCS\"; \
-         else \
-           printf \"KIND=unknown\\nSTATE=not_found\\nDETAIL=no matching docker/systemd/brew/launchd/process found\\n---LOGS---\\n\"; \
-         fi'"
-    );
+    let script = if is_host_windows(state, &host).await {
+        build_win_service_command(svc)
+    } else {
+        build_service_probe_command(svc)
+    };
 
     let (stdout, stderr, _exit) = run_raw_ssh(state, &host, &script, Duration::from_secs(10)).await?;
     let mut kind = "unknown".to_string();
@@ -704,7 +735,7 @@ async fn execute_controlled(
                         approval_id: Some(approval_id),
                         reason: Some(eval.reason),
                         action_hint: Some(format!(
-                            "Ask user to approve in Portico Desktop or run `portico approval approve {approval_id}`."
+                            "Confirm in Portico Desktop, or CLI-only: `portico approval prompt {approval_id}` (native popup), `portico approval handover {approval_id}` (run sudo in your SSH terminal), or `portico approval approve {approval_id}`."
                         )),
                     });
                 }
@@ -758,14 +789,14 @@ async fn execute_controlled(
                 approval_id: Some(rec.id),
                 reason: Some(eval.reason),
                 action_hint: Some(format!(
-                    "Ask user to confirm in Portico Desktop or run `portico approval approve {}`, then re-run with --approval-id {}.",
-                    rec.id, rec.id
+                    "Confirm in Portico Desktop, or CLI-only (no GUI app needed): `portico approval prompt {}` (native popup), `portico approval handover {}` (run sudo/password directly in your terminal), or `portico approval approve {}` then re-run with --approval-id {}.",
+                    rec.id, rec.id, rec.id, rec.id
                 )),
             });
         }
     }
 
-    let timeout = Duration::from_secs(req.sample_secs.unwrap_or(10).clamp(1, 60));
+    let timeout = Duration::from_secs(req.sample_secs.unwrap_or(10).clamp(1, 300));
     let ctx = if req.cwd.is_some() || req.workspace.is_some() {
         Some(resolve_workspace_and_path(
             &host,
@@ -776,11 +807,19 @@ async fn execute_controlled(
     } else {
         None
     };
-    let exec_cmd = wrap_command_with_context(
-        &req.command,
-        ctx.as_ref().and_then(|c| c.cwd.as_deref()),
-        ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
-    );
+    let exec_cmd = if is_host_windows(state, &host).await {
+        wrap_win_command_with_context(
+            &req.command,
+            ctx.as_ref().and_then(|c| c.cwd.as_deref()),
+            ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
+        )
+    } else {
+        wrap_command_with_context(
+            &req.command,
+            ctx.as_ref().and_then(|c| c.cwd.as_deref()),
+            ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
+        )
+    };
     match run_raw_ssh(state, &host, &exec_cmd, timeout).await {
         Ok((stdout, stderr, exit_code)) => {
             let combined = if stderr.trim().is_empty() {
@@ -790,7 +829,8 @@ async fn execute_controlled(
             } else {
                 format!("{stdout}\n--- stderr ---\n{stderr}")
             };
-            let compacted = compact_output_with_options(&combined, req.max_lines, req.raw);
+            let effective_max_lines = req.max_lines.or(if req.raw { Some(120) } else { None });
+            let compacted = compact_output_with_options(&combined, effective_max_lines, req.raw);
             if !req.raw {
                 let compacted_bytes: usize = compacted.lines.iter().map(|l| l.len() + 1).sum();
                 let spikes = compacted.lines.iter().filter(|l| l.contains("[spike:")).count();
@@ -846,6 +886,88 @@ async fn execute_controlled(
             action_hint: Some(build_error_hint(&err.to_string())),
         }),
     }
+}
+
+async fn build_readonly_fs_response(
+    state: &Arc<DaemonState>,
+    host_name: String,
+    body: String,
+    stderr: String,
+    exit_code: Option<u32>,
+    max_lines: usize,
+    content_hash: Option<String>,
+    summary_prefix: String,
+) -> AiExecResponse {
+    let combined = if stderr.trim().is_empty() {
+        body
+    } else if body.trim().is_empty() {
+        stderr
+    } else {
+        format!("{body}\n--- stderr ---\n{stderr}")
+    };
+    let compacted = compact_output_with_options(&combined, Some(max_lines), true);
+    let output_ref = if compacted.truncated || compacted.total_lines > 20 {
+        Some(state.output_buffer.store(compacted.full_cleaned_lines).await)
+    } else {
+        None
+    };
+    AiExecResponse {
+        status: if exit_code.unwrap_or(0) == 0 {
+            AiExecStatus::Ok
+        } else {
+            AiExecStatus::Error
+        },
+        host: host_name,
+        risk: RiskLevel::ReadOnly,
+        exit_code,
+        summary: Some(format!("{summary_prefix} lines={}", compacted.total_lines)),
+        errors: if exit_code.unwrap_or(0) == 0 {
+            Vec::new()
+        } else {
+            compacted.errors
+        },
+        lines: compacted.lines,
+        total_lines: compacted.total_lines,
+        truncated: compacted.truncated,
+        output_ref,
+        content_hash,
+        approval_id: None,
+        reason: None,
+        action_hint: if compacted.truncated {
+            Some("Use read-output with output_ref to paginate omitted lines.".into())
+        } else {
+            None
+        },
+    }
+}
+
+pub(crate) async fn is_host_windows(state: &Arc<DaemonState>, host: &Host) -> bool {
+    if host
+        .profile
+        .os_hint
+        .as_deref()
+        .map(|o| o.to_ascii_lowercase().contains("windows"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if let Some(os_name) = state
+        .snapshots
+        .read()
+        .await
+        .get(&host.id)
+        .and_then(|s| s.system_info.as_ref())
+        .and_then(|i| i.os_name.as_deref())
+        .map(|s| s.to_ascii_lowercase())
+    {
+        return os_name.contains("windows");
+    }
+    select_endpoint(host, Some(Duration::from_millis(1200)))
+        .await
+        .selected
+        .and_then(|ep| ep.ssh_banner)
+        .map(|b| b.to_ascii_lowercase().contains("windows"))
+        .unwrap_or(false)
 }
 
 pub(crate) async fn run_raw_ssh(

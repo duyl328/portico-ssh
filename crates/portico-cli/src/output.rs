@@ -84,8 +84,9 @@ pub fn print_host_detail(host: &Host) {
         || p.os_hint.is_some()
         || p.work_dir.is_some()
         || !p.key_services.is_empty()
-        || p.notes.is_some()
+        || !p.notes.as_deref().unwrap_or("").is_empty()
         || !p.cautions.is_empty()
+        || !p.workspaces.is_empty()
     {
         println!("  Host Profile:");
         if let Some(ref v) = p.purpose {
@@ -112,6 +113,17 @@ pub fn print_host_detail(host: &Host) {
                 println!("      ! {c}");
             }
         }
+        if !p.workspaces.is_empty() {
+            println!("    Workspaces:");
+            for ws in &p.workspaces {
+                let extra = ws
+                    .build_cmd
+                    .as_deref()
+                    .map(|b| format!(" (build: {b})"))
+                    .unwrap_or_default();
+                println!("      - {}: {}{}", ws.name, ws.root, extra);
+            }
+        }
     }
 }
 
@@ -121,6 +133,12 @@ pub fn print_daemon_status(status: &DaemonStatus) {
     println!("  Started:     {}", status.started_at.to_rfc3339());
     println!("  Data Dir:    {}", status.data_dir);
     println!("  IPC Socket:  {}", status.socket_path);
+    if let Some(ref bin) = status.binary_path {
+        println!("  Binary:      {bin}");
+    }
+    if !status.capabilities.is_empty() {
+        println!("  Caps:        {}", status.capabilities.join(", "));
+    }
     println!("  Hosts:       {}", status.host_count);
     println!(
         "  Vault:       {}",

@@ -44,6 +44,32 @@ impl IpcClient {
         };
         let resp = self.send_raw(&req).await?;
         if let Some(err) = resp.error {
+            if err.message.contains("unknown method") && method != "daemon.status" {
+                let hint = match self.send_raw(&IpcRequest {
+                    id: 2,
+                    method: "daemon.status".into(),
+                    params: serde_json::json!({}),
+                }).await {
+                    Ok(st) if st.result.is_some() => {
+                        let r = st.result.unwrap_or(Value::Null);
+                        let pid = r.get("pid").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let proto = r.get("protocol_version").and_then(|v| v.as_str()).unwrap_or("?");
+                        let bin = r.get("binary_path").and_then(|v| v.as_str()).unwrap_or("unknown binary");
+                        format!(
+                            "{} (running porticod PID {pid}, protocol {proto}, binary: {bin} — restart porticod with `portico daemon stop` and relaunch your latest build)",
+                            err.message
+                        )
+                    }
+                    _ => format!(
+                        "{} (hint: an older porticod may be holding {} — restart it)",
+                        err.message, self.endpoint
+                    ),
+                };
+                return Err(CliError::Rpc {
+                    code: err.code,
+                    message: hint,
+                });
+            }
             return Err(CliError::Rpc {
                 code: err.code,
                 message: err.message,

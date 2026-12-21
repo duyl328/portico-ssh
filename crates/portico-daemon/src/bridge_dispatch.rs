@@ -5,8 +5,12 @@ use portico_core::CoreError;
 use portico_core::ai::remote_dev::{
     apply_text_patch, build_atomic_write_b64_command, build_fs_fetch_b64_command,
     build_fs_search_command, build_fs_undo_command, build_repo_status_command, decode_fetched_b64,
-    local_content_hash, parse_fs_search_output, parse_repo_status_output,
+    default_backup_path, local_content_hash, parse_fs_search_output, parse_repo_status_output,
     resolve_workspace_and_path, split_hash_prefix,
+};
+use portico_core::ai::remote_dev_win::{
+    build_win_atomic_write_b64_command, build_win_fs_fetch_b64_command, build_win_fs_search_command,
+    build_win_fs_undo_command, build_win_repo_status_command,
 };
 use portico_core::ssh::{resolve_host_auth, select_endpoint};
 use portico_protocol::{
@@ -17,7 +21,7 @@ use portico_protocol::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::ai_dispatch::{resolve_host_fuzzy, run_raw_ssh};
+use crate::ai_dispatch::{is_host_windows, resolve_host_fuzzy, run_raw_ssh};
 use crate::state::DaemonState;
 
 /// Handles IDE / Coding Agent Remote Dev Bridge RPC methods:
@@ -157,12 +161,21 @@ async fn handle_fs_search(
         req.path.as_deref(),
     )?;
     let max_results = req.max_results.unwrap_or(40).clamp(1, 200);
-    let cmd = build_fs_search_command(
-        &ctx.target_path,
-        &req.pattern,
-        req.glob.as_deref(),
-        max_results,
-    );
+    let cmd = if is_host_windows(state, &host).await {
+        build_win_fs_search_command(
+            &ctx.target_path,
+            &req.pattern,
+            req.glob.as_deref(),
+            max_results,
+        )
+    } else {
+        build_fs_search_command(
+            &ctx.target_path,
+            &req.pattern,
+            req.glob.as_deref(),
+            max_results,
+        )
+    };
     let (stdout, _stderr, _exit) = run_raw_ssh(state, &host, &cmd, Duration::from_secs(12)).await?;
     let (tool_used, hits, truncated) = parse_fs_search_output(&stdout, max_results);
     Ok(AiFsSearchResponse {
@@ -183,7 +196,11 @@ async fn handle_repo_status(
 ) -> Result<AiRepoStatusResponse, CoreError> {
     let host = resolve_host_fuzzy(state, host_query).await?;
     let ctx = resolve_workspace_and_path(&host, workspace, None, path)?;
-    let cmd = build_repo_status_command(&ctx.target_path);
+    let cmd = if is_host_windows(state, &host).await {
+        build_win_repo_status_command(&ctx.target_path)
+    } else {
+        build_repo_status_command(&ctx.target_path)
+    };
     let (stdout, stderr, exit) = run_raw_ssh(state, &host, &cmd, Duration::from_secs(10)).await?;
     if exit.unwrap_or(0) != 0 && stdout.trim().is_empty() {
         return Err(CoreError::Ssh(format!(
@@ -216,10 +233,16 @@ async fn handle_fs_patch(
         Some(&req.path),
     )?;
     let target_path = ctx.target_path;
-    let backup_path = format!("{target_path}.portico.bak");
+    let backup_path = default_backup_path(&target_path);
+
+    let is_win = is_host_windows(state, &host).await;
 
     // 1. Fetch current remote file & hash safely via base64.
-    let fetch_cmd = build_fs_fetch_b64_command(&target_path);
+    let fetch_cmd = if is_win {
+        build_win_fs_fetch_b64_command(&target_path)
+    } else {
+        build_fs_fetch_b64_command(&target_path)
+    };
     let (stdout, stderr, exit) =
         run_raw_ssh(state, &host, &fetch_cmd, Duration::from_secs(12)).await?;
     if exit.unwrap_or(0) != 0 {
@@ -383,7 +406,11 @@ async fn handle_fs_patch(
     }
 
     // 4. Write atomically with `.portico.bak` backup.
-    let write_cmd = build_atomic_write_b64_command(&target_path, updated.as_bytes(), &backup_path);
+    let write_cmd = if is_win {
+        build_win_atomic_write_b64_command(&target_path, updated.as_bytes(), &backup_path)
+    } else {
+        build_atomic_write_b64_command(&target_path, updated.as_bytes(), &backup_path)
+    };
     let (w_out, w_err, w_exit) =
         run_raw_ssh(state, &host, &write_cmd, Duration::from_secs(12)).await?;
     if w_exit.unwrap_or(0) != 0 {
@@ -432,7 +459,7 @@ async fn handle_fs_undo(
     let backup_path = req
         .backup_path
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("{target_path}.portico.bak"));
+        .unwrap_or_else(|| default_backup_path(&target_path));
 
     let approval_mode = *state.ai_approval_mode.read().await;
     if approval_mode.requires_portico_approval(RiskLevel::Controlled) {
@@ -523,7 +550,11 @@ async fn handle_fs_undo(
         }
     }
 
-    let cmd = build_fs_undo_command(&target_path, &backup_path);
+    let cmd = if is_host_windows(state, &host).await {
+        build_win_fs_undo_command(&target_path, &backup_path)
+    } else {
+        build_fs_undo_command(&target_path, &backup_path)
+    };
     let (stdout, stderr, exit) = run_raw_ssh(state, &host, &cmd, Duration::from_secs(10)).await?;
     if exit.unwrap_or(0) != 0 {
         return Ok(AiFsPatchResponse {

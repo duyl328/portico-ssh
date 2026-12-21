@@ -21,11 +21,14 @@ struct SettingsView: View {
                 sftpHelperPolicyCard
                 vaultSecurityCard
                 autoRefreshAndThresholdsCard
+                DiagnosticsSettingsCard(store: store)
                 daemonAndDataCard
             }
+            .frame(maxWidth: 880, alignment: .leading)
             .padding(.horizontal, 24)
             .padding(.top, 6)
             .padding(.bottom, 28)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
         .onAppear {
             store.refreshDeviceKeyStorageKind()
@@ -47,23 +50,26 @@ struct SettingsView: View {
                 HStack(spacing: 4) {
                     ForEach(SftpMissingPolicy.allCases) { policy in
                         let selected = filesCoordinator.sftpMissingPolicy == policy
-                        Button(policy.title) {
+                        Button {
                             filesCoordinator.sftpMissingPolicy = policy
                             store.showToast("缺 SFTP 策略已切换为「\(policy.title)」")
+                        } label: {
+                            Text(policy.title)
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    selected ? PorticoTheme.cardBg : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(selected ? PorticoTheme.cardBorder : Color.clear, lineWidth: 1)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            selected ? PorticoTheme.cardBg : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(selected ? PorticoTheme.cardBorder : Color.clear, lineWidth: 1)
-                        )
                     }
                 }
                 .padding(2.5)
@@ -139,6 +145,7 @@ struct SettingsView: View {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .strokeBorder(selected ? PorticoTheme.cardBorder : Color.clear, lineWidth: 1)
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -178,19 +185,22 @@ struct SettingsView: View {
                                 .foregroundStyle(PorticoTheme.textTertiary)
                             ForEach(GlobalHotkeySpec.presets, id: \.label) { preset in
                                 let active = store.globalHotkeySpec == preset.spec
-                                Button(preset.label) {
+                                Button {
                                     store.globalHotkeySpec = preset.spec
                                     store.showToast("全局快捷键已设为 \(preset.label)")
+                                } label: {
+                                    Text(preset.label)
+                                        .font(.system(size: 11, weight: active ? .semibold : .regular, design: .monospaced))
+                                        .foregroundStyle(active ? PorticoTheme.primaryBtnFg : PorticoTheme.textSecondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            active ? PorticoTheme.primaryBtnBg : PorticoTheme.subBg,
+                                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        )
+                                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
-                                .font(.system(size: 11, weight: active ? .semibold : .regular, design: .monospaced))
-                                .foregroundStyle(active ? PorticoTheme.primaryBtnFg : PorticoTheme.textSecondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(
-                                    active ? PorticoTheme.primaryBtnBg : PorticoTheme.subBg,
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                )
                             }
                         }
                     }
@@ -206,22 +216,25 @@ struct SettingsView: View {
                 HStack(spacing: 6) {
                     ForEach(HostsDisplayMode.allCases) { mode in
                         let selected = store.hostsDisplayMode == mode
-                        Button(mode == .card ? "状态卡片" : "紧凑列表") {
+                        Button {
                             store.hostsDisplayMode = mode
+                        } label: {
+                            Text(mode == .card ? "状态卡片" : "紧凑列表")
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? PorticoTheme.primaryBtnFg : PorticoTheme.textPrimary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(
+                                    selected ? PorticoTheme.primaryBtnBg : PorticoTheme.secondaryBtnBg,
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(selected ? Color.clear : PorticoTheme.secondaryBtnBorder, lineWidth: 1)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? PorticoTheme.primaryBtnFg : PorticoTheme.textPrimary)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(
-                            selected ? PorticoTheme.primaryBtnBg : PorticoTheme.secondaryBtnBg,
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(selected ? Color.clear : PorticoTheme.secondaryBtnBorder, lineWidth: 1)
-                        )
                     }
                 }
             }
@@ -303,23 +316,26 @@ struct SettingsView: View {
                     .foregroundStyle(PorticoTheme.textPrimary)
                 HStack(spacing: 8) {
                     ForEach(TerminalPreference.allCases) { pref in
-                        Button(pref.title) {
+                        Button {
                             store.terminalPreference = pref
                             store.showToast("默认外部终端已设为 \(pref.title)")
+                        } label: {
+                            Text(pref.title)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(store.terminalPreference == pref ? PorticoTheme.primaryBtnFg : PorticoTheme.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(
+                                    store.terminalPreference == pref ? PorticoTheme.primaryBtnBg : PorticoTheme.secondaryBtnBg,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(store.terminalPreference == pref ? Color.clear : PorticoTheme.secondaryBtnBorder, lineWidth: 1)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(store.terminalPreference == pref ? PorticoTheme.primaryBtnFg : PorticoTheme.textPrimary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(
-                            store.terminalPreference == pref ? PorticoTheme.primaryBtnBg : PorticoTheme.secondaryBtnBg,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(store.terminalPreference == pref ? Color.clear : PorticoTheme.secondaryBtnBorder, lineWidth: 1)
-                        )
                     }
                 }
             }
@@ -373,6 +389,7 @@ struct SettingsView: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(selected ? PorticoTheme.healthy.opacity(0.7) : PorticoTheme.cardBorder, lineWidth: selected ? 1.5 : 1)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -768,22 +785,25 @@ struct SettingsView: View {
         HStack(spacing: 3) {
             ForEach(options, id: \.0) { value, label in
                 let active = selection.wrappedValue == value
-                Button(label) {
+                Button {
                     selection.wrappedValue = value
+                } label: {
+                    Text(label)
+                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            active ? PorticoTheme.cardBg : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(active ? PorticoTheme.cardBorder : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(
-                    active ? PorticoTheme.cardBg : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(active ? PorticoTheme.cardBorder : Color.clear, lineWidth: 1)
-                )
             }
         }
         .padding(2.5)
@@ -798,22 +818,25 @@ struct SettingsView: View {
         HStack(spacing: 3) {
             ForEach(options, id: \.0) { value, label in
                 let active = current == value
-                Button(label) {
+                Button {
                     onSelect(value)
+                } label: {
+                    Text(label)
+                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            active ? PorticoTheme.cardBg : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(active ? PorticoTheme.cardBorder : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(
-                    active ? PorticoTheme.cardBg : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(active ? PorticoTheme.cardBorder : Color.clear, lineWidth: 1)
-                )
             }
         }
         .padding(2.5)

@@ -245,40 +245,107 @@ pub(crate) async fn handle_connect_with_password(
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
 
     let slug = host.name.to_lowercase().replace(' ', "-");
+    let timeout = Duration::from_secs(policy.connect_timeout_secs.clamp(5, 60));
 
     match input.save_mode {
         PasswordSaveMode::EnrollKey => {
+            // Step 1: Verify the password works first (platform-neutral `echo`, fast failure on bad password).
+            let (pw_out, pw_fp) = connect_and_exec(
+                &host.name,
+                &endpoint.address,
+                endpoint.port,
+                &host.username,
+                &ResolvedAuth::Password(input.password.clone()),
+                host.fingerprint.clone(),
+                input.trust_new_fingerprint,
+                "echo PORTICO_PW_OK",
+                timeout,
+            )
+            .await?;
+
             let secret_name = input
                 .key_name
+                .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| format!("portico-{slug}"));
             let comment = format!("portico:{secret_name}");
 
-            let (generated, fingerprint) = enroll_ed25519_key(
+            // Step 2: Try deploying a dedicated Ed25519 key (POSIX + Windows PowerShell).
+            // If key deployment/verification is unsupported on this host (e.g. Windows Administrator
+            // strict ACLs or read-only embedded shell), gracefully fall back to SavePassword so the
+            // user's verified login still succeeds immediately!
+            if let Ok((generated, fingerprint)) = enroll_ed25519_key(
                 &host.name,
                 &endpoint.address,
                 endpoint.port,
                 &host.username,
                 &input.password,
-                host.fingerprint.clone(),
+                if pw_fp.is_empty() {
+                    host.fingerprint.clone()
+                } else {
+                    Some(pw_fp.clone())
+                },
                 input.trust_new_fingerprint,
                 &comment,
             )
-            .await?;
+            .await
+            {
+                let secret_meta = {
+                    let mut vault = state.vault.write().await;
+                    vault.put_secret(
+                        &secret_name,
+                        SecretPayload::SshPrivateKey {
+                            private_key_pem: generated.private_key_pem,
+                            passphrase: None,
+                            public_key: Some(generated.public_key_openssh.clone()),
+                        },
+                        None,
+                    )?
+                };
 
+                {
+                    let mut hosts = state.hosts.write().await;
+                    hosts.update_auth_and_fingerprint(
+                        host.id,
+                        Some(AuthRef::VaultSecret {
+                            secret_id: secret_meta.id,
+                        }),
+                        if fingerprint.is_empty() {
+                            None
+                        } else {
+                            Some(fingerprint.clone())
+                        },
+                    )?;
+                }
+
+                state.ssh_pool.evict(host.id).await;
+                state.agents.remove_slot(&host.id.to_string()).await;
+
+                return Ok(ConnectWithPasswordResult {
+                    host_id: host.id,
+                    host_name: host.name,
+                    save_mode: PasswordSaveMode::EnrollKey,
+                    secret_id: secret_meta.id,
+                    secret_name: secret_meta.name,
+                    public_key: Some(generated.public_key_openssh),
+                    host_fingerprint: fingerprint,
+                    verified: true,
+                });
+            }
+
+            // Graceful fallback to SavePassword using the already-verified password & fingerprint.
+            let verified = pw_out.stdout.contains("PORTICO_PW_OK") || pw_out.exit_code == Some(0);
+            let pw_secret_name = format!("pw-{slug}");
             let secret_meta = {
                 let mut vault = state.vault.write().await;
                 vault.put_secret(
-                    &secret_name,
-                    SecretPayload::SshPrivateKey {
-                        private_key_pem: generated.private_key_pem,
-                        passphrase: None,
-                        public_key: Some(generated.public_key_openssh.clone()),
+                    &pw_secret_name,
+                    SecretPayload::Password {
+                        password: input.password,
                     },
                     None,
                 )?
             };
-
             {
                 let mut hosts = state.hosts.write().await;
                 hosts.update_auth_and_fingerprint(
@@ -286,30 +353,28 @@ pub(crate) async fn handle_connect_with_password(
                     Some(AuthRef::VaultSecret {
                         secret_id: secret_meta.id,
                     }),
-                    if fingerprint.is_empty() {
+                    if pw_fp.is_empty() {
                         None
                     } else {
-                        Some(fingerprint.clone())
+                        Some(pw_fp.clone())
                     },
                 )?;
             }
-
             state.ssh_pool.evict(host.id).await;
             state.agents.remove_slot(&host.id.to_string()).await;
 
             Ok(ConnectWithPasswordResult {
                 host_id: host.id,
                 host_name: host.name,
-                save_mode: PasswordSaveMode::EnrollKey,
+                save_mode: PasswordSaveMode::SavePassword,
                 secret_id: secret_meta.id,
                 secret_name: secret_meta.name,
-                public_key: Some(generated.public_key_openssh),
-                host_fingerprint: fingerprint,
-                verified: true,
+                public_key: None,
+                host_fingerprint: pw_fp,
+                verified,
             })
         }
         PasswordSaveMode::SavePassword => {
-            let timeout = Duration::from_secs(policy.connect_timeout_secs.clamp(5, 60));
             let (out, fingerprint) = connect_and_exec(
                 &host.name,
                 &endpoint.address,

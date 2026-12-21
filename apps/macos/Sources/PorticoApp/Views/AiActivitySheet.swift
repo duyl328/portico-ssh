@@ -12,11 +12,13 @@ struct AiActivitySheet: View {
 
     enum Tab: String, CaseIterable {
         case activity = "调用记录"
+        case commands = "原子指令"
         case agents = "本机 Agent"
     }
 
     @State private var activeTab: Tab = .activity
     @State private var selectedEventId: String?
+    @State private var selectedCommandHostId: String?
 
     private var selectedEvent: AiActivityEntryModel? {
         if let id = selectedEventId,
@@ -34,6 +36,8 @@ struct AiActivitySheet: View {
 
             if activeTab == .activity {
                 activityContent
+            } else if activeTab == .commands {
+                commandsContent
             } else {
                 agentsContent
             }
@@ -43,6 +47,10 @@ struct AiActivitySheet: View {
         .task {
             await store.pollPendingApprovals()
             await store.refreshDetectedAgents()
+            await store.refreshAtomicCommands()
+            if selectedCommandHostId == nil {
+                selectedCommandHostId = store.selectedHostId ?? store.hosts.first?.id
+            }
         }
     }
 
@@ -64,7 +72,7 @@ struct AiActivitySheet: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 172)
+            .frame(width: 244)
 
             Spacer()
 
@@ -89,6 +97,95 @@ struct AiActivitySheet: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
+    }
+
+    // MARK: - Tab 2: Saved Atomic Commands Registry
+    private var commandsContent: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text("目标主机")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+                Picker("", selection: Binding(
+                    get: { selectedCommandHostId ?? store.hosts.first?.id ?? "" },
+                    set: { selectedCommandHostId = $0 }
+                )) {
+                    ForEach(store.hosts) { h in
+                        Text(h.name).tag(h.id)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 200)
+                Spacer()
+                Text("共 \(store.atomicCommands.count) 条原子指令（人机共享）")
+                    .font(.system(size: 11))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+
+            if store.atomicCommands.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "command")
+                        .font(.system(size: 26, weight: .light))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                    Text("尚未沉淀原子指令")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                    Text("可通过 `portico cmd add` 保存高频排障命令，桌面端与 AI Agent 会自动共享同一套指令库。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(store.atomicCommands) { cmd in
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(cmd.name)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(PorticoTheme.textPrimary)
+                                        Text(cmd.risk_level.uppercased())
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(PorticoTheme.subBg, in: Capsule())
+                                            .foregroundStyle(PorticoTheme.textSecondary)
+                                    }
+                                    Text(cmd.description.isEmpty ? cmd.command_template : cmd.description)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(PorticoTheme.textSecondary)
+                                    Text(cmd.command_template)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(PorticoTheme.textTertiary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Button("执行") {
+                                    if let hid = selectedCommandHostId ?? store.hosts.first?.id,
+                                       let target = store.hosts.first(where: { $0.id == hid })
+                                    {
+                                        Task { await store.runAtomicCommand(cmd, on: target) }
+                                    }
+                                }
+                                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                                .disabled(store.hosts.isEmpty)
+                            }
+                            .padding(12)
+                            .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
+                            )
+                        }
+                    }
+                    .padding(18)
+                }
+            }
+        }
     }
 
     // MARK: - Tab 1: Active Sessions + Chronological Activity Inspector
@@ -246,6 +343,7 @@ struct AiActivitySheet: View {
                             isSelected ? PorticoTheme.navActive : Color.clear,
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }

@@ -434,6 +434,15 @@ fn parse_cpu_stat_with_prev(
         return (pct, Some((idle2, total2)));
     }
 
+    // Direct percentage (e.g. Windows PowerShell `PORTICO_CPU_PCT=24`)
+    for line in section.lines() {
+        if let Some(rest) = line.trim().strip_prefix("PORTICO_CPU_PCT=") {
+            if let Ok(pct) = rest.trim().parse::<f32>() {
+                return (Some(pct.clamp(0.0, 100.0)), prev_sample);
+            }
+        }
+    }
+
     // macOS `top -l 2 -n 0 -s 0`: `CPU usage: 2.77% user, 11.11% sys, 86.11% idle`
     for line in section.lines().rev() {
         let trimmed = line.trim();
@@ -1108,5 +1117,42 @@ tmpfs                        512         0       512   0% /dev
         assert_eq!(snap.disks[0].total_bytes, 6_795_648 * 1024);
         assert_eq!(snap.disks[0].used_bytes, 452_100 * 1024);
         assert_eq!(snap.disks[1].mount_point, "/mnt/usb");
+    }
+
+    #[test]
+    fn parses_windows_probe_output_with_drives_and_gpu() {
+        let raw = r#"
+---PORTICO:SYS---
+PRETTY_NAME=Microsoft Windows 11 Pro
+PORTICO_UNAME=10.0.26200 AMD64
+PORTICO_UPTIME=7200
+model name: Intel(R) Core(TM) i9-14900K
+PORTICO_CORES=32
+---PORTICO:CPU---
+PORTICO_CPU_PCT=18
+---PORTICO:MEM---
+MemTotal: 67108864 kB
+MemAvailable: 41943040 kB
+---PORTICO:DISK---
+Filesystem 1024-blocks Used Available Capacity Mounted
+C: 500000000 200000000 300000000 40% C:\
+D: 1000000000 250000000 750000000 25% D:\
+---PORTICO:NVIDIA---
+NVIDIA GeForce RTX 4090, 12, 2048, 24564, 41
+"#;
+        let snap = parse_probe_output(Uuid::new_v4(), raw);
+        let sys = snap.system_info.expect("sys");
+        assert_eq!(sys.os_name.as_deref(), Some("Microsoft Windows 11 Pro"));
+        assert_eq!(sys.cpu_cores, Some(32));
+        assert_eq!(sys.uptime_secs, Some(7200));
+        assert_eq!(snap.cpu_percent, Some(18.0));
+        let mem = snap.memory.expect("mem");
+        assert_eq!(mem.total_bytes, 67_108_864 * 1024);
+        assert_eq!(mem.used_bytes, (67_108_864 - 41_943_040) * 1024);
+        assert_eq!(snap.disks.len(), 2);
+        assert_eq!(snap.disks[0].mount_point, r"C:\");
+        assert_eq!(snap.disks[1].mount_point, r"D:\");
+        assert_eq!(snap.gpus.len(), 1);
+        assert_eq!(snap.gpus[0].name, "NVIDIA GeForce RTX 4090");
     }
 }

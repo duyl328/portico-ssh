@@ -258,6 +258,17 @@ pub struct ApprovalRecord {
     pub created_at: DateTime<Utc>,
 }
 
+/// Result of handing an AI approval request over to a human interactive terminal.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalHandoverResult {
+    pub approval: ApprovalRecord,
+    pub launched: bool,
+    pub terminal_used: String,
+    pub host_name: String,
+    pub endpoint_label: String,
+    pub endpoint_address: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateAtomicCommandInput {
     pub name: String,
@@ -488,6 +499,48 @@ pub struct AiActivitySnapshot {
     pub active_sessions: Vec<AiClientSession>,
     pub recent_events: Vec<AiActivityEntry>,
     pub total_calls: u64,
+}
+
+/// Request to start a long-running remote command asynchronously (e.g. `cargo build`, `docker build`)
+/// with policy enforcement and incremental cursor-based log polling.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiAsyncJobStartRequest {
+    pub host: String,
+    pub command: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub approval_id: Option<Uuid>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+/// Incremental status & log slice for an async remote job started via `ai.exec_start`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiAsyncJobStatus {
+    pub job_id: String,
+    pub host: String,
+    pub status: AiExecStatus,
+    pub risk: RiskLevel,
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub elapsed_ms: u64,
+    pub cursor: usize,
+    pub next_cursor: usize,
+    pub total_lines: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_hint: Option<String>,
 }
 
 fn default_loopback() -> String {

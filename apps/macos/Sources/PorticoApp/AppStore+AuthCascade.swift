@@ -12,26 +12,26 @@ enum NonDedicatedAuthReason: Equatable {
     var title: String {
         switch self {
         case .externalKeyFile:
-            return "当前使用本机外部私钥，建议升级为 Portico 专属密钥"
+            return "当前使用外部私钥，可升级为专属密钥"
         case .externalAgent:
-            return "当前通过外部 SSH Agent 临时连接，建议接管为专属免密密钥"
+            return "当前经外部 SSH Agent 连接，可接管免密"
         case .vaultPassword:
-            return "当前使用密码登录，建议升级为 Portico 专属 Ed25519 免密密钥"
+            return "当前使用密码登录，可一键升级免密密钥"
         case .importedOrSharedKey(let name):
-            return "当前使用外部导入密钥「\(name)」，建议为此主机生成独立专属密钥"
+            return "当前共用导入密钥「\(name)」，可升级独立密钥"
         }
     }
 
     var detail: String {
         switch self {
         case .externalKeyFile(let path):
-            return "正引用磁盘文件 \(path)。一键生成专属 Ed25519 密钥后将加密存入 Portico 密钥库并写入远端 authorized_keys，实现一机一钥隔离（绝不删除原有密钥）。"
+            return "正引用 \(path)，升级后加密托管至 Portico"
         case .externalAgent:
-            return "一键生成 Portico 专属密钥写入远端 authorized_keys 并加密托管，之后监控、文件管理与 AI 协同彻底免反复授权弹窗。"
+            return "部署专属密钥后，监控与文件管理免反复授权弹窗"
         case .vaultPassword:
-            return "复用当前密码一键向远端 authorized_keys 追加专属 Ed25519 公钥并验证免密登录（绝不关闭原密码）。"
+            return "自动生成并部署 Ed25519 公钥，不关闭原密码"
         case .importedOrSharedKey:
-            return "多台机器共用同一导入密钥存在横向风险。点击即可自动生成独立 Ed25519 密钥写入远端 authorized_keys 并绑定（保留原有密钥不变）。"
+            return "为本机生成独立 Ed25519 密钥，保留原密钥不变"
         }
     }
 }

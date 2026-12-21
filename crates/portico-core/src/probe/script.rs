@@ -142,3 +142,60 @@ pub fn build_probe_script_with_options(opts: ProbeScriptOptions) -> String {
     let body = parts.join("; ").replace('\'', "'\\''");
     format!("sh -c '{body}'")
 }
+
+/// Builds a strict read-only UTF-8 PowerShell probe encoded via `-EncodedCommand` (UTF-16LE Base64)
+/// so Windows OpenSSH (`cmd.exe` default shell, including GBK/Chinese locales) executes cleanly
+/// with zero quote-mangling or mojibake and emits the exact same `---PORTICO:*---` sections.
+pub fn build_windows_probe_script(opts: ProbeScriptOptions) -> String {
+    use base64::Engine;
+
+    let mut lines: Vec<&str> = vec![
+        "$ErrorActionPreference='SilentlyContinue'",
+        "$ProgressPreference='SilentlyContinue'",
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8",
+        "$os=Get-CimInstance Win32_OperatingSystem",
+        "$cpu=Get-CimInstance Win32_Processor | Select-Object -First 1",
+    ];
+
+    if opts.include_static_hw {
+        lines.extend([
+            "Write-Output '---PORTICO:SYS---'",
+            "if($os){Write-Output ('PRETTY_NAME='+$os.Caption); Write-Output ('PORTICO_UNAME='+$os.Version+' '+$env:PROCESSOR_ARCHITECTURE); $up=[int64]([DateTime]::Now - $os.LastBootUpTime).TotalSeconds; Write-Output ('PORTICO_UPTIME='+$up)}",
+            "if($cpu){Write-Output ('model name: '+$cpu.Name.Trim()); Write-Output ('PORTICO_CORES='+$cpu.NumberOfLogicalProcessors)}",
+        ]);
+    } else {
+        lines.extend([
+            "Write-Output '---PORTICO:SYS---'",
+            "if($os){$up=[int64]([DateTime]::Now - $os.LastBootUpTime).TotalSeconds; Write-Output ('PORTICO_UPTIME='+$up)}",
+        ]);
+    }
+
+    lines.extend([
+        "Write-Output '---PORTICO:CPU---'",
+        "if($cpu -and $null -ne $cpu.LoadPercentage){Write-Output ('PORTICO_CPU_PCT='+$cpu.LoadPercentage)}",
+        "Write-Output '---PORTICO:MEM---'",
+        "if($os){Write-Output ('MemTotal: '+$os.TotalVisibleMemorySize+' kB'); Write-Output ('MemAvailable: '+$os.FreePhysicalMemory+' kB')}",
+        "Write-Output '---PORTICO:DISK---'",
+        "Write-Output 'Filesystem 1024-blocks Used Available Capacity Mounted'",
+        "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { if($_.Size -gt 0){ $t=[int64]($_.Size/1024); $a=[int64]($_.FreeSpace/1024); $u=$t-$a; $p=[int]($u*100/$t); Write-Output ($_.DeviceID+' '+$t+' '+$u+' '+$a+' '+$p+'% '+$_.DeviceID+'\\') } }",
+    ]);
+
+    if opts.collect_gpu {
+        lines.extend([
+            "Write-Output '---PORTICO:NVIDIA---'",
+            "if(Get-Command nvidia-smi -ErrorAction SilentlyContinue){ nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>$null }",
+        ]);
+    }
+
+    if opts.collect_docker {
+        lines.extend([
+            "Write-Output '---PORTICO:DOCKER_PS---'",
+            r"if(Get-Command docker -ErrorAction SilentlyContinue){ docker ps -a --format '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Ports}}' 2>$null }",
+        ]);
+    }
+
+    let ps = lines.join("; ");
+    let utf16_bytes: Vec<u8> = ps.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16_bytes);
+    format!("powershell -NoProfile -NonInteractive -EncodedCommand {encoded}")
+}

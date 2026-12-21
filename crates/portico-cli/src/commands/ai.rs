@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 
 use clap::{Args, Subcommand};
+use portico_core::ai::{NativePromptDecision, prompt_approval_native};
 use portico_core::AppPaths;
 use portico_protocol::{
-    AiActivitySnapshot, AiApprovalMode, AiApprovalPolicyConfig, AiExecRequest, AiExecResponse,
-    AiFleetOverview, AiFsPatchRequest, AiFsPatchResponse, AiFsSearchRequest, AiFsSearchResponse,
-    AiFsUndoRequest, AiHostInspect, AiOutputPage, AiRepoStatusResponse, AiRunAtomicRequest,
-    AiServiceReport, AiTunnelInfo, AiTunnelOpenRequest, LaunchTerminalInput, LaunchTerminalResult,
-    TerminalApp,
+    AiActivitySnapshot, AiApprovalMode, AiApprovalPolicyConfig, AiAsyncJobStartRequest,
+    AiAsyncJobStatus, AiExecRequest, AiExecResponse, AiExecStatus, AiFleetOverview,
+    AiFsPatchRequest, AiFsPatchResponse, AiFsSearchRequest, AiFsSearchResponse, AiFsUndoRequest,
+    AiHostInspect, AiOutputPage, AiRepoStatusResponse, AiRunAtomicRequest, AiServiceReport,
+    AiTunnelInfo, AiTunnelOpenRequest, ApprovalHandoverResult, ApprovalRecord, LaunchTerminalInput,
+    LaunchTerminalResult, TerminalApp,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -161,9 +163,37 @@ pub enum AiAction {
         raw: bool,
         #[arg(long)]
         approval_id: Option<Uuid>,
+        /// If approval is required, immediately show a lightweight native OS dialog (no Desktop GUI required)
+        #[arg(long)]
+        prompt: bool,
         #[arg(long)]
         source: Option<String>,
     },
+    /// Start a long-running remote command asynchronously (returns job_id for incremental polling)
+    ExecStart {
+        host: String,
+        command: String,
+        #[arg(long)]
+        cwd: Option<String>,
+        #[arg(long)]
+        workspace: Option<String>,
+        #[arg(long)]
+        timeout_secs: Option<u64>,
+        #[arg(long)]
+        approval_id: Option<Uuid>,
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Poll incremental stdout/stderr lines from an async job started via `exec-start`
+    ExecPoll {
+        job_id: String,
+        #[arg(long, default_value_t = 0)]
+        cursor: usize,
+        #[arg(long, default_value_t = 80)]
+        max_lines: usize,
+    },
+    /// Cancel a running async remote job
+    ExecCancel { job_id: String },
     /// Paginate omitted lines from a previous compacted output reference
     ReadOutput {
         output_ref: String,
@@ -394,9 +424,10 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
             max_lines,
             raw,
             approval_id,
+            prompt,
             source,
         } => {
-            let req = AiExecRequest {
+            let mut req = AiExecRequest {
                 host,
                 command,
                 cwd,
@@ -408,7 +439,96 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
                 source: source.or_else(|| Some("cli-ai".into())),
             };
             let res: AiExecResponse = client
-                .call("ai.exec", serde_json::to_value(req)?)
+                .call("ai.exec", serde_json::to_value(&req)?)
+                .await?;
+            if prompt && res.status == AiExecStatus::PendingApproval {
+                if let Some(pending_id) = res.approval_id {
+                    let rec: ApprovalRecord = client
+                        .call("approval.get", json!({ "id": pending_id }))
+                        .await?;
+                    let rec_clone = rec.clone();
+                    let decision = tokio::task::spawn_blocking(move || {
+                        prompt_approval_native(&rec_clone, false)
+                    })
+                    .await
+                    .map_err(|e| CliError::Message(format!("prompt failed: {e}")))??;
+                    match decision {
+                        NativePromptDecision::Approve => {
+                            let _: ApprovalRecord = client
+                                .call(
+                                    "approval.decide",
+                                    json!({ "id": pending_id, "approve": true }),
+                                )
+                                .await?;
+                            req.approval_id = Some(pending_id);
+                            let final_res: AiExecResponse = client
+                                .call("ai.exec", serde_json::to_value(&req)?)
+                                .await?;
+                            return emit_ai(&final_res, pretty);
+                        }
+                        NativePromptDecision::Handover => {
+                            let handover: ApprovalHandoverResult = client
+                                .call("approval.handover", json!({ "id": pending_id }))
+                                .await?;
+                            return emit_ai(&handover, pretty);
+                        }
+                        NativePromptDecision::Reject => {
+                            let _: ApprovalRecord = client
+                                .call(
+                                    "approval.decide",
+                                    json!({ "id": pending_id, "approve": false }),
+                                )
+                                .await?;
+                            let mut rejected = res;
+                            rejected.status = AiExecStatus::Rejected;
+                            rejected.summary = Some("Rejected by user via native prompt.".into());
+                            return emit_ai(&rejected, pretty);
+                        }
+                        NativePromptDecision::Cancelled => {}
+                    }
+                }
+            }
+            emit_ai(&res, pretty)
+        }
+        AiAction::ExecStart {
+            host,
+            command,
+            cwd,
+            workspace,
+            timeout_secs,
+            approval_id,
+            source,
+        } => {
+            let req = AiAsyncJobStartRequest {
+                host,
+                command,
+                cwd,
+                workspace,
+                timeout_secs,
+                approval_id,
+                source: source.or_else(|| Some("cli-ai".into())),
+            };
+            let res: AiAsyncJobStatus = client
+                .call("ai.exec_start", serde_json::to_value(req)?)
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::ExecPoll {
+            job_id,
+            cursor,
+            max_lines,
+        } => {
+            let res: AiAsyncJobStatus = client
+                .call(
+                    "ai.exec_poll",
+                    json!({ "job_id": job_id, "cursor": cursor, "max_lines": max_lines }),
+                )
+                .await?;
+            emit_ai(&res, pretty)
+        }
+        AiAction::ExecCancel { job_id } => {
+            let res: AiAsyncJobStatus = client
+                .call("ai.exec_cancel", json!({ "job_id": job_id }))
                 .await?;
             emit_ai(&res, pretty)
         }

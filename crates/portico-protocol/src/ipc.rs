@@ -4,7 +4,19 @@ use serde_json::Value;
 
 use crate::{HostSnapshot, RiskLevel};
 
-pub const PROTOCOL_VERSION: &str = "0.1";
+pub const PROTOCOL_VERSION: &str = "0.2";
+pub const DAEMON_CAPABILITIES: &[&str] = &[
+    "hosts",
+    "vault",
+    "auth_cascade",
+    "ai_bridge",
+    "ai_async_exec",
+    "approval_handover",
+    "sftp_pipelined",
+    "transfers",
+    "telemetry",
+    "telemetry_verbose_config",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IpcRequest {
@@ -61,6 +73,10 @@ pub struct DaemonStatus {
     pub host_count: usize,
     pub vault_initialized: bool,
     pub vault_unlocked: bool,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

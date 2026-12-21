@@ -486,7 +486,73 @@ impl SftpClient {
         }
     }
 
+    /// Maximum payload per single `SSH_FXP_WRITE` packet so the framed message stays well below
+    /// OpenSSH `sftp-server`'s `SFTP_MAX_MSG_LENGTH` (256 KiB).
+    const MAX_WRITE_PACKET_PAYLOAD: usize = 64 * 1024;
+
     pub async fn write_chunk(&mut self, handle: &[u8], offset: u64, data: &[u8]) -> CoreResult<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let mut cursor = 0usize;
+        while cursor < data.len() {
+            let end = (cursor + Self::MAX_WRITE_PACKET_PAYLOAD).min(data.len());
+            let slice = &data[cursor..end];
+            let id = self.alloc_id();
+            let mut w = WireWriter::new(SSH_FXP_WRITE);
+            w.put_u32(id);
+            w.put_bytes(handle);
+            w.put_u64(offset + cursor as u64);
+            w.put_bytes(slice);
+            self.send_packet(w.finish()).await?;
+            self.expect_ok(id).await?;
+            cursor = end;
+        }
+        Ok(())
+    }
+
+    /// Sends a single `SSH_FXP_READ` request without waiting for the response (for pipelining).
+    pub async fn send_read_packet(&mut self, handle: &[u8], offset: u64, len: u32) -> CoreResult<u32> {
+        let id = self.alloc_id();
+        let mut w = WireWriter::new(SSH_FXP_READ);
+        w.put_u32(id);
+        w.put_bytes(handle);
+        w.put_u64(offset);
+        w.put_u32(len);
+        self.send_packet(w.finish()).await?;
+        Ok(id)
+    }
+
+    /// Receives the next `SSH_FXP_DATA` or `SSH_FXP_STATUS` response for a pipelined read.
+    /// Returns `(request_id, Some(bytes))` on data or `(request_id, None)` on EOF.
+    pub async fn recv_read_any(&mut self) -> CoreResult<(u32, Option<Vec<u8>>)> {
+        let pkt = self.recv_packet().await?;
+        let mut r = WireReader::new(&pkt);
+        let ptype = r.get_u8()?;
+        let rid = r.get_u32()?;
+        match ptype {
+            SSH_FXP_DATA => Ok((rid, Some(r.get_bytes()?))),
+            SSH_FXP_STATUS => {
+                let code = r.get_u32()?;
+                let msg = r.get_str().unwrap_or_default();
+                if code == SSH_FX_EOF {
+                    Ok((rid, None))
+                } else {
+                    Err(Self::status_to_err(code, msg))
+                }
+            }
+            _ => Err(CoreError::Ssh(format!("unexpected SFTP READ response {ptype}"))),
+        }
+    }
+
+    /// Sends a single `SSH_FXP_WRITE` request (`<= 64 KiB`) without waiting for `SSH_FXP_STATUS`.
+    pub async fn send_write_packet(&mut self, handle: &[u8], offset: u64, data: &[u8]) -> CoreResult<u32> {
+        if data.len() > Self::MAX_WRITE_PACKET_PAYLOAD {
+            return Err(CoreError::InvalidInput(format!(
+                "pipelined SFTP write payload ({} bytes) exceeds 64 KiB cap",
+                data.len()
+            )));
+        }
         let id = self.alloc_id();
         let mut w = WireWriter::new(SSH_FXP_WRITE);
         w.put_u32(id);
@@ -494,7 +560,25 @@ impl SftpClient {
         w.put_u64(offset);
         w.put_bytes(data);
         self.send_packet(w.finish()).await?;
-        self.expect_ok(id).await
+        Ok(id)
+    }
+
+    /// Receives the next `SSH_FXP_STATUS` packet for a pipelined write and validates `SSH_FX_OK`.
+    pub async fn recv_status_any(&mut self) -> CoreResult<u32> {
+        let pkt = self.recv_packet().await?;
+        let mut r = WireReader::new(&pkt);
+        let ptype = r.get_u8()?;
+        let id = r.get_u32()?;
+        if ptype != SSH_FXP_STATUS {
+            return Err(CoreError::Ssh(format!("expected SFTP STATUS, got {ptype}")));
+        }
+        let code = r.get_u32()?;
+        let msg = r.get_str().unwrap_or_default();
+        if code == SSH_FX_OK {
+            Ok(id)
+        } else {
+            Err(Self::status_to_err(code, msg))
+        }
     }
 
     pub async fn close(&mut self, handle: &[u8]) -> CoreResult<()> {

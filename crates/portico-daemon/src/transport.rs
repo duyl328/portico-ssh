@@ -160,7 +160,30 @@ where
             continue;
         }
         let resp = match serde_json::from_str::<IpcRequest>(trimmed) {
-            Ok(req) => handle_request(&state, req).await,
+            Ok(req) => {
+                let req_id = req.id;
+                let method = req.method.clone();
+                let st = Arc::clone(&state);
+                match tokio::spawn(async move { handle_request(&st, req).await }).await {
+                    Ok(r) => r,
+                    Err(join_err) => {
+                        let msg = format!("daemon task panic in '{method}': {join_err}");
+                        warn!(method = %method, error = %join_err, "ipc handler panicked");
+                        state.telemetry.emit_log(portico_protocol::TelemetryLogEntry {
+                            ts: chrono::Utc::now(),
+                            level: "error".into(),
+                            category: "daemon".into(),
+                            event: method,
+                            duration_ms: None,
+                            host: None,
+                            source: None,
+                            error_code: Some("internal_panic".into()),
+                            detail: Some(msg.clone()),
+                        });
+                        IpcResponse::err(req_id, "internal_error", msg)
+                    }
+                }
+            }
             Err(err) => IpcResponse::err(0, "invalid_json", format!("malformed request: {err}")),
         };
         write_response(&mut writer, &resp).await?;

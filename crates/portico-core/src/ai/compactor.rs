@@ -766,22 +766,70 @@ fn fmt_num_unit(v: f64, unit: &str) -> String {
 }
 
 fn is_error_like(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    lower.contains("error")
-        || lower.contains("fatal")
-        || lower.contains("panic")
-        || lower.contains("exception")
-        || lower.contains("failed")
-        || lower.contains("refused")
-        || lower.contains("denied")
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+
+    // Never flag passing test summaries (`0 failed`, `0 errors`, `with 0 failures`) or git commit
+    // file lists (`create mode 100644 .../error.rs`) or bare single-token filenames (`choom`, `timeout`).
+    if !trimmed.contains(char::is_whitespace) && !trimmed.contains(':') {
+        return false;
+    }
+    if lower.starts_with("create mode ") || lower.starts_with("delete mode ") {
+        return false;
+    }
+    if (lower.contains("0 failed") || lower.contains("0 errors") || lower.contains("0 failures"))
+        && !lower.contains("error:")
+        && !lower.contains("fatal:")
+        && !lower.contains("panic")
+    {
+        return false;
+    }
+    if lower.ends_with(" ... ok") && !lower.contains("error:") && !lower.contains("panic") {
+        return false;
+    }
+
+    let has_word = |needle: &str| -> bool {
+        let bytes = lower.as_bytes();
+        let nbytes = needle.as_bytes();
+        let mut idx = 0usize;
+        while let Some(pos) = lower[idx..].find(needle) {
+            let start = idx + pos;
+            let end = start + nbytes.len();
+            let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+            let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+            if left_ok && right_ok {
+                return true;
+            }
+            idx = start + 1;
+        }
+        false
+    };
+
+    lower.contains("error:")
+        || lower.contains("error[")
+        || has_word("error")
+        || has_word("fatal")
+        || has_word("panic")
+        || has_word("panicked")
+        || has_word("exception")
+        || has_word("failed")
+        || lower.contains("connection refused")
+        || lower.contains("permission denied")
+        || lower.contains("access denied")
         || lower.contains("invalid user")
         || lower.contains("not allowed")
-        || lower.contains("penalty")
-        || lower.contains("oom")
-        || lower.contains("warn")
+        || has_word("penalty")
+        || has_word("oom")
+        || lower.contains("out of memory")
+        || lower.contains("warn:")
+        || lower.contains("warning:")
         || lower.contains("[spike:")
-        || lower.contains("timeout")
-        || lower.contains("unreachable")
+        || lower.contains("timed out")
+        || has_word("timeout")
+        || has_word("unreachable")
 }
 
 fn truncate_line(line: &str, max_chars: usize) -> String {
@@ -992,5 +1040,22 @@ mod tests {
         assert_eq!(p2.lines.len(), 6);
         assert_eq!(p2.end_line, 50);
         assert!(!p2.has_more);
+    }
+
+    #[test]
+    fn error_detector_avoids_passing_tests_and_bare_filenames() {
+        assert!(!is_error_like(
+            "test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s"
+        ));
+        assert!(!is_error_like("test ai::compactor::tests::preserves_ping_spike_and_timeout ... ok"));
+        assert!(!is_error_like(" create mode 100644 crates/portico-core/src/error.rs"));
+        assert!(!is_error_like("choom"));
+        assert!(!is_error_like("foomatic-rip"));
+        assert!(!is_error_like("timeout"));
+
+        assert!(is_error_like("error[E0599]: no method named `chmod` found"));
+        assert!(is_error_like("Request timeout for icmp_seq 21"));
+        assert!(is_error_like("dial tcp 127.0.0.1:5432: connection refused"));
+        assert!(is_error_like("kernel: Out of memory: Killed process 42"));
     }
 }

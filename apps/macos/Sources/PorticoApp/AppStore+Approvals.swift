@@ -10,6 +10,34 @@ extension AppStore {
         }
     }
 
+    func refreshAtomicCommands() async {
+        if let cmds: [AtomicCommandModel] = try? await client.call("cmd.list") {
+            atomicCommands = cmds
+        }
+    }
+
+    func runAtomicCommand(_ cmd: AtomicCommandModel, on host: Host) async {
+        struct ExecBrief: Decodable {
+            let status: String
+            let summary: String?
+        }
+        do {
+            let res: ExecBrief = try await client.call(
+                "ai.run_atomic",
+                params: [
+                    "host": host.id,
+                    "command": cmd.name,
+                    "params": [String: String](),
+                    "source": "macos-app"
+                ]
+            )
+            showToast("\(cmd.name) @ \(host.name): \(res.summary ?? res.status)")
+            await pollPendingApprovals()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func updateAiApprovalMode(_ mode: AiApprovalModeModel) async {
         aiApprovalMode = mode
         do {
@@ -52,10 +80,18 @@ extension AppStore {
             }
         }
 
-        guard let fetched: [AiApprovalRecord] = try? await client.call(
-            "approval.list",
-            params: ["only_pending": true]
-        ) else {
+        let fetched: [AiApprovalRecord]
+        do {
+            fetched = try await client.call(
+                "approval.list",
+                params: ["only_pending": true]
+            )
+        } catch {
+            trackUiEvent(
+                kind: "ui_error",
+                name: "approval.list_failed",
+                detail: error.localizedDescription
+            )
             return
         }
 
@@ -83,15 +119,18 @@ extension AppStore {
             activeApproval = newlyArrived.first ?? fetched.first
         }
 
-        // Only surface the Portico window when a genuinely new request enters the queue.
-        if !currentIds.isSubset(of: previousIds) {
-            bringMainWindowForwardForApproval()
+        // Only surface the standalone floating approval panel when a genuinely new request enters the queue.
+        if !currentIds.isSubset(of: previousIds), let active = activeApproval {
+            AiApprovalWindowController.shared.sync(store: self, record: active, forceFront: true)
         }
     }
 
     func openPendingApprovalSheet() {
         if activeApproval == nil {
             activeApproval = pendingApprovals.first
+        }
+        if let active = activeApproval {
+            AiApprovalWindowController.shared.sync(store: self, record: active, forceFront: true)
         }
     }
 
@@ -124,6 +163,11 @@ extension AppStore {
             pendingApprovals.removeAll { $0.id == record.id }
             seenApprovalIds.remove(record.id)
             activeApproval = pendingApprovals.first
+            trackUiEvent(
+                kind: "ui_action",
+                name: approve ? "approval.approved" : "approval.rejected",
+                detail: "host=\(record.host_name) risk=\(record.risk)"
+            )
             showToast(
                 approve
                     ? "已批准 AI 在「\(record.host_name)」上执行操作"
@@ -134,13 +178,36 @@ extension AppStore {
         }
     }
 
-    /// Rejects the AI execution cleanly, copies the requested command to clipboard, and opens a
-    /// native terminal on the target host so the user can inspect or run it manually.
+    /// Hands the pending AI request over to the human user's native SSH terminal so they can run
+    /// `sudo` or enter passwords directly without ever exposing secrets to the AI agent.
     func takeOverApprovalInTerminal(_ record: AiApprovalRecord) async {
         guard !isDecidingApproval else { return }
         isDecidingApproval = true
         defer { isDecidingApproval = false }
 
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(record.command, forType: .string)
+
+        if let res: ApprovalHandoverResultModel = try? await client.call(
+            "approval.handover",
+            params: [
+                "id": record.id,
+                "terminal": terminalPreference.rawValue
+            ]
+        ) {
+            pendingApprovals.removeAll { $0.id == record.id }
+            seenApprovalIds.remove(record.id)
+            activeApproval = pendingApprovals.first
+            trackUiEvent(
+                kind: "ui_action",
+                name: "approval.handover",
+                detail: "host=\(res.host_name) terminal=\(res.terminal_used)"
+            )
+            showToast("已在 \(res.terminal_used) 中接管执行「\(res.host_name)」（密码仅在终端内输入，不经过 AI）")
+            return
+        }
+
+        // Legacy daemon fallback: reject AI request, copy command, and open host terminal.
         let _: AiApprovalRecord? = try? await client.call(
             "approval.decide",
             params: [
@@ -151,9 +218,7 @@ extension AppStore {
         pendingApprovals.removeAll { $0.id == record.id }
         seenApprovalIds.remove(record.id)
         activeApproval = pendingApprovals.first
-
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(record.command, forType: .string)
+        trackUiEvent(kind: "ui_action", name: "approval.handover_fallback", detail: "host=\(record.host_name)")
 
         if let targetHost = hostMatchingApproval(record) {
             await launchExternalTerminal(for: targetHost)

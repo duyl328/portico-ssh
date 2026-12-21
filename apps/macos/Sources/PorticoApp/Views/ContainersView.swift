@@ -95,24 +95,27 @@ struct ContainersView: View {
                         // Filter pill strip + quick restore for hidden container drawer
                         HStack(spacing: 8) {
                             ForEach(ContainerFilter.allCases) { f in
-                                Button(f.rawValue) {
+                                Button {
                                     filter = f
+                                } label: {
+                                    Text(f.rawValue)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(filter == f ? PorticoTheme.primaryBtnFg : PorticoTheme.textPrimary)
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            filter == f ? PorticoTheme.primaryBtnBg : PorticoTheme.secondaryBtnBg,
+                                            in: Capsule()
+                                        )
+                                        .overlay(
+                                            Capsule().strokeBorder(
+                                                filter == f ? Color.clear : PorticoTheme.secondaryBtnBorder,
+                                                lineWidth: 1
+                                            )
+                                        )
+                                        .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(filter == f ? PorticoTheme.primaryBtnFg : PorticoTheme.textPrimary)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 6)
-                                .background(
-                                    filter == f ? PorticoTheme.primaryBtnBg : PorticoTheme.secondaryBtnBg,
-                                    in: Capsule()
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(
-                                        filter == f ? Color.clear : PorticoTheme.secondaryBtnBorder,
-                                        lineWidth: 1
-                                    )
-                                )
                             }
 
                             Spacer()
@@ -181,9 +184,11 @@ struct ContainersView: View {
                             }
                         }
                     }
+                    .frame(maxWidth: 1120, alignment: .leading)
                     .padding(.horizontal, 24)
                     .padding(.top, 6)
                     .padding(.bottom, 28)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 

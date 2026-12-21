@@ -633,8 +633,15 @@ func formatRelativeFileDate(_ date: Date) -> String {
 func normalizeRemotePath(_ raw: String) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return "/" }
+    // Normalize Windows drive paths (`C:\Users\alice` or `/C:\Users\alice`) to SFTP form `/C:/Users/alice`.
+    let slashNormalized: String = {
+        let chars = Array(trimmed)
+        let isWinDrive = (chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":")
+            || (chars.count >= 3 && (chars[0] == "/" || chars[0] == "\\") && chars[1].isASCII && chars[1].isLetter && chars[2] == ":")
+        return isWinDrive ? trimmed.replacingOccurrences(of: "\\", with: "/") : trimmed
+    }()
     var components: [String] = []
-    for part in trimmed.split(separator: "/") {
+    for part in slashNormalized.split(separator: "/") {
         if part == "." { continue }
         if part == ".." {
             if !components.isEmpty { components.removeLast() }

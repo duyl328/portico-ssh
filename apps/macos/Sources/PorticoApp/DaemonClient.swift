@@ -113,6 +113,10 @@ final class DaemonClient {
     }
 
     private func shouldRestartStaleDaemon(status: DaemonStatus) -> Bool {
+        // Require modern protocol capabilities so older daemons from other worktrees are cleanly upgraded.
+        if !status.supports("ai_async_exec") || !status.supports("sftp_pipelined") {
+            return true
+        }
         guard let startedAt = Self.parseIso8601(status.started_at) else {
             return false
         }
@@ -274,6 +278,9 @@ final class DaemonClient {
         while true {
             let n = read(fd, &buffer, buffer.count)
             if n < 0 {
+                if errno == EINTR {
+                    continue
+                }
                 throw DaemonError.readFailed
             }
             if n == 0 {

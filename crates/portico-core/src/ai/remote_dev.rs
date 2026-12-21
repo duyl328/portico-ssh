@@ -53,9 +53,9 @@ pub fn resolve_workspace_and_path(
     let env_bootstrap = ws.and_then(|w| w.env_bootstrap.clone());
 
     let target_path = match path.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) if p.starts_with('/') || p.starts_with('~') => p.to_string(),
+        Some(p) if is_absolute_remote_path(p) => p.to_string(),
         Some(rel) => match &base_dir {
-            Some(base) => format!("{}/{}", base.trim_end_matches('/'), rel.trim_start_matches("./")),
+            Some(base) => format!("{}/{}", base.trim_end_matches(['/', '\\']), rel.trim_start_matches("./")),
             None => rel.to_string(),
         },
         None => base_dir.clone().unwrap_or_else(|| ".".to_string()),
@@ -66,6 +66,14 @@ pub fn resolve_workspace_and_path(
         env_bootstrap,
         target_path,
     })
+}
+
+fn is_absolute_remote_path(p: &str) -> bool {
+    if p.starts_with('/') || p.starts_with('~') {
+        return true;
+    }
+    let bytes = p.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 /// Wraps a remote command with non-interactive PATH bootstrap, optional `cd <cwd>`, and
@@ -203,9 +211,23 @@ pub fn parse_fs_search_output(
         if line.trim().is_empty() {
             continue;
         }
-        // Standard `path:line:snippet` format from both `rg -n` and `grep -rn`.
-        let mut parts = line.splitn(3, ':');
-        let (Some(path), Some(line_str), Some(text)) = (parts.next(), parts.next(), parts.next()) else {
+        // Standard `path:line:snippet` format from `rg -n`, `grep -rn`, and Windows `Select-String`.
+        // Skip Windows drive letter colon (e.g. `C:\Users\dev\app.rs:12:text`).
+        let search_offset = {
+            let b = line.as_bytes();
+            if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+                2
+            } else {
+                0
+            }
+        };
+        let Some(rel_colon1) = line[search_offset..].find(':') else {
+            continue;
+        };
+        let colon1 = search_offset + rel_colon1;
+        let path = &line[..colon1];
+        let after_path = &line[colon1 + 1..];
+        let Some((line_str, text)) = after_path.split_once(':') else {
             continue;
         };
         let Ok(line_no) = line_str.trim().parse::<usize>() else {
@@ -325,14 +347,32 @@ fn build_compact_diff(before: &str, after: &str) -> Vec<String> {
     out
 }
 
-/// Builds an atomic base64 write command that saves `<path>.portico.bak` first, writes to a
-/// sibling temp file, preserves file mode when possible, and atomically `mv`s into place.
+/// Computes a clean out-of-tree backup path under `$HOME/.portico/backups/` so `fs_patch`
+/// never pollutes the user's Git working tree with sibling `.portico.bak` files.
+pub fn default_backup_path(target_path: &str) -> String {
+    let hash = local_content_hash(target_path.as_bytes());
+    let short = &hash[..16.min(hash.len())];
+    format!("~/.portico/backups/{short}.portico.bak")
+}
+
+fn shell_quote_expanding_tilde(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/") {
+        format!("\"$HOME\"/{}", shell_quote(rest))
+    } else {
+        shell_quote(path)
+    }
+}
+
+/// Builds an atomic base64 write command that saves a backup first (creating parent backup dir
+/// automatically), writes to a sibling temp file, preserves file mode when possible, and
+/// atomically `mv`s into place.
 pub fn build_atomic_write_b64_command(path: &str, new_content: &[u8], backup_path: &str) -> String {
     let encoded = B64.encode(new_content);
-    let q_path = shell_quote(path);
-    let q_bak = shell_quote(backup_path);
+    let q_path = shell_quote_expanding_tilde(path);
+    let q_bak = shell_quote_expanding_tilde(backup_path);
     format!(
         "F={q_path}; BAK={q_bak}; TMP=\"$F.portico.tmp.$$\"; \
+         mkdir -p \"$(dirname \"$BAK\")\" 2>/dev/null || true; \
          cp -p \"$F\" \"$BAK\" 2>/dev/null || cp \"$F\" \"$BAK\" || exit 1; \
          printf '%s' '{encoded}' | (base64 -d 2>/dev/null || base64 -D) > \"$TMP\" || {{ rm -f \"$TMP\"; exit 1; }}; \
          chmod --reference=\"$F\" \"$TMP\" 2>/dev/null || true; \
@@ -343,14 +383,50 @@ pub fn build_atomic_write_b64_command(path: &str, new_content: &[u8], backup_pat
 }
 
 pub fn build_fs_undo_command(path: &str, backup_path: &str) -> String {
-    let q_path = shell_quote(path);
-    let q_bak = shell_quote(backup_path);
+    let q_path = shell_quote_expanding_tilde(path);
+    let q_bak = shell_quote_expanding_tilde(backup_path);
     format!(
         "F={q_path}; BAK={q_bak}; \
+         if [ ! -f \"$BAK\" ] && [ -f \"$F.portico.bak\" ]; then BAK=\"$F.portico.bak\"; fi; \
          [ -f \"$BAK\" ] || {{ echo \"backup not found: $BAK\" >&2; exit 1; }}; \
          mv -f \"$BAK\" \"$F\" || exit 1; \
          H=$(sha256sum \"$F\" 2>/dev/null || shasum -a 256 \"$F\" 2>/dev/null || cksum \"$F\"); \
          printf \"PORTICO_HASH=%s\\n\" \"${{H%% *}}\""
+    )
+}
+
+/// Builds a strictly read-only multi-OS POSIX service probe (Docker -> systemd -> brew/launchctl -> process).
+pub fn build_service_probe_command(service: &str) -> String {
+    let q_svc = shell_quote(service);
+    format!(
+        "sh -c 'PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin:$HOME/.docker/bin:$HOME/.orbstack/bin:$HOME/.rd/bin:/Applications/Docker.app/Contents/Resources/bin\"; export PATH; \
+         SVC={q_svc}; \
+         if command -v docker >/dev/null 2>&1; then \
+           LINE=$(docker ps -a --format \"{{{{.Names}}}}\\t{{{{.State}}}}\\t{{{{.Status}}}}\" 2>/dev/null | grep -iF \"$SVC\" | head -n 1); \
+         else \
+           LINE=\"\"; \
+         fi; \
+         if [ -n \"$LINE\" ]; then \
+           NAME=$(printf \"%s\" \"$LINE\" | cut -f1); STATE=$(printf \"%s\" \"$LINE\" | cut -f2); DETAIL=$(printf \"%s\" \"$LINE\" | cut -f3); \
+           printf \"KIND=docker\\nSTATE=%s\\nDETAIL=%s\\n---LOGS---\\n\" \"$STATE\" \"$DETAIL\"; \
+           docker logs --tail 60 \"$NAME\" 2>&1; \
+         elif command -v systemctl >/dev/null 2>&1 && systemctl status \"$SVC\" --no-pager 2>&1 | head -n 12 | grep -q \"Loaded:\"; then \
+           STATE=$(systemctl is-active \"$SVC\" 2>/dev/null || echo unknown); \
+           printf \"KIND=systemd\\nSTATE=%s\\nDETAIL=systemd unit\\n---LOGS---\\n\" \"$STATE\"; \
+           journalctl -u \"$SVC\" -n 60 --no-pager 2>&1 || systemctl status \"$SVC\" --no-pager 2>&1; \
+         elif command -v brew >/dev/null 2>&1 && brew services list 2>/dev/null | grep -iF \"$SVC\" >/dev/null 2>&1; then \
+           LINE=$(brew services list 2>/dev/null | grep -iF \"$SVC\" | head -n 1); \
+           STATE=$(printf \"%s\" \"$LINE\" | awk \"{{print \\$2}}\"); \
+           printf \"KIND=brew_service\\nSTATE=%s\\nDETAIL=%s\\n---LOGS---\\n\" \"$STATE\" \"$LINE\"; \
+         elif command -v launchctl >/dev/null 2>&1 && launchctl list 2>/dev/null | grep -iF \"$SVC\" >/dev/null 2>&1; then \
+           LINE=$(launchctl list 2>/dev/null | grep -iF \"$SVC\" | head -n 1); \
+           printf \"KIND=launchd\\nSTATE=loaded\\nDETAIL=%s\\n---LOGS---\\n\" \"$LINE\"; \
+         elif pgrep -af \"$SVC\" 2>/dev/null | grep -v \"sh -c\" >/dev/null 2>&1; then \
+           PROCS=$(pgrep -af \"$SVC\" 2>/dev/null | grep -v \"sh -c\" | head -n 10); \
+           printf \"KIND=process\\nSTATE=running\\nDETAIL=matched process\\n---LOGS---\\n%s\\n\" \"$PROCS\"; \
+         else \
+           printf \"KIND=unknown\\nSTATE=not_found\\nDETAIL=no matching docker/systemd/brew/launchd/process found\\n---LOGS---\\n\"; \
+         fi'"
     )
 }
 
@@ -465,6 +541,9 @@ mod tests {
 
         let abs = resolve_workspace_and_path(&host, Some("nav2"), None, Some("/etc/hosts")).unwrap();
         assert_eq!(abs.target_path, "/etc/hosts");
+
+        let win_abs = resolve_workspace_and_path(&host, Some("nav2"), None, Some(r"C:\Users\alice\app.rs")).unwrap();
+        assert_eq!(win_abs.target_path, r"C:\Users\alice\app.rs");
     }
 
     #[test]
@@ -493,6 +572,15 @@ mod tests {
         assert!(trunc);
         assert_eq!(hits[0].path, "src/app.rs");
         assert_eq!(hits[0].line, 12);
+
+        let win_search_raw = "PORTICO_TOOL=select-string\nC:\\Users\\alice\\app.rs:42:let url = \"http://127.0.0.1:3000\";\n";
+        let (wtool, whits, wtrunc) = parse_fs_search_output(win_search_raw, 10);
+        assert_eq!(wtool, "select-string");
+        assert!(!wtrunc);
+        assert_eq!(whits.len(), 1);
+        assert_eq!(whits[0].path, r"C:\Users\alice\app.rs");
+        assert_eq!(whits[0].line, 42);
+        assert_eq!(whits[0].text, "let url = \"http://127.0.0.1:3000\";");
 
         let repo_raw = "---BRANCH---\nmain\n---STATUS---\n M src/app.rs\n---DIFF---\n src/app.rs | 2 +-\n---TREE---\nCargo.toml\nsrc\nsrc/app.rs\n";
         let (br, dirty, diff, tree) = parse_repo_status_output(repo_raw);

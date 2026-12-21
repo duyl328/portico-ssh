@@ -181,9 +181,11 @@ struct VaultView: View {
                 }
                 .porticoCard(cornerRadius: 16, padding: 0)
             }
+            .frame(maxWidth: 960, alignment: .leading)
             .padding(.horizontal, 24)
             .padding(.top, 6)
             .padding(.bottom, 28)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 
@@ -254,9 +256,11 @@ struct SecondarySectionView: View {
                     EmptyView()
                 }
             }
+            .frame(maxWidth: 980, alignment: .leading)
             .padding(.horizontal, 24)
             .padding(.top, 6)
             .padding(.bottom, 28)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 

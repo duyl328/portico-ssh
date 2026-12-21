@@ -9,63 +9,81 @@ struct AuthGuidanceCard: View {
     var isEmbeddedInSheet: Bool = false
     var onResolved: (() -> Void)? = nil
 
-    @State private var enrollAfterAgent = true
+    enum AuthTab: String, Identifiable {
+        case password = "密码登录"
+        case onePassword = "1Password 授权"
+        case selectKey = "选择已有密钥"
+        var id: String { rawValue }
+    }
+
+    @State private var activeTab: AuthTab
     @State private var password = ""
     @State private var showPassword = false
-    @State private var enrollAfterPassword = true
-    @State private var showPasswordSection: Bool = false
+    @State private var enrollDedicatedKey = true
     @State private var workingAgent = false
     @State private var workingPassword = false
     @State private var workingUnlock = false
     @State private var inlineError: String?
 
-    private var prefersOnePassword: Bool {
-        guidance.one_password_key_matched
-            || guidance.recommended_action == "authorize_one_password"
+    init(
+        store: AppStore,
+        host: Host,
+        guidance: AuthFailureGuidance,
+        isEmbeddedInSheet: Bool = false,
+        onResolved: (() -> Void)? = nil
+    ) {
+        self.store = store
+        self.host = host
+        self.guidance = guidance
+        self.isEmbeddedInSheet = isEmbeddedInSheet
+        self.onResolved = onResolved
+        // Only default to 1Password tab when a matching key was actually pre-detected in 1Password;
+        // otherwise land directly on the simplest Password tab.
+        let initial: AuthTab = (guidance.one_password_agent_available && guidance.one_password_key_matched)
+            ? .onePassword
+            : .password
+        _activeTab = State(initialValue: initial)
     }
 
-    private var titleText: String {
-        if guidance.vault_locked {
-            return "密钥库已锁定，解锁后可自动匹配密钥"
-        }
-        if guidance.one_password_key_matched {
-            return "检测到 1Password 中有匹配此主机的 SSH 密钥"
-        }
+    private var availableTabs: [AuthTab] {
+        var tabs: [AuthTab] = [.password]
         if guidance.one_password_agent_available {
-            return "本地未自动匹配，可通过 1Password 或密码继续"
+            tabs.append(.onePassword)
         }
-        return "未自动匹配到可用密钥，请完成登录认证"
+        tabs.append(.selectKey)
+        return tabs
     }
 
-    private var headerIcon: String {
-        if guidance.vault_locked { return "lock.shield.fill" }
-        if guidance.one_password_key_matched { return "key.viewfinder" }
-        return "person.badge.key.fill"
+    private var targetLabel: String {
+        "\(host.username)@\(host.endpoints.first?.address ?? host.name)"
+    }
+
+    private var triedSummaryLine: String {
+        guidance.vault_locked ? "解锁密钥库后将自动匹配已存密钥" : "本地密钥未匹配，请选择登录方式"
     }
 
     private var accentColor: Color {
-        if guidance.one_password_key_matched { return PorticoTheme.healthy }
-        return PorticoTheme.warn
+        guidance.one_password_key_matched ? PorticoTheme.healthy : PorticoTheme.warn
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // Header + summary
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: headerIcon)
-                    .font(.system(size: 16, weight: .semibold))
+        VStack(alignment: .leading, spacing: 12) {
+            // Compact Header
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: guidance.vault_locked ? "lock.shield.fill" : "person.badge.key.fill")
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(accentColor)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 28, height: 28)
                     .background(accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(titleText)
-                        .font(.system(size: 13.5, weight: .semibold))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(guidance.vault_locked ? "密钥库已锁定，解锁后可自动连接" : "需要验证身份 · \(targetLabel)")
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(PorticoTheme.textPrimary)
-                    Text(guidance.summary)
-                        .font(.system(size: 12))
-                        .foregroundStyle(PorticoTheme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(triedSummaryLine)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                        .lineLimit(2)
                 }
 
                 Spacer(minLength: 8)
@@ -76,7 +94,7 @@ struct AuthGuidanceCard: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.clockwise").font(.system(size: 10.5))
-                            Text("重新匹配")
+                            Text("重试")
                         }
                     }
                     .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
@@ -84,127 +102,90 @@ struct AuthGuidanceCard: View {
                 }
             }
 
-            // Already tried cascade pills
-            if !guidance.tried_sources.isEmpty {
-                HStack(spacing: 6) {
-                    Text("已自动尝试：")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(PorticoTheme.textTertiary)
-                    ForEach(guidance.tried_sources, id: \.self) { src in
-                        Text(src)
-                            .font(.system(size: 11))
-                            .foregroundStyle(PorticoTheme.textSecondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(PorticoTheme.subBg, in: Capsule())
-                    }
-                }
-                .lineLimit(1)
-            }
-
-            // Tier 1 Recovery: Unlock Vault
+            // Vault Locked Quick Recovery
             if guidance.vault_locked {
-                HStack(spacing: 10) {
-                    Button {
-                        workingUnlock = true
-                        inlineError = nil
-                        Task {
-                            await store.unlockVaultAndRetryHost(host)
-                            workingUnlock = false
-                            if store.snapshots[host.id]?.error == nil {
-                                onResolved?()
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if workingUnlock {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "lock.open.fill").font(.system(size: 11.5))
-                            }
-                            Text(workingUnlock ? "正在解锁并匹配…" : "解锁密钥库并自动连接")
-                        }
-                    }
-                    .buttonStyle(TahoePrimaryButtonStyle())
-                    .disabled(workingUnlock)
-                }
-            }
-
-            // Tier 3 Action: 1Password SSH Agent authorization + optional dedicated key enrollment
-            if guidance.one_password_agent_available {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        Button {
-                            triggerOnePasswordAuth()
-                        } label: {
-                            HStack(spacing: 6) {
-                                if workingAgent {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Image(systemName: "touchid").font(.system(size: 12.5))
-                                }
-                                Text(
-                                    workingAgent
-                                        ? "等待 1Password 授权…"
-                                        : (enrollAfterAgent ? "使用 1Password 授权并接管免密" : "使用 1Password 授权连接")
-                                )
-                            }
-                        }
-                        .buttonStyle(TahoePrimaryButtonStyle())
-                        .disabled(workingAgent || workingPassword)
-
-                        if guidance.one_password_key_matched {
-                            Text("已预检命中")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(PorticoTheme.healthy)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(PorticoTheme.healthy.opacity(0.14), in: Capsule())
-                        }
-                    }
-
-                    Toggle(isOn: $enrollAfterAgent) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("授权连通后自动生成并注入 Portico 专属 Ed25519 免密密钥（推荐）")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(PorticoTheme.textPrimary)
-                            Text("仅拉起 1Password 授权这一次，随即向远端 ~/.ssh/authorized_keys 写入独立公钥并加密入库，后续监控、文件管理与 AI 协同彻底免弹窗。")
-                                .font(.system(size: 11))
-                                .foregroundStyle(PorticoTheme.textTertiary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .toggleStyle(.checkbox)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(
-                            guidance.one_password_key_matched ? PorticoTheme.healthy.opacity(0.4) : PorticoTheme.divider,
-                            lineWidth: 1
-                        )
-                )
-            }
-
-            // Tier 4 Action: Password login (+ optional auto-enroll)
-            if !prefersOnePassword || showPasswordSection || !guidance.one_password_agent_available {
-                passwordEntrySection
-            } else {
                 Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        showPasswordSection = true
+                    workingUnlock = true
+                    inlineError = nil
+                    Task {
+                        await store.unlockVaultAndRetryHost(host)
+                        workingUnlock = false
+                        if store.snapshots[host.id]?.error == nil {
+                            onResolved?()
+                        }
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "rectangle.and.pencil.and.ellipsis").font(.system(size: 11))
-                        Text("改用密码登录")
+                    HStack(spacing: 6) {
+                        if workingUnlock {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "lock.open.fill").font(.system(size: 11.5))
+                        }
+                        Text(workingUnlock ? "正在解锁并匹配…" : "解锁密钥库并自动连接")
                     }
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(PorticoTheme.textSecondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+                .disabled(workingUnlock)
+            }
+
+            // Clean Compact Left-Aligned Segmented Method Switcher (entire pill clickable)
+            HStack(spacing: 3) {
+                ForEach(availableTabs) { tab in
+                    let selected = activeTab == tab
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            activeTab = tab
+                            inlineError = nil
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(tab.rawValue)
+                                .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                                .fixedSize()
+                            if tab == .onePassword && guidance.one_password_key_matched {
+                                Circle()
+                                    .fill(PorticoTheme.healthy)
+                                    .frame(width: 6, height: 6)
+                            }
+                        }
+                        .foregroundStyle(selected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 28)
+                        .background(
+                            selected ? PorticoTheme.cardBg : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+            }
+            .padding(3)
+            .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(PorticoTheme.divider, lineWidth: 1)
+            )
+            .fixedSize()
+
+            // Single Active Auth Panel
+            switch activeTab {
+            case .password:
+                passwordTabPanel
+            case .onePassword:
+                onePasswordTabPanel
+            case .selectKey:
+                selectKeyTabPanel
+            }
+
+            // Concise single toggle (details in tooltip so UI stays uncluttered)
+            if activeTab == .password || activeTab == .onePassword {
+                Toggle("连通后自动配置免密密钥", isOn: $enrollDedicatedKey)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+                    .help("验证成功后自动生成专属 Ed25519 密钥写入远端 authorized_keys（若远端暂不支持则自动回退为加密密码托管，不关闭原密码）")
             }
 
             if let err = inlineError, !err.isEmpty {
@@ -220,100 +201,102 @@ struct AuthGuidanceCard: View {
                         .textSelection(.enabled)
                 }
             }
-
-            Rectangle().fill(PorticoTheme.divider).frame(height: 1)
-
-            // Secondary manual fallback links
-            HStack(spacing: 14) {
-                Button("手动选择 / 绑定密钥") {
-                    onResolved?()
-                    store.editingHost = host
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(PorticoTheme.textSecondary)
-
-                Button("从 1Password 批量导入密钥") {
-                    onResolved?()
-                    store.showOnePasswordSheet = true
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(PorticoTheme.textSecondary)
-
-                Spacer()
-            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PorticoTheme.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(accentColor.opacity(0.35), lineWidth: 1)
+                .strokeBorder(accentColor.opacity(0.32), lineWidth: 1)
         )
     }
 
-    private var passwordEntrySection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("使用登录密码连接（\(host.username)@\(host.endpoints.first?.address ?? host.name)）")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(PorticoTheme.textPrimary)
-
-            HStack(spacing: 8) {
-                Group {
-                    if showPassword {
-                        TextField("输入 SSH 登录密码", text: $password)
-                    } else {
-                        SecureField("输入 SSH 登录密码", text: $password)
-                    }
+    private var passwordTabPanel: some View {
+        HStack(spacing: 8) {
+            Group {
+                if showPassword {
+                    TextField("输入 \(host.username) 的 SSH 密码", text: $password)
+                } else {
+                    SecureField("输入 \(host.username) 的 SSH 密码", text: $password)
                 }
-                .porticoInputField()
-                .onSubmit {
-                    submitPassword()
-                }
-
-                Button {
-                    showPassword.toggle()
-                } label: {
-                    Image(systemName: showPassword ? "eye.slash" : "eye")
-                        .font(.system(size: 12))
-                        .foregroundStyle(PorticoTheme.textSecondary)
-                        .frame(width: 34, height: 34)
-                        .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    submitPassword()
-                } label: {
-                    HStack(spacing: 5) {
-                        if workingPassword {
-                            ProgressView().controlSize(.small)
-                        }
-                        Text(workingPassword ? "验证中…" : "验证并连接")
-                    }
-                }
-                .buttonStyle(TahoePrimaryButtonStyle(compact: true))
-                .disabled(password.isEmpty || workingPassword || workingAgent)
             }
+            .porticoInputField()
+            .frame(maxWidth: 300)
+            .onSubmit { submitPassword() }
 
-            Toggle(isOn: $enrollAfterPassword) {
-                Text("验证成功后自动生成专属 Ed25519 免密密钥（写入远端 authorized_keys，不关闭原密码）")
-                    .font(.system(size: 11.5))
+            Button {
+                showPassword.toggle()
+            } label: {
+                Image(systemName: showPassword ? "eye.slash" : "eye")
+                    .font(.system(size: 12))
                     .foregroundStyle(PorticoTheme.textSecondary)
+                    .frame(width: 34, height: 34)
+                    .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1)
+                    )
             }
-            .toggleStyle(.checkbox)
+            .buttonStyle(.plain)
+
+            Button {
+                submitPassword()
+            } label: {
+                HStack(spacing: 5) {
+                    if workingPassword {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(workingPassword ? "验证中…" : "连接")
+                }
+            }
+            .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+            .disabled(password.isEmpty || workingPassword || workingAgent)
+
+            Spacer(minLength: 0)
         }
-        .padding(12)
-        .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(PorticoTheme.divider, lineWidth: 1)
-        )
+    }
+
+    private var onePasswordTabPanel: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button {
+                triggerOnePasswordAuth()
+            } label: {
+                HStack(spacing: 6) {
+                    if workingAgent {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "touchid").font(.system(size: 12))
+                    }
+                    Text(workingAgent ? "等待授权…" : "1Password 授权连接")
+                }
+            }
+            .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+            .disabled(workingAgent || workingPassword)
+
+            Text(guidance.one_password_key_matched ? "已检测到匹配密钥" : "唤起 1Password SSH Agent 授权")
+                .font(.system(size: 11.5))
+                .foregroundStyle(PorticoTheme.textTertiary)
+
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var selectKeyTabPanel: some View {
+        HStack(spacing: 10) {
+            Button("编辑并绑定密钥") {
+                onResolved?()
+                store.editingHost = host
+            }
+            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+
+            Button("从 1Password 导入") {
+                onResolved?()
+                store.showOnePasswordSheet = true
+            }
+            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+
+            Spacer(minLength: 0)
+        }
     }
 
     private func triggerOnePasswordAuth() {
@@ -322,7 +305,7 @@ struct AuthGuidanceCard: View {
         Task {
             let (ok, err) = await store.authorizeHostWithAgent(
                 host: host,
-                enrollDedicatedKey: enrollAfterAgent
+                enrollDedicatedKey: enrollDedicatedKey
             )
             workingAgent = false
             if ok {
@@ -342,7 +325,7 @@ struct AuthGuidanceCard: View {
             let (ok, err) = await store.connectHostWithPassword(
                 host: host,
                 password: pw,
-                enrollKey: enrollAfterPassword
+                enrollKey: enrollDedicatedKey
             )
             workingPassword = false
             if ok {

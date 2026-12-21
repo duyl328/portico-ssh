@@ -148,6 +148,11 @@ struct AiApprovalSheet: View {
         .background(PorticoTheme.warnSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
+    private var needsInteractivePassword: Bool {
+        let lower = record.command.lowercased()
+        return lower.contains("sudo ") || lower.hasPrefix("sudo") || lower.contains("passwd") || lower.contains("su ")
+    }
+
     private var commandSummaryBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("触发原因：\(record.reason)")
@@ -169,6 +174,19 @@ struct AiApprovalSheet: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(PorticoTheme.inputBorder, lineWidth: 1)
             )
+
+            if needsInteractivePassword {
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.shield")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PorticoTheme.healthy)
+                    Text("含 sudo / 密码交互：建议点「终端亲自执行」，直接打开你的 SSH 终端输密码运行（密码绝不经过 AI）。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 2)
+            }
         }
     }
 
@@ -189,36 +207,70 @@ struct AiApprovalSheet: View {
             Spacer()
 
             HStack(spacing: 8) {
-                if matchedHost != nil {
+                if needsInteractivePassword && matchedHost != nil {
                     Button {
-                        Task { await store.takeOverApprovalInTerminal(record) }
+                        Task { await store.decideApproval(record, approve: true) }
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "terminal")
-                                .font(.system(size: 11.5))
-                            Text("终端接管")
+                            if requiresBiometric {
+                                Image(systemName: biometricUI.icon)
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            Text("仅允许 AI")
                         }
                     }
                     .buttonStyle(TahoeSecondaryButtonStyle())
                     .disabled(store.isDecidingApproval)
-                }
 
-                Button {
-                    Task { await store.decideApproval(record, approve: true) }
-                } label: {
-                    HStack(spacing: 6) {
-                        if store.isDecidingApproval {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else if requiresBiometric {
-                            Image(systemName: biometricUI.icon)
-                                .font(.system(size: 12.5, weight: .medium))
+                    Button {
+                        Task { await store.takeOverApprovalInTerminal(record) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if store.isDecidingApproval {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "terminal")
+                                    .font(.system(size: 12))
+                            }
+                            Text("终端亲自执行")
                         }
-                        Text(requiresBiometric ? biometricUI.shortLabel : "允许执行")
                     }
+                    .buttonStyle(TahoePrimaryButtonStyle())
+                    .help("打开你的 SSH 终端并直接运行该命令，方便输入 sudo 密码（密码不经过 AI）")
+                    .disabled(store.isDecidingApproval)
+                } else {
+                    if matchedHost != nil {
+                        Button {
+                            Task { await store.takeOverApprovalInTerminal(record) }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "terminal")
+                                    .font(.system(size: 11.5))
+                                Text("终端亲自执行")
+                            }
+                        }
+                        .buttonStyle(TahoeSecondaryButtonStyle())
+                        .help("拒绝 AI 执行，改为打开你的 SSH 终端亲自运行该命令")
+                        .disabled(store.isDecidingApproval)
+                    }
+
+                    Button {
+                        Task { await store.decideApproval(record, approve: true) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if store.isDecidingApproval {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else if requiresBiometric {
+                                Image(systemName: biometricUI.icon)
+                                    .font(.system(size: 12.5, weight: .medium))
+                            }
+                            Text(requiresBiometric ? biometricUI.shortLabel : "允许执行")
+                        }
+                    }
+                    .buttonStyle(TahoePrimaryButtonStyle())
+                    .disabled(store.isDecidingApproval)
                 }
-                .buttonStyle(TahoePrimaryButtonStyle())
-                .disabled(store.isDecidingApproval)
             }
         }
         .padding(.horizontal, 22)

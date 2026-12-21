@@ -9,7 +9,7 @@ use portico_core::probe::{
 };
 use portico_core::ssh::{
     AuthCascadeOptions, CascadeOutcome, ResolvedAuth, build_auth_candidate_plan,
-    build_ssh_args_with_policy, connect_ssh_with_cascade, enroll_ed25519_key,
+    build_ssh_args_with_options, connect_ssh_with_cascade, enroll_ed25519_key,
     launch_external_terminal, resolve_host_auth, select_endpoint,
 };
 use portico_core::{CoreError, SecretPayload, parse_ssh_config_file};
@@ -118,6 +118,20 @@ async fn dispatch_inner(
         }
         return res;
     }
+    if matches!(method, "ai.exec_start" | "ai.exec_poll" | "ai.exec_cancel") {
+        let started = std::time::Instant::now();
+        let ps = params.clone();
+        let res = crate::async_exec::dispatch(state, method, params).await;
+        crate::activity_hook::record_ai_rpc_call(
+            state,
+            method,
+            &ps,
+            &res,
+            started.elapsed().as_millis() as u64,
+        )
+        .await;
+        return res;
+    }
     if method.starts_with("ai.")
         || method.starts_with("cmd.")
         || method.starts_with("approval.")
@@ -171,6 +185,7 @@ async fn dispatch_inner(
             Ok(serde_json::to_value(saved)?)
         }
         "daemon.stop" => {
+            state.async_jobs.cancel_all().await;
             state.tunnels.close_all().await;
             state.agents.clear_all().await;
             let live_pool = state.ssh_pool.stats().await;
@@ -257,6 +272,37 @@ async fn dispatch_inner(
             let updated = hosts.lock_endpoint(&p.host, p.endpoint_label.as_deref())?;
             state.ssh_pool.evict(updated.id).await;
             Ok(serde_json::to_value(updated)?)
+        }
+        "host.trust_fingerprint" => {
+            #[derive(Deserialize)]
+            struct Params {
+                host: String,
+                fingerprint: String,
+            }
+            let p: Params = parse_params(params)?;
+            let updated = {
+                let mut hosts = state.hosts.write().await;
+                hosts.trust_fingerprint(&p.host, p.fingerprint)?
+            };
+            state.ssh_pool.evict(updated.id).await;
+            state.snapshots.write().await.remove(&updated.id);
+            Ok(serde_json::to_value(updated)?)
+        }
+        "host.clone_for_fingerprint" => {
+            #[derive(Deserialize)]
+            struct Params {
+                source_host: String,
+                new_name: String,
+                fingerprint: String,
+                #[serde(default)]
+                group: Option<String>,
+            }
+            let p: Params = parse_params(params)?;
+            let cloned = {
+                let mut hosts = state.hosts.write().await;
+                hosts.clone_for_fingerprint(&p.source_host, &p.new_name, p.fingerprint, p.group)?
+            };
+            Ok(serde_json::to_value(cloned)?)
         }
         "host.import_ssh_config" => {
             #[derive(Deserialize)]
@@ -682,7 +728,7 @@ pub(crate) async fn run_and_cache_probe(
     snap
 }
 
-async fn build_connect_plan(
+pub(crate) async fn build_connect_plan(
     state: &Arc<DaemonState>,
     host_query: &str,
     working_dir: Option<&str>,
@@ -780,14 +826,33 @@ async fn build_connect_plan(
         AuthRef::AgentOrDefault => {}
     }
 
-    let ssh_args = build_ssh_args_with_policy(
+    let shares_endpoint = state
+        .hosts
+        .read()
+        .await
+        .shares_endpoint_with_other(host.id, &endpoint.address, endpoint.port);
+    let mut ssh_args = build_ssh_args_with_options(
         &host,
         &endpoint,
         identity_file.as_deref(),
         working_dir,
         remote_command,
         policy,
+        shares_endpoint,
     );
+    // When authenticating with a saved password, disable publickey attempts so OpenSSH never
+    // offers 10+ SSH Agent keys and hits remote `MaxAuthTries` ("Too many authentication failures").
+    if askpass_token.is_some() {
+        ssh_args.splice(
+            0..0,
+            [
+                "-o".into(),
+                "PubkeyAuthentication=no".into(),
+                "-o".into(),
+                "PreferredAuthentications=password,keyboard-interactive".into(),
+            ],
+        );
+    }
 
     Ok(ConnectPlan {
         host_id: host.id,

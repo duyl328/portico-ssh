@@ -28,6 +28,24 @@ struct Host: Codable, Identifiable, Equatable, Hashable {
     }
 }
 
+struct WorkspaceProfile: Codable, Equatable, Hashable, Identifiable {
+    var id: String { name }
+    var name: String
+    var root: String
+    var env_bootstrap: String?
+    var build_cmd: String?
+    var test_cmd: String?
+}
+
+struct AtomicCommandModel: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let description: String
+    let risk_level: String
+    let command_template: String
+    let target_tags: [String]?
+}
+
 struct HostProfile: Codable, Equatable, Hashable {
     var purpose: String?
     var hardware: String?
@@ -36,6 +54,7 @@ struct HostProfile: Codable, Equatable, Hashable {
     var key_services: [String]
     var notes: String?
     var cautions: [String]
+    var workspaces: [WorkspaceProfile]
 
     init(
         purpose: String? = nil,
@@ -44,7 +63,8 @@ struct HostProfile: Codable, Equatable, Hashable {
         work_dir: String? = nil,
         key_services: [String] = [],
         notes: String? = nil,
-        cautions: [String] = []
+        cautions: [String] = [],
+        workspaces: [WorkspaceProfile] = []
     ) {
         self.purpose = purpose
         self.hardware = hardware
@@ -53,6 +73,19 @@ struct HostProfile: Codable, Equatable, Hashable {
         self.key_services = key_services
         self.notes = notes
         self.cautions = cautions
+        self.workspaces = workspaces
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        purpose = try c.decodeIfPresent(String.self, forKey: .purpose)
+        hardware = try c.decodeIfPresent(String.self, forKey: .hardware)
+        os_hint = try c.decodeIfPresent(String.self, forKey: .os_hint)
+        work_dir = try c.decodeIfPresent(String.self, forKey: .work_dir)
+        key_services = try c.decodeIfPresent([String].self, forKey: .key_services) ?? []
+        notes = try c.decodeIfPresent(String.self, forKey: .notes)
+        cautions = try c.decodeIfPresent([String].self, forKey: .cautions) ?? []
+        workspaces = try c.decodeIfPresent([WorkspaceProfile].self, forKey: .workspaces) ?? []
     }
 }
 
@@ -361,6 +394,12 @@ struct DaemonStatus: Codable, Equatable {
     let host_count: Int
     let vault_initialized: Bool
     let vault_unlocked: Bool
+    let capabilities: [String]?
+    let binary_path: String?
+
+    func supports(_ capability: String) -> Bool {
+        capabilities?.contains(capability) ?? false
+    }
 }
 
 struct ImportSshConfigResult: Codable {
@@ -443,6 +482,46 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
     let source: String?
     let state: String
     let created_at: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, host_name, command, risk, reason, host_cautions, source, state, created_at
+    }
+
+    init(
+        id: String,
+        host_name: String,
+        command: String,
+        risk: String,
+        reason: String,
+        host_cautions: [String] = [],
+        source: String? = nil,
+        state: String,
+        created_at: String
+    ) {
+        self.id = id
+        self.host_name = host_name
+        self.command = command
+        self.risk = risk
+        self.reason = reason
+        self.host_cautions = host_cautions
+        self.source = source
+        self.state = state
+        self.created_at = created_at
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        host_name = try c.decode(String.self, forKey: .host_name)
+        command = try c.decode(String.self, forKey: .command)
+        risk = try c.decode(String.self, forKey: .risk)
+        reason = try c.decode(String.self, forKey: .reason)
+        // Rust omits `host_cautions` via `skip_serializing_if = "Vec::is_empty"` when empty!
+        host_cautions = try c.decodeIfPresent([String].self, forKey: .host_cautions) ?? []
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        state = try c.decode(String.self, forKey: .state)
+        created_at = try c.decode(String.self, forKey: .created_at)
+    }
 
     var isHighRisk: Bool {
         risk == "high_risk"
@@ -676,4 +755,42 @@ enum TerminalPreference: String, CaseIterable, Identifiable {
         case .kitty: return "Kitty"
         }
     }
+}
+
+struct TelemetryConfigModel: Codable, Equatable {
+    var verbose_logging: Bool
+}
+
+struct TelemetryLogEntryModel: Codable, Identifiable, Equatable {
+    let ts: String
+    let level: String
+    let category: String
+    let event: String
+    let duration_ms: UInt64?
+    let host: String?
+    let source: String?
+    let error_code: String?
+    let detail: String?
+
+    var id: String { "\(ts)-\(category)-\(event)-\(detail ?? "")" }
+
+    var isError: Bool { level.lowercased() == "error" }
+    var isWarn: Bool { level.lowercased() == "warn" }
+}
+
+struct DiagExportResultModel: Codable, Equatable {
+    let output_path: String
+    let days_included: Int
+    let log_entries_included: Int
+    let recent_errors_included: Int?
+    let bytes_written: UInt64
+}
+
+struct ApprovalHandoverResultModel: Codable, Equatable {
+    let approval: AiApprovalRecord
+    let launched: Bool
+    let terminal_used: String
+    let host_name: String
+    let endpoint_label: String
+    let endpoint_address: String
 }

@@ -38,13 +38,11 @@ pub enum FsCommand {
         /// Destination path on the same host
         dest_path: String,
     },
-    /// Delete one or more remote paths (recursive for directories)
+    /// Delete one or more remote paths (supports `<host>:<path>...` or `<host> <path>...`)
     Rm {
-        /// Host name or ID
-        host: String,
-        /// Remote paths to remove
+        /// Target(s) as `<host>:<path>...`, or `<host>` followed by `<path>...`
         #[arg(required = true)]
-        paths: Vec<String>,
+        targets: Vec<String>,
     },
     /// Update POSIX permissions (e.g. `portico fs chmod 755 go2:/opt/run.sh`)
     Chmod { mode: String, target: String },
@@ -101,11 +99,29 @@ pub async fn run(args: FsArgs, paths: &AppPaths, json_out: bool) -> CliResult<()
             if json_out {
                 print_json(&res)?;
             } else {
-                println!("{} ({} items):", res.canonical_path, res.entries.len());
-                for e in &res.entries {
-                    if !all && e.name.starts_with('.') {
-                        continue;
-                    }
+                let mut entries = res.entries.clone();
+                entries.sort_by(|a, b| {
+                    b.is_dir
+                        .cmp(&a.is_dir)
+                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                });
+                let total = entries.len();
+                let visible: Vec<_> = entries
+                    .iter()
+                    .filter(|e| all || !e.name.starts_with('.'))
+                    .collect();
+                let hidden = total.saturating_sub(visible.len());
+                if hidden > 0 {
+                    println!(
+                        "{} ({} shown, {} hidden; use -a to show all):",
+                        res.canonical_path,
+                        visible.len(),
+                        hidden
+                    );
+                } else {
+                    println!("{} ({} items):", res.canonical_path, visible.len());
+                }
+                for e in visible {
                     let link = e
                         .symlink_target
                         .as_deref()
@@ -179,14 +195,15 @@ pub async fn run(args: FsArgs, paths: &AppPaths, json_out: bool) -> CliResult<()
                 println!("Moved {host}:{old_path} -> {dest_path}");
             }
         }
-        FsCommand::Rm { host, paths: targets } => {
+        FsCommand::Rm { targets } => {
+            let (host, paths) = parse_rm_targets(&targets)?;
             let res: Value = client
-                .call("sftp.delete", json!({ "host": host, "paths": targets }))
+                .call("sftp.delete", json!({ "host": host, "paths": paths }))
                 .await?;
             if json_out {
                 print_json(&res)?;
             } else {
-                println!("Deleted {} path(s) on {host}", targets.len());
+                println!("Deleted {} path(s) on {host}", paths.len());
             }
         }
         FsCommand::Chmod { mode, target } => {
@@ -332,6 +349,39 @@ pub fn split_host_required_path(spec: &str) -> CliResult<(&str, &str)> {
     }
 }
 
+pub fn parse_rm_targets(targets: &[String]) -> CliResult<(String, Vec<String>)> {
+    if targets.is_empty() {
+        return Err(CliError::Message("expected at least one path to remove".into()));
+    }
+    // Style 1: `portico fs rm 5090:/tmp/a [5090:/tmp/b ...]`
+    if let Some((first_host, first_path)) = targets[0].split_once(':') {
+        if !first_host.is_empty() && !first_path.is_empty() {
+            let mut paths = vec![first_path.to_string()];
+            for item in &targets[1..] {
+                if let Some((h, p)) = item.split_once(':') {
+                    if h != first_host {
+                        return Err(CliError::Message(format!(
+                            "all `fs rm` targets must be on the same host (got '{first_host}' and '{h}')"
+                        )));
+                    }
+                    paths.push(p.to_string());
+                } else {
+                    paths.push(item.clone());
+                }
+            }
+            return Ok((first_host.to_string(), paths));
+        }
+    }
+    // Style 2 (legacy): `portico fs rm 5090 /tmp/a /tmp/b`
+    if targets.len() < 2 {
+        return Err(CliError::Message(format!(
+            "expected `<host>:<path>` or `<host> <path>...`, got '{}'",
+            targets[0]
+        )));
+    }
+    Ok((targets[0].clone(), targets[1..].to_vec()))
+}
+
 pub fn human_bytes(bytes: u64) -> String {
     const GB: f64 = 1024.0 * 1024.0 * 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
@@ -345,5 +395,23 @@ pub fn human_bytes(bytes: u64) -> String {
         format!("{:.1} KB", v / KB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rm_targets_accepts_both_host_colon_and_legacy_forms() {
+        let (h1, p1) = parse_rm_targets(&["5090:/tmp/a".into(), "5090:/tmp/b".into()]).unwrap();
+        assert_eq!(h1, "5090");
+        assert_eq!(p1, vec!["/tmp/a", "/tmp/b"]);
+
+        let (h2, p2) = parse_rm_targets(&["5090".into(), "/tmp/a".into(), "/tmp/b".into()]).unwrap();
+        assert_eq!(h2, "5090");
+        assert_eq!(p2, vec!["/tmp/a", "/tmp/b"]);
+
+        assert!(parse_rm_targets(&["5090:/tmp/a".into(), "other:/tmp/b".into()]).is_err());
     }
 }

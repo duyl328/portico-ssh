@@ -23,5 +23,8 @@ pub use endpoint::{probe_endpoint, select_endpoint};
 pub use enroll::{
     GeneratedKeyPair, enroll_ed25519_key, enroll_ed25519_key_on_handle, generate_ed25519_key,
 };
-pub use terminal::{build_ssh_args, build_ssh_args_with_policy, launch_external_terminal};
+pub use terminal::{
+    build_ssh_args, build_ssh_args_with_options, build_ssh_args_with_policy,
+    launch_external_terminal,
+};
 pub use tunnel::TunnelManager;

@@ -103,6 +103,15 @@ final class RemoteFilesUITests: XCTestCase {
         XCTAssertEqual(parentRemotePath("/"), "/")
         XCTAssertEqual(parentRemotePath("/etc"), "/")
         XCTAssertEqual(parentRemotePath("/etc/nginx/conf.d"), "/etc/nginx")
+
+        // Windows OpenSSH SFTP drive paths
+        XCTAssertEqual(normalizeRemotePath(#"C:\Users\alice"#), "/C:/Users/alice")
+        XCTAssertEqual(normalizeRemotePath(#"/C:\Users\alice\..\Public"#), "/C:/Users/Public")
+        XCTAssertEqual(parentRemotePath("/C:/Users/alice"), "/C:/Users")
+        XCTAssertEqual(parentRemotePath("/C:/Users"), "/C:")
+        XCTAssertEqual(parentRemotePath("/C:"), "/")
+        XCTAssertEqual(joinRemotePath("/", "C:"), "/C:")
+        XCTAssertEqual(joinRemotePath("/C:", "Users"), "/C:/Users")
     }
 
     func testSemanticFileIconsAvoidDoubleBadgeOnSymlinkFolders() {

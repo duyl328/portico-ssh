@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, Local, NaiveDate, Utc};
 use portico_protocol::{
-    DailyStats, DiagExportResult, SshPoolStats, StatsSummaryReport, TelemetryEventInput,
-    TelemetryLogEntry,
+    DailyStats, DiagExportResult, PROTOCOL_VERSION, SshPoolStats, StatsSummaryReport,
+    TelemetryConfig, TelemetryEventInput, TelemetryLogEntry,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -25,6 +25,7 @@ const STATS_RETENTION_DAYS: i64 = 30;
 struct TelemetryInner {
     today: DailyStats,
     dirty: bool,
+    config: TelemetryConfig,
     method_samples: HashMap<String, VecDeque<u64>>,
     last_pool_snapshot: SshPoolStats,
 }
@@ -33,6 +34,7 @@ struct TelemetryInner {
 pub struct TelemetryHub {
     stats_dir: PathBuf,
     logs_dir: PathBuf,
+    config_file: PathBuf,
     inner: Arc<Mutex<TelemetryInner>>,
     log_tx: Mutex<Option<mpsc::Sender<TelemetryLogEntry>>>,
 }
@@ -48,6 +50,12 @@ impl TelemetryHub {
             let _ = fs::set_permissions(&logs_dir, fs::Permissions::from_mode(0o700));
         }
 
+        let config_file = stats_dir
+            .parent()
+            .unwrap_or(&stats_dir)
+            .join("telemetry.json");
+        let config = load_telemetry_config(&config_file);
+
         let today_str = today_date_string();
         let mut today = load_day_file(&stats_dir, &today_str)
             .unwrap_or_else(|| DailyStats::new(today_str.clone()));
@@ -57,9 +65,11 @@ impl TelemetryHub {
         let hub = Arc::new(Self {
             stats_dir,
             logs_dir,
+            config_file,
             inner: Arc::new(Mutex::new(TelemetryInner {
                 today,
                 dirty: true,
+                config,
                 method_samples: HashMap::new(),
                 last_pool_snapshot: SshPoolStats::default(),
             })),
@@ -118,6 +128,33 @@ impl TelemetryHub {
         &self.logs_dir
     }
 
+    pub fn config(&self) -> TelemetryConfig {
+        self.inner
+            .lock()
+            .map(|g| g.config)
+            .unwrap_or_default()
+    }
+
+    pub fn set_config(&self, config: TelemetryConfig) -> CoreResult<TelemetryConfig> {
+        let bytes = serde_json::to_vec_pretty(&config)?;
+        atomic_write_file(&self.config_file, &bytes, true)?;
+        if let Ok(mut g) = self.inner.lock() {
+            g.config = config;
+        }
+        self.emit_log(TelemetryLogEntry {
+            ts: Utc::now(),
+            level: "info".into(),
+            category: "telemetry".into(),
+            event: "telemetry.config.set".into(),
+            duration_ms: None,
+            host: None,
+            source: None,
+            error_code: None,
+            detail: Some(format!("verbose_logging={}", config.verbose_logging)),
+        });
+        Ok(config)
+    }
+
     pub fn record_rss_mb(&self, rss_mb: u64) {
         if let Ok(mut g) = self.inner.lock() {
             self.rollover_if_needed(&mut g);
@@ -172,14 +209,22 @@ impl TelemetryHub {
         error_detail: Option<&str>,
     ) {
         // Avoid noisy self-telemetry polling loops inflating metrics.
-        if matches!(method, "telemetry.stats" | "telemetry.logs" | "ai.activity") {
+        if matches!(
+            method,
+            "telemetry.stats"
+                | "telemetry.logs"
+                | "telemetry.config.get"
+                | "ai.activity"
+        ) {
             return;
         }
 
         let is_err = error_code.is_some();
         let is_slow = duration_ms >= SLOW_RPC_THRESHOLD_MS;
+        let mut verbose_enabled = false;
 
         if let Ok(mut g) = self.inner.lock() {
+            verbose_enabled = g.config.verbose_logging;
             self.rollover_if_needed(&mut g);
             g.today.total_rpc_calls = g.today.total_rpc_calls.saturating_add(1);
             if is_err {
@@ -247,11 +292,24 @@ impl TelemetryHub {
             g.dirty = true;
         }
 
-        if is_err || is_slow {
+        let should_log_verbose = verbose_enabled && !is_noisy_poll_method(method);
+        if is_err || is_slow || should_log_verbose {
             self.emit_log(TelemetryLogEntry {
                 ts: Utc::now(),
-                level: if is_err { "error" } else { "warn" }.into(),
-                category: if method.starts_with("ai.") { "ai" } else { "rpc" }.into(),
+                level: if is_err {
+                    "error"
+                } else if is_slow {
+                    "warn"
+                } else {
+                    "info"
+                }
+                .into(),
+                category: if method.starts_with("ai.") || method.starts_with("approval.") {
+                    "ai"
+                } else {
+                    "rpc"
+                }
+                .into(),
                 event: method.to_string(),
                 duration_ms: Some(duration_ms),
                 host: host.map(str::to_string),
@@ -343,16 +401,30 @@ impl TelemetryHub {
             match outcome {
                 "pending" => g.today.ai.approvals_pending += 1,
                 "approved" => g.today.ai.approvals_approved += 1,
-                "rejected" => g.today.ai.approvals_rejected += 1,
+                "rejected" | "handover" => g.today.ai.approvals_rejected += 1,
                 _ => {}
             }
             g.dirty = true;
         }
+        self.emit_log(TelemetryLogEntry {
+            ts: Utc::now(),
+            level: "info".into(),
+            category: "approval".into(),
+            event: format!("approval.{outcome}"),
+            duration_ms: None,
+            host: None,
+            source: None,
+            error_code: None,
+            detail: None,
+        });
     }
 
     pub fn record_client_event(&self, input: TelemetryEventInput) {
         let kind = input.kind.trim().to_ascii_lowercase();
+        let is_err_kind = matches!(kind.as_str(), "ui_error" | "ipc_error" | "crash");
+        let mut verbose_enabled = false;
         if let Ok(mut g) = self.inner.lock() {
+            verbose_enabled = g.config.verbose_logging;
             self.rollover_if_needed(&mut g);
             match kind.as_str() {
                 "cold_start" => {
@@ -364,7 +436,7 @@ impl TelemetryHub {
                         g.today.client.max_cold_start_ms = ms;
                     }
                 }
-                "ui_error" | "ipc_error" => {
+                "ui_error" | "ipc_error" | "crash" => {
                     g.today.client.ui_errors += 1;
                 }
                 _ => {
@@ -376,16 +448,20 @@ impl TelemetryHub {
             g.dirty = true;
         }
 
-        if matches!(kind.as_str(), "ui_error" | "ipc_error" | "cold_start") {
+        if is_err_kind || kind == "cold_start" || verbose_enabled {
             self.emit_log(TelemetryLogEntry {
                 ts: Utc::now(),
-                level: if kind.contains("error") { "error" } else { "info" }.into(),
+                level: if is_err_kind { "error" } else { "info" }.into(),
                 category: "client".into(),
                 event: input.name.unwrap_or(kind),
                 duration_ms: input.duration_ms,
                 host: None,
                 source: input.source,
-                error_code: None,
+                error_code: if is_err_kind {
+                    Some("client_error".into())
+                } else {
+                    None
+                },
                 detail: input.detail.map(|d| sanitize_detail(&d)),
             });
         }
@@ -470,9 +546,27 @@ impl TelemetryHub {
         daemon_version: &str,
         live_pool: SshPoolStats,
         active_tunnels: usize,
+        user_note: Option<String>,
     ) -> CoreResult<DiagExportResult> {
         let summary = self.build_summary(days, true, live_pool, active_tunnels)?;
-        let recent_logs = self.read_recent_logs(None, None, 200);
+        let recent_logs = self.read_recent_logs(None, None, 300);
+        let recent_errors: Vec<TelemetryLogEntry> = recent_logs
+            .iter()
+            .filter(|e| {
+                e.level.eq_ignore_ascii_case("error") || e.level.eq_ignore_ascii_case("warn")
+            })
+            .cloned()
+            .rev()
+            .take(50)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let cfg = self.config();
+        let sanitized_note = user_note
+            .map(|n| sanitize_detail(&n))
+            .filter(|n| !n.is_empty());
+
         let target = output_path.unwrap_or_else(|| {
             let stamp = Local::now().format("%Y%m%d-%H%M%S");
             self.stats_dir
@@ -482,12 +576,16 @@ impl TelemetryHub {
         });
 
         let payload = json!({
-            "schema": "portico.diag.v1",
+            "schema": "portico.diag.v2",
             "exported_at": Utc::now(),
             "daemon_version": daemon_version,
+            "protocol_version": PROTOCOL_VERSION,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
+            "verbose_logging": cfg.verbose_logging,
+            "user_note": sanitized_note,
             "privacy_note": "Sanitized local telemetry only; contains no private keys, passwords, tokens, or file contents.",
+            "recent_errors": recent_errors,
             "summary": summary,
             "recent_logs": recent_logs,
         });
@@ -498,6 +596,7 @@ impl TelemetryHub {
             output_path: target.to_string_lossy().to_string(),
             days_included: summary.days.len(),
             log_entries_included: recent_logs.len(),
+            recent_errors_included: recent_errors.len(),
             bytes_written: bytes.len() as u64,
         })
     }
@@ -620,7 +719,11 @@ pub fn sanitize_detail(input: &str) -> String {
         }
         out.push_str(tok);
         if out.len() >= 210 {
-            out.truncate(210);
+            let mut end = 210.min(out.len());
+            while end > 0 && !out.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.truncate(end);
             out.push('…');
             break;
         }
@@ -808,6 +911,29 @@ fn compute_p50_p95(samples: &VecDeque<u64>) -> (u64, u64) {
     (p50, p95)
 }
 
+fn load_telemetry_config(path: &Path) -> TelemetryConfig {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<TelemetryConfig>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn is_noisy_poll_method(method: &str) -> bool {
+    matches!(
+        method,
+        "daemon.status"
+            | "host.list"
+            | "host.snapshots"
+            | "approval.list"
+            | "tunnel.list"
+            | "transfer.list"
+            | "transfer.get"
+            | "docker.list"
+            | "ai.session_heartbeat"
+            | "telemetry.event"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;
@@ -882,18 +1008,45 @@ mod tests {
         assert!(!detail.contains("abc123"));
         assert!(detail.contains("password=[REDACTED]"));
 
-        // Verify diagnostic export creates a valid JSON bundle.
+        // Verify diagnostic export creates a valid JSON bundle with recent_errors + user_note.
         let out_file = dir.path().join("diag.json");
         let exp = hub2
-            .export_diag_bundle(Some(out_file.clone()), 7, "0.1.0", SshPoolStats::default(), 0)
+            .export_diag_bundle(
+                Some(out_file.clone()),
+                7,
+                "0.1.0",
+                SshPoolStats::default(),
+                0,
+                Some("internal test feedback password=leak".into()),
+            )
             .unwrap();
         assert_eq!(exp.days_included, 1);
+        assert!(exp.recent_errors_included >= 1);
         assert!(out_file.exists());
+        let bundle_raw = fs::read_to_string(&out_file).unwrap();
+        assert!(bundle_raw.contains("\"schema\": \"portico.diag.v2\""));
+        assert!(bundle_raw.contains("\"recent_errors\""));
+        assert!(!bundle_raw.contains("leak"));
+
+        // Verify verbose_logging config toggle persists across reloads.
+        assert!(hub2.config().verbose_logging);
+        hub2.set_config(TelemetryConfig {
+            verbose_logging: false,
+        })
+        .unwrap();
+        let hub3 = TelemetryHub::open(stats_dir, logs_dir).unwrap();
+        assert!(!hub3.config().verbose_logging);
     }
 
     #[test]
     fn sanitizes_private_key_blocks() {
         let s = sanitize_detail("-----BEGIN OPENSSH PRIVATE KEY-----\nabcdef");
         assert_eq!(s, "[redacted private key material]");
+
+        // Regression test: truncating multi-byte Chinese UTF-8 text must never panic on char boundary!
+        let long_zh = "连接主 windows 失败：".repeat(30);
+        let truncated = sanitize_detail(&long_zh);
+        assert!(truncated.ends_with('…'));
+        assert!(truncated.len() <= 216);
     }
 }

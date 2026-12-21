@@ -652,14 +652,17 @@ async fn connect_ssh(
     )
     .await?;
 
-    let auth_res = match auth {
-        ResolvedAuth::Password(pw) => tokio::time::timeout(
-            timeout,
-            handle.authenticate_password(username, pw),
-        )
-        .await
-        .map_err(|_| CoreError::Ssh("password authentication timed out".into()))?
-        .map_err(|e| CoreError::Ssh(format!("password auth error: {e}")))?,
+    match auth {
+        ResolvedAuth::Password(pw) => {
+            authenticate_password_or_kbd_interactive(
+                &mut handle,
+                host_name,
+                username,
+                pw,
+                timeout,
+            )
+            .await?;
+        }
         ResolvedAuth::PrivateKey(key) => {
             let hash_alg = match key.algorithm() {
                 russh::keys::Algorithm::Rsa { .. } => handle
@@ -671,20 +674,19 @@ async fn connect_ssh(
                 _ => None,
             };
             let key_with_alg = PrivateKeyWithHashAlg::new(Arc::clone(key), hash_alg);
-            tokio::time::timeout(
+            let auth_res = tokio::time::timeout(
                 timeout,
                 handle.authenticate_publickey(username, key_with_alg),
             )
             .await
             .map_err(|_| CoreError::Ssh("publickey authentication timed out".into()))?
-            .map_err(|e| CoreError::Ssh(format!("publickey auth error: {e}")))?
+            .map_err(|e| CoreError::Ssh(format!("publickey auth error: {e}")))?;
+            if !auth_res.success() {
+                return Err(CoreError::Ssh(format!(
+                    "authentication rejected by remote host '{host_name}' for user '{username}'"
+                )));
+            }
         }
-    };
-
-    if !auth_res.success() {
-        return Err(CoreError::Ssh(format!(
-            "authentication rejected by remote host '{host_name}' for user '{username}'"
-        )));
     }
 
     let fp = observed
@@ -693,6 +695,78 @@ async fn connect_ssh(
         .and_then(|g| g.clone())
         .unwrap_or_default();
     Ok((handle, fp))
+}
+
+/// Authenticates with SSH `password`, automatically falling back to `keyboard-interactive`
+/// when advertised by the remote server (common on macOS, PAM Linux, and some Windows sshd setups).
+pub(crate) async fn authenticate_password_or_kbd_interactive(
+    handle: &mut Handle<PorticoClientHandler>,
+    host_name: &str,
+    username: &str,
+    pw: &str,
+    timeout: Duration,
+) -> CoreResult<()> {
+    let first = tokio::time::timeout(timeout, handle.authenticate_password(username, pw))
+        .await
+        .map_err(|_| CoreError::Ssh("password authentication timed out".into()))?
+        .map_err(|e| CoreError::Ssh(format!("password auth error: {e}")))?;
+
+    if first.success() {
+        return Ok(());
+    }
+
+    let remaining = match &first {
+        russh::client::AuthResult::Failure {
+            remaining_methods, ..
+        } => Some(remaining_methods.clone()),
+        russh::client::AuthResult::Success => return Ok(()),
+    };
+
+    let allows_kbd = remaining
+        .as_ref()
+        .map(|m| m.contains(&russh::MethodKind::KeyboardInteractive))
+        .unwrap_or(false);
+    let allows_pw = remaining
+        .as_ref()
+        .map(|m| m.contains(&russh::MethodKind::Password))
+        .unwrap_or(true);
+
+    if allows_kbd {
+        let mut resp = tokio::time::timeout(
+            timeout,
+            handle.authenticate_keyboard_interactive_start(username, None::<String>),
+        )
+        .await
+        .map_err(|_| CoreError::Ssh("keyboard-interactive authentication timed out".into()))?
+        .map_err(|e| CoreError::Ssh(format!("keyboard-interactive auth error: {e}")))?;
+
+        for _ in 0..4 {
+            match resp {
+                russh::client::KeyboardInteractiveAuthResponse::Success => return Ok(()),
+                russh::client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                    let answers = vec![pw.to_string(); prompts.len()];
+                    resp = tokio::time::timeout(
+                        timeout,
+                        handle.authenticate_keyboard_interactive_respond(answers),
+                    )
+                    .await
+                    .map_err(|_| CoreError::Ssh("keyboard-interactive response timed out".into()))?
+                    .map_err(|e| CoreError::Ssh(format!("keyboard-interactive auth error: {e}")))?;
+                }
+                russh::client::KeyboardInteractiveAuthResponse::Failure { .. } => break,
+            }
+        }
+    }
+
+    if !allows_pw && !allows_kbd {
+        return Err(CoreError::Ssh(format!(
+            "远端主机 '{host_name}' 已禁用密码登录（仅允许公钥认证）"
+        )));
+    }
+
+    Err(CoreError::Ssh(format!(
+        "用户名或密码被 '{host_name}' 拒绝（用户 '{username}'；Windows 请使用系统账户登录密码，非 PIN 码）"
+    )))
 }
 
 pub(crate) async fn run_exec_on_handle(

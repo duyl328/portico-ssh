@@ -372,7 +372,15 @@ async fn full_remote_dev_bridge_workspace_search_patch_undo_and_tunnel_flow() {
     assert_eq!(applied.status, AiExecStatus::Ok);
     assert_ne!(applied.new_hash.as_deref(), Some(file_hash.as_str()));
     assert!(std::fs::read_to_string(&app_file).unwrap().contains("let port = 9090;"));
-    assert!(repo_dir.path().join("src/app.rs.portico.bak").is_file());
+    // Backup must live out-of-tree under ~/.portico/backups/ so Git working tree stays clean!
+    assert!(!repo_dir.path().join("src/app.rs.portico.bak").exists());
+    assert!(
+        applied
+            .backup_path
+            .as_deref()
+            .unwrap_or("")
+            .contains(".portico/backups/")
+    );
 
     // 7. ai.fs_undo restores exact original content after L2 approval
     let undo_pend = rpc(
@@ -434,6 +442,46 @@ async fn full_remote_dev_bridge_workspace_search_patch_undo_and_tunnel_flow() {
             .unwrap();
     assert!(list_after.is_empty());
 
-    let _ = rpc(&sock, 20, "daemon.stop", json!({})).await;
+    // 9. Async long-running exec_start + cursor-based incremental exec_poll roundtrip
+    let start_resp = rpc(
+        &sock,
+        20,
+        "ai.exec_start",
+        json!({
+            "host": "jetson",
+            "workspace": "nav2",
+            "command": "echo step-1 && echo step-2 && echo step-3"
+        }),
+    )
+    .await;
+    assert!(start_resp.error.is_none(), "exec_start err: {:?}", start_resp.error);
+    let started_job: portico_protocol::AiAsyncJobStatus =
+        serde_json::from_value(start_resp.result.unwrap()).unwrap();
+    assert!(!started_job.job_id.is_empty());
+
+    let mut cursor = 0usize;
+    let mut collected = Vec::new();
+    for attempt in 0..30 {
+        let poll_resp = rpc(
+            &sock,
+            21 + attempt,
+            "ai.exec_poll",
+            json!({ "job_id": started_job.job_id, "cursor": cursor, "max_lines": 50 }),
+        )
+        .await;
+        let st: portico_protocol::AiAsyncJobStatus =
+            serde_json::from_value(poll_resp.result.unwrap()).unwrap();
+        collected.extend(st.lines);
+        cursor = st.next_cursor;
+        if !st.running {
+            assert_eq!(st.exit_code, Some(0));
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    assert!(collected.iter().any(|l| l.contains("step-1")), "collected: {collected:?}");
+    assert!(collected.iter().any(|l| l.contains("step-3")), "collected: {collected:?}");
+
+    let _ = rpc(&sock, 99, "daemon.stop", json!({})).await;
     task.await.unwrap();
 }

@@ -83,6 +83,98 @@ impl HostStore {
         self.hosts.iter().find(|h| h.id == id)
     }
 
+    /// Returns true when another managed host also configures the exact same `(address, port)`
+    /// (e.g. home router and office router both on `192.168.8.1:22`).
+    pub fn shares_endpoint_with_other(&self, host_id: HostId, address: &str, port: u16) -> bool {
+        let needle = address.trim();
+        self.hosts.iter().any(|h| {
+            h.id != host_id
+                && h.endpoints
+                    .iter()
+                    .any(|ep| ep.port == port && ep.address.trim().eq_ignore_ascii_case(needle))
+        })
+    }
+
+    /// Explicitly updates a host's trusted SSH host-key fingerprint (e.g. after OS reinstall).
+    pub fn trust_fingerprint(&mut self, query: &str, fingerprint: String) -> CoreResult<Host> {
+        let fp = fingerprint.trim().to_string();
+        if fp.is_empty() {
+            return Err(CoreError::InvalidInput("fingerprint cannot be empty".into()));
+        }
+        let id = self
+            .find(query)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?;
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?;
+        host.fingerprint = Some(fp);
+        host.updated_at = Utc::now();
+        let updated = host.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    /// Clones an existing host's connection settings into a distinct managed host bound to a
+    /// different SSH fingerprint — ideal when two separate networks share the same LAN IP
+    /// (such as home and office routers both at `192.168.8.1`).
+    pub fn clone_for_fingerprint(
+        &mut self,
+        source_query: &str,
+        new_name: &str,
+        fingerprint: String,
+        group: Option<String>,
+    ) -> CoreResult<Host> {
+        let cleaned_name = new_name.trim().to_string();
+        if cleaned_name.is_empty() {
+            return Err(CoreError::InvalidInput("new host name cannot be empty".into()));
+        }
+        let fp = fingerprint.trim().to_string();
+        if fp.is_empty() {
+            return Err(CoreError::InvalidInput("fingerprint cannot be empty".into()));
+        }
+        if self.find(&cleaned_name).is_some() {
+            return Err(CoreError::AlreadyExists(format!("host '{cleaned_name}'")));
+        }
+        let source = self
+            .find(source_query)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("host '{source_query}'")))?;
+
+        let now = Utc::now();
+        let new_endpoints = source
+            .endpoints
+            .into_iter()
+            .map(|mut ep| {
+                ep.id = Uuid::new_v4();
+                ep
+            })
+            .collect();
+        let cloned = Host {
+            id: Uuid::new_v4(),
+            name: cleaned_name,
+            alias: None,
+            group: group
+                .filter(|g| !g.trim().is_empty())
+                .or(source.group),
+            tags: source.tags,
+            profile: source.profile,
+            endpoints: new_endpoints,
+            username: source.username,
+            auth: source.auth,
+            proxy_jump: source.proxy_jump,
+            fingerprint: Some(fp),
+            probe_policy: source.probe_policy,
+            created_at: now,
+            updated_at: now,
+        };
+        self.hosts.push(cloned.clone());
+        self.save()?;
+        Ok(cloned)
+    }
+
     pub fn add(&mut self, input: CreateHostInput) -> CoreResult<Host> {
         let name = input.name.trim().to_string();
         if name.is_empty() {
@@ -686,5 +778,46 @@ mod tests {
         let mut reloaded = reloaded;
         reloaded.remove("go2-03").unwrap();
         assert!(reloaded.is_empty());
+    }
+
+    #[test]
+    fn isolates_same_ip_devices_via_clone_and_trust_fingerprint() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("hosts.json");
+        let mut store = HostStore::load(path).unwrap();
+
+        let home = store
+            .add(CreateHostInput {
+                name: "mt6000-home".into(),
+                alias: None,
+                group: Some("家里".into()),
+                tags: vec!["router".into()],
+                profile: HostProfile::default(),
+                endpoints: vec![Endpoint::new("LAN", "192.168.8.1", 22, 0)],
+                username: "root".into(),
+                auth: portico_protocol::AuthRef::AgentOrDefault,
+                proxy_jump: None,
+                probe_policy: portico_protocol::ProbePolicy::default(),
+            })
+            .unwrap();
+        let home = store
+            .trust_fingerprint(&home.id.to_string(), "SHA256:home-fp".into())
+            .unwrap();
+        assert_eq!(home.fingerprint.as_deref(), Some("SHA256:home-fp"));
+        assert!(!store.shares_endpoint_with_other(home.id, "192.168.8.1", 22));
+
+        let office = store
+            .clone_for_fingerprint(
+                &home.id.to_string(),
+                "mt6000-office",
+                "SHA256:office-fp".into(),
+                Some("公司内网".into()),
+            )
+            .unwrap();
+        assert_eq!(office.fingerprint.as_deref(), Some("SHA256:office-fp"));
+        assert_eq!(office.endpoints[0].address, "192.168.8.1");
+        assert_ne!(office.id, home.id);
+        assert!(store.shares_endpoint_with_other(home.id, "192.168.8.1", 22));
+        assert!(store.shares_endpoint_with_other(office.id, "192.168.8.1", 22));
     }
 }

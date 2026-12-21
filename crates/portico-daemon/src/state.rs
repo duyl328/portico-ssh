@@ -9,10 +9,12 @@ use portico_core::{
     AppPaths, CommandStore, CoreResult, HostStore, TelemetryHub, TransferManager, VaultManager,
 };
 use portico_protocol::{
-    AiApprovalMode, AiApprovalPolicyConfig, DaemonStatus, HostId, HostSnapshot, NetworkPolicy,
-    PROTOCOL_VERSION,
+    AiApprovalMode, AiApprovalPolicyConfig, DAEMON_CAPABILITIES, DaemonStatus, HostId,
+    HostSnapshot, NetworkPolicy, PROTOCOL_VERSION,
 };
 use tokio::sync::{RwLock, watch};
+
+use crate::async_exec::AsyncJobRegistry;
 
 pub struct DaemonState {
     pub paths: AppPaths,
@@ -24,6 +26,7 @@ pub struct DaemonState {
     pub ssh_pool: Arc<SshSessionPool>,
     pub tunnels: TunnelManager,
     pub transfers: TransferManager,
+    pub async_jobs: AsyncJobRegistry,
     pub agents: IsolatedAgentRegistry,
     pub askpass: AskpassStore,
     pub output_buffer: OutputBufferStore,
@@ -63,6 +66,7 @@ impl DaemonState {
             ssh_pool,
             tunnels: TunnelManager::new(),
             transfers: TransferManager::new(),
+            async_jobs: AsyncJobRegistry::new(),
             agents: IsolatedAgentRegistry::new(),
             askpass: AskpassStore::new(),
             output_buffer: OutputBufferStore::new(),
@@ -117,6 +121,10 @@ impl DaemonState {
             host_count: hosts.len(),
             vault_initialized: vault.is_initialized(),
             vault_unlocked: vault.is_unlocked(),
+            capabilities: DAEMON_CAPABILITIES.iter().map(|s| (*s).to_string()).collect(),
+            binary_path: std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string()),
         }
     }
 }

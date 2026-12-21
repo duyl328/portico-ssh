@@ -290,17 +290,20 @@ async fn dispatch_inner(
                 remote_dir: String,
                 #[serde(default)]
                 conflict_policy: TransferConflictPolicy,
+                #[serde(default)]
+                exclude: Vec<String>,
             }
             let p: P = parse(params)?;
             let (host, auth) = lookup_host_and_auth(state, &p.host).await?;
             let job = state
                 .transfers
-                .start_upload(
+                .start_upload_with_excludes(
                     host,
                     auth,
                     PathBuf::from(p.local_path),
                     p.remote_dir,
                     p.conflict_policy,
+                    p.exclude,
                     Arc::clone(&state.ssh_pool),
                 )
                 .await?;

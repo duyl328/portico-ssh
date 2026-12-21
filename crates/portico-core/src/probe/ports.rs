@@ -27,6 +27,22 @@ fi";
     format!("sh -c '{escaped}'")
 }
 
+pub fn build_windows_listening_ports_script() -> String {
+    let ps = "\
+Write-Output '---PORTICO:PORTS---'; \
+Write-Output 'TOOL=win_tcp'; \
+$pm=@{}; Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $pm[[string]$_.Id]=$_.ProcessName }; \
+Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object { \
+  $pn=$pm[[string]$_.OwningProcess]; if(-not $pn){$pn=''}; \
+  Write-Output ($_.LocalAddress+'|'+$_.LocalPort+'|'+$pn+'|'+$_.OwningProcess) \
+}; \
+Write-Output '---PORTICO:DOCKER_PORTS---'; \
+if(Get-Command docker -ErrorAction SilentlyContinue){ \
+  docker ps --format '{{.Names}}|{{.Ports}}' 2>$null \
+}";
+    crate::ai::remote_dev_win::encode_powershell(ps)
+}
+
 pub async fn probe_listening_ports_with_auth(
     host: &Host,
     pool: &SshSessionPool,
@@ -41,7 +57,22 @@ pub async fn probe_listening_ports_with_auth(
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
 
-    let script = build_listening_ports_script();
+    let is_windows = ep
+        .ssh_banner
+        .as_deref()
+        .map(|b| b.to_ascii_lowercase().contains("windows"))
+        .unwrap_or(false)
+        || host
+            .profile
+            .os_hint
+            .as_deref()
+            .map(|o| o.to_ascii_lowercase().contains("windows"))
+            .unwrap_or(false);
+    let script = if is_windows {
+        build_windows_listening_ports_script()
+    } else {
+        build_listening_ports_script()
+    };
     let exec_timeout = Duration::from_secs(connect_timeout_secs.clamp(3, 60));
     let (out, _) = pool
         .exec_on_host(
@@ -98,6 +129,7 @@ pub fn parse_listening_ports_output(stdout: &str) -> Vec<ListeningPort> {
                     "ss" => parse_ss_line(line),
                     "lsof" => parse_lsof_line(line),
                     "netstat" => parse_netstat_line(line),
+                    "win_tcp" => parse_win_tcp_line(line),
                     _ => None,
                 };
                 if let Some((bind_addr, port, proc_name, pid)) = parsed {
@@ -280,6 +312,22 @@ fn parse_netstat_line(line: &str) -> Option<(String, u16, Option<String>, Option
     Some((bind, port, proc_name, pid))
 }
 
+/// Parses a single Windows `Get-NetTCPConnection` line formatted as:
+/// `LocalAddress|LocalPort|ProcessName|OwningProcess`
+fn parse_win_tcp_line(line: &str) -> Option<(String, u16, Option<String>, Option<u32>)> {
+    let mut parts = line.splitn(4, '|');
+    let addr = parts.next()?.trim();
+    let port = parts.next()?.trim().parse::<u16>().ok()?;
+    let proc_raw = parts.next().unwrap_or("").trim();
+    let pid = parts.next().and_then(|s| s.trim().parse::<u32>().ok());
+    let proc_name = if proc_raw.is_empty() {
+        None
+    } else {
+        Some(proc_raw.to_string())
+    };
+    Some((addr.to_string(), port, proc_name, pid))
+}
+
 /// Parses Docker `Ports` entry like `0.0.0.0:8822->8080/tcp` or `[::]:3000->3000/tcp`.
 fn parse_docker_published_port(segment: &str) -> Option<(String, u16)> {
     let (host_part, _) = segment.split_once("->")?;
@@ -331,14 +379,26 @@ fn is_system_daemon_port(port: u16, proc_name: Option<&str>) -> bool {
     if matches!(port, 22 | 53 | 631 | 5353 | 5000 if proc_name == Some("ControlCe")) {
         return true;
     }
-    if matches!(port, 22 | 53 | 631 | 5353) {
+    if matches!(port, 22 | 53 | 135 | 139 | 445 | 631 | 5353) {
         return true;
     }
     if let Some(p) = proc_name {
         let lower = p.to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "sshd" | "systemd-resolve" | "cupsd" | "rpcbind" | "dnsmasq" | "rapportd" | "controlce"
+            "sshd"
+                | "systemd-resolve"
+                | "cupsd"
+                | "rpcbind"
+                | "dnsmasq"
+                | "rapportd"
+                | "controlce"
+                | "system"
+                | "svchost"
+                | "lsass"
+                | "wininit"
+                | "services"
+                | "spoolsv"
         ) {
             return true;
         }
@@ -465,5 +525,41 @@ tcp        0      0 127.0.0.1:9090          0.0.0.0:*               LISTEN      
         assert_eq!(wrt_ports[0].process_name.as_deref(), Some("uhttpd"));
         assert_eq!(wrt_ports[1].port, 9090);
         assert!(wrt_ports[1].local_only);
+    }
+
+    #[test]
+    fn parses_windows_listening_ports_and_docker_correlation() {
+        let win_sample = "\
+---PORTICO:PORTS---
+TOOL=win_tcp
+0.0.0.0|135|svchost|912
+0.0.0.0|445|System|4
+0.0.0.0|22|sshd|4210
+127.0.0.1|3000|com.docker.backend|8820
+192.168.1.100|3000|com.docker.backend|8820
+127.0.0.1|11434|ollama|7712
+---PORTICO:DOCKER_PORTS---
+aihot-web-1|127.0.0.1:3000->3000/tcp, 192.168.1.100:3000->3000/tcp
+";
+        let ports = parse_listening_ports_output(win_sample);
+        assert_eq!(ports.len(), 5);
+        // App ports (3000, 11434) sorted before Windows system daemons (22, 135, 445)
+        assert_eq!(ports[0].port, 3000);
+        assert_eq!(ports[0].container_name.as_deref(), Some("aihot-web-1"));
+        assert!(!ports[0].local_only);
+        assert_eq!(ports[0].bind_address, "192.168.1.100");
+
+        assert_eq!(ports[1].port, 11434);
+        assert!(ports[1].local_only);
+        assert_eq!(ports[1].process_name.as_deref(), Some("ollama"));
+        assert_eq!(ports[1].service_hint.as_deref(), Some("Ollama LLM"));
+
+        assert_eq!(ports[2].port, 22);
+        assert_eq!(ports[3].port, 135);
+        assert_eq!(ports[4].port, 445);
+
+        let script = build_windows_listening_ports_script();
+        assert!(script.starts_with("powershell -NoProfile -NonInteractive -EncodedCommand "));
+        assert!(script.is_ascii());
     }
 }

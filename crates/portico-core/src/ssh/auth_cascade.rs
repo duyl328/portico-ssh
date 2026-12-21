@@ -395,9 +395,53 @@ async fn try_resolved_auth(
 ) -> Result<AuthResult, russh::Error> {
     match auth {
         ResolvedAuth::Password(pw) => {
-            tokio::time::timeout(timeout, handle.authenticate_password(username, pw))
+            let first = tokio::time::timeout(timeout, handle.authenticate_password(username, pw))
                 .await
-                .map_err(|_| russh::Error::Disconnect)?
+                .map_err(|_| russh::Error::Disconnect)??;
+            if first.success() {
+                return Ok(first);
+            }
+            if let AuthResult::Failure {
+                ref remaining_methods,
+                ..
+            } = first
+            {
+                if remaining_methods.contains(&MethodKind::KeyboardInteractive) {
+                    if let Ok(Ok(mut resp)) = tokio::time::timeout(
+                        timeout,
+                        handle.authenticate_keyboard_interactive_start(username, None::<String>),
+                    )
+                    .await
+                    {
+                        for _ in 0..4 {
+                            match resp {
+                                russh::client::KeyboardInteractiveAuthResponse::Success => {
+                                    return Ok(AuthResult::Success);
+                                }
+                                russh::client::KeyboardInteractiveAuthResponse::InfoRequest {
+                                    prompts,
+                                    ..
+                                } => {
+                                    let answers = vec![pw.to_string(); prompts.len()];
+                                    match tokio::time::timeout(
+                                        timeout,
+                                        handle.authenticate_keyboard_interactive_respond(answers),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(next)) => resp = next,
+                                        _ => break,
+                                    }
+                                }
+                                russh::client::KeyboardInteractiveAuthResponse::Failure { .. } => {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(first)
         }
         ResolvedAuth::PrivateKey(key) => try_private_key(handle, username, key, timeout).await,
     }

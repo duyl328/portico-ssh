@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use portico_core::CoreError;
-use portico_protocol::TelemetryEventInput;
+use portico_protocol::{TelemetryConfig, TelemetryEventInput};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -15,6 +15,16 @@ pub async fn dispatch(
     params: Value,
 ) -> Result<Value, CoreError> {
     match method {
+        "telemetry.config.get" => {
+            let cfg = state.telemetry.config();
+            Ok(serde_json::to_value(cfg)?)
+        }
+        "telemetry.config.set" => {
+            let cfg: TelemetryConfig = serde_json::from_value(params)
+                .map_err(|e| CoreError::InvalidInput(format!("invalid telemetry config: {e}")))?;
+            let saved = state.telemetry.set_config(cfg)?;
+            Ok(serde_json::to_value(saved)?)
+        }
         "telemetry.stats" => {
             #[derive(Deserialize, Default)]
             struct Params {
@@ -58,6 +68,8 @@ pub async fn dispatch(
                 output_path: Option<String>,
                 #[serde(default = "default_seven")]
                 days: usize,
+                #[serde(default)]
+                user_note: Option<String>,
             }
             let p: Params = parse_or_default(params)?;
             let live_pool = state.ssh_pool.stats().await;
@@ -68,6 +80,7 @@ pub async fn dispatch(
                 env!("CARGO_PKG_VERSION"),
                 live_pool,
                 active_tunnels,
+                p.user_note,
             )?;
             Ok(serde_json::to_value(result)?)
         }

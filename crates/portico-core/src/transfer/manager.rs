@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +22,10 @@ use crate::transfer::cross_host::{
     CHUNK_SIZE, ControlSignal, numbered_filename, resolve_remote_conflict_path,
     stream_relay_cross_host, try_direct_server_to_server,
 };
+use crate::transfer::pipeline::{
+    apply_unix_mode, is_excluded_name, local_unix_mode, pipelined_download_chunks,
+    pipelined_upload_chunks,
+};
 use crate::{CoreError, CoreResult};
 
 #[derive(Clone)]
@@ -32,6 +36,7 @@ enum SavedJobSpec {
         local_path: PathBuf,
         remote_dir: String,
         conflict_policy: TransferConflictPolicy,
+        exclude_patterns: Vec<String>,
     },
     Download {
         host: Host,
@@ -162,6 +167,29 @@ impl TransferManager {
         conflict_policy: TransferConflictPolicy,
         pool: Arc<SshSessionPool>,
     ) -> CoreResult<TransferJob> {
+        self.start_upload_with_excludes(
+            host,
+            auth,
+            local_path,
+            remote_dir,
+            conflict_policy,
+            Vec::new(),
+            pool,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_upload_with_excludes(
+        &self,
+        host: Host,
+        auth: ResolvedAuth,
+        local_path: PathBuf,
+        remote_dir: String,
+        conflict_policy: TransferConflictPolicy,
+        exclude_patterns: Vec<String>,
+        pool: Arc<SshSessionPool>,
+    ) -> CoreResult<TransferJob> {
         if !local_path.exists() {
             return Err(CoreError::NotFound(local_path.display().to_string()));
         }
@@ -172,7 +200,7 @@ impl TransferManager {
             .to_string();
         let norm_dir = normalize_remote_path(&remote_dir);
         let target_path = join_remote_path(&norm_dir, &file_name);
-        let total_bytes = compute_local_size(&local_path).unwrap_or(0);
+        let total_bytes = compute_local_size_filtered(&local_path, &exclude_patterns).unwrap_or(0);
         let now = Utc::now();
         let id = Uuid::new_v4();
 
@@ -204,6 +232,7 @@ impl TransferManager {
             local_path,
             remote_dir: norm_dir,
             conflict_policy,
+            exclude_patterns,
         };
         self.register_and_spawn(job, spec, pool).await
     }
@@ -366,6 +395,7 @@ impl TransferManager {
                     local_path,
                     remote_dir,
                     conflict_policy,
+                    exclude_patterns,
                 } => {
                     run_upload(
                         id,
@@ -374,6 +404,7 @@ impl TransferManager {
                         &local_path,
                         &remote_dir,
                         conflict_policy,
+                        &exclude_patterns,
                         &pool,
                         &control_rx,
                         &jobs_arc,
@@ -493,6 +524,7 @@ async fn run_upload(
     local_path: &Path,
     remote_dir: &str,
     conflict_policy: TransferConflictPolicy,
+    exclude_patterns: &[String],
     pool: &SshSessionPool,
     control_rx: &watch::Receiver<ControlSignal>,
     jobs_arc: &Arc<RwLock<HashMap<Uuid, ManagedJob>>>,
@@ -522,12 +554,17 @@ async fn run_upload(
 
     if local_path.is_dir() {
         let mut pairs = Vec::new();
-        collect_local_files(local_path, &desired_remote, &mut pairs)?;
+        collect_local_files(local_path, &desired_remote, exclude_patterns, &mut pairs)?;
         let grand_total: u64 = pairs.iter().map(|(_, _, sz)| *sz).sum();
         let mut base_done = 0u64;
+        let mut created_dirs: HashSet<String> = HashSet::new();
         sftp.mkdir_all(&desired_remote).await?;
+        created_dirs.insert(desired_remote.clone());
         for (src_file, dst_file, sz) in pairs {
-            sftp.mkdir_all(&parent_remote_path(&dst_file)).await?;
+            let parent = parent_remote_path(&dst_file);
+            if created_dirs.insert(parent.clone()) {
+                sftp.mkdir_all(&parent).await?;
+            }
             upload_single_file(
                 id,
                 &mut sftp,
@@ -593,46 +630,41 @@ async fn upload_single_file(
     }
     let handle = sftp.open_write(&part_path, resume_offset == 0).await?;
 
-    let mut offset = resume_offset;
-    let mut buf = vec![0u8; CHUNK_SIZE];
-    let started = Instant::now();
-    let mut sent_this_run = 0u64;
-
-    let res: CoreResult<()> = loop {
-        let sig = *control_rx.borrow();
-        match sig {
-            ControlSignal::Pause => break Err(CoreError::Ssh("__PAUSED__".into())),
-            ControlSignal::Cancel => {
-                let _ = sftp.close(&handle).await;
-                let _ = sftp.remove(&part_path).await;
-                return Err(CoreError::Ssh("__CANCELLED__".into()));
-            }
-            ControlSignal::Run => {}
-        }
-
-        let n = file.read(&mut buf).await?;
-        if n == 0 {
-            break Ok(());
-        }
-        sftp.write_chunk(&handle, offset, &buf[..n]).await?;
-        offset += n as u64;
-        sent_this_run += n as u64;
-        let elapsed = started.elapsed().as_secs_f64().max(0.05);
-        update_job_progress(
-            jobs_arc,
-            id,
-            base_completed + offset,
-            grand_total.max(base_completed + offset),
-            (sent_this_run as f64) / elapsed,
-            Some(resume_offset),
-            None,
-        )
-        .await;
-    };
+    let res = pipelined_upload_chunks(
+        sftp,
+        &handle,
+        &mut file,
+        resume_offset,
+        control_rx,
+        |offset, speed_bps| async move {
+            update_job_progress(
+                jobs_arc,
+                id,
+                base_completed + offset,
+                grand_total.max(base_completed + offset),
+                speed_bps,
+                Some(resume_offset),
+                None,
+            )
+            .await;
+        },
+    )
+    .await;
 
     let _ = sftp.close(&handle).await;
+    if let Err(CoreError::Ssh(ref msg)) = res {
+        if msg == "__CANCELLED__" {
+            let _ = sftp.remove(&part_path).await;
+        }
+    }
     res?;
     sftp.rename(&part_path, remote_file).await?;
+    // Preserve executable bit / POSIX permissions from local file when non-default.
+    if let Some(mode) = local_unix_mode(local_file) {
+        if (mode & 0o111) != 0 {
+            let _ = sftp.set_permissions(remote_file, mode).await;
+        }
+    }
     Ok(())
 }
 
@@ -754,51 +786,42 @@ async fn download_single_file(
         tokio::fs::File::create(&part_file).await?
     };
 
+    let remote_mode = sftp.stat(remote_file).await.ok().and_then(|a| a.permissions);
     let handle = sftp.open_read(remote_file).await?;
-    let mut offset = resume_offset;
-    let started = Instant::now();
-    let mut read_this_run = 0u64;
 
-    let res: CoreResult<()> = loop {
-        let sig = *control_rx.borrow();
-        match sig {
-            ControlSignal::Pause => break Err(CoreError::Ssh("__PAUSED__".into())),
-            ControlSignal::Cancel => {
-                let _ = sftp.close(&handle).await;
-                drop(out);
-                let _ = tokio::fs::remove_file(&part_file).await;
-                return Err(CoreError::Ssh("__CANCELLED__".into()));
-            }
-            ControlSignal::Run => {}
-        }
-
-        match sftp.read_chunk(&handle, offset, CHUNK_SIZE as u32).await? {
-            Some(chunk) if !chunk.is_empty() => {
-                out.write_all(&chunk).await?;
-                let n = chunk.len() as u64;
-                offset += n;
-                read_this_run += n;
-                let elapsed = started.elapsed().as_secs_f64().max(0.05);
-                update_job_progress(
-                    jobs_arc,
-                    id,
-                    base_completed + offset,
-                    grand_total.max(base_completed + offset),
-                    (read_this_run as f64) / elapsed,
-                    Some(resume_offset),
-                    None,
-                )
-                .await;
-            }
-            _ => break Ok(()),
-        }
-    };
+    let res = pipelined_download_chunks(
+        sftp,
+        &handle,
+        &mut out,
+        resume_offset,
+        file_size,
+        control_rx,
+        |offset, speed_bps| async move {
+            update_job_progress(
+                jobs_arc,
+                id,
+                base_completed + offset,
+                grand_total.max(base_completed + offset),
+                speed_bps,
+                Some(resume_offset),
+                None,
+            )
+            .await;
+        },
+    )
+    .await;
 
     let _ = sftp.close(&handle).await;
     out.flush().await?;
     drop(out);
+    if let Err(CoreError::Ssh(ref msg)) = res {
+        if msg == "__CANCELLED__" {
+            let _ = tokio::fs::remove_file(&part_file).await;
+        }
+    }
     res?;
     tokio::fs::rename(&part_file, local_file).await?;
+    apply_unix_mode(local_file, remote_mode);
     Ok(())
 }
 
@@ -822,7 +845,7 @@ async fn run_shell_upload(
 
     let pairs: Vec<(PathBuf, String, u64)> = if local_path.is_dir() {
         let mut collected = Vec::new();
-        collect_local_files(local_path, &desired_remote, &mut collected)?;
+        collect_local_files(local_path, &desired_remote, &[], &mut collected)?;
         collected
     } else {
         let sz = tokio::fs::metadata(local_path).await?.len();
@@ -1136,7 +1159,7 @@ async fn run_cross_host(
     Ok(Some(final_path))
 }
 
-fn compute_local_size(path: &Path) -> std::io::Result<u64> {
+fn compute_local_size_filtered(path: &Path, exclude_patterns: &[String]) -> std::io::Result<u64> {
     let meta = std::fs::metadata(path)?;
     if meta.is_file() {
         return Ok(meta.len());
@@ -1145,7 +1168,11 @@ fn compute_local_size(path: &Path) -> std::io::Result<u64> {
     if meta.is_dir() {
         for entry in std::fs::read_dir(path)? {
             let entry = entry?;
-            sum += compute_local_size(&entry.path()).unwrap_or(0);
+            let name = entry.file_name().to_string_lossy().to_string();
+            if is_excluded_name(&name, exclude_patterns) {
+                continue;
+            }
+            sum += compute_local_size_filtered(&entry.path(), exclude_patterns).unwrap_or(0);
         }
     }
     Ok(sum)
@@ -1154,16 +1181,20 @@ fn compute_local_size(path: &Path) -> std::io::Result<u64> {
 fn collect_local_files(
     local_dir: &Path,
     remote_dir: &str,
+    exclude_patterns: &[String],
     out: &mut Vec<(PathBuf, String, u64)>,
 ) -> CoreResult<()> {
     for entry in std::fs::read_dir(local_dir)? {
         let entry = entry?;
         let p = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
+        if is_excluded_name(&name, exclude_patterns) {
+            continue;
+        }
         let child_remote = join_remote_path(remote_dir, &name);
         let meta = entry.metadata()?;
         if meta.is_dir() {
-            collect_local_files(&p, &child_remote, out)?;
+            collect_local_files(&p, &child_remote, exclude_patterns, out)?;
         } else {
             out.push((p, child_remote, meta.len()));
         }

@@ -64,6 +64,7 @@ pub struct HostProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Endpoint {
+    #[serde(default = "Uuid::new_v4")]
     pub id: Uuid,
     pub label: String,
     pub address: String,

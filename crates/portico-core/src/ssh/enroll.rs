@@ -79,11 +79,20 @@ pub async fn enroll_ed25519_key_on_handle(
     host_fingerprint: String,
     key_comment: &str,
 ) -> CoreResult<(GeneratedKeyPair, String)> {
-    let generated = generate_ed25519_key(key_comment)?;
+    let safe_comment = sanitize_key_comment(key_comment);
+    let generated = generate_ed25519_key(&safe_comment)?;
     let timeout = Duration::from_secs(10);
     let deploy_cmd = build_deploy_key_command(&generated.public_key_openssh);
 
-    let deploy_out = run_exec_on_handle(handle, &deploy_cmd, timeout).await?;
+    let mut deploy_out = run_exec_on_handle(handle, &deploy_cmd, timeout).await?;
+    if !deploy_out.stdout.contains("PORTICO_KEY_DEPLOYED") {
+        let win_cmd = build_windows_deploy_key_command(&generated.public_key_openssh);
+        if let Ok(win_out) = run_exec_on_handle(handle, &win_cmd, timeout).await {
+            if win_out.stdout.contains("PORTICO_KEY_DEPLOYED") {
+                deploy_out = win_out;
+            }
+        }
+    }
     if !deploy_out.stdout.contains("PORTICO_KEY_DEPLOYED") {
         let diag = [
             deploy_out.stderr.trim(),
@@ -130,9 +139,60 @@ pub async fn enroll_ed25519_key_on_handle(
     Ok((generated, verified_fp))
 }
 
+/// Builds a Windows PowerShell `-EncodedCommand` (UTF-16LE Base64) that appends
+/// `public_key_openssh` into `%USERPROFILE%\.ssh\authorized_keys` AND — when the user belongs
+/// to the local `Administrators` group (where Win32-OpenSSH ignores user `.ssh\authorized_keys`) —
+/// also appends into `C:\ProgramData\ssh\administrators_authorized_keys` with OpenSSH-required ACLs.
+pub fn build_windows_deploy_key_command(public_key_openssh: &str) -> String {
+    use base64::Engine;
+
+    let escaped_pub = public_key_openssh.replace('\'', "''");
+    let ps = format!(
+        "$ErrorActionPreference='Stop'; \
+[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
+$k='{escaped_pub}'; \
+$d=Join-Path $env:USERPROFILE '.ssh'; \
+New-Item -ItemType Directory -Force -Path $d | Out-Null; \
+$f=Join-Path $d 'authorized_keys'; \
+if(!(Test-Path $f) -or -not ((Get-Content -Raw $f) -like ('*'+$k+'*'))){{ Add-Content -Path $f -Value $k -Encoding UTF8 }}; \
+$isAdmin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); \
+if($isAdmin){{ \
+  $af=Join-Path $env:ProgramData 'ssh\\administrators_authorized_keys'; \
+  $ad=Split-Path $af; \
+  if(!(Test-Path $ad)){{ New-Item -ItemType Directory -Force -Path $ad | Out-Null }}; \
+  if(!(Test-Path $af) -or -not ((Get-Content -Raw $af) -like ('*'+$k+'*'))){{ Add-Content -Path $af -Value $k -Encoding UTF8 }}; \
+  icacls.exe $af /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null \
+}}; \
+Write-Output 'PORTICO_KEY_DEPLOYED'"
+    );
+    let utf16_bytes: Vec<u8> = ps.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16_bytes);
+    format!("powershell -NoProfile -NonInteractive -EncodedCommand {encoded}")
+}
+
+/// Sanitizes an SSH key comment to safe ASCII characters so OpenSSH/Windows never rejects it.
+pub fn sanitize_key_comment(raw: &str) -> String {
+    let ascii: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = ascii.trim_matches('-');
+    if trimmed.is_empty() {
+        "portico:host".into()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Zero-friction first-time key enrollment:
 /// 1. Connects with the provided password and deploys a fresh Ed25519 public key into `~/.ssh/authorized_keys`
-///    (handling Linux, macOS, and OpenWrt without duplicating existing entries).
+///    (handling Linux, macOS, OpenWrt, and Windows OpenSSH without duplicating existing entries).
 /// 2. Immediately opens a fresh SSH session using ONLY the newly generated key to prove passwordless auth works.
 /// 3. Never modifies remote sshd_config or locks out password auth automatically.
 pub async fn enroll_ed25519_key(
@@ -145,22 +205,45 @@ pub async fn enroll_ed25519_key(
     trust_new_fingerprint: bool,
     key_comment: &str,
 ) -> CoreResult<(GeneratedKeyPair, String)> {
-    let generated = generate_ed25519_key(key_comment)?;
+    let safe_comment = sanitize_key_comment(key_comment);
+    let generated = generate_ed25519_key(&safe_comment)?;
     let timeout = Duration::from_secs(10);
     let deploy_cmd = build_deploy_key_command(&generated.public_key_openssh);
 
-    let (deploy_out, fp) = connect_and_exec(
+    let (mut deploy_out, fp) = connect_and_exec(
         host_name,
         address,
         port,
         username,
         &ResolvedAuth::Password(password.to_string()),
-        expected_fingerprint,
+        expected_fingerprint.clone(),
         trust_new_fingerprint,
         &deploy_cmd,
         timeout,
     )
     .await?;
+
+    // If POSIX `sh` deployment failed (e.g. Windows OpenSSH cmd.exe), retry via PowerShell.
+    if !deploy_out.stdout.contains("PORTICO_KEY_DEPLOYED") {
+        let win_cmd = build_windows_deploy_key_command(&generated.public_key_openssh);
+        if let Ok((win_out, _)) = connect_and_exec(
+            host_name,
+            address,
+            port,
+            username,
+            &ResolvedAuth::Password(password.to_string()),
+            Some(fp.clone()),
+            false,
+            &win_cmd,
+            timeout,
+        )
+        .await
+        {
+            if win_out.stdout.contains("PORTICO_KEY_DEPLOYED") {
+                deploy_out = win_out;
+            }
+        }
+    }
 
     if !deploy_out.stdout.contains("PORTICO_KEY_DEPLOYED") {
         let diag = [

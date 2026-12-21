@@ -227,10 +227,32 @@ pub struct StatsSummaryReport {
     pub logs_dir: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TelemetryConfig {
+    /// When true, records non-polling RPCs and UI telemetry events into daily sanitized JSONL logs
+    /// for internal dogfooding diagnostics.
+    #[serde(default = "default_true_telemetry")]
+    pub verbose_logging: bool,
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self {
+            verbose_logging: true,
+        }
+    }
+}
+
+const fn default_true_telemetry() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiagExportResult {
     pub output_path: String,
     pub days_included: usize,
     pub log_entries_included: usize,
+    #[serde(default)]
+    pub recent_errors_included: usize,
     pub bytes_written: u64,
 }

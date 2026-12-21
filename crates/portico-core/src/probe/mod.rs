@@ -19,9 +19,13 @@ pub use docker::{
 };
 pub use parser::{parse_probe_output, parse_probe_output_with_state};
 pub use ports::{
-    build_listening_ports_script, parse_listening_ports_output, probe_listening_ports_with_auth,
+    build_listening_ports_script, build_windows_listening_ports_script,
+    parse_listening_ports_output, probe_listening_ports_with_auth,
 };
-pub use script::{ProbeScriptOptions, build_probe_script, build_probe_script_with_options};
+pub use script::{
+    ProbeScriptOptions, build_probe_script, build_probe_script_with_options,
+    build_windows_probe_script,
+};
 
 /// Cached runtime hints passed from daemon memory to enable 0ms CPU delta sampling,
 /// static hardware reuse, and decoupled `docker stats`.
@@ -157,13 +161,19 @@ pub async fn probe_host_snapshot_with_hint(
 
     let include_static_hw = hint.refresh_static_hw || hint.cached_system_info.is_none();
     let collect_docker_stats = host.probe_policy.collect_docker && hint.collect_docker_stats;
-    let script = build_probe_script_with_options(ProbeScriptOptions {
+    let is_windows = is_windows_target(ep.ssh_banner.as_deref(), hint.cached_system_info);
+    let opts = ProbeScriptOptions {
         collect_gpu: host.probe_policy.collect_gpu,
         collect_docker: host.probe_policy.collect_docker,
         collect_docker_stats,
         include_static_hw,
         has_prev_cpu_sample: hint.prev_cpu_sample.is_some(),
-    });
+    };
+    let script = if is_windows {
+        build_windows_probe_script(opts)
+    } else {
+        build_probe_script_with_options(opts)
+    };
 
     let exec_timeout = Duration::from_secs(hint.connect_timeout_secs.unwrap_or(8).clamp(3, 60));
     match pool
@@ -353,13 +363,19 @@ pub async fn probe_host_snapshot_with_cascade(
 
     let include_static_hw = hint.refresh_static_hw || hint.cached_system_info.is_none();
     let collect_docker_stats = host.probe_policy.collect_docker && hint.collect_docker_stats;
-    let script = build_probe_script_with_options(ProbeScriptOptions {
+    let is_windows = is_windows_target(ep.ssh_banner.as_deref(), hint.cached_system_info);
+    let opts = ProbeScriptOptions {
         collect_gpu: host.probe_policy.collect_gpu,
         collect_docker: host.probe_policy.collect_docker,
         collect_docker_stats,
         include_static_hw,
         has_prev_cpu_sample: hint.prev_cpu_sample.is_some(),
-    });
+    };
+    let script = if is_windows {
+        build_windows_probe_script(opts)
+    } else {
+        build_probe_script_with_options(opts)
+    };
 
     let exec_timeout = Duration::from_secs(hint.connect_timeout_secs.unwrap_or(8).clamp(3, 60));
 
@@ -544,4 +560,18 @@ pub async fn probe_host_snapshot_with_cascade(
             auto_bind,
         ),
     }
+}
+
+fn is_windows_target(ssh_banner: Option<&str>, cached_sys: Option<&SystemInfo>) -> bool {
+    if let Some(banner) = ssh_banner {
+        if banner.to_ascii_lowercase().contains("windows") {
+            return true;
+        }
+    }
+    if let Some(os) = cached_sys.and_then(|s| s.os_name.as_deref()) {
+        if os.to_ascii_lowercase().contains("windows") {
+            return true;
+        }
+    }
+    false
 }

@@ -323,6 +323,23 @@ async fn handle_tool_call(
                 .await
                 .map_err(|e| e.to_string())
         }
+        "portico_exec_start" => {
+            if let Some(obj) = args.as_object_mut() {
+                obj.entry("source").or_insert_with(|| json!(session.client_label));
+            }
+            client
+                .call("ai.exec_start", args)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "portico_exec_poll" => client
+            .call("ai.exec_poll", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "portico_exec_cancel" => client
+            .call("ai.exec_cancel", args)
+            .await
+            .map_err(|e| e.to_string()),
         "portico_read_output" => client
             .call("ai.read_output", args)
             .await
@@ -558,6 +575,47 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "portico_exec_start",
+            "description": "Start a long-running remote build/test/job asynchronously; returns job_id for cursor polling.",
+            "annotations": mutating,
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "command"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "command": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "workspace": { "type": "string" },
+                    "timeout_secs": { "type": "integer" },
+                    "approval_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "portico_exec_poll",
+            "description": "Poll incremental output lines from an async job (pass cursor=next_cursor to avoid duplicate tokens).",
+            "annotations": ro,
+            "inputSchema": {
+                "type": "object",
+                "required": ["job_id"],
+                "properties": {
+                    "job_id": { "type": "string" },
+                    "cursor": { "type": "integer" },
+                    "max_lines": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "portico_exec_cancel",
+            "description": "Cancel a running async remote job by job_id.",
+            "annotations": mutating,
+            "inputSchema": {
+                "type": "object",
+                "required": ["job_id"],
+                "properties": { "job_id": { "type": "string" } }
+            }
+        },
+        {
             "name": "portico_read_output",
             "description": "Paginate 1-based line range from a compacted output_ref.",
             "annotations": ro,
@@ -593,4 +651,52 @@ async fn write_line(stdout: &mut tokio::io::Stdout, val: &Value) -> CliResult<()
     stdout.write_all(&bytes).await?;
     stdout.flush().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_tool_definitions_are_complete_annotated_and_token_compact() {
+        let tools = tool_definitions();
+        let arr = tools.as_array().expect("tools must be JSON array");
+        let names: Vec<&str> = arr
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()))
+            .collect();
+        for required in [
+            "portico_overview",
+            "portico_inspect",
+            "portico_service",
+            "portico_fs_list",
+            "portico_fs_read",
+            "portico_fs_search",
+            "portico_fs_patch",
+            "portico_fs_undo",
+            "portico_repo_status",
+            "portico_tunnel_open",
+            "portico_tunnel_list",
+            "portico_tunnel_close",
+            "portico_run_atomic",
+            "portico_exec",
+            "portico_exec_start",
+            "portico_exec_poll",
+            "portico_exec_cancel",
+            "portico_read_output",
+            "portico_open_terminal",
+        ] {
+            assert!(names.contains(&required), "missing MCP tool {required}");
+        }
+        for tool in arr {
+            assert!(tool.get("annotations").is_some(), "missing annotations on {tool}");
+            assert!(tool.get("inputSchema").is_some(), "missing inputSchema on {tool}");
+        }
+        // Keep full tool schema payload compact (< 8 KB ≈ < 2000 tokens for all 19 tools)
+        let compact_bytes = serde_json::to_string(&tools).unwrap().len();
+        assert!(
+            compact_bytes < 8192,
+            "MCP tool schema bloated to {compact_bytes} bytes"
+        );
+    }
 }

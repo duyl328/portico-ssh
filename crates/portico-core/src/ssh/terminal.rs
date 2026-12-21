@@ -29,6 +29,26 @@ pub fn build_ssh_args_with_policy(
     remote_command: Option<&str>,
     policy: NetworkPolicy,
 ) -> Vec<String> {
+    build_ssh_args_with_options(
+        host,
+        endpoint,
+        identity_file,
+        working_dir,
+        remote_command,
+        policy,
+        false,
+    )
+}
+
+pub fn build_ssh_args_with_options(
+    host: &Host,
+    endpoint: &EndpointProbeResult,
+    identity_file: Option<&str>,
+    working_dir: Option<&str>,
+    remote_command: Option<&str>,
+    policy: NetworkPolicy,
+    force_host_key_alias: bool,
+) -> Vec<String> {
     let policy = policy.clamped();
     let mut args = vec![
         "-o".into(),
@@ -53,9 +73,10 @@ pub fn build_ssh_args_with_policy(
         args.push("IdentitiesOnly=yes".into());
     }
 
-    // Only apply a shared logical HostKeyAlias when a host has multiple distinct endpoints
-    // (e.g. LAN + VPN switching) so single-endpoint hosts reuse existing ~/.ssh/known_hosts cleanly.
-    if host.endpoints.len() > 1 {
+    // Apply a logical per-host HostKeyAlias when a host has multiple endpoints OR when multiple
+    // distinct devices share the same LAN IP:port (e.g. home & office routers both at 192.168.8.1)
+    // so OpenSSH `~/.ssh/known_hosts` never collides between them.
+    if host.endpoints.len() > 1 || force_host_key_alias {
         args.push("-o".into());
         args.push(format!("HostKeyAlias=portico-{}", host.id));
     }
@@ -165,45 +186,62 @@ fn launch_macos_terminal(shell_cmd: &str, preferred: TerminalApp) -> CoreResult<
         other => other,
     };
 
-    match chosen {
-        TerminalApp::Ghostty => {
+    // Write a self-deleting 0700 `.command` script so complex nested quotes (`sudo`, handover banners,
+    // `SSH_AUTH_SOCK`) never break AppleScript string escaping and never require macOS Automation TCC.
+    let script_path = write_macos_launch_script(shell_cmd)?;
+
+    let (app_label, status) = match chosen {
+        TerminalApp::Ghostty => (
+            "Ghostty",
             Command::new("open")
-                .args(["-na", "Ghostty", "--args", "-e", "/bin/sh", "-c", shell_cmd])
-                .spawn()?;
-            Ok("Ghostty".into())
-        }
-        TerminalApp::ITerm2 => {
-            let escaped = applescript_escape(shell_cmd);
-            let script = format!(
-                r#"tell application "iTerm"
-    activate
-    create window with default profile command "/bin/sh -c '{escaped}'"
-end tell"#
-            );
-            Command::new("osascript").args(["-e", &script]).spawn()?;
-            Ok("iTerm2".into())
-        }
-        TerminalApp::Kitty => {
+                .args(["-na", "Ghostty", "--args", "-e"])
+                .arg(&script_path)
+                .status()?,
+        ),
+        TerminalApp::ITerm2 => (
+            "iTerm2",
             Command::new("open")
-                .args(["-na", "kitty", "--args", "/bin/sh", "-c", shell_cmd])
-                .spawn()?;
-            Ok("Kitty".into())
-        }
-        _ => {
-            let escaped = applescript_escape(shell_cmd);
-            let script = format!(
-                r#"tell application "Terminal"
-    activate
-    do script "{escaped}"
-end tell"#
-            );
-            let status = Command::new("osascript").args(["-e", &script]).status()?;
-            if !status.success() {
-                return Err(CoreError::Ssh("failed to launch macOS Terminal.app".into()));
-            }
-            Ok("Terminal.app".into())
-        }
+                .args(["-a", "iTerm"])
+                .arg(&script_path)
+                .status()?,
+        ),
+        TerminalApp::Kitty => (
+            "Kitty",
+            Command::new("open")
+                .args(["-na", "kitty", "--args"])
+                .arg(&script_path)
+                .status()?,
+        ),
+        _ => (
+            "Terminal.app",
+            Command::new("open")
+                .args(["-a", "Terminal"])
+                .arg(&script_path)
+                .status()?,
+        ),
+    };
+
+    if !status.success() {
+        let _ = std::fs::remove_file(&script_path);
+        return Err(CoreError::Ssh(format!(
+            "failed to launch macOS {app_label}"
+        )));
     }
+    Ok(app_label.into())
+}
+
+#[cfg(target_os = "macos")]
+fn write_macos_launch_script(shell_cmd: &str) -> CoreResult<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script_path = std::env::temp_dir().join(format!(
+        "portico-ssh-{}.command",
+        uuid::Uuid::new_v4()
+    ));
+    let content = format!("#!/bin/sh\nrm -f \"$0\"\n{shell_cmd}\n");
+    std::fs::write(&script_path, content)?;
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700))?;
+    Ok(script_path)
 }
 
 #[cfg(target_os = "macos")]
@@ -235,18 +273,41 @@ fn launch_windows_terminal(plan: &ConnectPlan) -> CoreResult<String> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn launch_linux_terminal(shell_cmd: &str, _preferred: TerminalApp) -> CoreResult<String> {
-    for (bin, args) in [
-        ("x-terminal-emulator", vec!["-e", "/bin/sh", "-c", shell_cmd]),
+fn launch_linux_terminal(shell_cmd: &str, preferred: TerminalApp) -> CoreResult<String> {
+    let mut candidates: Vec<(&str, Vec<&str>)> = Vec::new();
+    match preferred {
+        TerminalApp::Ghostty => {
+            candidates.push(("ghostty", vec!["-e", "/bin/sh", "-c", shell_cmd]));
+        }
+        TerminalApp::Kitty => {
+            candidates.push(("kitty", vec!["/bin/sh", "-c", shell_cmd]));
+        }
+        _ => {}
+    }
+
+    candidates.extend([
+        ("ptyxis", vec!["--", "/bin/sh", "-c", shell_cmd]),
+        ("kgx", vec!["--", "/bin/sh", "-c", shell_cmd]),
+        ("ghostty", vec!["-e", "/bin/sh", "-c", shell_cmd]),
+        ("kitty", vec!["/bin/sh", "-c", shell_cmd]),
+        ("wezterm", vec!["start", "--", "/bin/sh", "-c", shell_cmd]),
+        ("foot", vec!["/bin/sh", "-c", shell_cmd]),
         ("gnome-terminal", vec!["--", "/bin/sh", "-c", shell_cmd]),
         ("konsole", vec!["-e", "/bin/sh", "-c", shell_cmd]),
+        ("xfce4-terminal", vec!["-x", "/bin/sh", "-c", shell_cmd]),
         ("alacritty", vec!["-e", "/bin/sh", "-c", shell_cmd]),
-    ] {
+        ("x-terminal-emulator", vec!["-e", "/bin/sh", "-c", shell_cmd]),
+        ("xterm", vec!["-e", "/bin/sh", "-c", shell_cmd]),
+    ]);
+
+    for (bin, args) in candidates {
         if Command::new(bin).args(&args).spawn().is_ok() {
             return Ok(bin.into());
         }
     }
-    Err(CoreError::Ssh("no supported Linux terminal emulator found".into()))
+    Err(CoreError::Ssh(
+        "no supported Linux terminal emulator found (tried ptyxis, kgx, ghostty, kitty, wezterm, foot, gnome-terminal, konsole, xfce4-terminal, alacritty, x-terminal-emulator, xterm)".into(),
+    ))
 }
 
 pub fn shell_quote(s: &str) -> String {
@@ -259,11 +320,6 @@ pub fn shell_quote(s: &str) -> String {
         return s.to_string();
     }
     format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-#[cfg(target_os = "macos")]
-fn applescript_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 #[cfg(test)]

@@ -15,7 +15,17 @@ struct MainView: View {
     @State private var escKeyMonitor: Any?
     @State private var hostingWindow: NSWindow?
 
-    private let sidebarWidth: CGFloat = 212
+    private static let savedSidebarWidthKey = "portico.sidebarWidth"
+    private static let defaultSidebarWidth: CGFloat = 212
+    private static let minSidebarWidth: CGFloat = 176
+    private static let maxSidebarWidth: CGFloat = 340
+
+    @State private var sidebarWidth: CGFloat = {
+        let saved = UserDefaults.standard.double(forKey: "portico.sidebarWidth")
+        return saved >= 176 ? min(340, max(176, CGFloat(saved))) : 212
+    }()
+    @State private var sidebarDragStartWidth: CGFloat?
+    @State private var sidebarResizeHovered = false
     private let titlebarHeight: CGFloat = 44
 
     private var isShowingTerminal: Bool {
@@ -65,6 +75,49 @@ struct MainView: View {
                     }
                     .frame(width: sidebarWidth)
                     .transition(.move(edge: .leading).combined(with: .opacity))
+
+                    // Subtle vertical drag handle to resize the sidebar smoothly (176..340pt, double-click resets)
+                    ZStack {
+                        Color.clear
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(sidebarResizeHovered || sidebarDragStartWidth != nil ? PorticoTheme.textTertiary.opacity(0.45) : Color.clear)
+                            .frame(width: 2)
+                            .padding(.vertical, 16)
+                    }
+                    .frame(width: 6)
+                    .contentShape(Rectangle())
+                    .onHover { hovering in
+                        sidebarResizeHovered = hovering
+                        if hovering {
+                            NSCursor.resizeLeftRight.push()
+                        } else {
+                            NSCursor.pop()
+                        }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                let start = sidebarDragStartWidth ?? sidebarWidth
+                                if sidebarDragStartWidth == nil {
+                                    sidebarDragStartWidth = start
+                                }
+                                sidebarWidth = min(
+                                    Self.maxSidebarWidth,
+                                    max(Self.minSidebarWidth, start + value.translation.width)
+                                )
+                            }
+                            .onEnded { _ in
+                                sidebarDragStartWidth = nil
+                                UserDefaults.standard.set(Double(sidebarWidth), forKey: Self.savedSidebarWidthKey)
+                            }
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            sidebarWidth = Self.defaultSidebarWidth
+                        }
+                        UserDefaults.standard.set(Double(Self.defaultSidebarWidth), forKey: Self.savedSidebarWidthKey)
+                    }
+                    .help("拖动调整侧边栏宽度（双击恢复默认）")
                 }
 
                 // Single elevated white workspace card extending cleanly all the way to the top (8pt margin).
@@ -191,9 +244,22 @@ struct MainView: View {
             get: { store.errorMessage != nil },
             set: { if !$0 { store.errorMessage = nil } }
         )) {
-            Button("确定") { store.errorMessage = nil }
+            Button("导出报错日志") {
+                let errNote = store.errorMessage
+                store.errorMessage = nil
+                Task { await store.exportDiagnosticBundle(userNote: errNote, revealInFinder: true) }
+            }
+            Button("确定", role: .cancel) { store.errorMessage = nil }
         } message: {
             Text(store.errorMessage ?? "")
+        }
+        .onChange(of: nav.activeSection) { _, newSection in
+            store.trackUiEvent(kind: "ui_nav", name: "nav.section", detail: newSection.rawValue)
+        }
+        .onChange(of: nav.inspectingHostId) { _, newHostId in
+            if let hid = newHostId, let host = store.hosts.first(where: { $0.id == hid }) {
+                store.trackUiEvent(kind: "ui_nav", name: "nav.host_detail", detail: host.name)
+            }
         }
         .alert(
             "关闭正在运行的终端？",
@@ -240,9 +306,6 @@ struct MainView: View {
         }
         .sheet(isPresented: $store.showApprovalDemoSheet) {
             AiApprovalDemoSheet(store: store)
-        }
-        .sheet(item: $store.activeApproval) { approval in
-            AiApprovalSheet(store: store, record: approval)
         }
         .sheet(isPresented: $store.showAiActivitySheet) {
             AiActivitySheet(store: store)

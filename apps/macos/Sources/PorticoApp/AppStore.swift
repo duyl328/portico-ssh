@@ -169,10 +169,15 @@ final class AppStore: ObservableObject {
         }
     }
     @Published var pendingApprovals: [AiApprovalRecord] = []
-    @Published var activeApproval: AiApprovalRecord?
+    @Published var activeApproval: AiApprovalRecord? {
+        didSet {
+            AiApprovalWindowController.shared.sync(store: self, record: activeApproval)
+        }
+    }
     @Published var isDecidingApproval = false
     @Published var aiActivity: AiActivitySnapshotModel = .empty
     @Published var detectedAgents: [DetectedAgentModel] = []
+    @Published var atomicCommands: [AtomicCommandModel] = []
     @Published var busyAgentIds: Set<String> = []
     @Published var showAiActivitySheet = false
     @Published var deviceKeyStorageKind: DeviceKeyStorageKind = .uninitialized
@@ -207,7 +212,19 @@ final class AppStore: ObservableObject {
     @Published var isProbingAll = false
     @Published var probingHostIds: Set<String> = []
     @Published var toastMessage: String?
-    @Published var errorMessage: String?
+    @Published var errorMessage: String? {
+        didSet {
+            if let msg = errorMessage, !msg.isEmpty {
+                trackUiEvent(kind: "ui_error", name: "app.error_alert", detail: msg)
+            }
+        }
+    }
+
+    // Internal dogfooding diagnostics & verbose telemetry state
+    @Published var verboseLoggingEnabled: Bool = true
+    @Published var recentDiagnosticLogs: [TelemetryLogEntryModel] = []
+    @Published var isExportingDiagnostics: Bool = false
+    @Published var lastDiagExportPath: String?
 
     // Embedded terminal sessions (supports both bottom-docked inside Host Detail and full-workspace view)
     @Published var terminalSessions: [TerminalSession] = []
@@ -497,6 +514,7 @@ final class AppStore: ObservableObject {
     /// 3. Silently auto-initializes/unlocks the local encrypted vault with a 0600 device key.
     /// 4. Streams per-host live probes concurrently in the background (online hosts light up in milliseconds).
     func bootstrap() async {
+        let bootStart = Date()
         Task {
             let report = await Task.detached(priority: .utility) {
                 EnvironmentDiscovery.scan()
@@ -527,6 +545,7 @@ final class AppStore: ObservableObject {
             }
             await loadNetworkPolicy()
             await loadAiApprovalMode()
+            await loadTelemetryConfig()
             await refreshDetectedAgents()
             refreshDeviceKeyStorageKind()
             applyAppearanceAndTerminalTheme()
@@ -534,6 +553,13 @@ final class AppStore: ObservableObject {
             installSystemObserversIfNeeded()
             startFocusAwareAutoRefresh()
             startApprovalPolling()
+            let bootMs = UInt64(max(0, Date().timeIntervalSince(bootStart) * 1000))
+            trackUiEvent(
+                kind: "cold_start",
+                name: "app.bootstrap",
+                detail: "hosts=\(hosts.count)",
+                durationMs: bootMs
+            )
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -878,6 +904,18 @@ final class AppStore: ObservableObject {
                     overviewSeconds = 0
                     containerSeconds = 0
                     guard inspected.probe_policy.mode == "focus_auto" else { continue }
+                    // Pause automatic 4s polling while waiting for user credentials (password / 1Password)
+                    // or fingerprint conflict resolution so we neither wipe user input nor hammer sshd MaxStartups.
+                    if let snap = self.snapshots[inspected.id] {
+                        if snap.auth_guidance != nil {
+                            detailSeconds = 0
+                            continue
+                        }
+                        if let err = snap.error, err.lowercased().contains("fingerprint mismatch") {
+                            detailSeconds = 0
+                            continue
+                        }
+                    }
                     let interval = self.detailRefreshSeconds
                     guard interval > 0 else { continue }
                     detailSeconds += 1

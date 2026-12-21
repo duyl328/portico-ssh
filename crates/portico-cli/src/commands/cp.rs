@@ -27,6 +27,9 @@ pub struct CpArgs {
     /// Conflict strategy: overwrite, skip, rename
     #[arg(long, default_value = "overwrite")]
     pub conflict: String,
+    /// Exclude filename/directory patterns when uploading a directory (repeatable, e.g. `--exclude __pycache__ --exclude '*.pyc'`)
+    #[arg(long = "exclude")]
+    pub exclude: Vec<String>,
     /// Return immediately after enqueuing in background porticod without waiting
     #[arg(long = "async")]
     pub detach: bool,
@@ -79,7 +82,8 @@ pub async fn run_cp(args: CpArgs, paths: &AppPaths, json_out: bool) -> CliResult
                         "host": dst_host,
                         "local_path": abs.to_string_lossy(),
                         "remote_dir": dst_dir,
-                        "conflict_policy": conflict
+                        "conflict_policy": conflict,
+                        "exclude": args.exclude
                     }),
                 )
                 .await?

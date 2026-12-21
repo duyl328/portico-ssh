@@ -2,19 +2,18 @@ import AppKit
 import Darwin
 import SwiftUI
 
-/// Unified Portico Tahoe top-label Add / Edit Host sheet:
-/// - Clean top labels with quick group presets & clear `@` / `:` visual separators (no manual symbols needed)
-/// - Full multi-endpoint editing (LAN / Wi-Fi / VPN / Public auto-routing)
-/// - Segmented authentication (Default Agent / Vault Secret / Local Key File / Password with default-OFF auto-enroll)
-/// - Built-in live TCP + SSH banner `测试连接` action in the footer
+/// Clean Apple-HIG Add / Edit Host sheet with progressive disclosure:
+/// - Default view focuses purely on Name, `user @ host : port`, and Auth Mode (zero clutter)
+/// - Optional Group / Tags / Multi-Endpoint routing & Advanced / Device Profile stay neatly collapsed
+/// - Supports 1-click clipboard `ssh user@host -p 22` parsing and live TCP+SSH banner test
 struct HostFormSheet: View {
     @ObservedObject var store: AppStore
     let editingHost: Host?
     @Environment(\.dismiss) private var dismiss
 
     enum AuthMode: String, CaseIterable, Identifiable {
-        case agent = "自动匹配（推荐）"
-        case vaultSecret = "密钥库托管"
+        case agent = "自动匹配"
+        case vaultSecret = "密钥库"
         case keyFile = "本地私钥"
         case password = "密码登录"
         var id: String { rawValue }
@@ -27,9 +26,8 @@ struct HostFormSheet: View {
         case failed(String)
     }
 
-    private let hardwarePresets = ["Jetson Nano", "Jetson Orin", "树莓派", "GPU 工作站"]
+    private let hardwarePresets = ["Jetson Orin", "树莓派", "GPU 工作站", "路由器"]
 
-    @State private var quickPaste = ""
     @State private var name: String
     @State private var group: String
     @State private var tags: [String]
@@ -46,12 +44,12 @@ struct HostFormSheet: View {
     @State private var workDir: String
     @State private var proxyJump: String
     @State private var showInStatus: Bool
-
-    @State private var showProfileSection = false
     @State private var hardware: String
     @State private var purpose: String
     @State private var caution: String
 
+    @State private var showOrganizationSection: Bool
+    @State private var showAdvancedSection = false
     @State private var testState: ConnectionTestState = .idle
     @State private var submitting = false
 
@@ -62,10 +60,11 @@ struct HostFormSheet: View {
         if let h = editingHost {
             _name = State(initialValue: h.name)
             _group = State(initialValue: h.displayGroup ?? "")
-            _tags = State(initialValue: h.tags.filter { $0.lowercased() != "ssh-config" })
+            let cleanTags = h.tags.filter { $0.lowercased() != "ssh-config" }
+            _tags = State(initialValue: cleanTags)
             _username = State(initialValue: h.username)
             _autoEnrollKey = State(initialValue: true)
-            _endpoints = State(initialValue: h.endpoints.isEmpty
+            let drafts = h.endpoints.isEmpty
                 ? [EndpointDraft(label: "LAN", address: "", port: "22")]
                 : h.endpoints.map {
                     EndpointDraft(
@@ -76,13 +75,14 @@ struct HostFormSheet: View {
                         locked: $0.locked
                     )
                 }
-            )
+            _endpoints = State(initialValue: drafts)
             _workDir = State(initialValue: h.profile.work_dir ?? "")
             _proxyJump = State(initialValue: h.proxy_jump ?? "")
             _showInStatus = State(initialValue: h.probe_policy.mode != "off")
             _hardware = State(initialValue: h.profile.hardware ?? "")
             _purpose = State(initialValue: h.profile.purpose ?? "")
             _caution = State(initialValue: h.profile.cautions.first ?? "")
+            _showOrganizationSection = State(initialValue: drafts.count > 1 || !cleanTags.isEmpty)
 
             switch h.auth.type {
             case "vault_secret":
@@ -100,7 +100,7 @@ struct HostFormSheet: View {
             }
         } else {
             _name = State(initialValue: "")
-            _group = State(initialValue: "实验室")
+            _group = State(initialValue: "")
             _tags = State(initialValue: [])
             _username = State(initialValue: "root")
             _autoEnrollKey = State(initialValue: true)
@@ -114,6 +114,7 @@ struct HostFormSheet: View {
             _hardware = State(initialValue: "")
             _purpose = State(initialValue: "")
             _caution = State(initialValue: "")
+            _showOrganizationSection = State(initialValue: false)
         }
     }
 
@@ -138,649 +139,528 @@ struct HostFormSheet: View {
         return true
     }
 
+    private var organizationSummary: String {
+        var parts: [String] = []
+        let g = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !g.isEmpty { parts.append(g) }
+        if !tags.isEmpty { parts.append("\(tags.count) 标签") }
+        if endpoints.count > 1 { parts.append("\(endpoints.count) 入口") }
+        return parts.isEmpty ? "默认分组 · 单入口" : parts.joined(separator: " · ")
+    }
+
+    private var computedHeight: CGFloat {
+        var h: CGFloat = authMode == .password ? 545 : 465
+        if showOrganizationSection { h += 165 }
+        if showAdvancedSection { h += 165 }
+        return min(720, h)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            // Header
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(isEditing ? "编辑主机 · \(editingHost?.name ?? "")" : "添加主机")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(PorticoTheme.textPrimary)
-                    Text(isEditing
-                        ? "修改连接地址、多入口列表、登录用户或认证方式，保存后自动重新测速"
-                        : "配置一次，之后免记 IP 与密码，一键直连内嵌终端")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(PorticoTheme.textTertiary)
-                }
-                Spacer()
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(PorticoTheme.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-            }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 16)
-
+            headerBar
             Rectangle().fill(PorticoTheme.divider).frame(height: 1)
 
-            // Body
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    // Quick Paste Bar (Add mode)
-                    if !isEditing {
-                        HStack(spacing: 10) {
-                            Text("快捷粘贴")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(PorticoTheme.textSecondary)
-                            TextField("粘贴 ssh unitree@192.168.123.15 -p 22 自动填充...", text: $quickPaste)
-                                .textFieldStyle(.plain)
-                                .font(PorticoTheme.monoSmall)
-                                .foregroundStyle(PorticoTheme.textPrimary)
-                                .onChange(of: quickPaste) { _, newValue in
-                                    parseQuickSsh(newValue)
-                                }
-                            Button("粘贴") {
-                                if let clip = NSPasteboard.general.string(forType: .string) {
-                                    quickPaste = clip
-                                    parseQuickSsh(clip)
-                                }
-                            }
-                            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.divider, lineWidth: 1))
-                    }
-
-                    // Row 1: Name + Group
-                    HStack(alignment: .top, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            fieldLabel("主机名称", required: true)
-                            TextField("如 5090 工作站、Go2-03、杭州 VPS", text: $name)
-                                .porticoInputField()
-                        }
-                        .frame(maxWidth: .infinity)
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            fieldLabel("分组")
-                            TextField("输入分组，回车存为标签", text: $group)
-                                .porticoInputField()
-                                .frame(width: 185)
-                                .onSubmit {
-                                    commitCustomGroup()
-                                }
-                        }
-                    }
-
-                    // Dynamic Remembered Group Presets (auto-saves custom groups)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            Text("常用分组")
-                                .font(.system(size: 11))
-                                .foregroundStyle(PorticoTheme.textTertiary)
-                            ForEach(store.rememberedGroupPresets, id: \.self) { preset in
-                                let isSelected = group.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    .caseInsensitiveCompare(preset) == .orderedSame
-                                Button(preset) { group = preset }
-                                    .buttonStyle(.plain)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(isSelected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(isSelected ? PorticoTheme.navActive : PorticoTheme.subBg, in: Capsule())
-                                    .contextMenu {
-                                        if !AppStore.defaultGroupPresets.contains(preset) {
-                                            Button("移除自定义分组「\(preset)」", role: .destructive) {
-                                                store.removeCustomGroup(preset)
-                                            }
-                                        }
-                                    }
-                            }
-                            let trimmedGroup = group.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmedGroup.isEmpty
-                                && !store.rememberedGroupPresets.contains(where: { $0.caseInsensitiveCompare(trimmedGroup) == .orderedSame })
-                            {
-                                Button {
-                                    commitCustomGroup()
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: "plus").font(.system(size: 9.5, weight: .semibold))
-                                        Text("记为标签「\(trimmedGroup)」")
-                                    }
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(PorticoTheme.healthy)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(PorticoTheme.healthy.opacity(0.14), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .padding(.top, -10)
-
-                    // Row 1b: Host Tags (type + Enter/comma -> capsule chip & remembered for reuse)
-                    VStack(alignment: .leading, spacing: 6) {
-                        fieldLabel("标签（可选 · 回车生成标签并自动记忆）")
-
-                        HStack(spacing: 6) {
-                            TextField("输入如 日本、生产、GPU，按回车生成标签...", text: $tagDraft)
-                                .porticoInputField()
-                                .onSubmit {
-                                    commitTagDraft()
-                                }
-                                .onChange(of: tagDraft) { _, newValue in
-                                    if newValue.contains(",") || newValue.contains("，") {
-                                        commitTagDraft()
-                                    }
-                                }
-
-                            Button("添加标签") {
-                                commitTagDraft()
-                            }
-                            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                            .disabled(tagDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-
-                        if !tags.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(tags, id: \.self) { tag in
-                                        HStack(spacing: 4) {
-                                            Text("#\(tag)")
-                                                .font(.system(size: 11, weight: .medium))
-                                            Button {
-                                                tags.removeAll { $0 == tag }
-                                            } label: {
-                                                Image(systemName: "xmark")
-                                                    .font(.system(size: 8.5, weight: .bold))
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                        .foregroundStyle(PorticoTheme.textPrimary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3.5)
-                                        .background(PorticoTheme.navActive, in: Capsule())
-                                    }
-                                }
-                            }
-                        }
-
-                        let reusableTags = store.rememberedHostTags.filter { remembered in
-                            !tags.contains(where: { $0.caseInsensitiveCompare(remembered) == .orderedSame })
-                        }
-                        if !reusableTags.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 5) {
-                                    Text("常用标签")
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(PorticoTheme.textTertiary)
-                                    ForEach(reusableTags, id: \.self) { remembered in
-                                        Button("+ \(remembered)") {
-                                            addTag(remembered)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(PorticoTheme.textSecondary)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2.5)
-                                        .background(PorticoTheme.subBg, in: Capsule())
-                                        .contextMenu {
-                                            Button("移除常用标签「\(remembered)」", role: .destructive) {
-                                                store.removeCustomHostTag(remembered)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Row 2: Username @ Endpoints (Label + IP : Port)
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            fieldLabel("登录用户与网络入口（无需手敲 @ 或冒号）", required: true)
-                            Spacer()
-                            Button("+ 添加备用入口") {
-                                let labels = store.rememberedEndpointLabels
-                                let nextLabel = labels[endpoints.count % max(1, labels.count)]
-                                endpoints.append(EndpointDraft(label: nextLabel, address: "", port: "22"))
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(PorticoTheme.textSecondary)
-                        }
-
-                        HStack(alignment: .top, spacing: 8) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("SSH 用户名")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(PorticoTheme.textTertiary)
-                                TextField("root", text: $username)
-                                    .porticoInputField()
-                                    .font(PorticoTheme.monoSmall)
-                            }
-                            .frame(width: 116)
-
-                            Text("@")
-                                .font(.system(size: 13, weight: .medium, design: .monospaced))
-                                .foregroundStyle(PorticoTheme.textTertiary)
-                                .padding(.top, 27)
-
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 6) {
-                                    Text("入口标签")
-                                        .frame(width: 72, alignment: .leading)
-                                    Text("IP 或域名")
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Text("端口")
-                                        .frame(width: 58, alignment: .center)
-                                    if endpoints.count > 1 {
-                                        Spacer().frame(width: 30)
-                                    }
-                                }
-                                .font(.system(size: 11))
-                                .foregroundStyle(PorticoTheme.textTertiary)
-
-                                VStack(spacing: 8) {
-                                    ForEach($endpoints) { $ep in
-                                        HStack(spacing: 5) {
-                                            TextField("LAN", text: $ep.label)
-                                                .porticoInputField()
-                                                .frame(width: 72)
-                                                .onTapGesture {
-                                                    activeEndpointId = ep.id
-                                                }
-                                                .onChange(of: ep.label) { _, _ in
-                                                    activeEndpointId = ep.id
-                                                }
-                                                .onSubmit {
-                                                    store.rememberEndpointLabels([ep.label])
-                                                }
-
-                                            TextField("192.168.x.x 或域名", text: $ep.address)
-                                                .porticoInputField()
-                                                .font(PorticoTheme.monoSmall)
-                                                .onChange(of: ep.address) { _, _ in
-                                                    if testState != .idle { testState = .idle }
-                                                }
-
-                                            Text(":")
-                                                .font(.system(size: 13, weight: .medium, design: .monospaced))
-                                                .foregroundStyle(PorticoTheme.textTertiary)
-
-                                            TextField("22", text: $ep.port)
-                                                .multilineTextAlignment(.center)
-                                                .porticoInputField()
-                                                .font(PorticoTheme.monoSmall)
-                                                .frame(width: 58)
-                                                .onChange(of: ep.port) { _, _ in
-                                                    if testState != .idle { testState = .idle }
-                                                }
-
-                                            if endpoints.count > 1 {
-                                                Button {
-                                                    endpoints.removeAll { $0.id == ep.id }
-                                                } label: {
-                                                    Image(systemName: "minus")
-                                                        .font(.system(size: 11, weight: .semibold))
-                                                        .foregroundStyle(PorticoTheme.textSecondary)
-                                                        .frame(width: 30, height: 34)
-                                                        .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1))
-                                                }
-                                                .buttonStyle(.plain)
-                                            }
-                                        }
-                                    }
-
-                                    // Remembered network label quick chips (applies to active or last endpoint row)
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        let targetIndex = endpoints.firstIndex(where: { $0.id == activeEndpointId }) ?? max(0, endpoints.count - 1)
-                                        let currentLabel = endpoints.indices.contains(targetIndex)
-                                            ? endpoints[targetIndex].label.trimmingCharacters(in: .whitespacesAndNewlines)
-                                            : ""
-                                        HStack(spacing: 5) {
-                                            Text("常用网络")
-                                                .font(.system(size: 10.5))
-                                                .foregroundStyle(PorticoTheme.textTertiary)
-                                            ForEach(store.rememberedEndpointLabels, id: \.self) { lbl in
-                                                let active = !currentLabel.isEmpty
-                                                    && currentLabel.caseInsensitiveCompare(lbl) == .orderedSame
-                                                Button(lbl) {
-                                                    if endpoints.indices.contains(targetIndex) {
-                                                        endpoints[targetIndex].label = lbl
-                                                    }
-                                                }
-                                                .buttonStyle(.plain)
-                                                .font(.system(size: 10.5))
-                                                .foregroundStyle(active ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 2.5)
-                                                .background(active ? PorticoTheme.navActive : PorticoTheme.subBg, in: Capsule())
-                                                .contextMenu {
-                                                    if !AppStore.defaultEndpointLabels.contains(lbl) {
-                                                        Button("移除常用网络「\(lbl)」", role: .destructive) {
-                                                            store.removeCustomEndpointLabel(lbl)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            if !currentLabel.isEmpty
-                                                && !store.rememberedEndpointLabels.contains(where: { $0.caseInsensitiveCompare(currentLabel) == .orderedSame })
-                                            {
-                                                Button("+ 记住「\(currentLabel)」") {
-                                                    store.rememberEndpointLabels([currentLabel])
-                                                }
-                                                .buttonStyle(.plain)
-                                                .font(.system(size: 10.5, weight: .medium))
-                                                .foregroundStyle(PorticoTheme.healthy)
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 2.5)
-                                                .background(PorticoTheme.healthy.opacity(0.14), in: Capsule())
-                                            }
-                                        }
-                                    }
-                                    .padding(.top, 2)
-                                }
-                            }
-                        }
-                    }
-
-                    // Row 3: Authentication Segmented Control
-                    VStack(alignment: .leading, spacing: 8) {
-                        fieldLabel("认证方式")
-
-                        HStack(spacing: 4) {
-                            ForEach(AuthMode.allCases) { mode in
-                                let selected = authMode == mode
-                                Button(mode.rawValue) {
-                                    authMode = mode
-                                }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(selected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7)
-                                .background(selected ? PorticoTheme.cardBg : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-                        }
-                        .padding(4)
-                        .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                        switch authMode {
-                        case .agent:
-                            Text("保存后按顺序自动尝试：Portico 密钥库 → 本机 ~/.ssh 密钥与系统 Agent → 1Password 授权；若都未匹配则直接引导输入密码或一键接管免密。")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(PorticoTheme.textTertiary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 2)
-
-                        case .vaultSecret:
-                            if store.vaultSecrets.isEmpty {
-                                Text("当前密钥库暂无托管凭证，请先在左侧「密钥」页导入或使用密码登录。")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(PorticoTheme.warn)
-                            } else {
-                                Picker("选择托管凭证", selection: $selectedSecretId) {
-                                    ForEach(store.vaultSecrets) { secret in
-                                        Text("\(secret.name)（\(secret.kind == "ssh_private_key" ? "SSH 密钥" : "登录密码")）")
-                                            .tag(secret.id)
-                                    }
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.menu)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .frame(height: 34)
-                                .padding(.horizontal, 8)
-                                .background(PorticoTheme.inputBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(PorticoTheme.inputBorder, lineWidth: 1))
-                            }
-
-                        case .keyFile:
-                            HStack(spacing: 8) {
-                                TextField("本地私钥路径（如 ~/.ssh/id_ed25519）", text: $identityFile)
-                                    .porticoInputField()
-                                    .font(PorticoTheme.monoSmall)
-                                Button("选择文件") { chooseKeyFile() }
-                                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                            }
-
-                        case .password:
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack(spacing: 8) {
-                                    Group {
-                                        if showPassword {
-                                            TextField("SSH 登录密码（可选，留空连接时输入）", text: $password)
-                                        } else {
-                                            SecureField("SSH 登录密码（可选，留空连接时输入）", text: $password)
-                                        }
-                                    }
-                                    .porticoInputField()
-
-                                    Button {
-                                        showPassword.toggle()
-                                    } label: {
-                                        Image(systemName: showPassword ? "eye.slash" : "eye")
-                                            .font(.system(size: 12.5))
-                                            .foregroundStyle(PorticoTheme.textSecondary)
-                                            .frame(width: 34, height: 34)
-                                            .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help(showPassword ? "隐藏密码" : "显示密码")
-                                }
-
-                                Toggle(isOn: $autoEnrollKey) {
-                                    Text("保存后自动生成并部署专属 Ed25519 免密密钥")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(PorticoTheme.textPrimary)
-                                }
-                                .toggleStyle(.checkbox)
-
-                                Text(
-                                    autoEnrollKey
-                                        ? "推荐默认开启：将向远端 ~/.ssh/authorized_keys 追加 Portico 专属 Ed25519 公钥并验证免密登录（绝不关闭原密码）。"
-                                        : "已关闭自动建钥：仅将密码加密保存在本地密钥库，不修改远端服务器配置（连上后仍可随时一键升级）。"
-                                )
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(PorticoTheme.textTertiary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(12)
-                            .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.divider, lineWidth: 1))
-                        }
-                    }
-
-                    // Row 4: Working Dir + ProxyJump
-                    HStack(alignment: .top, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            fieldLabel("默认工作目录（可选）")
-                            TextField("/opt/workspace", text: $workDir)
-                                .porticoInputField()
-                                .font(PorticoTheme.monoSmall)
-                        }
-                        .frame(maxWidth: .infinity)
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            fieldLabel("跳板机 ProxyJump（可选）")
-                            TextField("bastion@jump:22", text: $proxyJump)
-                                .porticoInputField()
-                                .font(PorticoTheme.monoSmall)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-
-                    // Row 5: Real-Time Telemetry Probe Switch
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("自动探测实时状态")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(PorticoTheme.textPrimary)
-                            Text("关闭后不自动采样 CPU / 内存 / 磁盘，主机仍保留在列表中（适合低打扰或仅作跳板机）")
-                                .font(.system(size: 11))
-                                .foregroundStyle(PorticoTheme.textTertiary)
-                        }
-                        Spacer()
-                        Toggle("", isOn: $showInStatus)
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                    // Row 6: Optional Collapsible Device Profile (Add mode)
-                    if !isEditing {
-                        VStack(spacing: 0) {
-                            Button {
-                                withAnimation(.easeOut(duration: 0.16)) {
-                                    showProfileSection.toggle()
-                                }
-                            } label: {
-                                HStack {
-                                    Text("设备画像（可选 · 硬件形态、用途与 AI 安全禁忌）")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(PorticoTheme.textPrimary)
-                                    Spacer()
-                                    Text(showProfileSection ? "收起 ▴" : "展开 ▾")
-                                        .font(PorticoTheme.monoSmall)
-                                        .foregroundStyle(PorticoTheme.textTertiary)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                                .background(PorticoTheme.subBg)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            if showProfileSection {
-                                Rectangle().fill(PorticoTheme.divider).frame(height: 1)
-                                VStack(alignment: .leading, spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack {
-                                            Text("硬件形态")
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(PorticoTheme.textSecondary)
-                                            Spacer()
-                                            HStack(spacing: 5) {
-                                                ForEach(hardwarePresets, id: \.self) { preset in
-                                                    Button(preset) { hardware = preset }
-                                                        .buttonStyle(.plain)
-                                                        .font(.system(size: 10.5))
-                                                        .foregroundStyle(PorticoTheme.textSecondary)
-                                                        .padding(.horizontal, 7)
-                                                        .padding(.vertical, 3)
-                                                        .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                                }
-                                            }
-                                        }
-                                        TextField("如 RTX 5090 / Jetson Nano 4GB", text: $hardware)
-                                            .porticoInputField()
-                                    }
-
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text("用途说明")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(PorticoTheme.textSecondary)
-                                        TextField("如 模型训练、视觉抓取联调", text: $purpose)
-                                            .porticoInputField()
-                                    }
-
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text("安全禁忌（AI 接入该设备时自动读取提醒）")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(PorticoTheme.textSecondary)
-                                        TextField("如：未架起安全支架前严禁执行电机标定", text: $caution)
-                                            .porticoInputField()
-                                    }
-                                }
-                                .padding(14)
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.divider, lineWidth: 1))
-                    }
+                VStack(alignment: .leading, spacing: 14) {
+                    connectionSection
+                    authSection
+                    organizationDisclosure
+                    advancedDisclosure
                 }
                 .padding(.horizontal, 22)
-                .padding(.vertical, 18)
+                .padding(.vertical, 16)
             }
 
             Rectangle().fill(PorticoTheme.divider).frame(height: 1)
-
-            // Footer with live Test Connection + Import / Save
-            HStack(spacing: 10) {
-                Button {
-                    runConnectionTest()
-                } label: {
-                    HStack(spacing: 6) {
-                        switch testState {
-                        case .idle:
-                            Image(systemName: "antenna.radiowaves.left.and.right").font(.system(size: 11))
-                            Text("测试连接")
-                        case .testing:
-                            Text("探测中…")
-                        case .success(let rtt, _):
-                            Circle().fill(PorticoTheme.healthy).frame(width: 6, height: 6)
-                            Text("可达 · \(String(rtt))ms")
-                                .foregroundStyle(PorticoTheme.healthy)
-                        case .failed(let msg):
-                            Circle().fill(PorticoTheme.warn).frame(width: 6, height: 6)
-                            Text(msg)
-                                .foregroundStyle(PorticoTheme.warn)
-                        }
-                    }
-                }
-                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                .disabled(firstValidEndpoint == nil || testState == .testing)
-                .opacity((firstValidEndpoint == nil) ? 0.5 : 1)
-
-                if !isEditing {
-                    Button("导入 ~/.ssh/config") {
-                        dismiss()
-                        Task { await store.importDefaultSshConfig() }
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(PorticoTheme.textSecondary)
-                }
-
-                Spacer()
-
-                HStack(spacing: 8) {
-                    Button("取消") { dismiss() }
-                        .buttonStyle(TahoeSecondaryButtonStyle())
-
-                    Button(submitting ? "保存中..." : (isEditing ? "保存更改" : "添加主机")) {
-                        submit()
-                    }
-                    .buttonStyle(TahoePrimaryButtonStyle())
-                    .disabled(!canSubmit)
-                    .opacity(canSubmit ? 1 : 0.45)
-                }
-            }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 13)
-            .background(PorticoTheme.subBg)
+            footerBar
         }
         .background(PorticoTheme.modalBg)
-        .frame(width: 590, height: isEditing ? 590 : (showProfileSection ? 680 : 600))
+        .frame(width: 540, height: computedHeight)
+        .animation(.easeOut(duration: 0.18), value: showOrganizationSection)
+        .animation(.easeOut(duration: 0.18), value: showAdvancedSection)
         .onAppear {
             autoEnrollKey = store.autoEnrollOnPassword
         }
     }
 
-    // MARK: - Helpers
+    // MARK: - Header
+    private var headerBar: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isEditing ? "编辑主机 · \(editingHost?.name ?? "")" : "添加主机")
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(PorticoTheme.textPrimary)
+                Text(isEditing ? "修改连接信息或认证方式，保存后自动重连测速" : "填写名称与 SSH 地址即可直连")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+            }
+            Spacer()
+            if !isEditing {
+                Button {
+                    if let clip = NSPasteboard.general.string(forType: .string) {
+                        parseQuickSsh(clip)
+                        store.showToast("已解析剪贴板 SSH 命令")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc.on.clipboard").font(.system(size: 10.5))
+                        Text("粘贴 SSH 命令")
+                    }
+                }
+                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                .help("自动解析剪贴板中的 ssh user@ip -p 22")
+            }
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+                    .frame(width: 28, height: 28)
+                    .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 14)
+    }
+
+    // MARK: - Core Connection Section
+    private var connectionSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                fieldLabel("主机名称", required: true)
+                TextField("如 5090 工作站、公司 MT6000、杭州 VPS", text: $name)
+                    .porticoInputField()
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    fieldLabel("SSH 连接地址", required: true)
+                    Spacer()
+                    if endpoints.count > 1 {
+                        Text("主入口 · 共 \(endpoints.count) 个入口")
+                            .font(.system(size: 11))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+                    }
+                }
+
+                if !endpoints.isEmpty {
+                    HStack(spacing: 6) {
+                        TextField("root", text: $username)
+                            .porticoInputField()
+                            .font(PorticoTheme.monoSmall)
+                            .frame(width: 108)
+
+                        Text("@")
+                            .font(.system(size: 13, weight: .medium, design: .monospaced))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+
+                        TextField("192.168.x.x 或域名（可直接粘贴 ssh 命令）", text: $endpoints[0].address)
+                            .porticoInputField()
+                            .font(PorticoTheme.monoSmall)
+                            .onChange(of: endpoints[0].address) { _, newValue in
+                                if testState != .idle { testState = .idle }
+                                if newValue.contains(" ") || newValue.contains("@") {
+                                    parseQuickSsh(newValue)
+                                }
+                            }
+
+                        Text(":")
+                            .font(.system(size: 13, weight: .medium, design: .monospaced))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+
+                        TextField("22", text: $endpoints[0].port)
+                            .multilineTextAlignment(.center)
+                            .porticoInputField()
+                            .font(PorticoTheme.monoSmall)
+                            .frame(width: 60)
+                            .onChange(of: endpoints[0].port) { _, _ in
+                                if testState != .idle { testState = .idle }
+                            }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(PorticoTheme.subBg.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PorticoTheme.divider, lineWidth: 1))
+    }
+
+    // MARK: - Auth Section
+    private var authSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            fieldLabel("认证方式")
+
+            HStack(spacing: 4) {
+                ForEach(AuthMode.allCases) { mode in
+                    let selected = authMode == mode
+                    Button {
+                        authMode = mode
+                    } label: {
+                        Text(mode.rawValue)
+                            .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 28)
+                            .background(selected ? PorticoTheme.cardBg : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+            }
+            .padding(3)
+            .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            switch authMode {
+            case .agent:
+                Text("自动按序尝试密钥库、~/.ssh 与 1Password；未命中时连接会引导输入密码或一键免密。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+
+            case .vaultSecret:
+                if store.vaultSecrets.isEmpty {
+                    Text("密钥库暂无凭证，请先在左侧「密钥」页导入，或改用「密码登录」。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PorticoTheme.warn)
+                } else {
+                    Picker("选择托管凭证", selection: $selectedSecretId) {
+                        ForEach(store.vaultSecrets) { secret in
+                            Text("\(secret.name)（\(secret.kind == "ssh_private_key" ? "SSH 密钥" : "登录密码")）")
+                                .tag(secret.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 32)
+                    .padding(.horizontal, 8)
+                    .background(PorticoTheme.inputBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(PorticoTheme.inputBorder, lineWidth: 1))
+                }
+
+            case .keyFile:
+                HStack(spacing: 8) {
+                    TextField("本地私钥路径（如 ~/.ssh/id_ed25519）", text: $identityFile)
+                        .porticoInputField()
+                        .font(PorticoTheme.monoSmall)
+                    Button("选择文件") { chooseKeyFile() }
+                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                }
+
+            case .password:
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Group {
+                            if showPassword {
+                                TextField("SSH 登录密码（可留空，首次连接再填）", text: $password)
+                            } else {
+                                SecureField("SSH 登录密码（可留空，首次连接再填）", text: $password)
+                            }
+                        }
+                        .porticoInputField()
+
+                        Button {
+                            showPassword.toggle()
+                        } label: {
+                            Image(systemName: showPassword ? "eye.slash" : "eye")
+                                .font(.system(size: 12))
+                                .foregroundStyle(PorticoTheme.textSecondary)
+                                .frame(width: 32, height: 32)
+                                .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(PorticoTheme.secondaryBtnBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Toggle("保存后自动部署专属 Ed25519 免密密钥（不关闭原密码）", isOn: $autoEnrollKey)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                }
+                .padding(10)
+                .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+    }
+
+    // MARK: - Collapsible Group, Tags & Multi-Endpoint Section
+    private var organizationDisclosure: some View {
+        collapsibleCard(
+            title: "分组、标签与多网络入口",
+            summary: organizationSummary,
+            isExpanded: $showOrganizationSection
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                // Group
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("分组")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                    HStack(spacing: 6) {
+                        TextField("输入或选择分组（可选）", text: $group)
+                            .porticoInputField()
+                            .frame(width: 170)
+                            .onSubmit { commitCustomGroup() }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 5) {
+                                ForEach(store.rememberedGroupPresets, id: \.self) { preset in
+                                    let active = group.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        .caseInsensitiveCompare(preset) == .orderedSame
+                                    Button(preset) { group = active ? "" : preset }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(active ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3.5)
+                                        .background(active ? PorticoTheme.navActive : PorticoTheme.subBg, in: Capsule())
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Tags
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("标签（回车生成）")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                    HStack(spacing: 6) {
+                        TextField("如 GPU、公司、生产…", text: $tagDraft)
+                            .porticoInputField()
+                            .onSubmit { commitTagDraft() }
+                            .onChange(of: tagDraft) { _, newValue in
+                                if newValue.contains(",") || newValue.contains("，") { commitTagDraft() }
+                            }
+                        Button("添加") { commitTagDraft() }
+                            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                            .disabled(tagDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if !tags.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 5) {
+                                ForEach(tags, id: \.self) { tag in
+                                    HStack(spacing: 4) {
+                                        Text("#\(tag)").font(.system(size: 11))
+                                        Button { tags.removeAll { $0 == tag } } label: {
+                                            Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .foregroundStyle(PorticoTheme.textPrimary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(PorticoTheme.navActive, in: Capsule())
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Multi-endpoint routing (LAN / Tailscale / EasyTier / Public)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("多入口自动选路（LAN / Tailscale / EasyTier / 公网）")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(PorticoTheme.textSecondary)
+                        Spacer()
+                        Button("+ 添加备用入口") {
+                            let labels = store.rememberedEndpointLabels
+                            let nextLabel = labels[endpoints.count % max(1, labels.count)]
+                            endpoints.append(EndpointDraft(label: nextLabel, address: "", port: "22"))
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(PorticoTheme.gpuRingFill)
+                    }
+
+                    ForEach($endpoints) { $ep in
+                        HStack(spacing: 6) {
+                            TextField("LAN", text: $ep.label)
+                                .porticoInputField()
+                                .frame(width: 78)
+                                .onSubmit { store.rememberEndpointLabels([ep.label]) }
+                            TextField("IP 或域名", text: $ep.address)
+                                .porticoInputField()
+                                .font(PorticoTheme.monoSmall)
+                            TextField("22", text: $ep.port)
+                                .multilineTextAlignment(.center)
+                                .porticoInputField()
+                                .font(PorticoTheme.monoSmall)
+                                .frame(width: 56)
+                            if endpoints.count > 1 {
+                                Button {
+                                    endpoints.removeAll { $0.id == ep.id }
+                                } label: {
+                                    Image(systemName: "minus")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(PorticoTheme.textSecondary)
+                                        .frame(width: 28, height: 32)
+                                        .background(PorticoTheme.secondaryBtnBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Collapsible Advanced & Device Profile Section
+    private var advancedDisclosure: some View {
+        collapsibleCard(
+            title: "高级选项与设备画像",
+            summary: "工作目录 · 跳板机 · AI 上下文",
+            isExpanded: $showAdvancedSection
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("默认工作目录").font(.system(size: 11.5)).foregroundStyle(PorticoTheme.textSecondary)
+                        TextField("/opt/workspace", text: $workDir)
+                            .porticoInputField()
+                            .font(PorticoTheme.monoSmall)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("跳板机 ProxyJump").font(.system(size: 11.5)).foregroundStyle(PorticoTheme.textSecondary)
+                        TextField("bastion@jump:22", text: $proxyJump)
+                            .porticoInputField()
+                            .font(PorticoTheme.monoSmall)
+                    }
+                }
+
+                Toggle("自动探测实时状态（CPU / 内存 / 磁盘 / GPU）", isOn: $showInStatus)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.system(size: 12))
+                    .foregroundStyle(PorticoTheme.textPrimary)
+
+                if !isEditing {
+                    Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("硬件形态").font(.system(size: 11.5)).foregroundStyle(PorticoTheme.textSecondary)
+                                Spacer()
+                                ForEach(hardwarePresets, id: \.self) { p in
+                                    Button(p) { hardware = p }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(PorticoTheme.textTertiary)
+                                }
+                            }
+                            TextField("如 RTX 5090 / MT6000 路由器", text: $hardware).porticoInputField()
+                        }
+                    }
+                    TextField("用途说明（如 模型训练、公司主路由）", text: $purpose).porticoInputField()
+                    TextField("AI 安全禁忌（AI 操作此设备时自动提醒）", text: $caution).porticoInputField()
+                }
+            }
+        }
+    }
+
+    // MARK: - Footer
+    private var footerBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                runConnectionTest()
+            } label: {
+                HStack(spacing: 6) {
+                    switch testState {
+                    case .idle:
+                        Image(systemName: "antenna.radiowaves.left.and.right").font(.system(size: 11))
+                        Text("测试连接")
+                    case .testing:
+                        Text("探测中…")
+                    case .success(let rtt, _):
+                        Circle().fill(PorticoTheme.healthy).frame(width: 6, height: 6)
+                        Text("可达 · \(String(rtt))ms").foregroundStyle(PorticoTheme.healthy)
+                    case .failed(let msg):
+                        Circle().fill(PorticoTheme.warn).frame(width: 6, height: 6)
+                        Text(msg).foregroundStyle(PorticoTheme.warn)
+                    }
+                }
+            }
+            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+            .disabled(firstValidEndpoint == nil || testState == .testing)
+            .opacity(firstValidEndpoint == nil ? 0.5 : 1)
+
+            if !isEditing {
+                Button("导入 ~/.ssh/config") {
+                    dismiss()
+                    Task { await store.importDefaultSshConfig() }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(PorticoTheme.textSecondary)
+            }
+
+            Spacer()
+
+            HStack(spacing: 8) {
+                Button("取消") { dismiss() }
+                    .buttonStyle(TahoeSecondaryButtonStyle())
+
+                Button(submitting ? "保存中..." : (isEditing ? "保存更改" : "添加主机")) {
+                    submit()
+                }
+                .buttonStyle(TahoePrimaryButtonStyle())
+                .disabled(!canSubmit)
+                .opacity(canSubmit ? 1 : 0.45)
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 12)
+        .background(PorticoTheme.subBg)
+    }
+
+    // MARK: - Shared UI & Helpers
+    private func collapsibleCard<Content: View>(
+        title: String,
+        summary: String,
+        isExpanded: Binding<Bool>,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    isExpanded.wrappedValue.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                        .frame(width: 12)
+                    Text(title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(PorticoTheme.textPrimary)
+                    Spacer()
+                    Text(summary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(PorticoTheme.subBg.opacity(0.75))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded.wrappedValue {
+                Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+                content()
+                    .padding(12)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PorticoTheme.divider, lineWidth: 1))
+    }
+
     private func fieldLabel(_ text: String, required: Bool = false) -> some View {
         HStack(spacing: 3) {
             Text(text)
@@ -821,18 +701,12 @@ struct HostFormSheet: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         for part in parts {
-            addTag(part)
+            if !tags.contains(where: { $0.caseInsensitiveCompare(part) == .orderedSame }) {
+                tags.append(part)
+            }
+            store.rememberHostTags([part])
         }
         tagDraft = ""
-    }
-
-    private func addTag(_ raw: String) {
-        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return }
-        if !tags.contains(where: { $0.caseInsensitiveCompare(cleaned) == .orderedSame }) {
-            tags.append(cleaned)
-        }
-        store.rememberHostTags([cleaned])
     }
 
     private func submit() {
@@ -846,10 +720,7 @@ struct HostFormSheet: View {
         case .vaultSecret:
             authDict = ["type": "vault_secret", "secret_id": selectedSecretId]
         case .keyFile:
-            authDict = [
-                "type": "external_key_file",
-                "path": identityFile.trimmingCharacters(in: .whitespacesAndNewlines)
-            ]
+            authDict = ["type": "external_key_file", "path": identityFile.trimmingCharacters(in: .whitespacesAndNewlines)]
         }
 
         let pw = (authMode == .password && !password.isEmpty) ? password : nil
@@ -919,12 +790,8 @@ struct HostFormSheet: View {
                 let parts = tok.split(separator: "@", maxSplits: 1).map(String.init)
                 if parts.count == 2 {
                     username = parts[0]
-                    if !endpoints.isEmpty {
-                        endpoints[0].address = parts[1]
-                    }
-                    if name.trimmingCharacters(in: .whitespaces).isEmpty {
-                        name = parts[1]
-                    }
+                    if !endpoints.isEmpty { endpoints[0].address = parts[1] }
+                    if name.trimmingCharacters(in: .whitespaces).isEmpty { name = parts[1] }
                 }
             }
             idx += 1
@@ -949,7 +816,6 @@ struct HostFormSheet: View {
         var hints = addrinfo()
         hints.ai_socktype = SOCK_STREAM
         hints.ai_family = AF_UNSPEC
-
         var resPtr: UnsafeMutablePointer<addrinfo>?
         guard getaddrinfo(host, String(port), &hints, &resPtr) == 0, let first = resPtr else {
             return .failed("无法解析主机名")
@@ -959,18 +825,13 @@ struct HostFormSheet: View {
         let start = CFAbsoluteTimeGetCurrent()
         var lastError = "连接超时"
         var curr: UnsafeMutablePointer<addrinfo>? = first
-
         while let info = curr {
             let fd = socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
-            if fd < 0 {
-                curr = info.pointee.ai_next
-                continue
-            }
+            if fd < 0 { curr = info.pointee.ai_next; continue }
             defer { close(fd) }
 
             let flags = fcntl(fd, F_GETFL, 0)
             _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
-
             let rc = connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen)
             var connected = (rc == 0)
             if !connected && errno == EINPROGRESS {
@@ -979,13 +840,8 @@ struct HostFormSheet: View {
                     var soErr: Int32 = 0
                     var len = socklen_t(MemoryLayout<Int32>.size)
                     getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len)
-                    if soErr == 0 {
-                        connected = true
-                    } else if soErr == ECONNREFUSED {
-                        lastError = "端口拒绝连接"
-                    } else {
-                        lastError = "无法连接主机"
-                    }
+                    connected = (soErr == 0)
+                    if !connected { lastError = (soErr == ECONNREFUSED) ? "端口拒绝连接" : "无法连接主机" }
                 } else {
                     lastError = "连接超时"
                 }
@@ -1001,13 +857,13 @@ struct HostFormSheet: View {
                     var buf = [UInt8](repeating: 0, count: 128)
                     let n = recv(fd, &buf, buf.count, 0)
                     if n > 0 {
-                        let text = String(decoding: buf[0..<n], as: UTF8.self)
-                        banner = text.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        banner = String(decoding: buf[0..<n], as: UTF8.self)
+                            .components(separatedBy: .newlines).first?
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
                     }
                 }
                 return .success(rttMs: rttMs, banner: banner)
             }
-
             curr = info.pointee.ai_next
         }
         return .failed(lastError)

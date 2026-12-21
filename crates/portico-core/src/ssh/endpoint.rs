@@ -129,15 +129,21 @@ pub async fn probe_endpoint(ep: &Endpoint, timeout: Duration) -> EndpointProbeRe
         },
         Ok(Ok(mut stream)) => {
             let rtt_ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
-            let mut banner_buf = [0u8; 128];
-            let banner_timeout = Duration::from_millis(800);
+            let mut banner_buf = [0u8; 256];
+            // Windows OpenSSH sshd.exe can take >800ms on first spawn to emit its banner.
+            let banner_timeout = Duration::from_millis(1500);
             let banner = match tokio::time::timeout(banner_timeout, stream.read(&mut banner_buf)).await {
                 Ok(Ok(n)) if n > 0 => {
                     let text = String::from_utf8_lossy(&banner_buf[..n]);
-                    let first_line = text.lines().next().unwrap_or("").trim().to_string();
-                    if first_line.starts_with("SSH-") {
-                        Some(first_line)
+                    let ssh_line = text
+                        .lines()
+                        .map(str::trim)
+                        .find(|line| line.starts_with("SSH-"))
+                        .map(str::to_string);
+                    if let Some(found) = ssh_line {
+                        Some(found)
                     } else {
+                        let first_line = text.lines().next().unwrap_or("").trim().to_string();
                         return EndpointProbeResult {
                             endpoint_id: ep.id,
                             label: ep.label.clone(),

@@ -356,7 +356,17 @@ struct HostDetailPaneView: View {
                                     if let guidance = snapshot?.auth_guidance {
                                         AuthGuidanceCard(store: store, host: host, guidance: guidance)
                                     } else if let err = snapshot?.error, !err.isEmpty {
-                                        connectionDiagnosticCard(err)
+                                        if let mismatch = FingerprintMismatchInfo.parse(from: err) {
+                                            FingerprintConflictCard(
+                                                store: store,
+                                                nav: nav,
+                                                host: host,
+                                                primaryAddress: primaryAddress,
+                                                mismatch: mismatch
+                                            )
+                                        } else {
+                                            connectionDiagnosticCard(err)
+                                        }
                                     } else if snapshot?.reachable == true,
                                               let upgradeReason = store.nonDedicatedAuthReason(for: host),
                                               !store.isUpgradeBannerDismissed(for: host)
@@ -387,7 +397,9 @@ struct HostDetailPaneView: View {
                                         dockerDiagnosticSection(dockerErr)
                                     }
                                 }
+                                .frame(maxWidth: 980, alignment: .leading)
                                 .padding(22)
+                                .frame(maxWidth: .infinity, alignment: .center)
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .transition(.opacity.combined(with: .offset(y: 4)))
@@ -547,7 +559,7 @@ struct HostDetailPaneView: View {
             }
 
             let p = host.profile
-            if p.purpose == nil && p.hardware == nil && p.work_dir == nil && p.notes == nil && p.cautions.isEmpty {
+            if p.purpose == nil && p.hardware == nil && p.work_dir == nil && p.notes == nil && p.cautions.isEmpty && p.workspaces.isEmpty {
                 Text("点击“编辑”补充硬件型号、工作目录与安全禁忌，AI 接入该主机时会自动读取这些背景信息。")
                     .font(.system(size: 12))
                     .foregroundStyle(PorticoTheme.textTertiary)
@@ -585,6 +597,38 @@ struct HostDetailPaneView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             .foregroundStyle(PorticoTheme.warn)
+                        }
+                    }
+                }
+                if !p.workspaces.isEmpty {
+                    Rectangle().fill(PorticoTheme.divider).frame(height: 1).padding(.vertical, 4)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("远程研发工作区 (Workspaces)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+                        ForEach(p.workspaces) { ws in
+                            HStack(spacing: 8) {
+                                Image(systemName: "folder.badge.gearshape")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(PorticoTheme.textSecondary)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(ws.name)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(PorticoTheme.textPrimary)
+                                    Text(ws.root + (ws.build_cmd.map { " · build: \($0)" } ?? ""))
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(PorticoTheme.textTertiary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                Spacer()
+                                Button("终端") {
+                                    Task {
+                                        await store.launchTerminal(for: host, workingDir: ws.root, docked: true)
+                                    }
+                                }
+                                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                            }
                         }
                     }
                 }

@@ -1,8 +1,15 @@
+use std::collections::HashSet;
+use std::process::Command;
+use std::time::Duration;
+
 use clap::{Args, Subcommand, ValueEnum};
+use portico_core::ai::{
+    NativePromptDecision, build_handover_remote_command, prompt_approval_native,
+};
 use portico_core::{AppPaths, CommandStore};
 use portico_protocol::{
-    ApprovalRecord, AtomicCommand, CreateAtomicCommandInput, CreatePlaybookInput, ParamSpec,
-    Playbook, PolicyRule, RiskLevel,
+    ApprovalHandoverResult, ApprovalRecord, AtomicCommand, ConnectPlan, CreateAtomicCommandInput,
+    CreatePlaybookInput, ParamSpec, Playbook, PolicyRule, RiskLevel,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -96,10 +103,41 @@ pub enum ApprovalAction {
         #[arg(long)]
         all: bool,
     },
-    /// Approve a pending AI command request
-    Approve { id: Uuid },
-    /// Reject a pending AI command request
-    Reject { id: Uuid },
+    /// Approve a pending AI command request (defaults to the latest pending if ID omitted)
+    Approve { id: Option<Uuid> },
+    /// Reject a pending AI command request (defaults to the latest pending if ID omitted)
+    Reject { id: Option<Uuid> },
+    /// Hand over a pending L3/sudo command to your own interactive SSH terminal (password never touches AI)
+    Handover {
+        /// Approval ID (defaults to the latest pending request)
+        id: Option<Uuid>,
+        /// Run SSH inline in the current terminal instead of opening a new external terminal window
+        #[arg(long)]
+        inline: bool,
+    },
+    /// Show a lightweight native OS popup (macOS/Linux) or TTY prompt — works CLI-only without Portico Desktop
+    Prompt {
+        /// Approval ID (defaults to the latest pending request)
+        id: Option<Uuid>,
+        /// Force interactive TTY prompt instead of OS popup dialog
+        #[arg(long)]
+        tty: bool,
+        /// If choosing Terminal Handover, run SSH inline in the current terminal
+        #[arg(long)]
+        inline: bool,
+    },
+    /// Lightweight CLI watcher that pops a native OS dialog whenever an AI agent requests approval (no Desktop app required)
+    Watch {
+        /// Force interactive TTY prompt instead of OS popup dialog
+        #[arg(long)]
+        tty: bool,
+        /// Run handed-over SSH commands inline in the current terminal
+        #[arg(long)]
+        inline: bool,
+        /// Polling interval in milliseconds
+        #[arg(long, default_value_t = 900)]
+        interval_ms: u64,
+    },
 }
 
 pub async fn run_cmd(args: CmdArgs, paths: &AppPaths, json_out: bool) -> CliResult<()> {
@@ -318,8 +356,9 @@ pub async fn run_approval(args: ApprovalArgs, paths: &AppPaths, json_out: bool) 
             Ok(())
         }
         ApprovalAction::Approve { id } => {
+            let target_id = resolve_approval_id(&client, id).await?;
             let rec: ApprovalRecord = client
-                .call("approval.decide", json!({ "id": id, "approve": true }))
+                .call("approval.decide", json!({ "id": target_id, "approve": true }))
                 .await?;
             if json_out {
                 print_json(&rec)?;
@@ -329,8 +368,12 @@ pub async fn run_approval(args: ApprovalArgs, paths: &AppPaths, json_out: bool) 
             Ok(())
         }
         ApprovalAction::Reject { id } => {
+            let target_id = resolve_approval_id(&client, id).await?;
             let rec: ApprovalRecord = client
-                .call("approval.decide", json!({ "id": id, "approve": false }))
+                .call(
+                    "approval.decide",
+                    json!({ "id": target_id, "approve": false }),
+                )
                 .await?;
             if json_out {
                 print_json(&rec)?;
@@ -339,5 +382,181 @@ pub async fn run_approval(args: ApprovalArgs, paths: &AppPaths, json_out: bool) 
             }
             Ok(())
         }
+        ApprovalAction::Handover { id, inline } => {
+            let rec: ApprovalRecord = client.call("approval.get", json!({ "id": id })).await?;
+            execute_handover(&client, paths, &rec, inline, json_out).await
+        }
+        ApprovalAction::Prompt { id, tty, inline } => {
+            let rec: ApprovalRecord = client.call("approval.get", json!({ "id": id })).await?;
+            handle_single_prompt(&client, paths, &rec, tty, inline, json_out).await
+        }
+        ApprovalAction::Watch {
+            tty,
+            inline,
+            interval_ms,
+        } => {
+            let mut seen: HashSet<Uuid> = HashSet::new();
+            let poll = Duration::from_millis(interval_ms.clamp(250, 10_000));
+            println!(
+                "Portico CLI approval watcher active (mode={}). Waiting for AI approval requests... (Ctrl+C to stop)",
+                if tty { "tty" } else { "native-dialog" }
+            );
+            loop {
+                let list: Vec<ApprovalRecord> = match client
+                    .call("approval.list", json!({ "only_pending": true }))
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(_) => {
+                        tokio::time::sleep(poll).await;
+                        continue;
+                    }
+                };
+                let active_ids: HashSet<Uuid> = list.iter().map(|r| r.id).collect();
+                seen.retain(|id| active_ids.contains(id));
+
+                for rec in list {
+                    if seen.insert(rec.id) {
+                        if let Err(err) =
+                            handle_single_prompt(&client, paths, &rec, tty, inline, false).await
+                        {
+                            eprintln!("Prompt handling error for {}: {err}", rec.id);
+                        }
+                    }
+                }
+                tokio::time::sleep(poll).await;
+            }
+        }
     }
+}
+
+async fn resolve_approval_id(client: &IpcClient, id: Option<Uuid>) -> CliResult<Uuid> {
+    if let Some(id) = id {
+        return Ok(id);
+    }
+    let rec: ApprovalRecord = client.call("approval.get", json!({})).await?;
+    Ok(rec.id)
+}
+
+async fn handle_single_prompt(
+    client: &IpcClient,
+    paths: &AppPaths,
+    rec: &ApprovalRecord,
+    tty: bool,
+    inline: bool,
+    json_out: bool,
+) -> CliResult<()> {
+    let rec_clone = rec.clone();
+    let decision = tokio::task::spawn_blocking(move || prompt_approval_native(&rec_clone, tty))
+        .await
+        .map_err(|e| CliError::Message(format!("prompt task failed: {e}")))??;
+
+    match decision {
+        NativePromptDecision::Approve => {
+            let updated: ApprovalRecord = client
+                .call("approval.decide", json!({ "id": rec.id, "approve": true }))
+                .await?;
+            if json_out {
+                print_json(&json!({ "decision": "approved", "approval": updated }))?;
+            } else {
+                println!(
+                    "Approved {} on {}: `{}`",
+                    updated.id, updated.host_name, updated.command
+                );
+            }
+        }
+        NativePromptDecision::Handover => {
+            execute_handover(client, paths, rec, inline, json_out).await?;
+        }
+        NativePromptDecision::Reject => {
+            let updated: ApprovalRecord = client
+                .call("approval.decide", json!({ "id": rec.id, "approve": false }))
+                .await?;
+            if json_out {
+                print_json(&json!({ "decision": "rejected", "approval": updated }))?;
+            } else {
+                println!("Rejected {} on {}.", updated.id, updated.host_name);
+            }
+        }
+        NativePromptDecision::Cancelled => {
+            if json_out {
+                print_json(&json!({ "decision": "cancelled", "approval": rec }))?;
+            } else {
+                println!("Skipped {} (remains pending).", rec.id);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn execute_handover(
+    client: &IpcClient,
+    paths: &AppPaths,
+    rec: &ApprovalRecord,
+    inline: bool,
+    json_out: bool,
+) -> CliResult<()> {
+    if !inline {
+        match client
+            .call::<ApprovalHandoverResult>("approval.handover", json!({ "id": rec.id }))
+            .await
+        {
+            Ok(res) => {
+                if json_out {
+                    print_json(&res)?;
+                } else {
+                    println!(
+                        "Handed over {} to {} ({} via {}). Enter sudo/password directly in your terminal.",
+                        res.approval.id, res.terminal_used, res.host_name, res.endpoint_address
+                    );
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                if !json_out {
+                    eprintln!(
+                        "External terminal launch unavailable ({err}); falling back to inline SSH handover..."
+                    );
+                }
+            }
+        }
+    }
+
+    // Inline SSH handover: works even in headless/SSH-only environments with zero desktop GUI.
+    let _ = client
+        .call::<ApprovalRecord>("approval.decide", json!({ "id": rec.id, "approve": false }))
+        .await;
+    let remote_cmd = build_handover_remote_command(&rec.command);
+    let plan: ConnectPlan = client
+        .call(
+            "host.connect_plan",
+            json!({ "host": rec.host_name, "remote_command": remote_cmd }),
+        )
+        .await?;
+
+    let mut cmd = Command::new("ssh");
+    if let Some(ref sock) = plan.agent_socket {
+        cmd.env("SSH_AUTH_SOCK", sock);
+    }
+    if let Some(ref token) = plan.askpass_token {
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "portico".into());
+        cmd.env("PORTICO_ASKPASS_TOKEN", token)
+            .env("PORTICO_DATA_DIR", paths.data_dir())
+            .env("PORTICO_SOCKET", paths.ipc_endpoint())
+            .env("SSH_ASKPASS", exe)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .env("DISPLAY", "portico:0");
+    }
+    cmd.args(&plan.ssh_args);
+    let status = cmd.status()?;
+    if json_out {
+        print_json(&json!({
+            "decision": "handover_inline",
+            "host": plan.host_name,
+            "exit_code": status.code()
+        }))?;
+    }
+    Ok(())
 }

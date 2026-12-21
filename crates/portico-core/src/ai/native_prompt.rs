@@ -1,0 +1,318 @@
+use std::io::{self, Write};
+use std::process::Command;
+
+use portico_protocol::ApprovalRecord;
+
+use crate::{CoreError, CoreResult};
+
+/// Outcome chosen by the human user in a lightweight native OS popup or TTY prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativePromptDecision {
+    /// Approve the AI agent to execute the command via Portico.
+    Approve,
+    /// Reject AI execution and hand over directly to an interactive SSH terminal (ideal for `sudo`/passwords).
+    Handover,
+    /// Reject the request outright.
+    Reject,
+    /// User dismissed/cancelled without deciding (keeps approval pending).
+    Cancelled,
+}
+
+/// Returns true when a command is likely to prompt interactively for a password or privilege escalation.
+pub fn command_likely_needs_password(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    for seg in lower.split([';', '|', '&', '\n']) {
+        let first = seg
+            .split_whitespace()
+            .find(|tok| !tok.contains('='))
+            .unwrap_or("");
+        let base = first.rsplit('/').next().unwrap_or(first);
+        if matches!(base, "sudo" | "su" | "passwd" | "pkexec" | "doas") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Wraps a pending command for interactive terminal handover so the human user sees the exact
+/// command, enters any `sudo` password directly into the remote TTY, sees the exit code, and
+/// remains in an interactive shell afterwards.
+pub fn build_handover_remote_command(command: &str) -> String {
+    let preview = command.replace('\n', " ");
+    let quoted_preview = single_quote(&preview);
+    format!(
+        "printf '\\n=== [Portico 终端接管 / Terminal Handover] ===\\nCommand: %s\\n(密码仅在你的 SSH 终端内输入，不会经过 AI 或日志)\\n==============================================\\n\\n' {quoted_preview}; \
+         {command}; \
+         _rc=$?; \
+         printf '\\n--- [Portico Handover 完成 | exit=%s] ---\\n' \"$_rc\"; \
+         exec \"${{SHELL:-/bin/sh}}\" -l"
+    )
+}
+
+/// Formats a concise human-readable prompt body for native dialogs.
+pub fn format_prompt_message(record: &ApprovalRecord) -> String {
+    let source = record.source.as_deref().unwrap_or("AI Agent");
+    let mut lines = vec![
+        format!("来源：{source}"),
+        format!("目标主机：{}", record.host_name),
+        format!("触发原因：{}", record.reason),
+        String::new(),
+        format!("命令：{}", truncate_for_dialog(&record.command, 280)),
+    ];
+    if !record.host_cautions.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("设备提醒：{}", record.host_cautions.join("；")));
+    }
+    lines.push(String::new());
+    if command_likely_needs_password(&record.command) {
+        lines.push("提示：该命令需要输入 sudo/交互密码，建议点「终端接管」亲自执行，密码绝不经过 AI。".into());
+    } else {
+        lines.push("提示：可选择「终端接管」在原生终端亲自执行，或直接批准/拒绝。".into());
+    }
+    lines.join("\n")
+}
+
+/// Prompts the user via a zero-install native OS dialog (macOS `osascript` / Linux `zenity` or
+/// `kdialog`), falling back cleanly to an interactive terminal prompt when headless or `force_tty`.
+pub fn prompt_approval_native(
+    record: &ApprovalRecord,
+    force_tty: bool,
+) -> CoreResult<NativePromptDecision> {
+    if !force_tty {
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(decision) = prompt_macos_osascript(record) {
+                return Ok(decision);
+            }
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let has_display = std::env::var_os("DISPLAY").is_some()
+                || std::env::var_os("WAYLAND_DISPLAY").is_some();
+            if has_display {
+                if let Ok(decision) = prompt_linux_gui_dialog(record) {
+                    return Ok(decision);
+                }
+            }
+        }
+    }
+
+    prompt_tty(record)
+}
+
+#[cfg(target_os = "macos")]
+fn prompt_macos_osascript(record: &ApprovalRecord) -> CoreResult<NativePromptDecision> {
+    let title = format!("Portico 安全确认 · {:?}", record.risk);
+    let body = format_prompt_message(record);
+    let default_btn = if command_likely_needs_password(&record.command) {
+        "终端接管"
+    } else {
+        "拒绝"
+    };
+
+    // Pass all untrusted strings via `argv` so shell/command quotes can never inject AppleScript.
+    let script = r#"on run argv
+    set dlgBody to item 1 of argv
+    set dlgTitle to item 2 of argv
+    set defBtn to item 3 of argv
+    try
+        set res to display dialog dlgBody with title dlgTitle buttons {"拒绝", "终端接管", "批准执行"} default button defBtn cancel button "拒绝" with icon caution
+        return button returned of res
+    on error number -128
+        return "REJECT_OR_CANCEL"
+    end try
+end run"#;
+
+    let output = Command::new("osascript")
+        .arg("-e")
+        .arg(script)
+        .arg("--")
+        .arg(&body)
+        .arg(&title)
+        .arg(default_btn)
+        .output()?;
+
+    if !output.status.success() {
+        return Err(CoreError::InvalidInput(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+
+    let choice = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok(match choice.as_str() {
+        "批准执行" => NativePromptDecision::Approve,
+        "终端接管" => NativePromptDecision::Handover,
+        "拒绝" | "REJECT_OR_CANCEL" => NativePromptDecision::Reject,
+        _ => NativePromptDecision::Cancelled,
+    })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn prompt_linux_gui_dialog(record: &ApprovalRecord) -> CoreResult<NativePromptDecision> {
+    let title = format!("Portico Security Approval ({:?})", record.risk);
+    let body = format_prompt_message(record);
+
+    if which_exists("zenity") {
+        let output = Command::new("zenity")
+            .args([
+                "--question",
+                "--title",
+                &title,
+                "--text",
+                &body,
+                "--ok-label",
+                "Approve",
+                "--cancel-label",
+                "Reject",
+                "--extra-button",
+                "Terminal Handover",
+                "--width",
+                "460",
+            ])
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if stdout == "Terminal Handover" {
+            return Ok(NativePromptDecision::Handover);
+        }
+        return Ok(if output.status.success() {
+            NativePromptDecision::Approve
+        } else {
+            NativePromptDecision::Reject
+        });
+    }
+
+    if which_exists("kdialog") {
+        let output = Command::new("kdialog")
+            .args([
+                "--title",
+                &title,
+                "--yesnocancel",
+                &body,
+                "--yes-label",
+                "Terminal Handover",
+                "--no-label",
+                "Approve",
+                "--cancel-label",
+                "Reject",
+            ])
+            .output()?;
+        return Ok(match output.status.code() {
+            Some(0) => NativePromptDecision::Handover,
+            Some(1) => NativePromptDecision::Approve,
+            _ => NativePromptDecision::Reject,
+        });
+    }
+
+    Err(CoreError::NotFound("neither zenity nor kdialog available".into()))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn which_exists(bin: &str) -> bool {
+    Command::new("sh")
+        .args(["-c", &format!("command -v {bin} >/dev/null 2>&1")])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn prompt_tty(record: &ApprovalRecord) -> CoreResult<NativePromptDecision> {
+    let needs_pw = command_likely_needs_password(&record.command);
+    let default_key = if needs_pw { "t" } else { "r" };
+
+    println!();
+    println!("=== [Portico Approval | {:?}] ===", record.risk);
+    println!("  ID     : {}", record.id);
+    println!("  Host   : {}", record.host_name);
+    println!("  Source : {}", record.source.as_deref().unwrap_or("AI Agent"));
+    println!("  Reason : {}", record.reason);
+    println!("  Command: {}", record.command);
+    if !record.host_cautions.is_empty() {
+        println!("  Caution: {}", record.host_cautions.join(" | "));
+    }
+    if needs_pw {
+        println!("  Note   : sudo/password detected -> choose [t] to run in your own SSH terminal.");
+    }
+    print!("Decision [t=Terminal handover / a=Approve AI / r=Reject / s=Skip] (default {default_key}): ");
+    io::stdout().flush()?;
+
+    let mut line = String::new();
+    let n = io::stdin().read_line(&mut line)?;
+    if n == 0 {
+        return Ok(NativePromptDecision::Cancelled);
+    }
+    let choice = line.trim().to_ascii_lowercase();
+    let effective = if choice.is_empty() {
+        default_key
+    } else {
+        choice.as_str()
+    };
+
+    Ok(match effective {
+        "t" | "handover" | "terminal" => NativePromptDecision::Handover,
+        "a" | "approve" | "y" | "yes" => NativePromptDecision::Approve,
+        "r" | "reject" | "n" | "no" => NativePromptDecision::Reject,
+        _ => NativePromptDecision::Cancelled,
+    })
+}
+
+fn truncate_for_dialog(s: &str, max_chars: usize) -> String {
+    let clean = s.trim();
+    if clean.chars().count() <= max_chars {
+        return clean.to_string();
+    }
+    let mut out: String = clean.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+fn single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use portico_protocol::{ApprovalState, RiskLevel};
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[test]
+    fn detects_sudo_and_password_commands() {
+        assert!(command_likely_needs_password(
+            "sudo apt-get update && sudo apt-get install -y gir1.2-vte-3.91"
+        ));
+        assert!(command_likely_needs_password("DEBIAN_FRONTEND=noninteractive sudo apt upgrade"));
+        assert!(command_likely_needs_password("echo hi && su - root"));
+        assert!(!command_likely_needs_password("docker ps -a"));
+        assert!(!command_likely_needs_password("echo sudo_is_just_an_arg"));
+    }
+
+    #[test]
+    fn builds_safe_handover_command_preserving_shell() {
+        let cmd = build_handover_remote_command("sudo apt-get install -y gir1.2-vte-3.91");
+        assert!(cmd.contains("Portico 终端接管"));
+        assert!(cmd.contains("sudo apt-get install -y gir1.2-vte-3.91"));
+        assert!(cmd.contains("exec \"${SHELL:-/bin/sh}\" -l"));
+    }
+
+    #[test]
+    fn formats_prompt_message_with_sudo_guidance() {
+        let rec = ApprovalRecord {
+            id: Uuid::new_v4(),
+            host_name: "5090".into(),
+            command: "sudo apt-get install -y gir1.2-vte-3.91".into(),
+            risk: RiskLevel::HighRisk,
+            reason: "privilege escalation".into(),
+            host_cautions: vec!["GPU training host".into()],
+            source: Some("antigravity".into()),
+            state: ApprovalState::Pending,
+            created_at: Utc::now(),
+        };
+        let msg = format_prompt_message(&rec);
+        assert!(msg.contains("5090"));
+        assert!(msg.contains("终端接管"));
+        assert!(msg.contains("GPU training host"));
+    }
+}

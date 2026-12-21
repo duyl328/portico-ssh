@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use clap::{Args, Subcommand};
 use portico_core::telemetry::{load_offline_summary, read_logs_from_dir};
 use portico_core::{AppPaths, TelemetryHub};
-use portico_protocol::{DiagExportResult, SshPoolStats, StatsSummaryReport, TelemetryLogEntry};
+use portico_protocol::{
+    DiagExportResult, SshPoolStats, StatsSummaryReport, TelemetryConfig, TelemetryLogEntry,
+};
 use serde_json::json;
 
 use crate::client::{CliResult, IpcClient};
@@ -40,7 +42,7 @@ pub enum DiagAction {
         #[arg(long, default_value_t = 30)]
         limit: usize,
     },
-    /// Export a sanitized JSON diagnostic bundle (daily stats + recent logs)
+    /// Export a sanitized JSON diagnostic bundle (daily stats + recent errors + structured logs)
     Export {
         /// Output file path (defaults to `<data_dir>/portico-diag-<timestamp>.json`)
         #[arg(long, short = 'o')]
@@ -48,6 +50,14 @@ pub enum DiagAction {
         /// Number of recent days of stats to include
         #[arg(long, default_value_t = 7)]
         days: usize,
+        /// Optional feedback note describing the issue observed
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// View or toggle internal verbose logging (on/off/status)
+    Verbose {
+        /// "on", "off", or omit to inspect current state
+        mode: Option<String>,
     },
     /// Clear all locally stored daily stats and structured logs
     Clear,
@@ -131,13 +141,14 @@ pub async fn run_diag(args: DiagArgs, paths: &AppPaths, json_out: bool) -> CliRe
             }
             Ok(())
         }
-        DiagAction::Export { out, days } => {
+        DiagAction::Export { out, days, note } => {
             let result: DiagExportResult = match client
                 .call(
                     "telemetry.export_diag",
                     json!({
                         "output_path": out.as_ref().map(|p| p.to_string_lossy().to_string()),
-                        "days": days
+                        "days": days,
+                        "user_note": note
                     }),
                 )
                 .await
@@ -151,6 +162,7 @@ pub async fn run_diag(args: DiagArgs, paths: &AppPaths, json_out: bool) -> CliRe
                         env!("CARGO_PKG_VERSION"),
                         SshPoolStats::default(),
                         0,
+                        note,
                     )?
                 }
             };
@@ -158,11 +170,62 @@ pub async fn run_diag(args: DiagArgs, paths: &AppPaths, json_out: bool) -> CliRe
                 print_json(&result)?;
             } else {
                 println!(
-                    "Diagnostic bundle exported to: {}\n  days={}, log_entries={}, size={} B",
+                    "Diagnostic bundle exported to: {}\n  days={}, recent_errors={}, log_entries={}, size={} B",
                     result.output_path,
                     result.days_included,
+                    result.recent_errors_included,
                     result.log_entries_included,
                     result.bytes_written
+                );
+            }
+            Ok(())
+        }
+        DiagAction::Verbose { mode } => {
+            let cfg: TelemetryConfig = match mode.as_deref() {
+                Some("on") | Some("true") | Some("1") => {
+                    let desired = TelemetryConfig {
+                        verbose_logging: true,
+                    };
+                    match client
+                        .call("telemetry.config.set", serde_json::to_value(desired)?)
+                        .await
+                    {
+                        Ok(c) => c,
+                        Err(_) => {
+                            let hub = TelemetryHub::open(paths.stats_dir(), paths.logs_dir())?;
+                            hub.set_config(desired)?
+                        }
+                    }
+                }
+                Some("off") | Some("false") | Some("0") => {
+                    let desired = TelemetryConfig {
+                        verbose_logging: false,
+                    };
+                    match client
+                        .call("telemetry.config.set", serde_json::to_value(desired)?)
+                        .await
+                    {
+                        Ok(c) => c,
+                        Err(_) => {
+                            let hub = TelemetryHub::open(paths.stats_dir(), paths.logs_dir())?;
+                            hub.set_config(desired)?
+                        }
+                    }
+                }
+                _ => match client.call("telemetry.config.get", json!({})).await {
+                    Ok(c) => c,
+                    Err(_) => {
+                        let hub = TelemetryHub::open(paths.stats_dir(), paths.logs_dir())?;
+                        hub.config()
+                    }
+                },
+            };
+            if json_out {
+                print_json(&cfg)?;
+            } else {
+                println!(
+                    "Internal verbose logging: {}",
+                    if cfg.verbose_logging { "ON" } else { "OFF" }
                 );
             }
             Ok(())

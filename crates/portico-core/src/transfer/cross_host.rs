@@ -11,7 +11,11 @@ use crate::sftp::{
 use crate::ssh::{ResolvedAuth, SshSessionPool, generate_ed25519_key, select_endpoint};
 use crate::{CoreError, CoreResult};
 
-pub const CHUNK_SIZE: usize = 256 * 1024;
+/// Safe SFTP v3 transfer chunk size (64 KiB).
+/// OpenSSH `sftp-server` enforces `SFTP_MAX_MSG_LENGTH = 256 * 1024` for the entire packet
+/// (header + handle + offset + payload) and caps `SSH_FXP_READ` responses at 64 KiB; using
+/// 256 KiB payload caused OpenSSH to immediately close the SFTP channel on any upload >= 256 KiB.
+pub const CHUNK_SIZE: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlSignal {
@@ -368,4 +372,19 @@ pub fn numbered_filename(name: &str, index: usize) -> String {
         }
     }
     format!("{name} ({index})")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sftp_chunk_size_fits_within_openssh_max_msg_length() {
+        const OPENSSH_SFTP_MAX_MSG_LENGTH: usize = 256 * 1024;
+        const WRITE_PACKET_HEADER_OVERHEAD: usize = 64;
+        assert!(
+            CHUNK_SIZE + WRITE_PACKET_HEADER_OVERHEAD <= OPENSSH_SFTP_MAX_MSG_LENGTH,
+            "CHUNK_SIZE ({CHUNK_SIZE}) + header would exceed OpenSSH SFTP_MAX_MSG_LENGTH"
+        );
+    }
 }
