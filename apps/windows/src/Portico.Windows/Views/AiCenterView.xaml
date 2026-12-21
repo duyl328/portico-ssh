@@ -1,0 +1,80 @@
+<UserControl x:Class="Portico.Windows.Views.AiCenterView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{DynamicResource WorkspaceBgBrush}">
+    <Grid Margin="20,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,12">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="Clear Log" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Click="OnClearActivityClick"/>
+                <Button Content="Refresh" Style="{StaticResource SecondaryButton}" Click="OnRefreshClick"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="AI Safety &amp; Activity Center" Style="{StaticResource PageTitle}"/>
+                <TextBlock Text="Approve L2/L3 commands, hand over sudo to Windows Terminal, and audit connected AI agents"
+                           FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+            </StackPanel>
+        </DockPanel>
+
+        <!-- Delegation Policy Switcher (matches porticod AiApprovalMode) -->
+        <Border Grid.Row="1" Style="{StaticResource CardBorder}" Margin="0,0,0,12">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <RadioButton x:Name="ModeGuardHighRisk" Content="L3 Safety Fuse" GroupName="AiPolicy"
+                                 Style="{StaticResource NavTabButton}" Checked="OnPolicyModeChanged" Tag="guard_high_risk"/>
+                    <RadioButton x:Name="ModeStrict" Content="Strict (L2 + L3)" GroupName="AiPolicy"
+                                 Style="{StaticResource NavTabButton}" Checked="OnPolicyModeChanged" Tag="strict"/>
+                    <RadioButton x:Name="ModeDelegate" Content="Delegate to Agent" GroupName="AiPolicy"
+                                 Style="{StaticResource NavTabButton}" Checked="OnPolicyModeChanged" Tag="delegate_to_agent"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                    <TextBlock Text="AI APPROVAL POLICY MODE" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}"/>
+                    <TextBlock x:Name="TxtPolicyDesc" Text="L1/L2 delegated to host Agent; L3 destructive/sudo commands hit deterministic local fuse."
+                               FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Live Connected AI Sessions Strip -->
+        <Border Grid.Row="2" Style="{StaticResource CardBorder}" Margin="0,0,0,12" Padding="14,10">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Text="CONNECTED AI CLIENTS" FontSize="10.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                <WrapPanel x:Name="SessionsWrap" VerticalAlignment="Center"/>
+            </DockPanel>
+        </Border>
+
+        <!-- Split: Pending Approvals | Live AI Activity Audit -->
+        <Grid Grid.Row="3">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.15*"/>
+                <ColumnDefinition Width="14"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" x:Name="TxtApprovalsTitle" Text="PENDING APPROVALS" Style="{StaticResource SectionTitle}"/>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="ApprovalsPanel"/>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+
+            <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" x:Name="TxtActivityTitle" Text="RECENT AI ACTIVITY" Style="{StaticResource SectionTitle}"/>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="ActivityPanel"/>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

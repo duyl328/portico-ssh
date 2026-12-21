@@ -96,9 +96,18 @@ impl IpcClient {
         #[cfg(windows)]
         {
             use tokio::net::windows::named_pipe::ClientOptions;
-            let client = ClientOptions::new()
-                .open(&self.endpoint)
-                .map_err(|_| CliError::DaemonUnavailable(self.endpoint.clone()))?;
+            const ERROR_PIPE_BUSY: i32 = 231;
+            let mut attempts = 0u32;
+            let client = loop {
+                match ClientOptions::new().open(&self.endpoint) {
+                    Ok(c) => break c,
+                    Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempts < 20 => {
+                        attempts += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                    Err(_) => return Err(CliError::DaemonUnavailable(self.endpoint.clone())),
+                }
+            };
             exchange(client, req).await
         }
     }

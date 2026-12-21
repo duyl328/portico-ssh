@@ -144,8 +144,8 @@ pub fn launch_external_terminal(
 
     #[cfg(target_os = "windows")]
     {
-        let _ = (shell_cmd, preferred);
-        launch_windows_terminal(plan)
+        let _ = shell_cmd;
+        launch_windows_terminal(plan, preferred, portico_bin, data_dir, socket_path)
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -255,21 +255,147 @@ fn detect_macos_terminal() -> TerminalApp {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn launch_windows_terminal(plan: &ConnectPlan) -> CoreResult<String> {
-    let mut cmd = Command::new("wt.exe");
-    cmd.arg("new-tab").arg("--").arg("ssh");
+/// Builds a self-deleting Windows `.cmd` launcher script that injects zero-disk SSH agent
+/// and askpass environment variables even when Windows Terminal (`wt.exe`) opens a tab inside
+/// an already-running process.
+pub fn compose_windows_cmd_script(
+    plan: &ConnectPlan,
+    portico_bin: &str,
+    data_dir: &str,
+    socket_path: &str,
+) -> String {
+    let mut lines = vec!["@echo off".to_string(), "setlocal".to_string()];
+    if let Some(ref sock) = plan.agent_socket {
+        lines.push(format!("set \"SSH_AUTH_SOCK={}\"", escape_cmd_value(sock)));
+    }
+    if let Some(ref token) = plan.askpass_token {
+        lines.push(format!(
+            "set \"PORTICO_ASKPASS_TOKEN={}\"",
+            escape_cmd_value(token)
+        ));
+        lines.push(format!(
+            "set \"PORTICO_DATA_DIR={}\"",
+            escape_cmd_value(data_dir)
+        ));
+        lines.push(format!(
+            "set \"PORTICO_SOCKET={}\"",
+            escape_cmd_value(socket_path)
+        ));
+        lines.push(format!(
+            "set \"SSH_ASKPASS={}\"",
+            escape_cmd_value(portico_bin)
+        ));
+        lines.push("set \"SSH_ASKPASS_REQUIRE=force\"".to_string());
+        lines.push("set \"DISPLAY=portico:0\"".to_string());
+    }
+    let mut ssh_parts = vec!["ssh".to_string()];
     for arg in &plan.ssh_args {
-        cmd.arg(arg);
+        ssh_parts.push(cmd_quote(arg));
     }
-    if cmd.spawn().is_ok() {
-        return Ok("Windows Terminal".into());
+    lines.push(ssh_parts.join(" "));
+    lines.push("set \"_RC=%ERRORLEVEL%\"".to_string());
+    lines.push("endlocal & del /q \"%~f0\" >nul 2>&1 & exit /b %_RC%".to_string());
+    lines.join("\r\n") + "\r\n"
+}
+
+fn escape_cmd_value(s: &str) -> String {
+    s.replace('%', "%%").replace('"', "\"\"")
+}
+
+fn cmd_quote(s: &str) -> String {
+    if s.is_empty() {
+        return "\"\"".into();
     }
-    Command::new("cmd")
-        .args(["/C", "start", "ssh"])
-        .args(&plan.ssh_args)
-        .spawn()?;
-    Ok("cmd.exe".into())
+    if s.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'@' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'\\' | b'-' | b'_'
+            )
+    }) {
+        return s.to_string();
+    }
+    format!("\"{}\"", s.replace('"', "\\\""))
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_windows_terminal_exe() -> Option<std::path::PathBuf> {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let candidate = std::path::PathBuf::from(local)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("wt.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    Some(std::path::PathBuf::from("wt.exe"))
+}
+
+#[cfg(target_os = "windows")]
+fn launch_windows_terminal(
+    plan: &ConnectPlan,
+    preferred: TerminalApp,
+    portico_bin: &str,
+    data_dir: &str,
+    socket_path: &str,
+) -> CoreResult<String> {
+    let script_path = std::env::temp_dir().join(format!(
+        "portico-ssh-{}.cmd",
+        uuid::Uuid::new_v4()
+    ));
+    let content = compose_windows_cmd_script(plan, portico_bin, data_dir, socket_path);
+    std::fs::write(&script_path, content)?;
+    let script_str = script_path.to_string_lossy().to_string();
+    let tab_title = format!("Portico - {}", plan.host_name);
+
+    let try_wt = || -> Option<String> {
+        let wt_exe = resolve_windows_terminal_exe()?;
+        let spawned = Command::new(&wt_exe)
+            .args(["new-tab", "--title", &tab_title, "cmd.exe", "/c", &script_str])
+            .spawn();
+        if spawned.is_ok() {
+            Some("Windows Terminal".into())
+        } else {
+            None
+        }
+    };
+
+    if matches!(preferred, TerminalApp::Auto | TerminalApp::WindowsTerminal) {
+        if let Some(used) = try_wt() {
+            return Ok(used);
+        }
+    }
+
+    // Try modern cross-platform terminals if installed on Windows
+    let extra_candidates: &[(&str, Vec<&str>)] = &[
+        ("wezterm", vec!["start", "--", "cmd.exe", "/c", &script_str]),
+        ("alacritty", vec!["-e", "cmd.exe", "/c", &script_str]),
+    ];
+    for (bin, args) in extra_candidates {
+        if Command::new(bin).args(args).spawn().is_ok() {
+            return Ok((*bin).into());
+        }
+    }
+
+    if !matches!(preferred, TerminalApp::Auto | TerminalApp::WindowsTerminal) {
+        if let Some(used) = try_wt() {
+            return Ok(used);
+        }
+    }
+
+    if Command::new("cmd.exe")
+        .args(["/c", "start", &tab_title, "cmd.exe", "/c", &script_str])
+        .spawn()
+        .is_ok()
+    {
+        return Ok("cmd.exe".into());
+    }
+
+    let _ = std::fs::remove_file(&script_path);
+    Err(CoreError::Ssh(
+        "failed to launch Windows Terminal or cmd.exe".into(),
+    ))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -454,5 +580,50 @@ mod tests {
         assert!(custom_ka.iter().any(|a| a == "ConnectTimeout=7"));
         assert!(custom_ka.iter().any(|a| a == "ServerAliveInterval=45"));
         assert!(custom_ka.iter().any(|a| a == "ServerAliveCountMax=4"));
+    }
+
+    #[test]
+    fn compose_windows_cmd_script_injects_agent_and_askpass_env() {
+        let ep = Endpoint::new("LAN", "10.0.0.5", 22, 0);
+        let plan = ConnectPlan {
+            host_id: Uuid::new_v4(),
+            host_name: "prod-box".into(),
+            username: "dev".into(),
+            endpoint: EndpointProbeResult {
+                endpoint_id: ep.id,
+                label: "LAN".into(),
+                address: "10.0.0.5".into(),
+                port: 22,
+                priority: 0,
+                locked: false,
+                reachable: true,
+                rtt_ms: Some(4),
+                ssh_banner: None,
+                error: None,
+            },
+            host_key_alias: "portico-test".into(),
+            identity_file: None,
+            proxy_jump: None,
+            ssh_args: vec![
+                "-o".into(),
+                "ConnectTimeout=10".into(),
+                "dev@10.0.0.5".into(),
+            ],
+            agent_socket: Some(r"\\.\pipe\portico-ag-123".into()),
+            askpass_token: Some("tok_abc".into()),
+        };
+
+        let script = compose_windows_cmd_script(
+            &plan,
+            r"C:\Program Files\Portico\portico.exe",
+            r"C:\Users\dev\AppData\Local\portico\portico\data",
+            r"\\.\pipe\portico-daemon-1234",
+        );
+        assert!(script.contains(r#"set "SSH_AUTH_SOCK=\\.\pipe\portico-ag-123""#));
+        assert!(script.contains(r#"set "PORTICO_ASKPASS_TOKEN=tok_abc""#));
+        assert!(script.contains(r#"set "SSH_ASKPASS=C:\Program Files\Portico\portico.exe""#));
+        assert!(script.contains(r#"set "SSH_ASKPASS_REQUIRE=force""#));
+        assert!(script.contains("ssh -o ConnectTimeout=10 dev@10.0.0.5"));
+        assert!(script.contains(r#"del /q "%~f0""#));
     }
 }

@@ -1,0 +1,166 @@
+<UserControl x:Class="Portico.Windows.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{DynamicResource WorkspaceBgBrush}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="24,18" MaxWidth="920">
+            <StackPanel Margin="0,0,0,16">
+                <TextBlock Text="Settings &amp; Diagnostics" Style="{StaticResource PageTitle}"/>
+                <TextBlock Text="Appearance, Global Hotkey, ConPTY terminal palettes, network policy, DPAPI vault, and local diagnostics"
+                           FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+            </StackPanel>
+
+            <!-- 1. Appearance & Global Hotkey -->
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="APPEARANCE &amp; GLOBAL HOTKEY" Style="{StaticResource SectionTitle}"/>
+
+                    <DockPanel Margin="0,0,0,12">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <RadioButton x:Name="RadSys" Content="System" GroupName="SetTheme" Style="{StaticResource NavTabButton}" Tag="system" Checked="OnAppearanceChecked"/>
+                            <RadioButton x:Name="RadLight" Content="Light" GroupName="SetTheme" Style="{StaticResource NavTabButton}" Tag="light" Checked="OnAppearanceChecked"/>
+                            <RadioButton x:Name="RadDark" Content="Dark" GroupName="SetTheme" Style="{StaticResource NavTabButton}" Tag="dark" Checked="OnAppearanceChecked"/>
+                        </StackPanel>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Appearance Mode" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock Text="Light / Dark / Follow Windows 11 system theme with DWM Mica chrome" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,0,0,12"/>
+
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkHotkey" Content="Enable" FontSize="12" VerticalAlignment="Center"
+                                      VerticalContentAlignment="Center" Margin="0,0,10,0"
+                                      Foreground="{DynamicResource TextSecondaryBrush}" Checked="OnHotkeyToggled" Unchecked="OnHotkeyToggled"/>
+                            <StackPanel x:Name="HotkeyPresetsPanel" Orientation="Horizontal"/>
+                        </StackPanel>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                            <TextBlock Text="Global Show / Hide Hotkey" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock x:Name="TxtHotkeyStatus" Text="Summon or hide Portico from any Windows app (Win32 RegisterHotKey)" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}"/>
+                        </StackPanel>
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 2. Terminal Palettes & Typography -->
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Font Size" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <StackPanel x:Name="FontSizePanel" Orientation="Horizontal"/>
+                        </StackPanel>
+                        <TextBlock Text="TERMINAL APPEARANCE (CONPTY)" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <WrapPanel x:Name="SwatchesPanel"/>
+                </StackPanel>
+            </Border>
+
+            <!-- 3. Connection & Network Policy + Sleep/Wake -->
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Content="Reset SSH Pool" Style="{StaticResource SecondaryButton}" Margin="0,0,6,0" Click="OnResetPoolClick"/>
+                            <Button Content="Save Policy" Style="{StaticResource PrimaryButton}" Click="OnSaveNetworkClick"/>
+                        </StackPanel>
+                        <TextBlock Text="CONNECTION &amp; NETWORK POLICY" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center"/>
+                    </DockPanel>
+
+                    <UniformGrid Columns="4" Margin="0,0,0,10">
+                        <StackPanel Margin="0,0,10,0">
+                            <TextBlock Text="Probe Timeout (ms)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                            <TextBox x:Name="ProbeTimeoutBox" Style="{StaticResource ModernTextBox}" FontFamily="{StaticResource MonoFont}" Text="1200"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,0">
+                            <TextBlock Text="Connect Timeout (s)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                            <TextBox x:Name="ConnectTimeoutBox" Style="{StaticResource ModernTextBox}" FontFamily="{StaticResource MonoFont}" Text="10"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,0">
+                            <TextBlock Text="KeepAlive Interval (s)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                            <TextBox x:Name="KeepaliveIntBox" Style="{StaticResource ModernTextBox}" FontFamily="{StaticResource MonoFont}" Text="30"/>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="KeepAlive Count Max" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                            <TextBox x:Name="KeepaliveMaxBox" Style="{StaticResource ModernTextBox}" FontFamily="{StaticResource MonoFont}" Text="3"/>
+                        </StackPanel>
+                    </UniformGrid>
+
+                    <CheckBox x:Name="ChkWakeHeal" Content="Reset SSH pool &amp; re-probe hosts automatically after Windows sleep/resume"
+                              Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Checked="OnWakeHealChanged" Unchecked="OnWakeHealChanged"/>
+                </StackPanel>
+            </Border>
+
+            <!-- 4. Vault, DPAPI, Bundled Helpers & AI Agents -->
+            <Grid Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,8">
+                            <Button DockPanel.Dock="Right" Content="Manage Vault…" Style="{StaticResource SecondaryButton}" Padding="9,3" FontSize="11" Click="OnOpenVaultClick"/>
+                            <TextBlock Text="VAULT &amp; DPAPI KEYSTORE" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <TextBlock x:Name="TxtKeystore" Text="Windows DPAPI (CurrentUser Encrypted)" FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                        <TextBlock x:Name="TxtPipeInfo" Text="" FontSize="11" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource TextMutedBrush}" Margin="0,4,0,8" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="TxtHelpers" Text="Bundled SFTP helpers: checking…" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,8">
+                            <Button DockPanel.Dock="Right" x:Name="BtnInstallAgents" Content="Install Skill + MCP" Style="{StaticResource PrimaryButton}" Padding="9,3" FontSize="11" Click="OnInstallAgentsClick"/>
+                            <TextBlock Text="LOCAL AI AGENT INTEGRATION" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <TextBlock x:Name="TxtAgents" Text="Scanning installed AI agents…" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- 5. Diagnostics, Verbose Logging & Live Log Viewer -->
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkVerbose" Content="Verbose logs" VerticalAlignment="Center" Margin="0,0,10,0"
+                                      Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11.5" Checked="OnVerboseChanged" Unchecked="OnVerboseChanged"/>
+                            <CheckBox x:Name="ChkOnlyErrors" Content="Errors/Warnings only" VerticalAlignment="Center" Margin="0,0,10,0"
+                                      Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11.5" Checked="OnLogFilterChanged" Unchecked="OnLogFilterChanged"/>
+                            <Button Content="Refresh" Style="{StaticResource SecondaryButton}" Padding="8,3" FontSize="11" Margin="0,0,6,0" Click="OnRefreshLogsClick"/>
+                            <Button Content="Open Logs" Style="{StaticResource SecondaryButton}" Padding="8,3" FontSize="11" Click="OnOpenLogsFolderClick"/>
+                        </StackPanel>
+                        <TextBlock Text="LOCAL TELEMETRY, LOGS &amp; DIAGNOSTIC EXPORT" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center"/>
+                    </DockPanel>
+
+                    <TextBlock x:Name="TxtTelemetryStats" Text="100% local-first sanitized logs &amp; runtime metrics (zero private keys/passwords)."
+                               FontSize="11.5" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,10"/>
+
+                    <!-- Feedback + Export Bundle -->
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="DiagNoteBox" Grid.Column="0" Style="{StaticResource ModernTextBox}" ToolTip="Optional issue description for diagnostic bundle"/>
+                        <Button x:Name="BtnExportDiag" Grid.Column="2" Content="Export Diagnostic Bundle" Style="{StaticResource PrimaryButton}" Click="OnExportDiagClick"/>
+                    </Grid>
+
+                    <!-- Structured Logs -->
+                    <Border CornerRadius="8" Background="{DynamicResource SurfaceAltBgBrush}" Padding="10,8" MaxHeight="200">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="LogsPanel"/>
+                        </ScrollViewer>
+                    </Border>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

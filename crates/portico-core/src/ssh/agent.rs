@@ -73,13 +73,13 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[derive(Clone)]
 struct ReadOnlySingleKeyAgent {
     sealed: Arc<AtomicBool>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl russh::keys::agent::server::Agent for ReadOnlySingleKeyAgent {
     async fn confirm_request(&self, msg: russh::keys::agent::server::MessageType) -> bool {
         use russh::keys::agent::server::MessageType;
@@ -95,14 +95,16 @@ impl russh::keys::agent::server::Agent for ReadOnlySingleKeyAgent {
 }
 
 struct ActiveAgentHandle {
-    socket_path: PathBuf,
+    socket_path: Option<PathBuf>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for ActiveAgentHandle {
     fn drop(&mut self) {
         self.task.abort();
-        let _ = std::fs::remove_file(&self.socket_path);
+        if let Some(ref path) = self.socket_path {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -170,20 +172,97 @@ impl IsolatedAgentRegistry {
         let path_str = socket_path.to_string_lossy().to_string();
         guard.insert(
             slot_id.to_string(),
-            ActiveAgentHandle { socket_path, task },
+            ActiveAgentHandle {
+                socket_path: Some(socket_path),
+                task,
+            },
         );
         Ok(path_str)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub async fn ensure_key_agent(
+        &self,
+        slot_id: &str,
+        key: &PrivateKey,
+    ) -> CoreResult<String> {
+        use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+        use tokio_stream::wrappers::ReceiverStream;
+
+        let mut guard = self.agents.lock().await;
+        // Replace any stale agent for this slot so key rotation takes effect immediately.
+        guard.remove(slot_id);
+
+        let short_id: String = slot_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(12)
+            .collect();
+        let pipe_name = format!(
+            r"\\.\pipe\portico-ag-{}-{short_id}-{}",
+            std::process::id(),
+            &uuid::Uuid::new_v4().simple().to_string()[..6]
+        );
+
+        let first_server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&pipe_name)?;
+
+        let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<NamedPipeServer>>(16);
+        let pipe_name_accept = pipe_name.clone();
+        let sealed = Arc::new(AtomicBool::new(false));
+        let agent_impl = ReadOnlySingleKeyAgent {
+            sealed: Arc::clone(&sealed),
+        };
+
+        let task = tokio::spawn(async move {
+            let accept_task = tokio::spawn(async move {
+                let mut current = first_server;
+                loop {
+                    if current.connect().await.is_err() {
+                        break;
+                    }
+                    let connected = current;
+                    if tx.send(Ok(connected)).await.is_err() {
+                        break;
+                    }
+                    match ServerOptions::new().create(&pipe_name_accept) {
+                        Ok(next) => current = next,
+                        Err(_) => break,
+                    }
+                }
+            });
+            let _ = russh::keys::agent::server::serve(ReceiverStream::new(rx), agent_impl).await;
+            accept_task.abort();
+        });
+
+        // Pre-load the single host key into our isolated Windows Named Pipe agent, then seal writes.
+        let stream = ClientOptions::new().open(&pipe_name)?;
+        let mut client = russh::keys::agent::client::AgentClient::connect(stream);
+        client
+            .add_identity(key, &[])
+            .await
+            .map_err(|e| CoreError::Crypto(format!("failed to load key into isolated agent: {e}")))?;
+        sealed.store(true, Ordering::Release);
+
+        guard.insert(
+            slot_id.to_string(),
+            ActiveAgentHandle {
+                socket_path: None,
+                task,
+            },
+        );
+        Ok(pipe_name)
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub async fn ensure_key_agent(
         &self,
         _slot_id: &str,
         _key: &PrivateKey,
     ) -> CoreResult<String> {
         Err(CoreError::Ssh(
-            "isolated SSH agent socket is currently implemented for Unix; Windows Named Pipe agent pending"
-                .into(),
+            "isolated SSH agent is not supported on this platform".into(),
         ))
     }
 
@@ -204,4 +283,39 @@ fn current_uid_tag() -> String {
         .filter(|c| c.is_ascii_alphanumeric())
         .take(12)
         .collect()
+}
+
+#[cfg(all(test, windows))]
+mod windows_agent_tests {
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn isolated_windows_named_pipe_agent_serves_single_key_and_seals() {
+        let generated = crate::ssh::enroll::generate_ed25519_key("win-agent-test").unwrap();
+        let key = generated.private_key.as_ref();
+        let expected_fp = key.public_key().fingerprint(russh::keys::HashAlg::Sha256);
+
+        let registry = IsolatedAgentRegistry::new();
+        let pipe = registry.ensure_key_agent("host-win-test", key).await.unwrap();
+        assert!(pipe.starts_with(r"\\.\pipe\portico-ag-"));
+
+        let stream = ClientOptions::new().open(&pipe).unwrap();
+        let mut client = russh::keys::agent::client::AgentClient::connect(stream);
+        let ids = client.request_identities().await.unwrap();
+        assert_eq!(ids.len(), 1);
+        match &ids[0] {
+            russh::keys::agent::AgentIdentity::PublicKey { key: pk, .. } => {
+                assert_eq!(pk.fingerprint(russh::keys::HashAlg::Sha256), expected_fp);
+            }
+            _ => panic!("expected public key identity"),
+        }
+
+        // Adding a second key must fail because the isolated agent is sealed.
+        let other = crate::ssh::enroll::generate_ed25519_key("win-agent-other").unwrap();
+        assert!(client.add_identity(other.private_key.as_ref(), &[]).await.is_err());
+
+        registry.clear_all().await;
+    }
 }

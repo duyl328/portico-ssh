@@ -1,0 +1,280 @@
+<UserControl x:Class="Portico.Windows.Views.FilesView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:Portico.Windows.Controls"
+             Background="{DynamicResource WorkspaceBgBrush}"
+             AllowDrop="True" Drop="OnFilesDrop" KeyDown="OnViewKeyDown">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Row 0: Apple-HIG / macOS Finder 3-Group Single-Row Toolbar -->
+        <Border Grid.Row="0" Background="{DynamicResource SurfaceAltBgBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
+                Padding="14,7">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Group 1: Compact Back + History/Nav Dropdown Pill -->
+                <Border Grid.Column="0" Height="27" CornerRadius="7"
+                        Background="{DynamicResource SurfaceBgBrush}"
+                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="BtnBack" Width="26" Height="25" Background="Transparent" BorderThickness="0"
+                                Cursor="Hand" ToolTip="后退" Click="OnBackClick">
+                            <controls:CrispIcon Kind="ChevronLeft" IconSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                        </Button>
+                        <Border Width="1" Height="14" Background="{DynamicResource BorderSubtleBrush}" VerticalAlignment="Center"/>
+                        <Button x:Name="BtnNavMenu" Width="22" Height="25" Background="Transparent" BorderThickness="0"
+                                Cursor="Hand" ToolTip="前进 / 上级目录 / 刷新 / 终端" Click="OnNavMenuClick">
+                            <controls:CrispIcon Kind="ChevronDown" IconSize="11" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                            <Button.ContextMenu>
+                                <ContextMenu x:Name="NavContextMenu">
+                                    <MenuItem x:Name="MenuForward" Header="前进" Click="OnForwardClick"/>
+                                    <MenuItem Header="上级目录" Click="OnUpClick"/>
+                                    <MenuItem Header="刷新当前目录" Click="OnRefreshClick"/>
+                                    <Separator/>
+                                    <MenuItem Header="在此目录打开终端" Click="OnTerminalHereClick"/>
+                                    <MenuItem Header="检查 / 注入 SFTP Helper…" Click="OnHelperClick"/>
+                                </ContextMenu>
+                            </Button.ContextMenu>
+                        </Button>
+                    </StackPanel>
+                </Border>
+
+                <!-- Group 1b: Smart Breadcrumb Path Bar (click segment to jump; click blank or Ctrl+L to edit) -->
+                <Border x:Name="BreadcrumbBorder" Grid.Column="2" Height="27" CornerRadius="7"
+                        Background="{DynamicResource SurfaceBgBrush}"
+                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                        Padding="4,0" Cursor="IBeam" MouseLeftButtonDown="OnBreadcrumbAreaClick"
+                        ToolTip="点击面包屑跳转目录，点击空白处或按 Ctrl+L 编辑路径">
+                    <Grid>
+                        <DockPanel x:Name="BreadcrumbDisplay">
+                            <controls:CrispIcon DockPanel.Dock="Right" Kind="Pencil" IconSize="10.5"
+                                                Foreground="{DynamicResource TextMutedBrush}" Margin="6,0,4,0"/>
+                            <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
+                                <StackPanel x:Name="BreadcrumbPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
+                            </ScrollViewer>
+                        </DockPanel>
+
+                        <DockPanel x:Name="PathEditorPanel" Visibility="Collapsed">
+                            <Button DockPanel.Dock="Right" Width="20" Height="20" Background="Transparent" BorderThickness="0"
+                                    Cursor="Hand" ToolTip="取消 (Esc)" Click="OnCancelPathEditClick">
+                                <controls:CrispIcon Kind="Close" IconSize="10" Foreground="{DynamicResource TextMutedBrush}"/>
+                            </Button>
+                            <TextBox x:Name="PathBox" Background="Transparent" BorderThickness="0"
+                                     FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                                     Foreground="{DynamicResource TextPrimaryBrush}"
+                                     CaretBrush="{DynamicResource TextPrimaryBrush}"
+                                     VerticalContentAlignment="Center" Padding="4,0"
+                                     KeyDown="OnPathKeyDown" LostKeyboardFocus="OnPathEditorLostFocus"/>
+                        </DockPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Group 2 & 3: View/Sort + Search + Create + Upload + Hidden + Quick Inspector -->
+                <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
+                    <!-- View Mode Segmented Pill (List | Grid) + Sort Menu -->
+                    <Border Style="{StaticResource SegmentedPillBorder}" Height="27" Margin="0,0,6,0">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="BtnViewList" GroupName="FilesViewMode" Style="{StaticResource SegmentedButton}"
+                                         Padding="6,2" IsChecked="True" ToolTip="列表视图" Checked="OnViewListChecked">
+                                <controls:CrispIcon Kind="List" IconSize="12.5"/>
+                            </RadioButton>
+                            <RadioButton x:Name="BtnViewGrid" GroupName="FilesViewMode" Style="{StaticResource SegmentedButton}"
+                                         Padding="6,2" ToolTip="网格视图" Checked="OnViewGridChecked">
+                                <controls:CrispIcon Kind="Grid" IconSize="12.5"/>
+                            </RadioButton>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Compact Filter / Recursive Search Box -->
+                    <Border Height="27" Width="178" CornerRadius="7" Margin="0,0,6,0"
+                            Background="{DynamicResource SurfaceBgBrush}"
+                            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" Padding="7,0,4,0">
+                        <DockPanel>
+                            <Button x:Name="BtnRecursiveToggle" DockPanel.Dock="Right" Content="递归"
+                                    Padding="5,1" FontSize="10" FontWeight="SemiBold" Margin="3,3,0,3"
+                                    Background="{DynamicResource SurfaceAltBgBrush}"
+                                    Foreground="{DynamicResource TextSecondaryBrush}"
+                                    BorderThickness="0" Cursor="Hand" ToolTip="按回车在子目录中递归搜索"
+                                    Click="OnRecursiveToggleClick"/>
+                            <controls:CrispIcon DockPanel.Dock="Left" Kind="Search" IconSize="11.5"
+                                                Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,5,0"/>
+                            <Grid>
+                                <TextBox x:Name="SearchBox" Background="Transparent" BorderThickness="0"
+                                         FontSize="11.5" Foreground="{DynamicResource TextPrimaryBrush}"
+                                         CaretBrush="{DynamicResource TextPrimaryBrush}"
+                                         VerticalContentAlignment="Center"
+                                         TextChanged="OnSearchTextChanged" KeyDown="OnSearchKeyDown"/>
+                                <TextBlock x:Name="SearchHint" Text="筛选当前目录…" FontSize="11.5"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           VerticalAlignment="Center" IsHitTestVisible="False"/>
+                            </Grid>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Create (+) Menu -->
+                    <Button x:Name="BtnCreateMenu" Style="{StaticResource GhostIconButton}" Width="27" Height="27"
+                            ToolTip="新建文件夹或空文件" Click="OnCreateMenuClick">
+                        <controls:CrispIcon Kind="Plus" IconSize="14"/>
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="新建文件夹" Click="OnNewFolderClick"/>
+                                <MenuItem Header="新建空文件" Click="OnNewFileClick"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+
+                    <!-- Upload -->
+                    <Button Style="{StaticResource GhostIconButton}" Width="27" Height="27"
+                            ToolTip="上传本地文件到此目录（也支持直接拖拽上传）" Click="OnUploadClick">
+                        <controls:CrispIcon Kind="Upload" IconSize="14"/>
+                    </Button>
+
+                    <!-- Show/Hide Hidden Files -->
+                    <Button x:Name="BtnToggleHidden" Style="{StaticResource GhostIconButton}" Width="27" Height="27"
+                            ToolTip="显示 / 隐藏点文件" Click="OnToggleHiddenClick">
+                        <controls:CrispIcon x:Name="IconHiddenState" Kind="EyeOff" IconSize="14"/>
+                    </Button>
+
+                    <!-- Quick Inspector Toggle -->
+                    <Button x:Name="BtnToggleInspector" Style="{StaticResource GhostIconButton}" Width="27" Height="27"
+                            ToolTip="显示 / 隐藏右侧文件详情面板 (Ctrl+I)" Click="OnToggleInspectorClick">
+                        <controls:CrispIcon Kind="SidebarRight" IconSize="14"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Row 1: Main File Workspace + Optional Right-Side Quick Inspector Drawer -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition x:Name="InspectorSplitterCol" Width="0"/>
+                <ColumnDefinition x:Name="InspectorCol" Width="0"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Left Main Area: List Mode OR Grid Mode -->
+            <Grid Grid.Column="0">
+                <!-- List Mode (matches macOS RemoteFilesListModeView) -->
+                <Grid x:Name="ListModeContainer" Visibility="Visible">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="30"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Sortable Column Header with Hairline Guides -->
+                    <Border Grid.Row="0" Background="{DynamicResource SurfaceAltBgBrush}"
+                            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
+                            Padding="18,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="92"/>
+                                <ColumnDefinition Width="86"/>
+                                <ColumnDefinition Width="126"/>
+                                <ColumnDefinition Width="96"/>
+                            </Grid.ColumnDefinitions>
+
+                            <Button Grid.Column="0" HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0"
+                                    Cursor="Hand" Tag="name" Click="OnSortHeaderClick">
+                                <TextBlock x:Name="HdrName" Text="名称 ▲" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            </Button>
+                            <Button Grid.Column="1" HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0"
+                                    Cursor="Hand" Tag="perm" Click="OnSortHeaderClick">
+                                <TextBlock x:Name="HdrPerm" Text="权限" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextMutedBrush}"/>
+                            </Button>
+                            <Button Grid.Column="2" HorizontalContentAlignment="Right" Background="Transparent" BorderThickness="0"
+                                    Cursor="Hand" Tag="size" Click="OnSortHeaderClick">
+                                <TextBlock x:Name="HdrSize" Text="大小" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextMutedBrush}"/>
+                            </Button>
+                            <Button Grid.Column="3" HorizontalContentAlignment="Right" Background="Transparent" BorderThickness="0"
+                                    Cursor="Hand" Tag="modified" Click="OnSortHeaderClick">
+                                <TextBlock x:Name="HdrModified" Text="修改时间" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextMutedBrush}"/>
+                            </Button>
+                            <Button Grid.Column="4" HorizontalContentAlignment="Right" Background="Transparent" BorderThickness="0"
+                                    Cursor="Hand" Tag="kind" Click="OnSortHeaderClick">
+                                <TextBlock x:Name="HdrKind" Text="类型" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextMutedBrush}"/>
+                            </Button>
+                        </Grid>
+                    </Border>
+
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="ListEntriesPanel"/>
+                    </ScrollViewer>
+                </Grid>
+
+                <!-- Grid Mode (matches macOS RemoteFilesGridModeView) -->
+                <ScrollViewer x:Name="GridModeContainer" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="18,14">
+                    <WrapPanel x:Name="GridEntriesPanel" Orientation="Horizontal"/>
+                </ScrollViewer>
+            </Grid>
+
+            <!-- Divider -->
+            <Border Grid.Column="1" Width="1" Background="{DynamicResource BorderSubtleBrush}"/>
+
+            <!-- Right-Side Quick Info Inspector Drawer (matches macOS RemoteFileMetadataInspectorView) -->
+            <ScrollViewer x:Name="InspectorPane" Grid.Column="2" Visibility="Collapsed"
+                          VerticalScrollBarVisibility="Auto" Background="{DynamicResource WorkspaceBgBrush}">
+                <StackPanel x:Name="InspectorContent" Margin="16,16,16,20"/>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- Row 2: Quiet Bottom Transfer & Status Strip (matches macOS TransferStatusStripView) -->
+        <StackPanel Grid.Row="2">
+            <!-- Expandable Resumable Transfer Queue Drawer -->
+            <Border x:Name="TransferDrawer" Visibility="Collapsed"
+                    Background="{DynamicResource SurfaceBgBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
+                    Padding="16,10">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <Button DockPanel.Dock="Right" Content="清理已完成" Style="{StaticResource SecondaryButton}"
+                                Padding="8,2.5" FontSize="11" Click="OnClearTransfersClick"/>
+                        <TextBlock Text="文件传输任务（支持断点续传与跨主机直连）" FontSize="11.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <StackPanel x:Name="TransfersPanel"/>
+                </StackPanel>
+            </Border>
+
+            <!-- 32px Status Strip -->
+            <Border Height="32" Background="{DynamicResource SurfaceAltBgBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
+                    Padding="14,0">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtSelectionSummary" Text="" FontSize="11"
+                                   Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TxtItemCount" Text="共 0 项" FontSize="11" FontFamily="{StaticResource MonoFont}"
+                                   Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <Button Background="Transparent" BorderThickness="0" Cursor="Hand" VerticalAlignment="Center"
+                            Click="OnToggleTransferDrawerClick">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="DotTransferState" Width="6.5" Height="6.5"
+                                     Fill="{DynamicResource TextMutedBrush}" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="传输队列" FontSize="11.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtTransferSummary" Text="空闲" FontSize="11" FontFamily="{StaticResource MonoFont}"
+                                       Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                            <controls:CrispIcon x:Name="IconTransferChevron" Kind="ChevronUp" IconSize="10"
+                                                Foreground="{DynamicResource TextMutedBrush}"/>
+                        </StackPanel>
+                    </Button>
+                </DockPanel>
+            </Border>
+        </StackPanel>
+    </Grid>
+</UserControl>

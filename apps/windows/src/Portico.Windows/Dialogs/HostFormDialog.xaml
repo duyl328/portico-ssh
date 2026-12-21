@@ -1,0 +1,86 @@
+<Window x:Class="Portico.Windows.Dialogs.HostFormDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Host Configuration" Width="580" SizeToContent="Height" WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize" Background="{DynamicResource WorkspaceBgBrush}">
+    <StackPanel Margin="20">
+        <TextBlock x:Name="TxtHeading" Text="Add SSH Host" Style="{StaticResource PageTitle}" Margin="0,0,0,14"/>
+
+        <Grid Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="Host Name *" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                <TextBox x:Name="NameBox" Style="{StaticResource ModernTextBox}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="Username *" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                <TextBox x:Name="UserBox" Style="{StaticResource ModernTextBox}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="4">
+                <TextBlock Text="Group" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                <TextBox x:Name="GroupBox" Style="{StaticResource ModernTextBox}"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- Multi-Endpoint Editor -->
+        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10" Padding="12,10">
+            <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                    <Button DockPanel.Dock="Right" Content="+ Add Endpoint" Style="{StaticResource SecondaryButton}"
+                            Padding="8,2" FontSize="11" Click="OnAddEndpointRowClick"/>
+                    <TextBlock Text="MULTI-NETWORK ENDPOINTS (PRIORITY ORDER)" FontSize="10.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <StackPanel x:Name="EndpointsEditorPanel"/>
+            </StackPanel>
+        </Border>
+
+        <Grid Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="Tags (comma-separated)" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                <TextBox x:Name="TagsBox" Style="{StaticResource ModernTextBox}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="ProxyJump (optional)" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                <TextBox x:Name="ProxyJumpBox" Style="{StaticResource ModernTextBox}" FontFamily="{StaticResource MonoFont}"/>
+            </StackPanel>
+        </Grid>
+
+        <Grid Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="Purpose" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                <TextBox x:Name="PurposeBox" Style="{StaticResource ModernTextBox}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="Hardware" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                <TextBox x:Name="HardwareBox" Style="{StaticResource ModernTextBox}"/>
+            </StackPanel>
+        </Grid>
+
+        <TextBlock Text="Safety Cautions (one per line, injected into AI &amp; approval sheets)" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+        <TextBox x:Name="CautionsBox" Style="{StaticResource ModernTextBox}" AcceptsReturn="True" Height="58" Margin="0,0,0,12"/>
+
+        <TextBlock x:Name="TxtValidation" Text="" Foreground="{DynamicResource DangerBrush}" FontSize="12" Margin="0,0,0,10"/>
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="Cancel" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" IsCancel="True"/>
+            <Button x:Name="BtnSave" Content="Save Host" Style="{StaticResource PrimaryButton}" IsDefault="True" Click="OnSaveClick"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

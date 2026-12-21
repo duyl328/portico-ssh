@@ -6,8 +6,11 @@ use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink as unix_symlink};
 use std::path::{Component, Path, PathBuf};
+#[cfg(not(unix))]
+use std::time::UNIX_EPOCH;
 
 // SFTP v3 packet types
 const SSH_FXP_INIT: u8 = 1;
@@ -218,12 +221,12 @@ impl Writer {
             | SSH_FILEXFER_ATTR_PERMISSIONS
             | SSH_FILEXFER_ATTR_ACMODTIME;
         self.put_u32(flags);
-        self.put_u64(meta.size());
-        self.put_u32(meta.uid());
-        self.put_u32(meta.gid());
-        self.put_u32(meta.mode());
-        self.put_u32(meta.atime().max(0) as u32);
-        self.put_u32(meta.mtime().max(0) as u32);
+        self.put_u64(meta_size(meta));
+        self.put_u32(meta_uid(meta));
+        self.put_u32(meta_gid(meta));
+        self.put_u32(meta_mode(meta));
+        self.put_u32(meta_atime(meta));
+        self.put_u32(meta_mtime(meta));
     }
 
     fn finish(mut self) -> Vec<u8> {
@@ -272,14 +275,136 @@ fn format_mode(mode: u32) -> String {
     s
 }
 
+fn meta_size(meta: &Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        meta.size()
+    }
+    #[cfg(not(unix))]
+    {
+        meta.len()
+    }
+}
+
+fn meta_uid(meta: &Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        meta.uid()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        0
+    }
+}
+
+fn meta_gid(meta: &Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        meta.gid()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        0
+    }
+}
+
+fn meta_mode(meta: &Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        meta.mode()
+    }
+    #[cfg(not(unix))]
+    {
+        if meta.is_dir() {
+            0o040755
+        } else if meta.permissions().readonly() {
+            0o100444
+        } else {
+            0o100644
+        }
+    }
+}
+
+fn meta_nlink(meta: &Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        meta.nlink()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        1
+    }
+}
+
+fn meta_atime(meta: &Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        meta.atime().max(0) as u32
+    }
+    #[cfg(not(unix))]
+    {
+        meta.accessed()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs().min(u32::MAX as u64) as u32)
+            .unwrap_or(0)
+    }
+}
+
+fn meta_mtime(meta: &Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        meta.mtime().max(0) as u32
+    }
+    #[cfg(not(unix))]
+    {
+        meta.modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs().min(u32::MAX as u64) as u32)
+            .unwrap_or(0)
+    }
+}
+
+fn apply_mode(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o7777))
+    }
+    #[cfg(not(unix))]
+    {
+        let mut perms = fs::metadata(path)?.permissions();
+        perms.set_readonly((mode & 0o222) == 0);
+        fs::set_permissions(path, perms)
+    }
+}
+
+fn create_symlink(target: &Path, link: PathBuf) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        unix_symlink(target, link)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (target, link);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "symlinks are not supported on this platform",
+        ))
+    }
+}
+
 fn format_longname(name: &str, meta: &Metadata) -> String {
     format!(
         "{} {:>3} {:<8} {:<8} {:>8} Jan  1 00:00 {}",
-        format_mode(meta.mode()),
-        meta.nlink(),
-        meta.uid(),
-        meta.gid(),
-        meta.size(),
+        format_mode(meta_mode(meta)),
+        meta_nlink(meta),
+        meta_uid(meta),
+        meta_gid(meta),
+        meta_size(meta),
         name
     )
 }
@@ -469,7 +594,7 @@ fn handle_packet(state: &mut ServerState, payload: &[u8]) -> Vec<u8> {
             match opts.open(&target) {
                 Ok(file) => {
                     if let Some(mode) = perms {
-                        let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode & 0o7777));
+                        let _ = apply_mode(&target, mode);
                     }
                     let hkey = state.alloc_handle(Handle::File(file));
                     let mut w = Writer::new(SSH_FXP_HANDLE);
@@ -550,7 +675,7 @@ fn handle_packet(state: &mut ServerState, payload: &[u8]) -> Vec<u8> {
             match fs::create_dir(&target) {
                 Ok(()) => {
                     if let Some(mode) = perms {
-                        let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode & 0o7777));
+                        let _ = apply_mode(&target, mode);
                     }
                     status_packet(id, SSH_FX_OK, "ok")
                 }
@@ -597,7 +722,7 @@ fn handle_packet(state: &mut ServerState, payload: &[u8]) -> Vec<u8> {
             };
             let target = resolve_path(&raw);
             if let Some(mode) = perms {
-                if let Err(e) = fs::set_permissions(&target, fs::Permissions::from_mode(mode & 0o7777)) {
+                if let Err(e) = apply_mode(&target, mode) {
                     return io_err_to_status(id, e);
                 }
             }
@@ -628,7 +753,7 @@ fn handle_packet(state: &mut ServerState, payload: &[u8]) -> Vec<u8> {
             let (Ok(target_raw), Ok(link_raw)) = (r.get_str(), r.get_str()) else {
                 return status_packet(id, SSH_FX_BAD_MESSAGE, "bad symlink args");
             };
-            match symlink(Path::new(&target_raw), resolve_path(&link_raw)) {
+            match create_symlink(Path::new(&target_raw), resolve_path(&link_raw)) {
                 Ok(()) => status_packet(id, SSH_FX_OK, "ok"),
                 Err(e) => io_err_to_status(id, e),
             }

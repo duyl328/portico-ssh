@@ -202,6 +202,86 @@ where
     writer.flush().await
 }
 
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use portico_protocol::{CreateHostInput, DaemonStatus, Endpoint, Host, HostProfile};
+    use serde_json::json;
+    use tempfile::tempdir;
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    use super::*;
+
+    async fn rpc_call(pipe: &str, id: u64, method: &str, params: serde_json::Value) -> IpcResponse {
+        const ERROR_PIPE_BUSY: i32 = 231;
+        let stream = loop {
+            match ClientOptions::new().open(pipe) {
+                Ok(c) => break c,
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                }
+                Err(e) => panic!("failed to open named pipe {pipe}: {e}"),
+            }
+        };
+        let (r, mut w) = tokio::io::split(stream);
+        let req = IpcRequest {
+            id,
+            method: method.into(),
+            params,
+        };
+        let mut bytes = serde_json::to_vec(&req).unwrap();
+        bytes.push(b'\n');
+        w.write_all(&bytes).await.unwrap();
+        w.flush().await.unwrap();
+
+        let mut reader = BufReader::new(r);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[tokio::test]
+    async fn daemon_named_pipe_ipc_end_to_end_host_and_vault() {
+        let dir = tempdir().unwrap();
+        let pipe = format!(r"\\.\pipe\portico-test-{}", uuid::Uuid::new_v4().simple());
+        let paths = AppPaths::from_data_dir(dir.path()).with_ipc_override(pipe.clone());
+        let server = DaemonServer::new(paths).unwrap();
+        let handle = tokio::spawn(async move { server.run().await.unwrap() });
+
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+
+        let status_resp = rpc_call(&pipe, 1, "daemon.status", json!({})).await;
+        let status: DaemonStatus = serde_json::from_value(status_resp.result.unwrap()).unwrap();
+        assert_eq!(status.host_count, 0);
+
+        let add_input = CreateHostInput {
+            name: "Win-Lab-01".into(),
+            alias: Some("win-01".into()),
+            group: Some("lab".into()),
+            tags: vec!["windows".into()],
+            profile: HostProfile {
+                hardware: Some("RTX Workstation".into()),
+                ..Default::default()
+            },
+            endpoints: vec![Endpoint::new("LAN", "192.168.1.60", 22, 0)],
+            username: "dev".into(),
+            auth: Default::default(),
+            proxy_jump: None,
+            probe_policy: Default::default(),
+        };
+        let add_resp = rpc_call(&pipe, 2, "host.add", serde_json::to_value(add_input).unwrap()).await;
+        let added: Host = serde_json::from_value(add_resp.result.unwrap()).unwrap();
+        assert_eq!(added.name, "Win-Lab-01");
+
+        let list_resp = rpc_call(&pipe, 3, "host.list", json!({})).await;
+        let list: Vec<Host> = serde_json::from_value(list_resp.result.unwrap()).unwrap();
+        assert_eq!(list.len(), 1);
+
+        let stop_resp = rpc_call(&pipe, 4, "daemon.stop", json!({})).await;
+        assert!(stop_resp.error.is_none());
+        handle.await.unwrap();
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use portico_protocol::{CreateHostInput, DaemonStatus, Endpoint, Host, HostProfile};

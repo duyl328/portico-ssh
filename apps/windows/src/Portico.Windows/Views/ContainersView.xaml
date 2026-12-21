@@ -1,0 +1,63 @@
+<UserControl x:Class="Portico.Windows.Views.ContainersView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{DynamicResource WorkspaceBgBrush}">
+    <Grid Margin="20,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,12">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <RadioButton x:Name="RadAll" Content="All" GroupName="DockerFilter" IsChecked="True" Style="{StaticResource NavTabButton}" Checked="OnStateFilterChanged" Tag="all"/>
+                <RadioButton x:Name="RadRunning" Content="Running" GroupName="DockerFilter" Style="{StaticResource NavTabButton}" Checked="OnStateFilterChanged" Tag="running"/>
+                <RadioButton x:Name="RadExited" Content="Stopped" GroupName="DockerFilter" Style="{StaticResource NavTabButton}" Checked="OnStateFilterChanged" Tag="stopped"/>
+                <Button Content="Refresh" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Click="OnRefreshClick"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock x:Name="TxtHeader" Text="Docker Containers" Style="{StaticResource PageTitle}"/>
+                <TextBlock x:Name="TxtSub" Text="Inspect and manage containers over SSH" FontSize="12"
+                           Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+            </StackPanel>
+        </DockPanel>
+
+        <Grid Grid.Row="1" Margin="0,0,0,12">
+            <TextBox x:Name="FilterBox" Style="{StaticResource ModernTextBox}" TextChanged="OnFilterChanged"/>
+            <TextBlock x:Name="FilterHint" Text="Filter containers by name, image, or status…"
+                       Foreground="{DynamicResource TextMutedBrush}" FontSize="12" Margin="11,0,0,0"
+                       VerticalAlignment="Center" IsHitTestVisible="False"/>
+        </Grid>
+
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.3*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="ContainersPanel"/>
+            </ScrollViewer>
+
+            <!-- On-Demand Container Inspect Drawer -->
+            <Border x:Name="InspectDrawer" Grid.Column="2" Width="340" Margin="14,0,0,0"
+                    Style="{StaticResource CardBorder}" Visibility="Collapsed">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                        <Button DockPanel.Dock="Right" Content="×" Style="{StaticResource SecondaryButton}"
+                                Padding="8,2" Click="OnCloseInspectClick"/>
+                        <TextBlock x:Name="TxtInspectTitle" Text="Container Inspect" FontSize="13.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <TextBox x:Name="InspectBody" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0"
+                                 Background="Transparent" Foreground="{DynamicResource TextSecondaryBrush}"
+                                 FontFamily="{StaticResource MonoFont}" FontSize="11.5"/>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

@@ -1,5 +1,3 @@
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
@@ -125,10 +123,17 @@ impl AppPaths {
     }
 }
 
-fn stable_path_hash(path: &Path) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    path.to_string_lossy().hash(&mut hasher);
-    hasher.finish()
+/// Deterministic 64-bit FNV-1a hash over UTF-8 bytes so Rust (`porticod`/`portico`) and
+/// native desktop clients (e.g. Windows WPF C#) derive identical IPC pipe names.
+pub fn stable_path_hash(path: &Path) -> u64 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = FNV_OFFSET;
+    for &b in path.to_string_lossy().as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
 }
 
 pub fn atomic_write_file(path: &Path, bytes: &[u8], restrictive_permissions: bool) -> CoreResult<()> {
@@ -144,6 +149,41 @@ pub fn atomic_write_file(path: &Path, bytes: &[u8], restrictive_permissions: boo
     }
     #[cfg(not(unix))]
     let _ = restrictive_permissions;
-    std::fs::rename(&tmp_path, path)?;
-    Ok(())
+
+    #[cfg(windows)]
+    {
+        let mut last_err = None;
+        for _ in 0..5 {
+            match std::fs::rename(&tmp_path, path) {
+                Ok(()) => return Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                    last_err = Some(err);
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(err) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(err.into());
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(last_err.unwrap().into());
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(&tmp_path, path)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_path_hash_matches_cross_language_fnv1a64() {
+        // Matches C# FNV-1a 64-bit over UTF-8 bytes of the exact path string.
+        let p = Path::new(r"C:\Users\alice\AppData\Local\portico\portico\data");
+        assert_eq!(stable_path_hash(p), 0xb4cb_36e7_764c_8cd0_u64);
+    }
 }

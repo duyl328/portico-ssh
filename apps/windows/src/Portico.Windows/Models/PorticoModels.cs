@@ -1,0 +1,360 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Portico.Windows.Models;
+
+public static class PorticoJson
+{
+    public static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+}
+
+public sealed class DaemonStatus
+{
+    [JsonPropertyName("version")] public string Version { get; set; } = "";
+    [JsonPropertyName("protocol_version")] public string ProtocolVersion { get; set; } = "";
+    [JsonPropertyName("pid")] public long Pid { get; set; }
+    [JsonPropertyName("socket_path")] public string SocketPath { get; set; } = "";
+    [JsonPropertyName("data_dir")] public string DataDir { get; set; } = "";
+    [JsonPropertyName("binary_path")] public string? BinaryPath { get; set; }
+    [JsonPropertyName("host_count")] public int HostCount { get; set; }
+    [JsonPropertyName("vault_initialized")] public bool VaultInitialized { get; set; }
+    [JsonPropertyName("vault_unlocked")] public bool VaultUnlocked { get; set; }
+    [JsonPropertyName("active_tunnels")] public int ActiveTunnels { get; set; }
+    [JsonPropertyName("pending_approvals")] public int PendingApprovals { get; set; }
+}
+
+public sealed class HostEndpoint
+{
+    [JsonPropertyName("id")] public string? Id { get; set; }
+    [JsonPropertyName("label")] public string Label { get; set; } = "LAN";
+    [JsonPropertyName("address")] public string Address { get; set; } = "";
+    [JsonPropertyName("port")] public int Port { get; set; } = 22;
+    [JsonPropertyName("priority")] public int Priority { get; set; }
+    [JsonPropertyName("locked")] public bool Locked { get; set; }
+}
+
+public sealed class HostWorkspace
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("root")] public string Root { get; set; } = "";
+    [JsonPropertyName("build_cmd")] public string? BuildCmd { get; set; }
+    [JsonPropertyName("test_cmd")] public string? TestCmd { get; set; }
+    [JsonPropertyName("env_bootstrap")] public string? EnvBootstrap { get; set; }
+}
+
+public sealed class HostProfile
+{
+    [JsonPropertyName("purpose")] public string? Purpose { get; set; }
+    [JsonPropertyName("hardware")] public string? Hardware { get; set; }
+    [JsonPropertyName("os_hint")] public string? OsHint { get; set; }
+    [JsonPropertyName("work_dir")] public string? WorkDir { get; set; }
+    [JsonPropertyName("key_services")] public List<string> KeyServices { get; set; } = new();
+    [JsonPropertyName("notes")] public string? Notes { get; set; }
+    [JsonPropertyName("cautions")] public List<string> Cautions { get; set; } = new();
+    [JsonPropertyName("workspaces")] public List<HostWorkspace> Workspaces { get; set; } = new();
+}
+
+public sealed class HostAuthRef
+{
+    [JsonPropertyName("type")] public string Type { get; set; } = "agent_or_default";
+    [JsonPropertyName("secret_id")] public string? SecretId { get; set; }
+    [JsonPropertyName("path")] public string? Path { get; set; }
+}
+
+public sealed class HostItem
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("alias")] public string? Alias { get; set; }
+    [JsonPropertyName("group")] public string? Group { get; set; }
+    [JsonPropertyName("tags")] public List<string> Tags { get; set; } = new();
+    [JsonPropertyName("profile")] public HostProfile Profile { get; set; } = new();
+    [JsonPropertyName("endpoints")] public List<HostEndpoint> Endpoints { get; set; } = new();
+    [JsonPropertyName("username")] public string Username { get; set; } = "";
+    [JsonPropertyName("auth")] public HostAuthRef? Auth { get; set; }
+    [JsonPropertyName("proxy_jump")] public string? ProxyJump { get; set; }
+    [JsonPropertyName("fingerprint")] public string? Fingerprint { get; set; }
+}
+
+public sealed class EndpointHit
+{
+    [JsonPropertyName("endpoint_id")] public string? EndpointId { get; set; }
+    [JsonPropertyName("label")] public string Label { get; set; } = "";
+    [JsonPropertyName("address")] public string Address { get; set; } = "";
+    [JsonPropertyName("port")] public int Port { get; set; } = 22;
+    [JsonPropertyName("rtt_ms")] public int RttMs { get; set; }
+}
+
+public sealed class ConnectPlan
+{
+    [JsonPropertyName("host_id")] public string HostId { get; set; } = "";
+    [JsonPropertyName("host_name")] public string HostName { get; set; } = "";
+    [JsonPropertyName("username")] public string Username { get; set; } = "";
+    [JsonPropertyName("endpoint")] public EndpointHit Endpoint { get; set; } = new();
+    [JsonPropertyName("host_key_alias")] public string HostKeyAlias { get; set; } = "";
+    [JsonPropertyName("agent_socket")] public string? AgentSocket { get; set; }
+    [JsonPropertyName("askpass_token")] public string? AskpassToken { get; set; }
+    [JsonPropertyName("identity_file")] public string? IdentityFile { get; set; }
+    [JsonPropertyName("proxy_jump")] public string? ProxyJump { get; set; }
+    [JsonPropertyName("ssh_args")] public List<string> SshArgs { get; set; } = new();
+}
+
+public sealed class UsageBytes
+{
+    [JsonPropertyName("used_bytes")] public ulong UsedBytes { get; set; }
+    [JsonPropertyName("total_bytes")] public ulong TotalBytes { get; set; }
+    [JsonPropertyName("percent")] public double Percent { get; set; }
+}
+
+public sealed class DiskUsage
+{
+    [JsonPropertyName("mount")] public string Mount { get; set; } = "";
+    [JsonPropertyName("filesystem")] public string? Filesystem { get; set; }
+    [JsonPropertyName("used_bytes")] public ulong UsedBytes { get; set; }
+    [JsonPropertyName("total_bytes")] public ulong TotalBytes { get; set; }
+    [JsonPropertyName("percent")] public double Percent { get; set; }
+}
+
+public sealed class GpuUsage
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("utilization_percent")] public double? UtilizationPercent { get; set; }
+    [JsonPropertyName("temperature_c")] public double? TemperatureC { get; set; }
+    [JsonPropertyName("memory_used_mb")] public ulong? MemoryUsedMb { get; set; }
+    [JsonPropertyName("memory_total_mb")] public ulong? MemoryTotalMb { get; set; }
+}
+
+public sealed class ContainerSummary
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("image")] public string Image { get; set; } = "";
+    [JsonPropertyName("state")] public string State { get; set; } = "";
+    [JsonPropertyName("status")] public string Status { get; set; } = "";
+    [JsonPropertyName("ports")] public string? Ports { get; set; }
+    [JsonPropertyName("cpu_percent")] public double? CpuPercent { get; set; }
+    [JsonPropertyName("memory_usage")] public string? MemoryUsage { get; set; }
+}
+
+public sealed class SystemInfo
+{
+    [JsonPropertyName("os_name")] public string? OsName { get; set; }
+    [JsonPropertyName("kernel")] public string? Kernel { get; set; }
+    [JsonPropertyName("arch")] public string? Arch { get; set; }
+    [JsonPropertyName("hostname")] public string? Hostname { get; set; }
+    [JsonPropertyName("cpu_model")] public string? CpuModel { get; set; }
+    [JsonPropertyName("cpu_cores")] public int? CpuCores { get; set; }
+    [JsonPropertyName("uptime_secs")] public long? UptimeSecs { get; set; }
+}
+
+public sealed class HostSnapshot
+{
+    [JsonPropertyName("host_id")] public string HostId { get; set; } = "";
+    [JsonPropertyName("host_name")] public string HostName { get; set; } = "";
+    [JsonPropertyName("reachable")] public bool Reachable { get; set; }
+    [JsonPropertyName("active_endpoint")] public EndpointHit? ActiveEndpoint { get; set; }
+    [JsonPropertyName("system")] public SystemInfo? System { get; set; }
+    [JsonPropertyName("cpu_percent")] public double? CpuPercent { get; set; }
+    [JsonPropertyName("memory")] public UsageBytes? Memory { get; set; }
+    [JsonPropertyName("disks")] public List<DiskUsage> Disks { get; set; } = new();
+    [JsonPropertyName("gpus")] public List<GpuUsage> Gpus { get; set; } = new();
+    [JsonPropertyName("containers")] public List<ContainerSummary> Containers { get; set; } = new();
+    [JsonPropertyName("error")] public string? Error { get; set; }
+}
+
+public sealed record FingerprintMismatchInfo(string Expected, string Actual)
+{
+    public static FingerprintMismatchInfo? Parse(string? error)
+    {
+        if (string.IsNullOrWhiteSpace(error))
+            return null;
+        if (!error.Contains("fingerprint mismatch", StringComparison.OrdinalIgnoreCase))
+            return null;
+        int expIdx = error.IndexOf("expected ", StringComparison.OrdinalIgnoreCase);
+        if (expIdx < 0) return null;
+        int expStart = expIdx + "expected ".Length;
+        int gotIdx = error.IndexOf(", got ", expStart, StringComparison.OrdinalIgnoreCase);
+        if (gotIdx < 0) return null;
+        string expected = error[expStart..gotIdx].Trim();
+        string actual = error[(gotIdx + ", got ".Length)..].Trim();
+        return string.IsNullOrEmpty(expected) || string.IsNullOrEmpty(actual)
+            ? null
+            : new FingerprintMismatchInfo(expected, actual);
+    }
+}
+
+public sealed class RemoteFileEntry
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("path")] public string Path { get; set; } = "";
+    [JsonPropertyName("is_dir")] public bool IsDir { get; set; }
+    [JsonPropertyName("is_symlink")] public bool IsSymlink { get; set; }
+    [JsonPropertyName("size")] public ulong Size { get; set; }
+    [JsonPropertyName("permissions")] public string? Permissions { get; set; }
+    [JsonPropertyName("mode")] public uint? Mode { get; set; }
+    [JsonPropertyName("modified_at")] public string? ModifiedAt { get; set; }
+}
+
+public sealed class TransferJob
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "";
+    [JsonPropertyName("label")] public string Label { get; set; } = "";
+    [JsonPropertyName("status")] public string Status { get; set; } = "";
+    [JsonPropertyName("bytes_transferred")] public ulong BytesTransferred { get; set; }
+    [JsonPropertyName("total_bytes")] public ulong TotalBytes { get; set; }
+    [JsonPropertyName("speed_bps")] public double? SpeedBps { get; set; }
+    [JsonPropertyName("error")] public string? Error { get; set; }
+}
+
+public sealed class BundledHelperInfo
+{
+    [JsonPropertyName("os")] public string Os { get; set; } = "";
+    [JsonPropertyName("arch")] public string Arch { get; set; } = "";
+    [JsonPropertyName("size_bytes")] public ulong SizeBytes { get; set; }
+}
+
+public sealed class ListeningPort
+{
+    [JsonPropertyName("proto")] public string Proto { get; set; } = "tcp";
+    [JsonPropertyName("bind_address")] public string BindAddress { get; set; } = "";
+    [JsonPropertyName("port")] public int Port { get; set; }
+    [JsonPropertyName("process")] public string? Process { get; set; }
+    [JsonPropertyName("pid")] public int? Pid { get; set; }
+    [JsonPropertyName("container")] public string? Container { get; set; }
+}
+
+public sealed class TunnelInfo
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("host_name")] public string HostName { get; set; } = "";
+    [JsonPropertyName("local_port")] public int LocalPort { get; set; }
+    [JsonPropertyName("remote_host")] public string RemoteHost { get; set; } = "127.0.0.1";
+    [JsonPropertyName("remote_port")] public int RemotePort { get; set; }
+    [JsonPropertyName("ttl_secs")] public int? TtlSecs { get; set; }
+    [JsonPropertyName("created_at")] public string? CreatedAt { get; set; }
+}
+
+public sealed class ApprovalRecord
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("host_name")] public string HostName { get; set; } = "";
+    [JsonPropertyName("command")] public string Command { get; set; } = "";
+    [JsonPropertyName("risk")] public string Risk { get; set; } = "";
+    [JsonPropertyName("reason")] public string Reason { get; set; } = "";
+    [JsonPropertyName("state")] public string State { get; set; } = "";
+    [JsonPropertyName("source")] public string? Source { get; set; }
+    [JsonPropertyName("host_cautions")] public List<string> HostCautions { get; set; } = new();
+    [JsonPropertyName("created_at")] public string? CreatedAt { get; set; }
+}
+
+public sealed class AiClientSession
+{
+    [JsonPropertyName("session_id")] public string SessionId { get; set; } = "";
+    [JsonPropertyName("client_name")] public string ClientName { get; set; } = "";
+    [JsonPropertyName("client_version")] public string? ClientVersion { get; set; }
+    [JsonPropertyName("transport")] public string Transport { get; set; } = "";
+    [JsonPropertyName("last_host")] public string? LastHost { get; set; }
+    [JsonPropertyName("call_count")] public ulong CallCount { get; set; }
+}
+
+public sealed class AiActivityEvent
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("timestamp")] public string Timestamp { get; set; } = "";
+    [JsonPropertyName("source")] public string Source { get; set; } = "";
+    [JsonPropertyName("action")] public string Action { get; set; } = "";
+    [JsonPropertyName("command")] public string Command { get; set; } = "";
+    [JsonPropertyName("host")] public string? Host { get; set; }
+    [JsonPropertyName("risk")] public string Risk { get; set; } = "";
+    [JsonPropertyName("status")] public string Status { get; set; } = "";
+    [JsonPropertyName("duration_ms")] public long? DurationMs { get; set; }
+    [JsonPropertyName("result_summary")] public string? ResultSummary { get; set; }
+}
+
+public sealed class AiActivitySnapshot
+{
+    [JsonPropertyName("active_sessions")] public List<AiClientSession> ActiveSessions { get; set; } = new();
+    [JsonPropertyName("recent_events")] public List<AiActivityEvent> RecentEvents { get; set; } = new();
+    [JsonPropertyName("total_calls")] public ulong TotalCalls { get; set; }
+}
+
+public sealed class AtomicParamSpec
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("description")] public string? Description { get; set; }
+    [JsonPropertyName("default_value")] public string? DefaultValue { get; set; }
+    [JsonPropertyName("required")] public bool Required { get; set; }
+}
+
+public sealed class AtomicCommandItem
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
+    [JsonPropertyName("risk_level")] public string RiskLevel { get; set; } = "controlled";
+    [JsonPropertyName("command_template")] public string CommandTemplate { get; set; } = "";
+    [JsonPropertyName("params")] public List<AtomicParamSpec> Params { get; set; } = new();
+    [JsonPropertyName("target_tags")] public List<string> TargetTags { get; set; } = new();
+}
+
+public sealed class PlaybookStepItem
+{
+    [JsonPropertyName("command_id")] public string CommandId { get; set; } = "";
+    [JsonPropertyName("stop_on_error")] public bool StopOnError { get; set; }
+}
+
+public sealed class PlaybookItem
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
+    [JsonPropertyName("steps")] public List<PlaybookStepItem> Steps { get; set; } = new();
+}
+
+public sealed class PolicyRuleItem
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("pattern")] public string Pattern { get; set; } = "";
+    [JsonPropertyName("risk_level")] public string RiskLevel { get; set; } = "high_risk";
+    [JsonPropertyName("reason")] public string? Reason { get; set; }
+}
+
+public sealed class NetworkPolicyModel
+{
+    [JsonPropertyName("probe_timeout_ms")] public ulong ProbeTimeoutMs { get; set; } = 1200;
+    [JsonPropertyName("connect_timeout_secs")] public ulong ConnectTimeoutSecs { get; set; } = 10;
+    [JsonPropertyName("keepalive_interval_secs")] public ulong KeepaliveIntervalSecs { get; set; } = 30;
+    [JsonPropertyName("keepalive_count_max")] public uint KeepaliveCountMax { get; set; } = 3;
+}
+
+public sealed class TelemetryConfigModel
+{
+    [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
+    [JsonPropertyName("verbose_logging")] public bool VerboseLogging { get; set; } = true;
+    [JsonPropertyName("retention_days")] public int RetentionDays { get; set; } = 14;
+}
+
+public sealed class TelemetryLogEntryModel
+{
+    [JsonPropertyName("ts")] public string Ts { get; set; } = "";
+    [JsonPropertyName("level")] public string Level { get; set; } = "info";
+    [JsonPropertyName("category")] public string Category { get; set; } = "";
+    [JsonPropertyName("event")] public string Event { get; set; } = "";
+    [JsonPropertyName("duration_ms")] public long? DurationMs { get; set; }
+    [JsonPropertyName("host")] public string? Host { get; set; }
+    [JsonPropertyName("detail")] public string? Detail { get; set; }
+}
+
+public sealed class DetectedAgentInfo
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("display_name")] public string DisplayName { get; set; } = "";
+    [JsonPropertyName("detected")] public bool Detected { get; set; }
+    [JsonPropertyName("skill_installed")] public bool SkillInstalled { get; set; }
+    [JsonPropertyName("mcp_installed")] public bool McpInstalled { get; set; }
+}

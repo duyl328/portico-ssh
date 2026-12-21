@@ -96,6 +96,15 @@ pub fn prompt_approval_native(
                 }
             }
         }
+
+        #[cfg(target_os = "windows")]
+        {
+            if std::env::var_os("SESSIONNAME").is_some() {
+                if let Ok(decision) = prompt_windows_gui_dialog(record) {
+                    return Ok(decision);
+                }
+            }
+        }
     }
 
     prompt_tty(record)
@@ -214,6 +223,41 @@ fn which_exists(bin: &str) -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn prompt_windows_gui_dialog(record: &ApprovalRecord) -> CoreResult<NativePromptDecision> {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    let title = format!("Portico Security Approval ({:?})", record.risk);
+    let body = format_prompt_message(record);
+    let ps_title = title.replace('\'', "''");
+    let ps_body = body.replace('\'', "''").replace('\r', "");
+
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $res = [System.Windows.Forms.MessageBox]::Show('{ps_body}' + \"`r`n`r`n[Yes] Approve AI   [No] Terminal Handover   [Cancel] Reject\", '{ps_title}', [System.Windows.Forms.MessageBoxButtons]::YesNoCancel, [System.Windows.Forms.MessageBoxIcon]::Warning); \
+         Write-Output $res.ToString()"
+    );
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = B64.encode(utf16);
+
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded])
+        .output()?;
+    if !output.status.success() {
+        return Err(CoreError::InvalidInput(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+    let choice = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok(match choice.as_str() {
+        "Yes" => NativePromptDecision::Approve,
+        "No" => NativePromptDecision::Handover,
+        "Cancel" => NativePromptDecision::Reject,
+        _ => NativePromptDecision::Cancelled,
+    })
 }
 
 fn prompt_tty(record: &ApprovalRecord) -> CoreResult<NativePromptDecision> {

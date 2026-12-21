@@ -466,7 +466,7 @@ fn unquote(val: &str) -> String {
 }
 
 fn expand_tilde(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
         if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
             return PathBuf::from(home).join(rest).to_string_lossy().to_string();
         }
@@ -476,15 +476,24 @@ fn expand_tilde(path: &str) -> String {
 
 fn expand_include_paths(base_dir: &Path, pattern: &str) -> Vec<PathBuf> {
     let expanded = expand_tilde(pattern);
-    let target = if Path::new(&expanded).is_absolute() {
-        PathBuf::from(&expanded)
+    // Normalize forward slashes to native separators so Windows verbatim `\\?\` base dirs join cleanly.
+    let normalized = if cfg!(windows) {
+        expanded.replace('/', "\\")
     } else {
-        base_dir.join(&expanded)
+        expanded
+    };
+    let target = if Path::new(&normalized).is_absolute() {
+        PathBuf::from(&normalized)
+    } else {
+        base_dir.join(&normalized)
     };
 
-    // Handle simple trailing `/*` directory globs (e.g. `Include config.d/*`).
+    // Handle simple trailing `/*` or `\*` directory globs (e.g. `Include config.d/*`).
     let target_str = target.to_string_lossy();
-    if let Some(prefix) = target_str.strip_suffix("/*") {
+    if let Some(prefix) = target_str
+        .strip_suffix("/*")
+        .or_else(|| target_str.strip_suffix("\\*"))
+    {
         let dir = Path::new(prefix);
         if let Ok(entries) = std::fs::read_dir(dir) {
             let mut files: Vec<PathBuf> = entries

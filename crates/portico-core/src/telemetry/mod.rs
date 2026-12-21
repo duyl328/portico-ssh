@@ -757,7 +757,29 @@ pub fn current_process_rss_mb() -> u64 {
             .map(|kb| kb / 1024)
             .unwrap_or(0)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let pid = std::process::id();
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok();
+        if let Some(o) = output {
+            if let Ok(text) = String::from_utf8(o.stdout) {
+                if let Some(last_col) = text.lines().next().and_then(|l| l.rsplit(',').next()) {
+                    let digits: String = last_col.chars().filter(|c| c.is_ascii_digit()).collect();
+                    if let Ok(kb) = digits.parse::<u64>() {
+                        return kb / 1024;
+                    }
+                }
+            }
+        }
+        0
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         0
     }

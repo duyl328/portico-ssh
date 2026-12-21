@@ -1,0 +1,39 @@
+<Window x:Class="Portico.Windows.Dialogs.AuthAssistantDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Smart SSH Auth Assistant" Width="500" SizeToContent="Height" WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize" Background="{DynamicResource WindowBgBrush}">
+    <StackPanel Margin="20">
+        <TextBlock x:Name="TxtHeading" Text="Smart Auth Assistant" Style="{StaticResource PageTitle}" Margin="0,0,0,4"/>
+        <TextBlock x:Name="TxtSummary" Text="Test 4-tier smart cascade or connect with password and enroll a dedicated Ed25519 key."
+                   FontSize="12" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
+            <StackPanel>
+                <TextBlock Text="1. AUTO AUTH CASCADE (VAULT + LOCAL KEYS + AGENT)" FontSize="10.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,8"/>
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="BtnAutoAuth" Content="Run Auto-Auth" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="OnAutoAuthClick"/>
+                    <Button x:Name="BtnUpgradeKey" Content="Upgrade to Dedicated Ed25519 Key" Style="{StaticResource SecondaryButton}" Click="OnUpgradeKeyClick"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
+            <StackPanel>
+                <TextBlock Text="2. PASSWORD LOGIN &amp; OPTIONAL ONE-CLICK KEY ENROLL" FontSize="10.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,8"/>
+                <PasswordBox x:Name="PasswordBox" Padding="8,5" FontSize="13" Margin="0,0,0,8"/>
+                <CheckBox x:Name="ChkAutoEnroll" Content="Automatically generate, deploy &amp; verify a dedicated Ed25519 key"
+                          IsChecked="True" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,10"/>
+                <Button x:Name="BtnPasswordConnect" Content="Connect with Password" Style="{StaticResource PrimaryButton}"
+                        HorizontalAlignment="Left" Click="OnPasswordConnectClick"/>
+            </StackPanel>
+        </Border>
+
+        <TextBlock x:Name="TxtResult" Text="" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                   TextWrapping="Wrap" Margin="0,0,0,12"/>
+
+        <Button Content="Close" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Right" IsCancel="True"/>
+    </StackPanel>
+</Window>

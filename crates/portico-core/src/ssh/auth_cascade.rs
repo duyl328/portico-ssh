@@ -5,12 +5,14 @@ use std::time::Duration;
 use portico_protocol::{AuthFailureGuidance, AuthRecommendedAction, AuthRef, Host};
 use russh::MethodKind;
 use russh::client::{AuthResult, Handle};
-use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg};
+#[cfg(unix)]
+use russh::keys::HashAlg;
+use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
 
 use crate::CoreError;
-use crate::ssh::auth_discovery::{
-    AuthCandidatePlan, AuthCascadeOptions, MatchedCredential, score_key_relevance,
-};
+#[cfg(unix)]
+use crate::ssh::auth_discovery::score_key_relevance;
+use crate::ssh::auth_discovery::{AuthCandidatePlan, AuthCascadeOptions, MatchedCredential};
 use crate::ssh::client::{PorticoClientHandler, ResolvedAuth, open_ssh_handshake};
 
 pub struct AuthenticatedCascade {
@@ -78,6 +80,7 @@ pub async fn connect_ssh_with_cascade(
     let mut tried_fps: HashSet<String> = HashSet::new();
     let mut remote_allows_password = false;
     let mut saw_methods = false;
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut one_password_key_matched = false;
 
     // --- Explicit Auth Binding (VaultSecret or ExternalKeyFile) ---

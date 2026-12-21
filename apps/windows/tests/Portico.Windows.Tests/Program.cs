@@ -1,0 +1,203 @@
+using System.IO;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Portico.Windows.Models;
+using Portico.Windows.Services;
+using Portico.Windows.Themes;
+
+int passed = 0;
+int failed = 0;
+
+void Assert(bool condition, string message)
+{
+    if (!condition)
+        throw new Exception($"Assertion failed: {message}");
+}
+
+async Task RunTest(string name, Func<Task> body)
+{
+    try
+    {
+        await body();
+        Console.WriteLine($"  [PASS] {name}");
+        passed++;
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"  [FAIL] {name}: {ex.Message}");
+        failed++;
+    }
+}
+
+Console.WriteLine("Running Portico.Windows unit, DPAPI, ConPTY & Named Pipe IPC tests...");
+
+await RunTest("FNV-1a 64-bit pipe hash matches Rust portico_core::paths::stable_path_hash", () =>
+{
+    const string samplePath = @"C:\Users\alice\AppData\Local\portico\portico\data";
+    ulong hash = DaemonClient.ComputeStablePathHash(samplePath);
+    Assert(hash == 0xb4cb36e7764c8cd0UL, $"expected 0xb4cb36e7764c8cd0, got 0x{hash:x16}");
+
+    string pipe = DaemonClient.ResolveDefaultPipeEndpoint(samplePath);
+    Assert(pipe == @"\\.\pipe\portico-daemon-b4cb36e7764c8cd0", $"unexpected pipe: {pipe}");
+    Assert(DaemonClient.StripPipePrefix(pipe) == "portico-daemon-b4cb36e7764c8cd0", "StripPipePrefix mismatch");
+    return Task.CompletedTask;
+});
+
+await RunTest("DisplayFormatters format bytes, speed, uptime, groups, endpoints, and sorting", () =>
+{
+    Assert(DisplayFormatters.FormatBytes(null) == "—", "null bytes");
+    Assert(DisplayFormatters.FormatBytes(512) == "512 B", "bytes");
+    Assert(DisplayFormatters.FormatBytes(1536) == "1.5 KiB", "kib");
+    Assert(DisplayFormatters.FormatSpeed(2048) == "2.0 KiB/s", "speed");
+    Assert(DisplayFormatters.FormatUptime(90061) == "1d 1h", "uptime days");
+    Assert(DisplayFormatters.FormatUptime(3660) == "1h 1m", "uptime hours");
+    Assert(DisplayFormatters.StripAnsi("\x1b[32mhello\x1b[0m") == "hello", "strip ansi");
+    Assert(DisplayFormatters.OsBadge("Microsoft Windows 11 Pro") == "WIN", "os badge win");
+    Assert(DisplayFormatters.OsBadge("Ubuntu 26.04 LTS") == "LNX", "os badge lnx");
+
+    var host = new HostItem
+    {
+        Name = "gpu-lab", Group = "imported", Username = "dev",
+        Endpoints =
+        [
+            new HostEndpoint { Label = "Public", Address = "1.2.3.4", Port = 2222, Priority = 1 },
+            new HostEndpoint { Label = "LAN", Address = "192.168.8.10", Port = 22, Priority = 0 }
+        ]
+    };
+    Assert(DisplayFormatters.HostDisplayGroup(host) == "Hosts", "imported group maps to Hosts");
+    Assert(DisplayFormatters.PrimaryEndpointLabel(host) == "192.168.8.10", "lowest priority endpoint wins");
+    Assert(DisplayFormatters.HostMatchesQuery(host, "192.168"), "endpoint address searchable");
+
+    var sorted = DisplayFormatters.SortRemoteEntries(
+    [
+        new RemoteFileEntry { Name = ".env", IsDir = false },
+        new RemoteFileEntry { Name = "zeta.txt", IsDir = false },
+        new RemoteFileEntry { Name = "alpha", IsDir = true }
+    ], showHidden: false);
+    Assert(sorted.Count == 2 && sorted[0].Name == "alpha" && sorted[1].Name == "zeta.txt", "dir-first sort & dotfile filter");
+    return Task.CompletedTask;
+});
+
+await RunTest("FingerprintMismatchInfo parses daemon conflict errors accurately", () =>
+{
+    var parsed = FingerprintMismatchInfo.Parse(
+        "host fingerprint mismatch for 'mt6000': expected SHA256:AAAA, got SHA256:BBBB");
+    Assert(parsed is not null, "should parse mismatch");
+    Assert(parsed!.Expected == "SHA256:AAAA", $"unexpected expected: {parsed.Expected}");
+    Assert(parsed.Actual == "SHA256:BBBB", $"unexpected actual: {parsed.Actual}");
+    Assert(FingerprintMismatchInfo.Parse("connection timeout") is null, "non-mismatch returns null");
+    return Task.CompletedTask;
+});
+
+await RunTest("UiPreferencesStore & TerminalPalettes & GlobalHotkeyService presets", () =>
+{
+    string tmpDir = Path.Combine(Path.GetTempPath(), $"portico-prefs-test-{Guid.NewGuid():N}");
+    try
+    {
+        var saved = new UiPreferences
+        {
+            Appearance = "light",
+            TerminalTheme = "nord",
+            TerminalFontSize = 14.5,
+            SidebarWidth = 290,
+            FleetLayout = "list",
+            GlobalHotkeyPreset = "Alt+Space"
+        };
+        UiPreferencesStore.Save(tmpDir, saved);
+        var loaded = UiPreferencesStore.Load(tmpDir);
+        Assert(loaded.Appearance == "light", "appearance roundtrip");
+        Assert(loaded.TerminalTheme == "nord", "terminal theme roundtrip");
+        Assert(Math.Abs(loaded.TerminalFontSize - 14.5) < 0.01, "font size roundtrip");
+        Assert(loaded.FleetLayout == "list", "fleet layout roundtrip");
+        Assert(loaded.GlobalHotkeyPreset == "Alt+Space", "hotkey preset roundtrip");
+
+        Assert(TerminalPalettes.All.Count == 6, "6 curated terminal palettes");
+        Assert(TerminalPalettes.Resolve("auto", AppThemeMode.Light).Id == "paper_light", "auto light -> paper_light");
+        Assert(TerminalPalettes.Resolve("auto", AppThemeMode.Dark).Id == "obsidian", "auto dark -> obsidian");
+
+        var (mods, vk) = GlobalHotkeyService.ParsePreset("Alt+Space");
+        Assert(mods == 0x0001 && vk == 0x20, "Alt+Space hotkey parse");
+        Assert(ConPtySession.IsConPtyAvailable(), "Windows ConPTY CreatePseudoConsole should be available");
+    }
+    finally
+    {
+        if (Directory.Exists(tmpDir))
+            Directory.Delete(tmpDir, recursive: true);
+    }
+    return Task.CompletedTask;
+});
+
+await RunTest("WindowsKeyStore DPAPI CurrentUser encrypt/decrypt roundtrip", () =>
+{
+    string tmpDir = Path.Combine(Path.GetTempPath(), $"portico-dpapi-test-{Guid.NewGuid():N}");
+    try
+    {
+        var ks = new WindowsKeyStore(tmpDir);
+        Assert(!ks.GetStatus().HasKey, "initial status should have no key");
+        var (key1, backend1) = ks.LoadOrCreateKey();
+        Assert(backend1 == "windows_dpapi", "backend should be windows_dpapi");
+        Assert(key1.Length >= 32, "key length");
+
+        string? loaded = ks.LoadKey();
+        Assert(loaded == key1, "loaded DPAPI key must match created key");
+        Assert(ks.GetStatus().HasKey, "status should report HasKey=true");
+
+        string rawDisk = File.ReadAllText(ks.KeyFilePath, Encoding.Latin1);
+        Assert(!rawDisk.Contains(key1), "DPAPI file must not store plaintext");
+    }
+    finally
+    {
+        if (Directory.Exists(tmpDir))
+            Directory.Delete(tmpDir, recursive: true);
+    }
+    return Task.CompletedTask;
+});
+
+await RunTest("DaemonClient JSON-RPC over real Windows NamedPipeServerStream", async () =>
+{
+    string pipeName = $"portico-unit-test-{Guid.NewGuid():N}";
+    string fullPipe = $@"\\.\pipe\{pipeName}";
+
+    using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 2, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+    var serverTask = Task.Run(async () =>
+    {
+        await server.WaitForConnectionAsync();
+        using var reader = new StreamReader(server, new UTF8Encoding(false), false, 4096, leaveOpen: true);
+        using var writer = new StreamWriter(server, new UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true };
+        string? reqLine = await reader.ReadLineAsync();
+        var req = JsonNode.Parse(reqLine!);
+        long id = req!["id"]!.GetValue<long>();
+        string method = req["method"]!.GetValue<string>();
+        Assert(method == "daemon.status", $"unexpected method: {method}");
+        string resp = JsonSerializer.Serialize(new
+        {
+            id,
+            result = new
+            {
+                version = "0.1.0",
+                protocol_version = "0.1",
+                pid = 4242,
+                socket_path = fullPipe,
+                data_dir = @"C:\tmp",
+                host_count = 3,
+                vault_initialized = true,
+                vault_unlocked = true
+            }
+        });
+        await writer.WriteLineAsync(resp);
+    });
+
+    var client = new DaemonClient(Path.GetTempPath(), fullPipe, TimeSpan.FromSeconds(5));
+    var status = await client.CallAsync<DaemonStatus>("daemon.status");
+    await serverTask;
+
+    Assert(status.Version == "0.1.0", "version mismatch");
+    Assert(status.Pid == 4242, "pid mismatch");
+    Assert(status.HostCount == 3, "host_count mismatch");
+    Assert(status.VaultUnlocked, "vault_unlocked mismatch");
+});
+
+Console.WriteLine($"\nResult: {passed} passed, {failed} failed.");
+Environment.Exit(failed == 0 ? 0 : 1);
