@@ -154,7 +154,7 @@ pub enum AiAction {
         cwd: Option<String>,
         #[arg(long)]
         workspace: Option<String>,
-        #[arg(long)]
+        #[arg(long, aliases = ["timeout-secs", "timeout"])]
         sample_secs: Option<u64>,
         #[arg(long)]
         max_lines: Option<usize>,
@@ -183,7 +183,7 @@ pub enum AiAction {
         cwd: Option<String>,
         #[arg(long)]
         workspace: Option<String>,
-        #[arg(long)]
+        #[arg(long, aliases = ["sample-secs", "timeout"])]
         timeout_secs: Option<u64>,
         #[arg(long)]
         approval_id: Option<Uuid>,
@@ -734,6 +734,49 @@ mod tests {
                 other => panic!("unexpected ai action: {other:?}"),
             },
             other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn exec_and_exec_start_accept_timeout_and_sample_aliases() {
+        for flag in ["--sample-secs", "--timeout-secs", "--timeout"] {
+            let parsed = Cli::try_parse_from([
+                "portico",
+                "ai",
+                "exec",
+                "win-box",
+                "cargo test",
+                flag,
+                "120",
+            ])
+            .unwrap_or_else(|e| panic!("exec failed to parse {flag}: {e}"));
+            match parsed.command {
+                Command::Ai(ai) => match ai.action {
+                    AiAction::Exec { sample_secs, .. } => assert_eq!(sample_secs, Some(120)),
+                    other => panic!("unexpected ai action: {other:?}"),
+                },
+                other => panic!("unexpected command: {other:?}"),
+            }
+        }
+
+        for flag in ["--timeout-secs", "--sample-secs", "--timeout"] {
+            let parsed = Cli::try_parse_from([
+                "portico",
+                "ai",
+                "exec-start",
+                "win-box",
+                "cargo test",
+                flag,
+                "300",
+            ])
+            .unwrap_or_else(|e| panic!("exec-start failed to parse {flag}: {e}"));
+            match parsed.command {
+                Command::Ai(ai) => match ai.action {
+                    AiAction::ExecStart { timeout_secs, .. } => assert_eq!(timeout_secs, Some(300)),
+                    other => panic!("unexpected ai action: {other:?}"),
+                },
+                other => panic!("unexpected command: {other:?}"),
+            }
         }
     }
 }

@@ -262,22 +262,8 @@ pub(crate) async fn handle_connect_with_password(
         .unwrap_or_default();
     let is_windows_banner = banner_lower.contains("windows");
     let is_dropbear_banner = banner_lower.contains("dropbear");
-    let enrich_pw_err = |err: CoreError| -> CoreError {
-        let msg = err.to_string();
-        if msg.contains("用户名或密码被") {
-            if is_windows_banner {
-                return CoreError::Ssh(format!(
-                    "{msg}（Windows 请使用系统账户登录密码，非 PIN 码）"
-                ));
-            }
-            if is_dropbear_banner {
-                return CoreError::Ssh(format!(
-                    "{msg}（OpenWrt/Dropbear 请核对路由器管理/root 密码，或确认未禁用 root 密码登录）"
-                ));
-            }
-        }
-        err
-    };
+    let enrich_pw_err =
+        |err: CoreError| -> CoreError { enrich_password_auth_error(err, is_windows_banner, is_dropbear_banner) };
 
     match input.save_mode {
         PasswordSaveMode::EnrollKey => {
@@ -607,4 +593,42 @@ pub(crate) async fn handle_upgrade_to_dedicated_key(
         host_fingerprint: final_fp,
         verified: true,
     })
+}
+
+fn enrich_password_auth_error(
+    err: CoreError,
+    is_windows_banner: bool,
+    is_dropbear_banner: bool,
+) -> CoreError {
+    let raw = err.to_string();
+    let msg = raw.strip_prefix("ssh error: ").unwrap_or(&raw);
+    if msg.contains("用户名或密码被") {
+        if is_windows_banner {
+            return CoreError::Ssh(format!(
+                "{msg}（Windows 请使用系统账户登录密码，非 PIN 码）"
+            ));
+        }
+        if is_dropbear_banner {
+            return CoreError::Ssh(format!(
+                "{msg}（OpenWrt/Dropbear 请核对路由器管理/root 密码，或确认未禁用 root 密码登录）"
+            ));
+        }
+    }
+    err
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enrich_password_auth_error_avoids_duplicate_ssh_error_prefix() {
+        let base = CoreError::Ssh(
+            "用户名或密码被 'mt6000-2'（root@192.168.8.1:22）拒绝".into(),
+        );
+        let enriched = enrich_password_auth_error(base, false, true).to_string();
+        assert!(enriched.starts_with("ssh error: 用户名或密码被"));
+        assert!(!enriched.contains("ssh error: ssh error:"));
+        assert!(enriched.contains("OpenWrt/Dropbear"));
+    }
 }

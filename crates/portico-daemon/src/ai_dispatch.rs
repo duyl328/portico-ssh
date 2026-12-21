@@ -940,6 +940,13 @@ async fn execute_controlled(
             } else {
                 None
             };
+            // In `--raw` mode with exit=0, `lines` already carries every cleaned line verbatim;
+            // duplicating matched lines into `errors` doubles token payload (e.g., reading JSONL logs).
+            let errors = if req.raw && exit_code.unwrap_or(0) == 0 {
+                Vec::new()
+            } else {
+                compacted.errors
+            };
             Ok(AiExecResponse {
                 status: AiExecStatus::Ok,
                 host: host.name,
@@ -951,7 +958,7 @@ async fn execute_controlled(
                     compacted.total_lines,
                     if compacted.truncated { " (compacted)" } else { "" }
                 )),
-                errors: compacted.errors,
+                errors,
                 lines: compacted.lines,
                 total_lines: compacted.total_lines,
                 truncated: compacted.truncated,
