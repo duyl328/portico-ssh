@@ -123,7 +123,17 @@ def main() -> int:
             assert st is not None, "porticod failed to start"
             assert st["protocol_version"] == "0.2", f"unexpected protocol: {st}"
             caps = set(st.get("capabilities") or [])
-            for req_cap in ("hosts", "vault", "ai_bridge", "ai_async_exec", "sftp_pipelined"):
+            for req_cap in (
+                "hosts",
+                "vault",
+                "proxy_jump",
+                "ai_bridge",
+                "ai_async_exec",
+                "sftp_pipelined",
+                "tunnels_persistent",
+                "socks5_dynamic",
+                "commands_full_crud",
+            ):
                 assert req_cap in caps, f"missing capability {req_cap} in {caps}"
             print(f"[PASS] 1. Daemon status & capabilities: {sorted(caps)}")
 
@@ -185,8 +195,8 @@ def main() -> int:
             assert imp["skipped_secrets"] >= 1
             print("[PASS] 3. Vault init, secret storage, lock/unlock, encrypted backup export & import")
 
-            # 4. Atomic Commands & Safety Policy
-            client.call(
+            # 4. Atomic Commands, Playbooks, Custom Safety Policy & Persistent Tunnel Rules CRUD
+            created_cmd = client.call(
                 "cmd.add",
                 {
                     "name": "gpu-check",
@@ -197,9 +207,73 @@ def main() -> int:
                     "target_tags": ["gpu"],
                 },
             )
+            client.call(
+                "cmd.update",
+                {
+                    "query": created_cmd["id"],
+                    "name": "gpu-check",
+                    "description": "Check GPU health (updated)",
+                    "risk_level": "read_only",
+                    "command_template": "nvidia-smi --query-gpu=name,utilization.gpu --format=csv",
+                    "params": [],
+                    "target_tags": ["gpu"],
+                },
+            )
             cmds = client.call("cmd.list")
-            assert any(c["name"] == "gpu-check" for c in cmds)
-            print("[PASS] 4. Atomic command registry")
+            assert any(c["name"] == "gpu-check" and "updated" in c["description"] for c in cmds)
+
+            pb = client.call(
+                "cmd.playbook_add",
+                {
+                    "name": "daily-gpu",
+                    "description": "Run GPU check",
+                    "steps": ["gpu-check"],
+                    "target_tags": ["gpu"],
+                },
+            )
+            client.call(
+                "cmd.playbook_update",
+                {
+                    "query": pb["id"],
+                    "name": "daily-gpu-v2",
+                    "description": "Updated GPU check",
+                    "steps": ["gpu-check"],
+                    "target_tags": ["gpu"],
+                },
+            )
+            assert any(p["name"] == "daily-gpu-v2" for p in client.call("cmd.playbook_list"))
+            client.call("cmd.playbook_remove", {"query": "daily-gpu-v2"})
+            assert len(client.call("cmd.playbook_list")) == 0
+
+            pol = client.call(
+                "cmd.policy_add",
+                {
+                    "pattern": "reset_motor_bus",
+                    "risk_level": "high_risk",
+                    "reason": "Hardware safety lock",
+                },
+            )
+            assert any(r["id"] == pol["id"] for r in client.call("cmd.policy_list"))
+            client.call("cmd.policy_remove", {"id": pol["id"]})
+            assert len(client.call("cmd.policy_list")) == 0
+
+            saved_rule = client.call(
+                "tunnel.rule_add",
+                {
+                    "host": hid,
+                    "kind": "dynamic_socks5",
+                    "label": "QA SOCKS5",
+                    "bind_address": "127.0.0.1",
+                    "local_port": 10899,
+                    "auto_start": True,
+                    "start_now": False,
+                },
+            )
+            assert saved_rule["access_url"] == "socks5h://127.0.0.1:10899"
+            assert len(client.call("tunnel.rule_list")) == 1
+            client.call("tunnel.rule_remove", {"id": saved_rule["rule"]["id"]})
+            assert len(client.call("tunnel.rule_list")) == 0
+            print("[PASS] 4. Atomic commands, playbooks, policy rules & persistent SOCKS5 rule CRUD")
 
             # 5. Real MCP stdio JSON-RPC 2.0 protocol end-to-end
             mcp_res = run_mcp_roundtrip(portico, sock_path, data_dir)

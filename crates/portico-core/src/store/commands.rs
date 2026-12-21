@@ -164,6 +164,50 @@ impl CommandStore {
         Ok(removed)
     }
 
+    pub fn update_command(
+        &mut self,
+        query: &str,
+        input: CreateAtomicCommandInput,
+    ) -> CoreResult<AtomicCommand> {
+        let id = self
+            .find_command(query)
+            .map(|c| c.id)
+            .ok_or_else(|| CoreError::NotFound(format!("atomic command '{query}'")))?;
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(CoreError::InvalidInput("command name cannot be empty".into()));
+        }
+        if input.command_template.trim().is_empty() {
+            return Err(CoreError::InvalidInput(
+                "command template cannot be empty".into(),
+            ));
+        }
+        if self
+            .doc
+            .commands
+            .iter()
+            .any(|c| c.id != id && c.name.eq_ignore_ascii_case(&name))
+        {
+            return Err(CoreError::AlreadyExists(format!("atomic command '{name}'")));
+        }
+
+        let cmd = self
+            .doc
+            .commands
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("atomic command '{query}'")))?;
+        cmd.name = name;
+        cmd.description = input.description.trim().to_string();
+        cmd.risk_level = input.risk_level;
+        cmd.command_template = input.command_template.trim().to_string();
+        cmd.params = input.params;
+        cmd.target_tags = input.target_tags;
+        let updated = cmd.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
     pub fn add_playbook(&mut self, input: CreatePlaybookInput) -> CoreResult<Playbook> {
         let name = input.name.trim().to_string();
         if name.is_empty() {
@@ -199,6 +243,75 @@ impl CommandStore {
         Ok(pb)
     }
 
+    pub fn update_playbook(
+        &mut self,
+        query: &str,
+        input: CreatePlaybookInput,
+    ) -> CoreResult<Playbook> {
+        let id = self
+            .find_playbook(query)
+            .map(|p| p.id)
+            .ok_or_else(|| CoreError::NotFound(format!("playbook '{query}'")))?;
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(CoreError::InvalidInput("playbook name cannot be empty".into()));
+        }
+        if input.steps.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "playbook must contain at least one step".into(),
+            ));
+        }
+        if self
+            .doc
+            .playbooks
+            .iter()
+            .any(|p| p.id != id && p.name.eq_ignore_ascii_case(&name))
+        {
+            return Err(CoreError::AlreadyExists(format!("playbook '{name}'")));
+        }
+
+        let mut steps = Vec::with_capacity(input.steps.len());
+        for step_ref in &input.steps {
+            let cmd = self.find_command(step_ref).ok_or_else(|| {
+                CoreError::NotFound(format!("step atomic command '{step_ref}'"))
+            })?;
+            steps.push(PlaybookStep {
+                command_id: cmd.id,
+                stop_on_error: true,
+            });
+        }
+
+        let pb = self
+            .doc
+            .playbooks
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("playbook '{query}'")))?;
+        pb.name = name;
+        pb.description = input.description.trim().to_string();
+        pb.steps = steps;
+        pb.target_tags = input.target_tags;
+        let updated = pb.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    pub fn remove_playbook(&mut self, query: &str) -> CoreResult<Playbook> {
+        let id = self
+            .find_playbook(query)
+            .map(|p| p.id)
+            .ok_or_else(|| CoreError::NotFound(format!("playbook '{query}'")))?;
+        let idx = self
+            .doc
+            .playbooks
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("playbook '{query}'")))?;
+        let removed = self.doc.playbooks.remove(idx);
+        self.save()?;
+        Ok(removed)
+    }
+
     pub fn add_policy_rule(
         &mut self,
         pattern: String,
@@ -218,6 +331,18 @@ impl CommandStore {
         self.doc.policy_rules.push(rule.clone());
         self.save()?;
         Ok(rule)
+    }
+
+    pub fn remove_policy_rule(&mut self, id: Uuid) -> CoreResult<PolicyRule> {
+        let idx = self
+            .doc
+            .policy_rules
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("policy rule '{id}'")))?;
+        let removed = self.doc.policy_rules.remove(idx);
+        self.save()?;
+        Ok(removed)
     }
 
     /// Renders an atomic command template with POSIX shell-escaped parameter values.
@@ -305,5 +430,51 @@ mod tests {
             })
             .unwrap();
         assert_eq!(pb.steps.len(), 1);
+
+        // Update atomic command, update & remove playbook, add & remove policy rule
+        let updated_cmd = store
+            .update_command(
+                &cmd.id.to_string(),
+                CreateAtomicCommandInput {
+                    name: "docker-tail-v2".into(),
+                    description: "Updated tail".into(),
+                    risk_level: RiskLevel::Controlled,
+                    command_template: "docker logs --tail {{lines}} {{container}}".into(),
+                    params: cmd.params.clone(),
+                    target_tags: vec!["docker".into()],
+                },
+            )
+            .unwrap();
+        assert_eq!(updated_cmd.name, "docker-tail-v2");
+        assert_eq!(updated_cmd.risk_level, RiskLevel::Controlled);
+
+        let updated_pb = store
+            .update_playbook(
+                &pb.id.to_string(),
+                CreatePlaybookInput {
+                    name: "check-nav-v2".into(),
+                    description: "Updated playbook".into(),
+                    steps: vec!["docker-tail-v2".into()],
+                    target_tags: vec!["docker".into()],
+                },
+            )
+            .unwrap();
+        assert_eq!(updated_pb.name, "check-nav-v2");
+
+        let removed_pb = store.remove_playbook("check-nav-v2").unwrap();
+        assert_eq!(removed_pb.id, pb.id);
+        assert!(store.list_playbooks().is_empty());
+
+        let rule = store
+            .add_policy_rule(
+                "reset_motor_bus".into(),
+                RiskLevel::HighRisk,
+                Some("Hardware safety".into()),
+            )
+            .unwrap();
+        assert_eq!(store.list_policy_rules().len(), 1);
+        let removed_rule = store.remove_policy_rule(rule.id).unwrap();
+        assert_eq!(removed_rule.id, rule.id);
+        assert!(store.list_policy_rules().is_empty());
     }
 }

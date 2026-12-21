@@ -5,6 +5,7 @@ enum PortForwardMode: String, CaseIterable, Identifiable {
     case localOnly
     case lanShared
     case targetHost
+    case dynamicSocks5
 
     var id: String { rawValue }
 
@@ -13,6 +14,7 @@ enum PortForwardMode: String, CaseIterable, Identifiable {
         case .localOnly: return "仅本机 (127.0.0.1)"
         case .lanShared: return "局域网共享 (0.0.0.0)"
         case .targetHost: return "映射到指定主机"
+        case .dynamicSocks5: return "SOCKS5 代理 (-D)"
         }
     }
 
@@ -21,6 +23,7 @@ enum PortForwardMode: String, CaseIterable, Identifiable {
         case .localOnly: return "本机"
         case .lanShared: return "内网共享"
         case .targetHost: return "跨机映射"
+        case .dynamicSocks5: return "SOCKS5 -D"
         }
     }
 }
@@ -60,7 +63,10 @@ final class ManagedPortForward: Identifiable, ObservableObject {
     private var processes: [Process] = []
 
     var accessUrl: String {
-        "http://\(accessHost):\(exposedPort)"
+        if mode == .dynamicSocks5 {
+            return "socks5h://\(accessHost):\(exposedPort)"
+        }
+        return "http://\(accessHost):\(exposedPort)"
     }
 
     var routeSummary: String {
@@ -72,6 +78,8 @@ final class ManagedPortForward: Identifiable, ObservableObject {
         case .targetHost:
             let tgt = targetHost?.name ?? accessHost
             return "\(sourceHost.name):\(remotePort)  →  \(tgt):\(exposedPort)"
+        case .dynamicSocks5:
+            return "SOCKS5 \(accessHost):\(exposedPort)  →  \(sourceHost.name)"
         }
     }
 

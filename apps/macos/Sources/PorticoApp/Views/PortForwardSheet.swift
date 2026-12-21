@@ -38,6 +38,13 @@ struct PortForwardSheet: View {
     // Optional manual custom port rules (for not-yet-started services or Docker internal bridge IPs)
     @State private var customRules: [CustomPortRule] = []
 
+    // Dynamic SOCKS5 (-D) & persistence controls
+    @State private var socksLocalPortText = "1080"
+    @State private var socksBindLan = false
+    @State private var socksLabelText = ""
+    @State private var saveAsPersistentRule = true
+    @State private var persistentAutoStart = true
+
     @State private var submitting = false
     @State private var localError: String?
 
@@ -107,6 +114,8 @@ struct PortForwardSheet: View {
             let tgt = selectedTargetHost
             let addr = tgt.flatMap { store.snapshots[$0.id]?.active_endpoint?.address ?? $0.endpoints.first?.address } ?? "目标主机"
             return targetExposeLan ? addr : "127.0.0.1"
+        case .dynamicSocks5:
+            return socksBindLan ? lanIp : "127.0.0.1"
         }
     }
 
@@ -118,7 +127,10 @@ struct PortForwardSheet: View {
     }
 
     private var totalSelectedCount: Int {
-        selectedRemotePorts.count + validCustomRuleCount
+        if mode == .dynamicSocks5 {
+            return UInt16(socksLocalPortText.trimmingCharacters(in: .whitespaces)) != nil ? 1 : 0
+        }
+        return selectedRemotePorts.count + validCustomRuleCount
     }
 
     var body: some View {
@@ -132,8 +144,21 @@ struct PortForwardSheet: View {
                     if !activeForwardsForHost.isEmpty {
                         ActivePortForwardsStrip(store: store, filterHostId: draft.sourceHost.id)
                     }
-                    discoveredPortsSection
-                    customRulesSection
+                    SavedPortForwardRulesSection(store: store, filterHostId: draft.sourceHost.id)
+                    if mode == .dynamicSocks5 {
+                        Socks5DynamicConfigCard(
+                            hostName: draft.sourceHost.name,
+                            lanIp: lanIp,
+                            localPortText: $socksLocalPortText,
+                            bindLan: $socksBindLan,
+                            labelText: $socksLabelText,
+                            savePersistent: $saveAsPersistentRule,
+                            autoStart: $persistentAutoStart
+                        )
+                    } else {
+                        discoveredPortsSection
+                        customRulesSection
+                    }
 
                     if let localError {
                         HStack(spacing: 7) {
@@ -160,6 +185,7 @@ struct PortForwardSheet: View {
         .frame(width: 680, height: 610)
         .background(PorticoTheme.modalBg)
         .task {
+            await store.refreshSavedPortForwardRules()
             await scanRemotePorts()
         }
     }
@@ -284,14 +310,16 @@ struct PortForwardSheet: View {
         case .localOnly: return "laptopcomputer"
         case .lanShared: return "wifi"
         case .targetHost: return "arrow.triangle.branch"
+        case .dynamicSocks5: return "network.badge.shield.half.filled"
         }
     }
 
     private func modeButtonTitle(_ m: PortForwardMode) -> String {
         switch m {
-        case .localOnly: return "仅本机 (127.0.0.1)"
-        case .lanShared: return "局域网共享 (\(lanIp))"
-        case .targetHost: return "映射到指定主机"
+        case .localOnly: return "仅本机 (-L)"
+        case .lanShared: return "局域网共享"
+        case .targetHost: return "映射到主机 (-R)"
+        case .dynamicSocks5: return "SOCKS5 (-D)"
         }
     }
 
@@ -300,6 +328,7 @@ struct PortForwardSheet: View {
         case .localOnly: return "仅当前 Mac 访问 → 127.0.0.1:<端口>"
         case .lanShared: return "局域网同事可直连 → http://\(lanIp):<端口>"
         case .targetHost: return "中转暴露至 \(selectedTargetHost?.name ?? "目标主机") → \(destinationAccessHost):<端口>"
+        case .dynamicSocks5: return "SOCKS5 动态代理 → socks5h://\(destinationAccessHost):\(socksLocalPortText)"
         }
     }
 
@@ -671,12 +700,17 @@ struct PortForwardSheet: View {
     // MARK: - Footer
     private var footerBar: some View {
         HStack {
-            if totalSelectedCount > 0 {
-                Text("已选 \(totalSelectedCount) 个端口 · 出口 \(destinationAccessHost)")
-                    .font(.system(size: 12, weight: .medium))
+            if mode != .dynamicSocks5 {
+                Toggle("保存为持久规则", isOn: $saveAsPersistentRule)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+            } else if totalSelectedCount > 0 {
+                Text("SOCKS5 动态代理 · socks5h://\(destinationAccessHost):\(socksLocalPortText)")
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(PorticoTheme.textSecondary)
             } else {
-                Text("请勾选上方要映射的服务端口，或添加自定义端口")
+                Text("请输入有效的本地代理端口号（1–65535）")
                     .font(.system(size: 11.5))
                     .foregroundStyle(PorticoTheme.textTertiary)
             }
@@ -787,6 +821,51 @@ struct PortForwardSheet: View {
 
     private func submitBatch() async {
         localError = nil
+
+        // Special fast-path for Dynamic SOCKS5 (-D)
+        if mode == .dynamicSocks5 {
+            guard let localPort = UInt16(socksLocalPortText.trimmingCharacters(in: .whitespaces)), localPort > 0 else {
+                localError = "请输入有效的 SOCKS5 监听端口（1–65535）"
+                return
+            }
+            let bindAddr = socksBindLan ? "0.0.0.0" : "127.0.0.1"
+            let label = socksLabelText.trimmingCharacters(in: .whitespaces).isEmpty
+                ? "\(draft.sourceHost.name) · SOCKS5 :\(localPort)"
+                : socksLabelText.trimmingCharacters(in: .whitespaces)
+            submitting = true
+            defer { submitting = false }
+
+            let err: String?
+            if saveAsPersistentRule {
+                err = await store.saveAndStartPortForwardRule(
+                    host: draft.sourceHost,
+                    kind: "dynamic_socks5",
+                    label: label,
+                    bindAddress: bindAddr,
+                    localPort: localPort,
+                    autoStart: persistentAutoStart,
+                    startNow: true
+                )
+            } else {
+                err = await store.startPortForward(
+                    sourceHost: draft.sourceHost,
+                    targetHost: nil,
+                    mode: .dynamicSocks5,
+                    serviceLabel: label,
+                    remoteTargetHost: "127.0.0.1",
+                    remotePort: 0,
+                    exposedPort: localPort,
+                    bindAllInterfaces: socksBindLan
+                )
+            }
+            if let err {
+                localError = err
+            } else {
+                dismiss()
+            }
+            return
+        }
+
         struct ForwardItem {
             let remoteHost: String
             let remotePort: UInt16
@@ -850,6 +929,9 @@ struct PortForwardSheet: View {
         case .targetHost:
             bindAll = targetExposeLan
             target = selectedTargetHost
+        case .dynamicSocks5:
+            bindAll = socksBindLan
+            target = nil
         }
 
         submitting = true
@@ -858,16 +940,43 @@ struct PortForwardSheet: View {
         var errors: [String] = []
         var succeeded = 0
         for item in items {
-            let err = await store.startPortForward(
-                sourceHost: draft.sourceHost,
-                targetHost: target,
-                mode: mode,
-                serviceLabel: item.label,
-                remoteTargetHost: item.remoteHost,
-                remotePort: item.remotePort,
-                exposedPort: item.exposedPort,
-                bindAllInterfaces: bindAll
-            )
+            let err: String?
+            if saveAsPersistentRule && (mode == .localOnly || mode == .lanShared) {
+                err = await store.saveAndStartPortForwardRule(
+                    host: draft.sourceHost,
+                    kind: "local",
+                    label: item.label,
+                    bindAddress: bindAll ? "0.0.0.0" : "127.0.0.1",
+                    localPort: item.exposedPort,
+                    remoteHost: item.remoteHost,
+                    remotePort: item.remotePort,
+                    autoStart: persistentAutoStart,
+                    startNow: true
+                )
+            } else if saveAsPersistentRule && mode == .targetHost && (target == nil || target?.id == draft.sourceHost.id) {
+                err = await store.saveAndStartPortForwardRule(
+                    host: draft.sourceHost,
+                    kind: "remote",
+                    label: item.label,
+                    bindAddress: bindAll ? "0.0.0.0" : "127.0.0.1",
+                    localPort: item.remotePort,
+                    remoteHost: item.remoteHost,
+                    remotePort: item.exposedPort,
+                    autoStart: persistentAutoStart,
+                    startNow: true
+                )
+            } else {
+                err = await store.startPortForward(
+                    sourceHost: draft.sourceHost,
+                    targetHost: target,
+                    mode: mode,
+                    serviceLabel: item.label,
+                    remoteTargetHost: item.remoteHost,
+                    remotePort: item.remotePort,
+                    exposedPort: item.exposedPort,
+                    bindAllInterfaces: bindAll
+                )
+            }
             if let err {
                 errors.append(":\(item.remotePort) → :\(item.exposedPort) 失败：\(err)")
             } else {

@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use portico_core::ssh::{
     AuthCascadeOptions, CascadeOutcome, MatchedCredential, ResolvedAuth, build_auth_candidate_plan,
-    connect_and_exec, connect_ssh_with_cascade, enroll_ed25519_key, enroll_ed25519_key_on_handle,
-    select_endpoint,
+    connect_ssh_with_cascade_in_pool, enroll_ed25519_key_on_handle_with_pool,
+    enroll_ed25519_key_with_pool,
 };
 use portico_core::{CoreError, SecretPayload};
 use portico_protocol::{
@@ -31,7 +31,10 @@ pub(crate) async fn handle_auto_auth(
 
     let policy = *state.network_policy.read().await;
     let probe_ms = policy.probe_timeout_ms.max(2000);
-    let selection = select_endpoint(&host, Some(Duration::from_millis(probe_ms))).await;
+    let selection = state
+        .ssh_pool
+        .select_endpoint(&host, Some(Duration::from_millis(probe_ms)))
+        .await;
     let endpoint = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
@@ -51,7 +54,8 @@ pub(crate) async fn handle_auto_auth(
         trust_new_fingerprint: input.trust_new_fingerprint,
     };
 
-    match connect_ssh_with_cascade(
+    match connect_ssh_with_cascade_in_pool(
+        Some(&state.ssh_pool),
         &host,
         &endpoint.address,
         endpoint.port,
@@ -97,12 +101,12 @@ pub(crate) async fn handle_auto_auth(
                     });
                 let comment = format!("portico:{secret_name}");
 
-                let (generated, verified_fp) = enroll_ed25519_key_on_handle(
+                let (generated, verified_fp) = enroll_ed25519_key_on_handle_with_pool(
+                    &state.ssh_pool,
+                    &host,
                     &authed.handle,
-                    &host.name,
                     &endpoint.address,
                     endpoint.port,
-                    &host.username,
                     authed.fingerprint.clone(),
                     &comment,
                 )
@@ -239,7 +243,10 @@ pub(crate) async fn handle_connect_with_password(
 
     let policy = *state.network_policy.read().await;
     let probe_ms = policy.probe_timeout_ms.max(2000);
-    let selection = select_endpoint(&host, Some(Duration::from_millis(probe_ms))).await;
+    let selection = state
+        .ssh_pool
+        .select_endpoint(&host, Some(Duration::from_millis(probe_ms)))
+        .await;
     let endpoint = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
@@ -268,19 +275,20 @@ pub(crate) async fn handle_connect_with_password(
     match input.save_mode {
         PasswordSaveMode::EnrollKey => {
             // Step 1: Verify the password works first (platform-neutral `echo`, fast failure on bad password).
-            let (pw_out, pw_fp) = connect_and_exec(
-                &host.name,
-                &endpoint.address,
-                endpoint.port,
-                &host.username,
-                &ResolvedAuth::Password(clean_password.clone()),
-                host.fingerprint.clone(),
-                input.trust_new_fingerprint,
-                "echo PORTICO_PW_OK",
-                timeout,
-            )
-            .await
-            .map_err(enrich_pw_err)?;
+            let (pw_out, pw_fp) = state
+                .ssh_pool
+                .connect_and_exec_for_host(
+                    &host,
+                    &endpoint.address,
+                    endpoint.port,
+                    &ResolvedAuth::Password(clean_password.clone()),
+                    host.fingerprint.clone(),
+                    input.trust_new_fingerprint,
+                    "echo PORTICO_PW_OK",
+                    timeout,
+                )
+                .await
+                .map_err(enrich_pw_err)?;
 
             let secret_name = input
                 .key_name
@@ -293,11 +301,11 @@ pub(crate) async fn handle_connect_with_password(
             // If key deployment/verification is unsupported on this host (e.g. Windows Administrator
             // strict ACLs or read-only embedded shell), gracefully fall back to SavePassword so the
             // user's verified login still succeeds immediately!
-            if let Ok((generated, fingerprint)) = enroll_ed25519_key(
-                &host.name,
+            if let Ok((generated, fingerprint)) = enroll_ed25519_key_with_pool(
+                &state.ssh_pool,
+                &host,
                 &endpoint.address,
                 endpoint.port,
-                &host.username,
                 &clean_password,
                 if pw_fp.is_empty() {
                     host.fingerprint.clone()
@@ -394,19 +402,20 @@ pub(crate) async fn handle_connect_with_password(
             })
         }
         PasswordSaveMode::SavePassword => {
-            let (out, fingerprint) = connect_and_exec(
-                &host.name,
-                &endpoint.address,
-                endpoint.port,
-                &host.username,
-                &ResolvedAuth::Password(clean_password.clone()),
-                host.fingerprint.clone(),
-                input.trust_new_fingerprint,
-                "echo PORTICO_PW_OK",
-                timeout,
-            )
-            .await
-            .map_err(enrich_pw_err)?;
+            let (out, fingerprint) = state
+                .ssh_pool
+                .connect_and_exec_for_host(
+                    &host,
+                    &endpoint.address,
+                    endpoint.port,
+                    &ResolvedAuth::Password(clean_password.clone()),
+                    host.fingerprint.clone(),
+                    input.trust_new_fingerprint,
+                    "echo PORTICO_PW_OK",
+                    timeout,
+                )
+                .await
+                .map_err(enrich_pw_err)?;
 
             let verified = out.stdout.contains("PORTICO_PW_OK") || out.exit_code == Some(0);
             let secret_name = input
@@ -485,7 +494,10 @@ pub(crate) async fn handle_upgrade_to_dedicated_key(
 
     let policy = *state.network_policy.read().await;
     let probe_ms = policy.probe_timeout_ms.max(2000);
-    let selection = select_endpoint(&host, Some(Duration::from_millis(probe_ms))).await;
+    let selection = state
+        .ssh_pool
+        .select_endpoint(&host, Some(Duration::from_millis(probe_ms)))
+        .await;
     let endpoint = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
@@ -505,7 +517,8 @@ pub(crate) async fn handle_upgrade_to_dedicated_key(
         trust_new_fingerprint: input.trust_new_fingerprint,
     };
 
-    let authed = match connect_ssh_with_cascade(
+    let authed = match connect_ssh_with_cascade_in_pool(
+        Some(&state.ssh_pool),
         &host,
         &endpoint.address,
         endpoint.port,
@@ -528,12 +541,12 @@ pub(crate) async fn handle_upgrade_to_dedicated_key(
         .unwrap_or_else(|| format!("portico-{slug}"));
     let comment = format!("portico:{secret_name}");
 
-    let (generated, verified_fp) = enroll_ed25519_key_on_handle(
+    let (generated, verified_fp) = enroll_ed25519_key_on_handle_with_pool(
+        &state.ssh_pool,
+        &host,
         &authed.handle,
-        &host.name,
         &endpoint.address,
         endpoint.port,
-        &host.username,
         authed.fingerprint.clone(),
         &comment,
     )

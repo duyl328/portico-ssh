@@ -13,7 +13,7 @@ use portico_core::ai::remote_dev_win::{
     build_win_atomic_write_b64_command, build_win_fs_fetch_b64_command, build_win_fs_search_command,
     build_win_fs_undo_command, build_win_repo_status_command,
 };
-use portico_core::ssh::{resolve_host_auth, select_endpoint};
+use portico_core::ssh::resolve_host_auth;
 use portico_protocol::{
     AiExecStatus, AiFsPatchRequest, AiFsPatchResponse, AiFsSearchRequest, AiFsSearchResponse,
     AiFsUndoRequest, AiRepoStatusResponse, AiTunnelOpenRequest, ApprovalState, RiskLevel,
@@ -121,7 +121,10 @@ async fn handle_tunnel_open(
     req: AiTunnelOpenRequest,
 ) -> Result<portico_protocol::AiTunnelInfo, CoreError> {
     let host = resolve_host_fuzzy(state, &req.host).await?;
-    let selection = select_endpoint(&host, Some(Duration::from_millis(2500))).await;
+    let selection = state
+        .ssh_pool
+        .select_endpoint(&host, Some(Duration::from_millis(2500)))
+        .await;
     let endpoint = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;

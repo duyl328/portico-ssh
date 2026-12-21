@@ -5,7 +5,7 @@ use portico_protocol::{AuthRef, ContainerSummary, EndpointHit, Host, HostSnapsho
 
 use crate::ssh::{
     AuthCandidatePlan, AuthCascadeOptions, CascadeOutcome, ResolvedAuth, SshSessionPool,
-    connect_ssh_with_cascade, resolve_host_auth, select_endpoint,
+    connect_ssh_with_cascade_in_pool, resolve_host_auth,
 };
 use crate::{CoreError, VaultManager};
 
@@ -85,7 +85,7 @@ pub async fn probe_host_snapshot_with_hint(
     hint: ProbeRuntimeHint<'_>,
 ) -> (HostSnapshot, Option<String>, Option<(u64, u64)>) {
     let ep_timeout = Duration::from_millis(hint.probe_timeout_ms.unwrap_or(1200).clamp(400, 10_000));
-    let selection = select_endpoint(host, Some(ep_timeout)).await;
+    let selection = pool.select_endpoint(host, Some(ep_timeout)).await;
     let Some(ep) = selection.selected else {
         let diag = selection
             .candidates
@@ -317,7 +317,7 @@ pub async fn probe_host_snapshot_with_cascade(
     Option<ProbeAutoBind>,
 ) {
     let ep_timeout = Duration::from_millis(hint.probe_timeout_ms.unwrap_or(1200).clamp(400, 10_000));
-    let selection = select_endpoint(host, Some(ep_timeout)).await;
+    let selection = pool.select_endpoint(host, Some(ep_timeout)).await;
     let Some(ep) = selection.selected else {
         let diag = selection
             .candidates
@@ -403,7 +403,8 @@ pub async fn probe_host_snapshot_with_cascade(
             timeout: exec_timeout,
             trust_new_fingerprint: true,
         };
-        match connect_ssh_with_cascade(
+        match connect_ssh_with_cascade_in_pool(
+            Some(pool),
             host,
             &ep.address,
             ep.port,

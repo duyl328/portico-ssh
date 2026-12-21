@@ -12,6 +12,7 @@ from gi.repository import Adw, Gtk  # type: ignore[import-untyped]
 
 from portico_linux.daemon import DaemonClient
 from portico_linux.telemetry import export_diagnostic_bundle
+from portico_linux.views.commands_policy_view import CommandsPolicySection
 
 APPROVAL_MODES = [
     ("guard_high_risk", "Guard High Risk", "Auto-allow L1/L2; prompt on destructive L3 & sudo"),
@@ -37,9 +38,16 @@ class AiCenterView(Gtk.ScrolledWindow):
         self._approvals: list[dict[str, Any]] = []
         self._activity: dict[str, Any] = {}
         self._commands: list[dict[str, Any]] = []
+        self._playbooks: list[dict[str, Any]] = []
+        self._policies: list[dict[str, Any]] = []
         self._telemetry: dict[str, Any] = {}
         self._host: dict[str, Any] | None = None
         self._mode: str = "guard_high_risk"
+        self._commands_section = CommandsPolicySection(
+            client=client,
+            on_toast=on_toast,
+            on_refresh_all=self.refresh,
+        )
 
         clamp = Adw.Clamp(maximum_size=940)
         clamp.set_margin_top(14)
@@ -54,6 +62,7 @@ class AiCenterView(Gtk.ScrolledWindow):
 
     def set_host(self, host: dict[str, Any] | None) -> None:
         self._host = host
+        self._commands_section.set_host(host)
 
     def refresh(self) -> None:
         self._client.call_async(
@@ -81,6 +90,18 @@ class AiCenterView(Gtk.ScrolledWindow):
             on_error=lambda _e: None,
         )
         self._client.call_async(
+            "cmd.playbook_list",
+            {},
+            on_success=self._on_playbooks,
+            on_error=lambda _e: None,
+        )
+        self._client.call_async(
+            "cmd.policy_list",
+            {},
+            on_success=self._on_policies,
+            on_error=lambda _e: None,
+        )
+        self._client.call_async(
             "telemetry.stats",
             {"days": 7},
             on_success=self._on_telemetry,
@@ -89,6 +110,14 @@ class AiCenterView(Gtk.ScrolledWindow):
 
     def _on_commands(self, items: list[dict[str, Any]]) -> None:
         self._commands = items or []
+        self._rebuild()
+
+    def _on_playbooks(self, items: list[dict[str, Any]]) -> None:
+        self._playbooks = items or []
+        self._rebuild()
+
+    def _on_policies(self, items: list[dict[str, Any]]) -> None:
+        self._policies = items or []
         self._rebuild()
 
     def _on_telemetry(self, stats: dict[str, Any]) -> None:
@@ -210,31 +239,11 @@ class AiCenterView(Gtk.ScrolledWindow):
             tel_group.add(tel_row)
             self._root.append(tel_group)
 
-        # Atomic Commands quick-run
-        cmd_group = Adw.PreferencesGroup(
-            title=f"Saved Atomic Commands ({len(self._commands)})",
-            description="Shared command registry usable by both humans and connected AI agents.",
-        )
-        if not self._commands:
-            cmd_group.add(
-                Adw.ActionRow(
-                    title="No saved atomic commands yet",
-                    subtitle="Add reusable recipes via `portico cmd add`.",
-                )
-            )
-        else:
-            for c in self._commands[:12]:
-                cname = c.get("name", "cmd")
-                desc = c.get("description") or c.get("command_template") or ""
-                risk = str(c.get("risk_level", "read_only")).upper()
-                row = Adw.ActionRow(title=f"{cname} [{risk}]", subtitle=desc)
-                btn_run = Gtk.Button(label="Run")
-                btn_run.set_valign(Gtk.Align.CENTER)
-                btn_run.set_sensitive(self._host is not None)
-                btn_run.connect("clicked", lambda _b, n=cname: self._run_atomic(n))
-                row.add_suffix(btn_run)
-                cmd_group.add(row)
-        self._root.append(cmd_group)
+        # Atomic Commands, Playbooks & Custom Policy Rules CRUD section
+        self._commands_section.update_data(self._commands, self._playbooks, self._policies)
+        if self._commands_section.get_parent() is not None:
+            self._commands_section.unparent()
+        self._root.append(self._commands_section)
 
         # Recent audited AI calls
         events = self._activity.get("recent_events") or self._activity.get("events") or []

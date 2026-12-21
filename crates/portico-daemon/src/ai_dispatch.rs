@@ -15,7 +15,7 @@ use portico_core::ai::{
     compact_output_with_options,
 };
 use portico_core::ssh::terminal::{launch_external_terminal, shell_quote};
-use portico_core::ssh::{resolve_host_auth, select_endpoint};
+use portico_core::ssh::resolve_host_auth;
 use portico_core::{CommandStore, CoreError};
 use portico_protocol::{
     AiAtomicBrief, AiContainerBrief, AiExecRequest, AiExecResponse, AiExecStatus, AiFleetOverview,
@@ -190,6 +190,18 @@ pub async fn dispatch(
             let created = cmds.add_command(input)?;
             Ok(serde_json::to_value(created)?)
         }
+        "cmd.update" => {
+            #[derive(Deserialize)]
+            struct Params {
+                query: String,
+                #[serde(flatten)]
+                input: CreateAtomicCommandInput,
+            }
+            let p: Params = parse_params(params)?;
+            let mut cmds = state.commands.write().await;
+            let updated = cmds.update_command(&p.query, p.input)?;
+            Ok(serde_json::to_value(updated)?)
+        }
         "cmd.remove" => {
             #[derive(Deserialize)]
             struct Params {
@@ -210,6 +222,28 @@ pub async fn dispatch(
             let created = cmds.add_playbook(input)?;
             Ok(serde_json::to_value(created)?)
         }
+        "cmd.playbook_update" => {
+            #[derive(Deserialize)]
+            struct Params {
+                query: String,
+                #[serde(flatten)]
+                input: CreatePlaybookInput,
+            }
+            let p: Params = parse_params(params)?;
+            let mut cmds = state.commands.write().await;
+            let updated = cmds.update_playbook(&p.query, p.input)?;
+            Ok(serde_json::to_value(updated)?)
+        }
+        "cmd.playbook_remove" => {
+            #[derive(Deserialize)]
+            struct Params {
+                query: String,
+            }
+            let p: Params = parse_params(params)?;
+            let mut cmds = state.commands.write().await;
+            let removed = cmds.remove_playbook(&p.query)?;
+            Ok(serde_json::to_value(removed)?)
+        }
         "cmd.policy_list" => {
             let cmds = state.commands.read().await;
             Ok(serde_json::to_value(cmds.list_policy_rules())?)
@@ -226,6 +260,16 @@ pub async fn dispatch(
             let mut cmds = state.commands.write().await;
             let rule = cmds.add_policy_rule(p.pattern, p.risk_level, p.reason)?;
             Ok(serde_json::to_value(rule)?)
+        }
+        "cmd.policy_remove" => {
+            #[derive(Deserialize)]
+            struct Params {
+                id: Uuid,
+            }
+            let p: Params = parse_params(params)?;
+            let mut cmds = state.commands.write().await;
+            let removed = cmds.remove_policy_rule(p.id)?;
+            Ok(serde_json::to_value(removed)?)
         }
 
         // --- Approval Queue (shared with Desktop UI & CLI) ---
@@ -975,7 +1019,9 @@ pub(crate) async fn is_host_windows(state: &Arc<DaemonState>, host: &Host) -> bo
     {
         return os_name.contains("windows");
     }
-    select_endpoint(host, Some(Duration::from_millis(1200)))
+    state
+        .ssh_pool
+        .select_endpoint(host, Some(Duration::from_millis(1200)))
         .await
         .selected
         .and_then(|ep| ep.ssh_banner)
@@ -989,7 +1035,10 @@ pub(crate) async fn run_raw_ssh(
     command: &str,
     timeout: Duration,
 ) -> Result<(String, String, Option<u32>), CoreError> {
-    let selection = select_endpoint(host, Some(Duration::from_millis(2000))).await;
+    let selection = state
+        .ssh_pool
+        .select_endpoint(host, Some(Duration::from_millis(2000)))
+        .await;
     let endpoint = selection
         .selected
         .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;

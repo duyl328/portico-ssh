@@ -4,16 +4,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use portico_protocol::{AuthRef, Host, HostId, SshPoolStats};
+use portico_protocol::{AuthRef, EndpointProbeResult, EndpointSelection, Host, HostId, SshPoolStats};
 use russh::client::{self, Handle};
 use russh::keys::{
     HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key,
 };
 use russh::ChannelMsg;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::ssh::endpoint::format_host_port;
+use crate::ssh::endpoint::{format_host_port, select_endpoint as select_endpoint_direct};
+use crate::ssh::proxy_jump::{
+    JumpResolver, host_has_proxy_jump, open_jump_stream, probe_endpoints_via_jumps,
+};
 use crate::{CoreError, CoreResult, SecretPayload, VaultManager};
 
 #[derive(Debug, Clone)]
@@ -81,24 +85,25 @@ pub fn resolve_host_auth(host: &Host, vault: &VaultManager) -> CoreResult<Resolv
             }
         }
         AuthRef::ExternalKeyFile { path } => load_key_from_file(Path::new(path), None),
-        AuthRef::AgentOrDefault => {
-            // Try common default user key files if no explicit vault secret is bound.
-            if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-                for candidate in ["id_ed25519", "id_ecdsa", "id_rsa"] {
-                    let p = Path::new(&home).join(".ssh").join(candidate);
-                    if p.is_file() {
-                        if let Ok(auth) = load_key_from_file(&p, None) {
-                            return Ok(auth);
-                        }
-                    }
+        AuthRef::AgentOrDefault => resolve_default_local_key_auth(&host.name),
+    }
+}
+
+pub(crate) fn resolve_default_local_key_auth(host_label: &str) -> CoreResult<ResolvedAuth> {
+    // Try common default user key files if no explicit vault secret is bound.
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        for candidate in ["id_ed25519", "id_ecdsa", "id_rsa"] {
+            let p = Path::new(&home).join(".ssh").join(candidate);
+            if p.is_file() {
+                if let Ok(auth) = load_key_from_file(&p, None) {
+                    return Ok(auth);
                 }
             }
-            Err(CoreError::Ssh(format!(
-                "no credential bound for host '{}'; enroll a key or bind a vault secret",
-                host.name
-            )))
         }
     }
+    Err(CoreError::Ssh(format!(
+        "no credential bound for host '{host_label}'; enroll a key or bind a vault secret"
+    )))
 }
 
 fn load_key_from_file(path: &Path, passphrase: Option<&str>) -> CoreResult<ResolvedAuth> {
@@ -137,6 +142,7 @@ pub struct SshSessionPool {
     sessions: Mutex<HashMap<HostId, Arc<PooledSession>>>,
     sftp_slots: Mutex<HashMap<HostId, Arc<Mutex<Option<crate::sftp::client::SftpClient>>>>>,
     sftp_modes: Mutex<HashMap<HostId, SftpTransportMode>>,
+    jump_resolver: std::sync::RwLock<Option<Arc<dyn JumpResolver>>>,
     keepalive: std::sync::RwLock<(u64, u32)>,
     idle_timeout_secs: AtomicU64,
     reuse_hits: AtomicU64,
@@ -150,6 +156,7 @@ impl Default for SshSessionPool {
             sessions: Mutex::new(HashMap::new()),
             sftp_slots: Mutex::new(HashMap::new()),
             sftp_modes: Mutex::new(HashMap::new()),
+            jump_resolver: std::sync::RwLock::new(None),
             keepalive: std::sync::RwLock::new((20, 3)),
             // 5-minute idle TTL keeps multi-turn AI/IDE sessions feeling local without hogging sockets.
             idle_timeout_secs: AtomicU64::new(300),
@@ -163,6 +170,202 @@ impl Default for SshSessionPool {
 impl SshSessionPool {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_jump_resolver(&self, resolver: Arc<dyn JumpResolver>) {
+        if let Ok(mut guard) = self.jump_resolver.write() {
+            *guard = Some(resolver);
+        }
+    }
+
+    fn jump_resolver(&self) -> Option<Arc<dyn JumpResolver>> {
+        self.jump_resolver.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Selects the best reachable endpoint for `host`, transparently probing through
+    /// `host.proxy_jump` via `direct-tcpip` when a jump chain is configured.
+    pub async fn select_endpoint(&self, host: &Host, timeout: Option<Duration>) -> EndpointSelection {
+        if !host_has_proxy_jump(host) {
+            return select_endpoint_direct(host, timeout).await;
+        }
+        let eff_timeout = timeout.unwrap_or(Duration::from_millis(2500));
+        let Some(resolver) = self.jump_resolver() else {
+            return select_endpoint_direct(host, timeout).await;
+        };
+        let (ka_interval, ka_max, idle_secs) = self.keepalive_settings();
+        match resolver.resolve_hops(host, eff_timeout).await {
+            Ok(hops) if !hops.is_empty() => match probe_endpoints_via_jumps(
+                host,
+                &hops,
+                eff_timeout,
+                ka_interval,
+                ka_max,
+                idle_secs,
+            )
+            .await
+            {
+                Ok(sel) => sel,
+                Err(err) => failed_jump_selection(host, err.to_string()),
+            },
+            Ok(_) => select_endpoint_direct(host, timeout).await,
+            Err(err) => failed_jump_selection(host, err.to_string()),
+        }
+    }
+
+    /// Opens an unauthenticated SSH transport handshake to `(address, port)` for `host`,
+    /// tunneling over `host.proxy_jump` whenever configured.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn open_handshake_for_host(
+        &self,
+        host: &Host,
+        address: &str,
+        port: u16,
+        expected_fingerprint: Option<String>,
+        trust_new_fingerprint: bool,
+        timeout: Duration,
+    ) -> CoreResult<(
+        Handle<PorticoClientHandler>,
+        Arc<std::sync::Mutex<Option<String>>>,
+    )> {
+        let (ka_interval, ka_max, idle_secs) = self.keepalive_settings();
+        if host_has_proxy_jump(host) {
+            if let Some(resolver) = self.jump_resolver() {
+                let hops = resolver.resolve_hops(host, timeout).await?;
+                if !hops.is_empty() {
+                    let stream = open_jump_stream(
+                        &hops,
+                        address,
+                        port,
+                        timeout,
+                        ka_interval,
+                        ka_max,
+                        idle_secs,
+                    )
+                    .await?;
+                    return open_ssh_handshake_on_stream(
+                        &host.name,
+                        expected_fingerprint,
+                        trust_new_fingerprint,
+                        stream,
+                        timeout,
+                        ka_interval,
+                        ka_max,
+                        idle_secs,
+                    )
+                    .await;
+                }
+            }
+        }
+        open_ssh_handshake(
+            &host.name,
+            address,
+            port,
+            expected_fingerprint,
+            trust_new_fingerprint,
+            timeout,
+            ka_interval,
+            ka_max,
+            idle_secs,
+        )
+        .await
+    }
+
+    /// Opens and authenticates a dedicated SSH session with a custom `russh::client::Handler`
+    /// (used e.g. for remote port forwarding `-R`), transparently honoring `host.proxy_jump`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect_custom_handler_for_host<H>(
+        &self,
+        host: &Host,
+        address: &str,
+        port: u16,
+        auth: &ResolvedAuth,
+        handler: H,
+        timeout: Duration,
+    ) -> CoreResult<Handle<H>>
+    where
+        H: client::Handler<Error = russh::Error> + Send + 'static,
+    {
+        let (ka_interval, ka_max, idle_secs) = self.keepalive_settings();
+        let config = build_client_config(ka_interval, ka_max, idle_secs);
+        let mut handle = if host_has_proxy_jump(host) {
+            if let Some(resolver) = self.jump_resolver() {
+                let hops = resolver.resolve_hops(host, timeout).await?;
+                if !hops.is_empty() {
+                    let stream = open_jump_stream(
+                        &hops,
+                        address,
+                        port,
+                        timeout,
+                        ka_interval,
+                        ka_max,
+                        idle_secs,
+                    )
+                    .await?;
+                    tokio::time::timeout(timeout, client::connect_stream(config, stream, handler))
+                        .await
+                        .map_err(|_| CoreError::Ssh("SSH handshake timed out".into()))?
+                        .map_err(|e| CoreError::Ssh(format!("SSH connection failed: {e}")))?
+                } else {
+                    let addr = format_host_port(address, port);
+                    tokio::time::timeout(timeout, client::connect(config, addr, handler))
+                        .await
+                        .map_err(|_| CoreError::Ssh("SSH handshake timed out".into()))?
+                        .map_err(|e| CoreError::Ssh(format!("SSH connection failed: {e}")))?
+                }
+            } else {
+                let addr = format_host_port(address, port);
+                tokio::time::timeout(timeout, client::connect(config, addr, handler))
+                    .await
+                    .map_err(|_| CoreError::Ssh("SSH handshake timed out".into()))?
+                    .map_err(|e| CoreError::Ssh(format!("SSH connection failed: {e}")))?
+            }
+        } else {
+            let addr = format_host_port(address, port);
+            tokio::time::timeout(timeout, client::connect(config, addr, handler))
+                .await
+                .map_err(|_| CoreError::Ssh("SSH handshake timed out".into()))?
+                .map_err(|e| CoreError::Ssh(format!("SSH connection failed: {e}")))?
+        };
+
+        authenticate_generic_handle(&mut handle, &host.name, &host.username, auth, timeout).await?;
+        Ok(handle)
+    }
+
+    /// One-shot authenticated command execution honoring `host.proxy_jump`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect_and_exec_for_host(
+        &self,
+        host: &Host,
+        address: &str,
+        port: u16,
+        auth: &ResolvedAuth,
+        expected_fingerprint: Option<String>,
+        trust_new_fingerprint: bool,
+        command: &str,
+        timeout: Duration,
+    ) -> CoreResult<(ExecOutput, String)> {
+        let (mut handle, observed) = self
+            .open_handshake_for_host(
+                host,
+                address,
+                port,
+                expected_fingerprint,
+                trust_new_fingerprint,
+                timeout,
+            )
+            .await?;
+        authenticate_handle(&mut handle, &host.name, address, port, &host.username, auth, timeout)
+            .await?;
+        let fp = observed
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_default();
+        let output = run_exec_on_handle(&handle, command, timeout).await?;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        Ok((output, fp))
     }
 
     pub fn set_keepalive(&self, interval_secs: u64, count_max: u32) {
@@ -213,27 +416,16 @@ impl SshSessionPool {
         if let Some(pooled) = self.get_cached(host.id, endpoint_id).await {
             return Ok(pooled);
         }
-        let (ka_interval, ka_max) = self
-            .keepalive
-            .read()
-            .map(|g| *g)
-            .unwrap_or((20, 3));
-        let idle_secs = self.idle_timeout_secs();
-
-        let (handle, fingerprint) = connect_ssh(
-            &host.name,
-            address,
-            port,
-            &host.username,
-            auth,
-            host.fingerprint.clone(),
-            true,
-            timeout,
-            ka_interval,
-            ka_max,
-            idle_secs,
-        )
-        .await?;
+        let (mut handle, observed) = self
+            .open_handshake_for_host(host, address, port, host.fingerprint.clone(), true, timeout)
+            .await?;
+        authenticate_handle(&mut handle, &host.name, address, port, &host.username, auth, timeout)
+            .await?;
+        let fingerprint = observed
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_default();
 
         let pooled = Arc::new(PooledSession {
             endpoint_id,
@@ -401,39 +593,15 @@ impl SshSessionPool {
             self.evict(host.id).await;
         }
 
-        let (ka_interval, ka_max) = self
-            .keepalive
-            .read()
-            .map(|g| *g)
-            .unwrap_or((20, 3));
-
-        let (handle, fingerprint) = connect_ssh(
-            &host.name,
-            address,
-            port,
-            &host.username,
-            auth,
-            host.fingerprint.clone(),
-            true,
-            timeout,
-            ka_interval,
-            ka_max,
-            self.idle_timeout_secs(),
-        )
-        .await?;
-
+        let pooled = self
+            .get_or_connect(host, endpoint_id, address, port, auth, timeout)
+            .await?;
+        let handle = pooled.handle.lock().await;
         let channel = tokio::time::timeout(timeout, handle.channel_open_session())
             .await
             .map_err(|_| CoreError::Ssh("opening SSH session channel timed out".into()))?
             .map_err(|e| CoreError::Ssh(format!("channel open failed: {e}")))?;
-
-        let pooled = Arc::new(PooledSession {
-            endpoint_id,
-            fingerprint: fingerprint.clone(),
-            handle: Arc::new(Mutex::new(handle)),
-        });
-        self.sessions.lock().await.insert(host.id, pooled);
-        Ok((channel, fingerprint))
+        Ok((channel, pooled.fingerprint.clone()))
     }
 
     /// Zero-probe fast path: if an authenticated SSH session is already warm for `host_id`,
@@ -565,21 +733,36 @@ pub async fn connect_and_exec(
     Ok((output, fp))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn open_ssh_handshake(
-    host_name: &str,
-    address: &str,
-    port: u16,
-    expected_fingerprint: Option<String>,
-    trust_new_fingerprint: bool,
-    timeout: Duration,
+fn failed_jump_selection(host: &Host, err: String) -> EndpointSelection {
+    let candidates = host
+        .endpoints
+        .iter()
+        .map(|ep| EndpointProbeResult {
+            endpoint_id: ep.id,
+            label: ep.label.clone(),
+            address: ep.address.clone(),
+            port: ep.port,
+            priority: ep.priority,
+            locked: ep.locked,
+            reachable: false,
+            rtt_ms: None,
+            ssh_banner: None,
+            error: Some(err.clone()),
+        })
+        .collect();
+    EndpointSelection {
+        host_id: host.id,
+        host_name: host.name.clone(),
+        selected: None,
+        candidates,
+    }
+}
+
+fn build_client_config(
     keepalive_interval_secs: u64,
     keepalive_count_max: u32,
     idle_timeout_secs: u64,
-) -> CoreResult<(
-    Handle<PorticoClientHandler>,
-    Arc<std::sync::Mutex<Option<String>>>,
-)> {
+) -> Arc<client::Config> {
     let mut config = client::Config::default();
     config.inactivity_timeout = Some(Duration::from_secs(idle_timeout_secs.clamp(30, 3600)));
     if keepalive_interval_secs > 0 {
@@ -588,7 +771,27 @@ pub(crate) async fn open_ssh_handshake(
     } else {
         config.keepalive_interval = None;
     }
+    Arc::new(config)
+}
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn open_ssh_handshake_on_stream<S>(
+    host_name: &str,
+    expected_fingerprint: Option<String>,
+    trust_new_fingerprint: bool,
+    stream: S,
+    timeout: Duration,
+    keepalive_interval_secs: u64,
+    keepalive_count_max: u32,
+    idle_timeout_secs: u64,
+) -> CoreResult<(
+    Handle<PorticoClientHandler>,
+    Arc<std::sync::Mutex<Option<String>>>,
+)>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let config = build_client_config(keepalive_interval_secs, keepalive_count_max, idle_timeout_secs);
     let observed = Arc::new(std::sync::Mutex::new(None));
     let handler = PorticoClientHandler {
         host_name: host_name.to_string(),
@@ -597,8 +800,7 @@ pub(crate) async fn open_ssh_handshake(
         trust_new_fingerprint,
     };
 
-    let addr = format_host_port(address, port);
-    let handle = tokio::time::timeout(timeout, client::connect(Arc::new(config), addr, handler))
+    let handle = tokio::time::timeout(timeout, client::connect_stream(config, stream, handler))
         .await
         .map_err(|_| {
             CoreError::Ssh(format!(
@@ -626,7 +828,97 @@ pub(crate) async fn open_ssh_handshake(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn connect_ssh(
+pub(crate) async fn open_ssh_handshake(
+    host_name: &str,
+    address: &str,
+    port: u16,
+    expected_fingerprint: Option<String>,
+    trust_new_fingerprint: bool,
+    timeout: Duration,
+    keepalive_interval_secs: u64,
+    keepalive_count_max: u32,
+    idle_timeout_secs: u64,
+) -> CoreResult<(
+    Handle<PorticoClientHandler>,
+    Arc<std::sync::Mutex<Option<String>>>,
+)> {
+    let config = build_client_config(keepalive_interval_secs, keepalive_count_max, idle_timeout_secs);
+    let observed = Arc::new(std::sync::Mutex::new(None));
+    let handler = PorticoClientHandler {
+        host_name: host_name.to_string(),
+        expected_fingerprint: expected_fingerprint.clone(),
+        observed_fingerprint: Arc::clone(&observed),
+        trust_new_fingerprint,
+    };
+
+    let addr = format_host_port(address, port);
+    let handle = tokio::time::timeout(timeout, client::connect(config, addr, handler))
+        .await
+        .map_err(|_| {
+            CoreError::Ssh(format!(
+                "SSH handshake timed out after {}ms",
+                timeout.as_millis()
+            ))
+        })?
+        .map_err(|err| {
+            if let (Some(expected), Some(actual)) = (
+                expected_fingerprint.clone(),
+                observed.lock().ok().and_then(|g| g.clone()),
+            ) {
+                if expected != actual {
+                    return CoreError::FingerprintMismatch {
+                        host: host_name.to_string(),
+                        expected,
+                        actual,
+                    };
+                }
+            }
+            CoreError::Ssh(format!("SSH connection failed: {err}"))
+        })?;
+
+    Ok((handle, observed))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn connect_ssh_over_stream<S>(
+    host_name: &str,
+    address: &str,
+    port: u16,
+    username: &str,
+    auth: &ResolvedAuth,
+    expected_fingerprint: Option<String>,
+    trust_new_fingerprint: bool,
+    stream: S,
+    timeout: Duration,
+    keepalive_interval_secs: u64,
+    keepalive_count_max: u32,
+    idle_timeout_secs: u64,
+) -> CoreResult<(Handle<PorticoClientHandler>, String)>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut handle, observed) = open_ssh_handshake_on_stream(
+        host_name,
+        expected_fingerprint,
+        trust_new_fingerprint,
+        stream,
+        timeout,
+        keepalive_interval_secs,
+        keepalive_count_max,
+        idle_timeout_secs,
+    )
+    .await?;
+    authenticate_handle(&mut handle, host_name, address, port, username, auth, timeout).await?;
+    let fp = observed
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_default();
+    Ok((handle, fp))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn connect_ssh(
     host_name: &str,
     address: &str,
     port: u16,
@@ -651,19 +943,82 @@ async fn connect_ssh(
         idle_timeout_secs,
     )
     .await?;
+    authenticate_handle(&mut handle, host_name, address, port, username, auth, timeout).await?;
+    let fp = observed
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_default();
+    Ok((handle, fp))
+}
 
+async fn authenticate_generic_handle<H>(
+    handle: &mut Handle<H>,
+    host_name: &str,
+    username: &str,
+    auth: &ResolvedAuth,
+    timeout: Duration,
+) -> CoreResult<()>
+where
+    H: client::Handler + Send + 'static,
+{
+    match auth {
+        ResolvedAuth::Password(pw) => {
+            let pw = pw.trim_end_matches(['\r', '\n']);
+            let res = tokio::time::timeout(timeout, handle.authenticate_password(username, pw))
+                .await
+                .map_err(|_| CoreError::Ssh("password authentication timed out".into()))?
+                .map_err(|e| CoreError::Ssh(format!("password auth error: {e}")))?;
+            if !res.success() {
+                return Err(CoreError::Ssh(format!(
+                    "authentication rejected by remote host '{host_name}' for user '{username}'"
+                )));
+            }
+            Ok(())
+        }
+        ResolvedAuth::PrivateKey(key) => {
+            let hash_alg = match key.algorithm() {
+                russh::keys::Algorithm::Rsa { .. } => handle
+                    .best_supported_rsa_hash()
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten(),
+                _ => None,
+            };
+            let key_with_alg = PrivateKeyWithHashAlg::new(Arc::clone(key), hash_alg);
+            let res = tokio::time::timeout(
+                timeout,
+                handle.authenticate_publickey(username, key_with_alg),
+            )
+            .await
+            .map_err(|_| CoreError::Ssh("publickey authentication timed out".into()))?
+            .map_err(|e| CoreError::Ssh(format!("publickey auth error: {e}")))?;
+            if !res.success() {
+                return Err(CoreError::Ssh(format!(
+                    "authentication rejected by remote host '{host_name}' for user '{username}'"
+                )));
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn authenticate_handle(
+    handle: &mut Handle<PorticoClientHandler>,
+    host_name: &str,
+    address: &str,
+    port: u16,
+    username: &str,
+    auth: &ResolvedAuth,
+    timeout: Duration,
+) -> CoreResult<()> {
     match auth {
         ResolvedAuth::Password(pw) => {
             authenticate_password_or_kbd_interactive(
-                &mut handle,
-                host_name,
-                address,
-                port,
-                username,
-                pw,
-                timeout,
+                handle, host_name, address, port, username, pw, timeout,
             )
-            .await?;
+            .await
         }
         ResolvedAuth::PrivateKey(key) => {
             let hash_alg = match key.algorithm() {
@@ -688,15 +1043,9 @@ async fn connect_ssh(
                     "authentication rejected by remote host '{host_name}' for user '{username}'"
                 )));
             }
+            Ok(())
         }
     }
-
-    let fp = observed
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .unwrap_or_default();
-    Ok((handle, fp))
 }
 
 /// Authenticates with SSH `password`, automatically falling back to `keyboard-interactive`
