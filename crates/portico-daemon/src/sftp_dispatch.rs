@@ -320,17 +320,20 @@ async fn dispatch_inner(
                 local_dir: String,
                 #[serde(default)]
                 conflict_policy: TransferConflictPolicy,
+                #[serde(default)]
+                scp_semantics: bool,
             }
             let p: P = parse(params)?;
             let (host, auth) = lookup_host_and_auth(state, &p.host).await?;
             let job = state
                 .transfers
-                .start_download(
+                .start_download_with_options(
                     host,
                     auth,
                     p.remote_path,
                     PathBuf::from(p.local_dir),
                     p.conflict_policy,
+                    p.scp_semantics,
                     Arc::clone(&state.ssh_pool),
                 )
                 .await?;

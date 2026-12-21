@@ -17,6 +17,54 @@ use crate::{CoreError, CoreResult};
 
 const MAX_SAMPLES_PER_METHOD: usize = 256;
 const SLOW_RPC_THRESHOLD_MS: u64 = 1_000;
+const SLOW_SSH_RPC_THRESHOLD_MS: u64 = 5_000;
+const SLOW_REMOTE_EXEC_THRESHOLD_MS: u64 = 60_000;
+
+fn slow_rpc_threshold_ms(method: &str) -> u64 {
+    if matches!(
+        method,
+        "ai.exec"
+            | "exec.run"
+            | "ai.run_atomic"
+            | "cmd.run"
+            | "remote.sync"
+            | "remote.cp"
+            | "ai.host_inspect"
+            | "host.inspect"
+            | "ai.overview"
+            | "fleet.overview"
+            | "ai.service_status"
+            | "host.service"
+            | "ai.fs_search"
+            | "remote.fs_search"
+            | "ai.repo_status"
+            | "remote.repo_status"
+    ) {
+        SLOW_REMOTE_EXEC_THRESHOLD_MS
+    } else if method.starts_with("sftp.")
+        || method.starts_with("docker.")
+        || method.starts_with("ai.fs_")
+        || method.starts_with("remote.fs_")
+        || method.starts_with("host.services")
+        || method.starts_with("remote.services")
+        || method == "host.probe"
+    {
+        SLOW_SSH_RPC_THRESHOLD_MS
+    } else {
+        SLOW_RPC_THRESHOLD_MS
+    }
+}
+
+fn is_remote_agent_method(method: &str) -> bool {
+    method.starts_with("ai.")
+        || method.starts_with("exec.")
+        || method.starts_with("remote.")
+        || method.starts_with("fleet.")
+        || matches!(
+            method,
+            "host.inspect" | "host.service" | "cmd.run" | "tunnel.open" | "tunnel.list" | "tunnel.close"
+        )
+}
 const LOG_CHANNEL_CAPACITY: usize = 512;
 const MAX_DAILY_LOG_BYTES: u64 = 10 * 1024 * 1024; // 10 MiB per day cap
 const LOG_RETENTION_DAYS: i64 = 14;
@@ -220,7 +268,7 @@ impl TelemetryHub {
         }
 
         let is_err = error_code.is_some();
-        let is_slow = duration_ms >= SLOW_RPC_THRESHOLD_MS;
+        let is_slow = duration_ms >= slow_rpc_threshold_ms(method);
         let mut verbose_enabled = false;
 
         if let Ok(mut g) = self.inner.lock() {
@@ -256,7 +304,7 @@ impl TelemetryHub {
             m.latency.p50_ms = p50;
             m.latency.p95_ms = p95;
 
-            if method.starts_with("ai.")
+            if is_remote_agent_method(method)
                 && !matches!(
                     method,
                     "ai.session_register"
@@ -277,7 +325,10 @@ impl TelemetryHub {
                 let h = g.today.hosts.entry(host_name.to_string()).or_default();
                 if matches!(method, "host.connect_plan" | "host.launch_terminal") {
                     h.connects = h.connects.saturating_add(1);
-                } else if matches!(method, "ai.exec" | "ai.run_atomic") {
+                } else if matches!(
+                    method,
+                    "ai.exec" | "exec.run" | "ai.run_atomic" | "cmd.run" | "remote.sync" | "remote.cp"
+                ) {
                     h.execs = h.execs.saturating_add(1);
                     if is_err {
                         h.exec_errors = h.exec_errors.saturating_add(1);
@@ -304,7 +355,7 @@ impl TelemetryHub {
                     "info"
                 }
                 .into(),
-                category: if method.starts_with("ai.") || method.starts_with("approval.") {
+                category: if is_remote_agent_method(method) || method.starts_with("approval.") {
                     "ai"
                 } else {
                     "rpc"
@@ -969,7 +1020,8 @@ mod tests {
         let logs_dir = dir.path().join("logs");
 
         let hub = TelemetryHub::open(stats_dir.clone(), logs_dir.clone()).unwrap();
-        hub.record_rpc("host.snapshot", 45, Some("macmini"), None, None, None);
+        // Local RPC over 1000ms counts as slow; 1250ms remote ai.exec is normal and must NOT.
+        hub.record_rpc("host.snapshot", 1_250, Some("macmini"), None, None, None);
         hub.record_rpc("ai.exec", 1_250, Some("mt6000"), Some("codex"), None, None);
         hub.record_rpc(
             "ai.exec",
@@ -1070,5 +1122,15 @@ mod tests {
         let truncated = sanitize_detail(&long_zh);
         assert!(truncated.ends_with('…'));
         assert!(truncated.len() <= 216);
+    }
+
+    #[test]
+    fn slow_rpc_threshold_distinguishes_remote_exec_from_local_rpc() {
+        assert_eq!(slow_rpc_threshold_ms("host.list"), SLOW_RPC_THRESHOLD_MS);
+        assert_eq!(slow_rpc_threshold_ms("sftp.list"), SLOW_SSH_RPC_THRESHOLD_MS);
+        assert_eq!(slow_rpc_threshold_ms("ai.exec"), SLOW_REMOTE_EXEC_THRESHOLD_MS);
+        assert_eq!(slow_rpc_threshold_ms("exec.run"), SLOW_REMOTE_EXEC_THRESHOLD_MS);
+        assert_eq!(slow_rpc_threshold_ms("remote.sync"), SLOW_REMOTE_EXEC_THRESHOLD_MS);
+        assert_eq!(slow_rpc_threshold_ms("remote.cp"), SLOW_REMOTE_EXEC_THRESHOLD_MS);
     }
 }

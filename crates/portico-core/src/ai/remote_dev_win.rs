@@ -19,10 +19,17 @@ pub fn encode_powershell(ps_body: &str) -> String {
 
 /// Encodes a user/agent command for Windows PowerShell without suppressing command errors
 /// (`$ErrorActionPreference` stays default so real stderr failures surface cleanly instead of
-/// returning silent exit=1 with 0 lines), while forcing `-OutputFormat Text` and UTF-8 output.
+/// returning silent exit=1 with 0 lines, and native `cargo`/`git` stderr is never promoted to a
+/// terminating error), while forcing `-OutputFormat Text`, UTF-8 output, and propagating unhandled
+/// PowerShell/.NET exceptions as a non-zero exit code without tripping `-ErrorAction SilentlyContinue`.
 pub fn encode_powershell_user_command(ps_body: &str) -> String {
     let full = format!(
-        "$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; {ps_body}"
+        "$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $LASTEXITCODE=0\n\
+         {ps_body}\n\
+         if (-not $?) {{ \
+           if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }} \
+           elseif ($ErrorActionPreference -notin @('SilentlyContinue','Ignore') -and $Error.Count -gt 0 -and (-not $Error[0].InvocationInfo -or $Error[0].InvocationInfo.BoundParameters['ErrorAction'] -notin @('SilentlyContinue','Ignore'))) {{ exit 1 }} \
+         }}"
     );
     let utf16: Vec<u8> = full.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     let encoded = B64.encode(utf16);
@@ -383,7 +390,7 @@ mod tests {
 
     #[test]
     fn user_command_wrapper_does_not_suppress_errors() {
-        let wrapped = wrap_win_command_with_context("Get-Item C:\\missing", None, None);
+        let wrapped = wrap_win_command_with_context("Get-Item C:\\missing # comment", None, None);
         let b64 = wrapped
             .strip_prefix("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ")
             .expect("expected OutputFormat Text EncodedCommand prefix");
@@ -394,7 +401,9 @@ mod tests {
             .collect();
         let decoded = String::from_utf16(&u16s).unwrap();
         assert!(!decoded.contains("ErrorActionPreference='SilentlyContinue'"));
-        assert!(decoded.contains("Get-Item C:\\missing"));
+        assert!(decoded.contains("Get-Item C:\\missing # comment\nif (-not $?)"));
+        assert!(decoded.contains("BoundParameters['ErrorAction']"));
+        assert!(decoded.contains("exit 1"));
     }
 
     #[test]
