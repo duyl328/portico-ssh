@@ -527,13 +527,17 @@ struct HostSecurityPolicySection: View {
         do {
             if draft.hasPolicyChanges(comparedTo: currentMetadata) {
                 let effectiveTouchId = draft.tier == .readOnly ? false : draft.touchIdSudoEnabled
+                let countdownPatch: UInt64?? =
+                    parsedCountdown == currentMetadata.security_policy.countdown_secs
+                        ? nil
+                        : .some(parsedCountdown)
                 _ = try await store.updateHostSecurityPolicy(
                     host: host.id,
                     tier: draft.tier,
                     allowedWritePaths: draft.allowedWritePaths,
                     denyPaths: draft.denyPaths,
                     touchIdSudoEnabled: effectiveTouchId,
-                    countdownSecs: .some(parsedCountdown)
+                    countdownSecs: countdownPatch
                 )
             }
             if draft.hasTransportChanges(comparedTo: currentMetadata) {

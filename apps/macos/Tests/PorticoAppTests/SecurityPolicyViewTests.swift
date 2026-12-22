@@ -161,12 +161,33 @@ final class SecurityPolicyViewTests: XCTestCase {
 
         store.securityPolicyState.rpcInterceptor = { method, params in
             recordedMethods.append(method)
+            if !params.isEmpty {
+                XCTAssertTrue(
+                    JSONSerialization.isValidJSONObject(params),
+                    "RPC params for \(method) must be a valid JSONSerialization object"
+                )
+                _ = try JSONSerialization.data(withJSONObject: params, options: [])
+            }
             switch method {
             case "host.security_policy.set":
                 let tierRaw = params["tier"] as? String ?? latestMeta.tier.rawValue
                 let allowed = params["allowed_write_paths"] as? [String] ?? latestMeta.security_policy.allowed_write_paths
                 let denied = params["deny_paths"] as? [String] ?? latestMeta.security_policy.deny_paths
                 let touchId = params["touch_id_sudo_enabled"] as? Bool ?? latestMeta.security_policy.touch_id_sudo_enabled
+                let nextCountdown: UInt64?
+                if let rawCountdown = params["countdown_secs"] {
+                    if rawCountdown is NSNull {
+                        nextCountdown = nil
+                    } else if let u = rawCountdown as? UInt64 {
+                        nextCountdown = u
+                    } else if let n = rawCountdown as? NSNumber {
+                        nextCountdown = n.uint64Value
+                    } else {
+                        nextCountdown = latestMeta.security_policy.countdown_secs
+                    }
+                } else {
+                    nextCountdown = latestMeta.security_policy.countdown_secs
+                }
                 latestMeta = HostSecurityMetadata(
                     id: host.id,
                     tier: HostTier(rawValue: tierRaw) ?? .dev,
@@ -175,7 +196,7 @@ final class SecurityPolicyViewTests: XCTestCase {
                         allowed_write_paths: allowed,
                         deny_paths: denied,
                         touch_id_sudo_enabled: touchId,
-                        countdown_secs: nil
+                        countdown_secs: nextCountdown
                     )
                 )
                 return try encoder.encode(latestMeta)
@@ -230,18 +251,37 @@ final class SecurityPolicyViewTests: XCTestCase {
             }
         }
 
-        // 1. Persist HostTier, paths & Touch ID sudo toggle.
+        // 1. Persist HostTier, paths, Touch ID sudo toggle & countdownSecs: .some(nil) (DEV/PROD/clear STG).
         let updatedPolicy = try await store.updateHostSecurityPolicy(
             host: host.id,
             tier: draft.tier,
             allowedWritePaths: draft.allowedWritePaths,
             denyPaths: draft.denyPaths,
-            touchIdSudoEnabled: draft.touchIdSudoEnabled
+            touchIdSudoEnabled: draft.touchIdSudoEnabled,
+            countdownSecs: .some(nil)
         )
         XCTAssertEqual(updatedPolicy.tier, .prod)
         XCTAssertEqual(updatedPolicy.security_policy.allowed_write_paths, ["/srv/app"])
         XCTAssertEqual(updatedPolicy.security_policy.deny_paths, ["/srv/app/.env"])
         XCTAssertTrue(updatedPolicy.security_policy.touch_id_sudo_enabled)
+        XCTAssertNil(updatedPolicy.security_policy.countdown_secs)
+
+        // 1b. Setting explicit STG countdown (25s) and clearing it back to nil via .some(nil)
+        // must both produce valid JSONSerialization payloads (NSNull instead of _SwiftValue).
+        let withCountdown = try await store.updateHostSecurityPolicy(
+            host: host.id,
+            tier: .staging,
+            countdownSecs: .some(25)
+        )
+        XCTAssertEqual(withCountdown.security_policy.countdown_secs, 25)
+
+        let clearedCountdown = try await store.updateHostSecurityPolicy(
+            host: host.id,
+            tier: .prod,
+            countdownSecs: .some(nil)
+        )
+        XCTAssertEqual(clearedCountdown.tier, .prod)
+        XCTAssertNil(clearedCountdown.security_policy.countdown_secs)
 
         // 2. Persist BastionShell transport mode via host.update.
         let updatedTransport = try await store.updateHostTransportMode(
