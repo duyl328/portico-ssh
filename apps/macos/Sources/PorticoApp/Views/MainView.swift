@@ -14,6 +14,7 @@ struct MainView: View {
     @State private var sidebarOpen = true
     @State private var escKeyMonitor: Any?
     @State private var hostingWindow: NSWindow?
+    @FocusState private var isSidebarSearchFocused: Bool
 
     private static let savedSidebarWidthKey = "portico.sidebarWidth"
     private static let defaultSidebarWidth: CGFloat = 212
@@ -27,6 +28,36 @@ struct MainView: View {
     @State private var sidebarDragStartWidth: CGFloat?
     @State private var sidebarResizeHovered = false
     private let titlebarHeight: CGFloat = 44
+
+    private var activeTerminalChrome: TerminalChromePalette {
+        TerminalChromePalette.resolve(theme: store.terminalColorTheme, appearance: store.appearanceMode)
+    }
+
+    private var onlineFilteredHosts: [Host] {
+        store.filteredHosts.filter { host in
+            guard let snap = store.snapshots[host.id] else { return false }
+            return snap.reachable && snap.error == nil
+        }
+    }
+
+    private var offlineFilteredHosts: [Host] {
+        store.filteredHosts.filter { host in
+            guard let snap = store.snapshots[host.id] else { return true }
+            return !(snap.reachable && snap.error == nil)
+        }
+    }
+
+    /// Show dedicated active-session rows only when the host device list isn't already showing them
+    /// (or when there are container / multi-tab sessions that need direct selection).
+    private var sidebarExtraSessions: [TerminalSession] {
+        if !shouldShowSidebarDevices {
+            return store.terminalSessions
+        }
+        return store.terminalSessions.filter { session in
+            store.containerDrawerSessionIds.contains(session.id)
+                || store.terminalSessions.filter { $0.host.id == session.host.id }.count > 1
+        }
+    }
 
     private var isShowingTerminal: Bool {
         store.fullScreenTerminalSession != nil
@@ -156,7 +187,11 @@ struct MainView: View {
                     .allowsHitTesting(!isShowingTerminal)
 
                     if isShowingTerminal {
-                        TerminalWorkspaceView(store: store, leadingTopInset: collapsedHeaderLeadingInset)
+                        TerminalWorkspaceView(
+                            store: store,
+                            nav: nav,
+                            leadingTopInset: collapsedHeaderLeadingInset
+                        )
                             .transition(
                                 .asymmetric(
                                     insertion: .move(edge: .bottom)
@@ -173,12 +208,12 @@ struct MainView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .background {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(PorticoTheme.workspaceBg)
-                        .shadow(color: Color.black.opacity(0.035), radius: 10, x: 0, y: 2)
+                        .fill(isShowingTerminal ? activeTerminalChrome.canvasBg : PorticoTheme.workspaceBg)
+                        .shadow(color: Color.black.opacity(isShowingTerminal && activeTerminalChrome.isDark ? 0.14 : 0.035), radius: 10, x: 0, y: 2)
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(PorticoTheme.workspaceBorder, lineWidth: 1)
+                        .strokeBorder(isShowingTerminal ? activeTerminalChrome.border : PorticoTheme.workspaceBorder, lineWidth: 1)
                 }
                 .padding(.top, 8)
                 .padding(.leading, sidebarOpen ? 0 : 8)
@@ -501,6 +536,39 @@ struct MainView: View {
                 }
             }
 
+            // 6. Pro Terminal shortcuts: ⌘F (search), ⌘D (split), ⌘E (SFTP drawer) when full-screen terminal is active
+            if store.fullScreenTerminalSession != nil && !hasPresentedSheet && mods == [.command] {
+                if keyChar == "f" {
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: .porticoToggleTerminalSearch, object: nil)
+                    }
+                    return nil
+                }
+                if keyChar == "d" {
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: .porticoToggleTerminalSplit, object: nil)
+                    }
+                    return nil
+                }
+                if keyChar == "e" {
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: .porticoToggleTerminalSftpDrawer, object: nil)
+                    }
+                    return nil
+                }
+            }
+
+            // 7. ⌘K -> Focus sidebar quick filter search box (opens sidebar if collapsed)
+            if keyChar == "k" && mods == [.command] && !hasPresentedSheet {
+                DispatchQueue.main.async {
+                    if !sidebarOpen {
+                        sidebarOpen = true
+                    }
+                    NotificationCenter.default.post(name: .porticoFocusSidebarSearch, object: nil)
+                }
+                return nil
+            }
+
             return event
         }
     }
@@ -508,6 +576,56 @@ struct MainView: View {
     // MARK: - Integrated Frameless Transparent Sidebar
     private var integratedSidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // Compact ⌘K Quick Filter Box
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+
+                TextField("搜索主机…", text: $store.searchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(PorticoTheme.textPrimary)
+                    .focused($isSidebarSearchFocused)
+
+                if !store.searchQuery.isEmpty {
+                    Button {
+                        store.searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text("⌘K")
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1.5)
+                        .background(PorticoTheme.navHover, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5.5)
+            .background(
+                PorticoTheme.cardBg.opacity(0.65),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
+                        isSidebarSearchFocused ? PorticoTheme.textTertiary.opacity(0.5) : PorticoTheme.divider,
+                        lineWidth: 1
+                    )
+            )
+            .padding(.horizontal, 10)
+            .padding(.top, 2)
+            .padding(.bottom, 8)
+            .onReceive(NotificationCenter.default.publisher(for: .porticoFocusSidebarSearch)) { _ in
+                isSidebarSearchFocused = true
+            }
+
             VStack(spacing: 2) {
                 ForEach(SidebarSection.primaryItems) { item in
                     let rowBadge: String? = {
@@ -542,21 +660,20 @@ struct MainView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.top, 4)
 
-            // Active Embedded Terminal Sessions + Quick Devices
+            // Active Sessions (deduplicated) + Clean Grouped Devices
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 4) {
-                    if !store.terminalSessions.isEmpty {
-                        Text("活跃终端（\(store.terminalSessions.count)）")
-                            .font(.system(size: 11, weight: .medium))
+                    if !sidebarExtraSessions.isEmpty {
+                        Text("活跃会话（\(sidebarExtraSessions.count)）")
+                            .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(PorticoTheme.textTertiary)
-                            .padding(.horizontal, 12)
-                            .padding(.top, 16)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 14)
                             .padding(.bottom, 2)
 
                         VStack(spacing: 2) {
-                            ForEach(store.terminalSessions) { session in
+                            ForEach(sidebarExtraSessions) { session in
                                 SidebarSessionRow(
                                     session: session,
                                     isSelected: store.fullScreenTerminalSessionId == session.id,
@@ -570,8 +687,8 @@ struct MainView: View {
                     if shouldShowSidebarDevices {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text("设备列表（\(store.filteredHosts.count)）")
-                                    .font(.system(size: 11, weight: .medium))
+                                Text("在线设备（\(onlineFilteredHosts.count)）")
+                                    .font(.system(size: 10.5, weight: .medium))
                                     .foregroundStyle(PorticoTheme.textTertiary)
                                 Spacer()
                                 if activeInspectedHost != nil {
@@ -589,31 +706,28 @@ struct MainView: View {
                                     .help("返回主机总览")
                                 }
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.top, 16)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 14)
                             .padding(.bottom, 2)
 
-                            VStack(spacing: 2) {
-                                ForEach(store.filteredHosts) { host in
-                                    QuickDeviceRow(
-                                        host: host,
-                                        snapshot: store.snapshots[host.id],
-                                        isSelected: !isShowingTerminal && nav.inspectingHostId == host.id,
-                                        hasActiveTerminal: !store.dockedSessions(for: host.id).isEmpty,
-                                        mergeTargets: store.hosts.filter { $0.id != host.id },
-                                        onInspect: {
-                                            nav.openInspector(for: host, tab: nav.hostDetailTab)
-                                        },
-                                        onConnect: {
-                                            Task { await store.launchTerminal(for: host, workingDir: host.profile.work_dir) }
-                                        },
-                                        onExternalConnect: {
-                                            Task { await store.launchExternalTerminal(for: host, workingDir: host.profile.work_dir) }
-                                        },
-                                        onMergeInto: { target in
-                                            Task { await store.mergeHosts(target: target, source: host) }
-                                        }
-                                    )
+                            VStack(spacing: 1.5) {
+                                ForEach(onlineFilteredHosts) { host in
+                                    sidebarDeviceRow(for: host)
+                                }
+                            }
+
+                            if !offlineFilteredHosts.isEmpty {
+                                Text("离线（\(offlineFilteredHosts.count)）")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(PorticoTheme.textTertiary.opacity(0.75))
+                                    .padding(.horizontal, 10)
+                                    .padding(.top, 10)
+                                    .padding(.bottom, 2)
+
+                                VStack(spacing: 1.5) {
+                                    ForEach(offlineFilteredHosts) { host in
+                                        sidebarDeviceRow(for: host)
+                                    }
                                 }
                             }
                         }
@@ -652,6 +766,37 @@ struct MainView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 2)
         }
+    }
+
+    @ViewBuilder
+    private func sidebarDeviceRow(for host: Host) -> some View {
+        let hostSession = store.terminalSessions.first(where: { $0.host.id == host.id })
+        let isTerminalFocused = isShowingTerminal && store.fullScreenTerminalSession?.host.id == host.id
+        let isDetailFocused = !isShowingTerminal && nav.inspectingHostId == host.id
+        QuickDeviceRow(
+            host: host,
+            snapshot: store.snapshots[host.id],
+            isSelected: isTerminalFocused || isDetailFocused,
+            hasActiveTerminal: hostSession != nil,
+            mergeTargets: store.hosts.filter { $0.id != host.id },
+            onInspect: {
+                if isShowingTerminal, let active = hostSession {
+                    store.selectFullScreenTerminalSession(active.id)
+                } else {
+                    store.fullScreenTerminalSessionId = nil
+                    nav.openInspector(for: host, tab: nav.hostDetailTab)
+                }
+            },
+            onConnect: {
+                Task { await store.launchTerminal(for: host, workingDir: host.profile.work_dir) }
+            },
+            onExternalConnect: {
+                Task { await store.launchExternalTerminal(for: host, workingDir: host.profile.work_dir) }
+            },
+            onMergeInto: { target in
+                Task { await store.mergeHosts(target: target, source: host) }
+            }
+        )
     }
 
     private var workspaceHeader: some View {
@@ -911,50 +1056,58 @@ private struct QuickDeviceRow: View {
         return snap.reachable && snap.error == nil
     }
 
-    private var dotColor: Color {
-        guard let snap = snapshot else { return PorticoTheme.textTertiary.opacity(0.45) }
-        if !snap.reachable || snap.error != nil { return PorticoTheme.warn }
-        if (snap.cpu_percent ?? 0) >= 85 { return PorticoTheme.warn }
-        return PorticoTheme.healthy
-    }
-
     var body: some View {
         Button(action: onInspect) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 6, height: 6)
-
+            HStack(spacing: 7) {
                 let osKind = DetectedOsKind.detect(host: host, snapshot: snapshot)
-                if osKind != .unknown {
-                    OsBadgeIcon(kind: osKind, size: 11.5)
-                }
+                OsBadgeIcon(kind: osKind, size: 12, monochrome: true)
+                    .opacity(online ? (isSelected ? 0.95 : 0.72) : 0.45)
 
                 Text(host.name)
                     .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(isSelected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                    .foregroundStyle(
+                        online
+                            ? (isSelected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                            : PorticoTheme.textTertiary
+                    )
                     .lineLimit(1)
 
                 if hasActiveTerminal {
-                    Image(systemName: "apple.terminal")
-                        .font(.system(size: 9))
-                        .foregroundStyle(PorticoTheme.healthy)
+                    Circle()
+                        .fill(PorticoTheme.healthy)
+                        .frame(width: 5.5, height: 5.5)
+                        .help("终端会话运行中")
                 }
 
                 Spacer(minLength: 4)
 
-                if let rtt = snapshot?.active_endpoint?.rtt_ms, online {
+                if isHovered && online {
+                    Button(action: onConnect) {
+                        Image(systemName: "apple.terminal")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(PorticoTheme.textSecondary)
+                            .frame(width: 20, height: 18)
+                            .background(PorticoTheme.navHover, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("打开内嵌终端")
+                } else if let rtt = snapshot?.active_endpoint?.rtt_ms, online {
                     Text("\(rtt)ms")
                         .font(PorticoTheme.monoSmall)
-                        .foregroundStyle(PorticoTheme.latencyColor(for: rtt))
+                        .foregroundStyle(PorticoTheme.textTertiary)
                 } else if snapshot != nil && !online {
                     Text(snapshot?.auth_guidance != nil ? "待认证" : "离线")
                         .font(.system(size: 10.5))
-                        .foregroundStyle(PorticoTheme.warn)
+                        .foregroundStyle(
+                            snapshot?.auth_guidance != nil
+                                ? PorticoTheme.warn
+                                : PorticoTheme.textTertiary.opacity(0.65)
+                        )
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5.5)
+            .opacity(online || isSelected ? 1.0 : 0.72)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(isSelected ? PorticoTheme.navActive : (isHovered ? PorticoTheme.navHover : Color.clear))
