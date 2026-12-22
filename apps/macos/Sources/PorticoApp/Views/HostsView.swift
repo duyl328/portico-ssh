@@ -92,6 +92,10 @@ struct VaultView: View {
                     .porticoCard(cornerRadius: 14, padding: 16)
                 }
 
+                if !store.hosts.isEmpty {
+                    HostSecurityTierRosterCard(store: store)
+                }
+
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
                         Text("已托管密钥（按主机隔离 SSH Agent 注入）")
@@ -187,12 +191,86 @@ struct VaultView: View {
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity, alignment: .center)
         }
+        .task {
+            await store.refreshHostSecurityMetadata()
+        }
     }
 
     private var vaultTitle: String {
         guard let st = store.vaultStatus else { return "正在连接本地守护进程..." }
         if !st.initialized { return "正在自动准备本地加密密钥库..." }
         return st.unlocked ? "本地加密密钥库已就绪 · \(st.secret_count) 条托管凭证" : "密钥库已锁定（内存密钥已清零）"
+    }
+}
+
+/// Compact host list displaying per-host `HostTierBadge` (`DEV`/`STG`/`PROD`/`HW`/`RO`) and security mode badges.
+struct HostSecurityTierRosterCard: View {
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("主机安全分级与授权概览")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+                Spacer()
+                Text("\(store.hosts.count) 台主机")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 11)
+
+            Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+
+            ForEach(Array(store.hosts.enumerated()), id: \.element.id) { idx, host in
+                let meta = store.hostSecurityMetadata(for: host.id)
+                let primaryAddr = store.snapshots[host.id]?.active_endpoint?.address
+                    ?? host.endpoints.first?.address ?? "-"
+                if idx > 0 {
+                    Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+                }
+                HStack(spacing: 10) {
+                    OsBadgeIcon(kind: DetectedOsKind.detect(host: host, snapshot: store.snapshots[host.id]), size: 13.5)
+
+                    Text(host.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(PorticoTheme.textPrimary)
+                        .lineLimit(1)
+
+                    HostTierBadge(tier: meta.tier, compact: true)
+
+                    if case .bastionShell = meta.transport_mode {
+                        Text("BastionShell")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(PorticoTheme.gpuRingFill)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(PorticoTheme.subBg, in: Capsule())
+                    }
+
+                    if meta.security_policy.touch_id_sudo_enabled && meta.tier != .readOnly {
+                        Text("Touch ID sudo")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(PorticoTheme.warn)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(PorticoTheme.warnSoft, in: Capsule())
+                    }
+
+                    Spacer(minLength: 6)
+
+                    Text("\(host.username)@\(primaryAddr) · \(host.auth.displayLabel)")
+                        .font(PorticoTheme.monoSmall)
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+            }
+        }
+        .porticoCard(cornerRadius: 16, padding: 0)
     }
 }
 
@@ -401,13 +479,19 @@ struct SecondarySectionView: View {
             .porticoCard(cornerRadius: 16, padding: 20)
 
             VStack(alignment: .leading, spacing: 10) {
-                Text("三级安全闸门策略")
+                Text("主机分级与四层安全闸门")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(PorticoTheme.textPrimary)
 
-                gateCard(title: "L1 只读白名单", desc: "快照、容器状态、日志尾自动放行", titleColor: PorticoTheme.textPrimary)
-                gateCard(title: "L2 受控变更", desc: "改配置 diff 预览 / 重启容器，气泡轻确认", titleColor: PorticoTheme.warn)
-                gateCard(title: "L3 高危与硬件拦截", desc: "标红目标设备名 + 完整指令，强确认或转交人工终端", titleColor: PorticoTheme.danger)
+                HStack(spacing: 5) {
+                    ForEach(HostTier.allCases) { tier in
+                        HostTierBadge(tier: tier, compact: true)
+                    }
+                }
+
+                gateCard(title: "L1 只读与白名单静默放行", desc: "快照、容器状态、日志尾与单机白名单自动放行", titleColor: PorticoTheme.healthy)
+                gateCard(title: "L2 分级渐进放行（DEV / STG / JIT）", desc: "DEV 静默、STG 倒计时可撤回、支持 15m JIT 免批与写频熔断", titleColor: PorticoTheme.warn)
+                gateCard(title: "L3 高危与 sudo 永不自动放行", desc: "标红主机分级与完整指令，强制人工确认、Touch ID sudo 或终端接管", titleColor: PorticoTheme.danger)
             }
             .frame(width: 280)
             .porticoCard(cornerRadius: 16, padding: 20)

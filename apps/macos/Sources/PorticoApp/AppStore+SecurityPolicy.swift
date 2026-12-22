@@ -123,7 +123,11 @@ extension AppStore {
             params["touch_id_sudo_enabled"] = touchIdSudoEnabled
         }
         if let countdownSecs {
-            params["countdown_secs"] = countdownSecs as Any
+            if let value = countdownSecs {
+                params["countdown_secs"] = value
+            } else {
+                params["countdown_secs"] = NSNull()
+            }
         }
         let updated: HostSecurityMetadata = try await callSecurityRpc("host.security_policy.set", params: params)
         securityPolicyState.hostSecurityById[updated.id] = updated

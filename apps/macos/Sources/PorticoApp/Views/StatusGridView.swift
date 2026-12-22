@@ -14,6 +14,9 @@ struct StatusGridView: View {
 
     var body: some View {
         overviewGridView
+            .task {
+                await store.refreshHostSecurityMetadata()
+            }
     }
 
     // MARK: - Mode 1: Multi-Column Card Grid or Compact List Overview
@@ -36,6 +39,7 @@ struct StatusGridView: View {
                                     ?? host.endpoints.first?.address ?? ""
                                 StatusHostCard(
                                     host: host,
+                                    tier: store.hostTier(for: host.id),
                                     snapshot: store.snapshots[host.id],
                                     isProbing: store.probingHostIds.contains(host.id),
                                     mergeTargets: store.hosts.filter { $0.id != host.id },
@@ -93,6 +97,7 @@ struct StatusGridView: View {
                                 }
                                 StatusHostListRow(
                                     host: host,
+                                    tier: store.hostTier(for: host.id),
                                     snapshot: store.snapshots[host.id],
                                     isProbing: store.probingHostIds.contains(host.id),
                                     mergeTargets: store.hosts.filter { $0.id != host.id },
@@ -292,6 +297,7 @@ struct StatusGridView: View {
 /// changes never force SwiftUI to re-evaluate unchanged cards).
 struct StatusHostCard: View {
     let host: Host
+    var tier: HostTier = .dev
     let snapshot: HostSnapshot?
     let isProbing: Bool
     var mergeTargets: [Host] = []
@@ -337,6 +343,8 @@ struct StatusHostCard: View {
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(PorticoTheme.textPrimary)
                                 .lineLimit(1)
+
+                            HostTierBadge(tier: tier, compact: true)
 
                             if let ep = snapshot?.active_endpoint, isConnected {
                                 let routePrefix = ep.label.lowercased() == "default" ? "" : "\(ep.label) "
@@ -587,6 +595,7 @@ struct StatusHostCard: View {
 /// Compact list row used when the unified Hosts view is switched to List mode.
 private struct StatusHostListRow: View {
     let host: Host
+    var tier: HostTier = .dev
     let snapshot: HostSnapshot?
     let isProbing: Bool
     var mergeTargets: [Host] = []
@@ -629,6 +638,8 @@ private struct StatusHostListRow: View {
                     Text(host.name)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(PorticoTheme.textPrimary)
+
+                    HostTierBadge(tier: tier, compact: true)
 
                     if let group = host.displayGroup {
                         Text(group)
