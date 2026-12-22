@@ -377,6 +377,11 @@ mod tests {
             source: Some("antigravity".into()),
             state: ApprovalState::Pending,
             created_at: Utc::now(),
+            host_tier: Default::default(),
+            effect: Default::default(),
+            countdown_secs: None,
+            matched_rule: None,
+            requires_touch_id: false,
         };
         let msg = format_prompt_message(&rec);
         assert!(msg.contains("5090"));
@@ -396,6 +401,11 @@ mod tests {
             source: Some("mcp".into()),
             state: ApprovalState::Pending,
             created_at: Utc::now(),
+            host_tier: Default::default(),
+            effect: Default::default(),
+            countdown_secs: None,
+            matched_rule: None,
+            requires_touch_id: false,
         };
         let (sudo_script, sudo_default) = build_windows_prompt_script(&sudo_rec);
         assert_eq!(sudo_default, "Button2");

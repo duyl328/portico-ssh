@@ -288,6 +288,9 @@ mod windows_tests {
             auth: Default::default(),
             proxy_jump: None,
             probe_policy: Default::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
         };
         let add_resp = rpc_call(&pipe, 2, "host.add", serde_json::to_value(add_input).unwrap()).await;
         let added: Host = serde_json::from_value(add_resp.result.unwrap()).unwrap();
@@ -365,6 +368,9 @@ mod tests {
             auth: Default::default(),
             proxy_jump: None,
             probe_policy: Default::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
         };
         let add_resp = rpc_call(&sock, 2, "host.add", serde_json::to_value(add_input).unwrap()).await;
         let added: Host = serde_json::from_value(add_resp.result.unwrap()).unwrap();

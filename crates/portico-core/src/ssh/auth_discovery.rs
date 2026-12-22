@@ -442,6 +442,9 @@ mod tests {
             proxy_jump: None,
             fingerprint: None,
             probe_policy: ProbePolicy::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
             created_at: now,
             updated_at: now,
         }

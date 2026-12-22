@@ -2,8 +2,10 @@ pub mod activity;
 pub mod compactor;
 pub mod native_prompt;
 pub mod policy;
+pub mod policy_matrix;
 pub mod remote_dev;
 pub mod remote_dev_win;
+pub mod sudo_exec;
 
 pub use activity::AiActivityTracker;
 pub use compactor::{
@@ -14,3 +16,12 @@ pub use native_prompt::{
     format_prompt_message, prompt_approval_native,
 };
 pub use policy::{ApprovalQueue, ApprovalWaitOutcome, PolicyEvaluation, classify_command};
+pub use policy_matrix::{
+    DEFAULT_COUNTDOWN_SECS, JitGrantRegistry, PolicyActionKind, PolicyContext, PolicyDecision,
+    check_write_path, default_tier_effect, evaluate_policy, extract_write_paths_from_command,
+    is_protected_system_path, normalize_posix_path, scope_matches_host,
+};
+pub use sudo_exec::{
+    SudoElevationMode, build_stdin_sudo_command, command_requires_sudo, redact_sensitive_text,
+    resolve_sudo_elevation_mode, strip_leading_sudo,
+};

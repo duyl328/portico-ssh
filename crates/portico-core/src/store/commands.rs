@@ -327,6 +327,8 @@ impl CommandStore {
             pattern: pat,
             risk_level,
             reason,
+            scope: Default::default(),
+            effect: None,
         };
         self.doc.policy_rules.push(rule.clone());
         self.save()?;

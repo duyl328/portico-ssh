@@ -227,6 +227,9 @@ async fn full_phase2_ai_overview_service_compaction_and_approval_flow() {
         auth: Default::default(),
         proxy_jump: None,
         probe_policy: Default::default(),
+        tier: Default::default(),
+        transport_mode: Default::default(),
+        security_policy: Default::default(),
     };
     assert!(rpc(&sock, 2, "host.add", serde_json::to_value(host_in).unwrap()).await.error.is_none());
     let enroll = EnrollKeyInput {

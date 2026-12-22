@@ -2,6 +2,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::{HostSecurityPolicy, HostTier, TransportMode};
+
 pub type HostId = Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -26,6 +28,12 @@ pub struct Host {
     pub fingerprint: Option<String>,
     #[serde(default)]
     pub probe_policy: ProbePolicy,
+    #[serde(default)]
+    pub tier: HostTier,
+    #[serde(default)]
+    pub transport_mode: TransportMode,
+    #[serde(default)]
+    pub security_policy: HostSecurityPolicy,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -164,6 +172,12 @@ pub struct CreateHostInput {
     pub proxy_jump: Option<String>,
     #[serde(default)]
     pub probe_policy: ProbePolicy,
+    #[serde(default)]
+    pub tier: HostTier,
+    #[serde(default)]
+    pub transport_mode: TransportMode,
+    #[serde(default)]
+    pub security_policy: HostSecurityPolicy,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -187,6 +201,12 @@ pub struct UpdateHostInput {
     pub work_dir: Option<String>,
     #[serde(default)]
     pub probe_policy: Option<ProbePolicy>,
+    #[serde(default)]
+    pub tier: Option<HostTier>,
+    #[serde(default)]
+    pub transport_mode: Option<TransportMode>,
+    #[serde(default)]
+    pub security_policy: Option<HostSecurityPolicy>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

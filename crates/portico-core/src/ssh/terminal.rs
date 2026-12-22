@@ -481,6 +481,9 @@ mod tests {
             proxy_jump: None,
             fingerprint: None,
             probe_policy: ProbePolicy::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
             created_at: now,
             updated_at: now,
         };
@@ -540,6 +543,9 @@ mod tests {
             proxy_jump: None,
             fingerprint: None,
             probe_policy: ProbePolicy::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
             created_at: now,
             updated_at: now,
         };
@@ -653,6 +659,9 @@ mod tests {
             proxy_jump: None,
             fingerprint: Some("SHA256:wWi7W4SJS8mmb3ttlo2ITnA7YjgCzSldsvsZlLq4d00".into()),
             probe_policy: ProbePolicy::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
             created_at: now,
             updated_at: now,
         };

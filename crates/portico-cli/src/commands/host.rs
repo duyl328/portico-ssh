@@ -183,6 +183,9 @@ pub async fn run(args: HostArgs, paths: &AppPaths, json_out: bool) -> CliResult<
                 auth,
                 proxy_jump,
                 probe_policy: ProbePolicy::default(),
+                tier: Default::default(),
+                transport_mode: Default::default(),
+                security_policy: Default::default(),
             };
 
             let host: Host = if use_daemon {

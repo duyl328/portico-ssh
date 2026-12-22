@@ -214,6 +214,9 @@ async fn e2e_socks5_dynamic_proxy_and_persistent_rules_across_restart() {
             auth: AuthRef::VaultSecret { secret_id },
             proxy_jump: None,
             probe_policy: Default::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
         })
         .unwrap(),
     )
