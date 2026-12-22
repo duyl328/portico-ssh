@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod auth_cascade;
 pub mod auth_discovery;
+pub mod bastion;
 pub mod client;
 pub mod client_auth;
 pub mod endpoint;
@@ -19,6 +20,12 @@ pub use auth_cascade::{
 pub use auth_discovery::{
     AuthCandidatePlan, AuthCascadeOptions, MatchedCredential, build_auth_candidate_plan,
     discover_agent_sockets, score_key_relevance,
+};
+pub use bastion::{
+    BastionShell, DEFAULT_BASTION_STEP_TIMEOUT_MS, MAX_BASTION_STEPS, SENTINEL_BEGIN_PREFIX,
+    SENTINEL_END_PREFIX, SentinelFrame, build_sentinel_command, extract_partial_sentinel_output,
+    generate_sentinel_nonce, parse_sentinel_output, validate_bastion_steps,
+    validate_transport_mode,
 };
 pub use client::{
     ExecOutput, ResolvedAuth, SftpTransportMode, SshSessionPool, connect_and_exec,

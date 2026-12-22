@@ -10,6 +10,7 @@ use portico_core::{CommandStore, CoreError};
 use portico_protocol::{
     AiExecRequest, AiExecResponse, AiExecStatus, AiRunAtomicRequest, CreateAtomicCommandInput,
     CreatePlaybookInput, Host, HostServicesFilter, PolicyEffect, PolicyScope, RiskLevel,
+    TransportMode,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -518,10 +519,15 @@ async fn execute_controlled(
         )
     };
 
+    let is_bastion = matches!(host.transport_mode, TransportMode::BastionShell { .. });
     let exec_result = if use_touch_id_sudo_pipe {
         if is_windows {
             Err(CoreError::InvalidInput(
                 "controlled sudo -S pipe is only supported on POSIX hosts".into(),
+            ))
+        } else if is_bastion {
+            Err(CoreError::InvalidInput(
+                "controlled sudo -S pipe is not supported on BastionShell hosts; use interactive terminal handover instead".into(),
             ))
         } else {
             crate::state::policy_gate::sudo_pipe::run_controlled_sudo_ssh(
@@ -535,7 +541,7 @@ async fn execute_controlled(
             )
             .await
         }
-    } else if req.auto_async == Some(true) {
+    } else if req.auto_async == Some(true) && !is_bastion {
         let bg_timeout = Duration::from_secs(900);
         match crate::async_exec::spawn_streaming_job(
             state,
@@ -961,6 +967,10 @@ pub(crate) fn build_error_hint(err: &str) -> String {
     let lower = err.to_ascii_lowercase();
     if lower.contains("vault is locked") {
         "Vault is locked; ask the user to unlock it in Portico Desktop or via `portico vault unlock`.".into()
+    } else if lower.contains("bastion") && lower.contains("timed out") {
+        "Bastion menu step timed out; verify each BastionStep expect pattern, timeout_ms, and ready_prompt match the bastion output.".into()
+    } else if lower.contains("bastion") {
+        "BastionShell error; verify bastion menu steps (max 20, no plaintext passwords/OTP) and target shell readiness.".into()
     } else if lower.contains("remote command timed out") || lower.contains("command timed out") {
         "Remote command timed out (host is reachable). Increase --sample-secs (up to 300) or use `portico ai exec-start` + `ai exec-poll` for long-running tasks.".into()
     } else if lower.contains("unreachable") || lower.contains("timed out") {
