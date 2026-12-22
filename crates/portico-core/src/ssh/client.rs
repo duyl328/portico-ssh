@@ -3,12 +3,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use portico_protocol::{EndpointProbeResult, EndpointSelection, Host, HostId, SshPoolStats};
+use portico_protocol::{
+    BastionStep, EndpointProbeResult, EndpointSelection, Host, HostId, SshPoolStats, TransportMode,
+};
 use russh::ChannelMsg;
 use russh::client::{self, Handle};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::ssh::bastion::{BastionShell, validate_bastion_steps};
 pub use crate::ssh::client_auth::{PorticoClientHandler, ResolvedAuth, resolve_host_auth};
 pub(crate) use crate::ssh::client_auth::{
     authenticate_generic_handle, authenticate_handle, build_client_config, connect_ssh,
@@ -56,6 +59,7 @@ impl SftpTransportMode {
 /// for zero-overhead probe/exec/tunnel channels and low-latency directory browsing.
 pub struct SshSessionPool {
     sessions: Mutex<HashMap<HostId, Arc<PooledSession>>>,
+    bastion_shells: Mutex<HashMap<HostId, Arc<Mutex<BastionShell>>>>,
     sftp_slots: Mutex<HashMap<HostId, Arc<Mutex<Option<crate::sftp::client::SftpClient>>>>>,
     sftp_modes: Mutex<HashMap<HostId, SftpTransportMode>>,
     jump_resolver: std::sync::RwLock<Option<Arc<dyn JumpResolver>>>,
@@ -70,6 +74,7 @@ impl Default for SshSessionPool {
     fn default() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            bastion_shells: Mutex::new(HashMap::new()),
             sftp_slots: Mutex::new(HashMap::new()),
             sftp_modes: Mutex::new(HashMap::new()),
             jump_resolver: std::sync::RwLock::new(None),
@@ -304,7 +309,8 @@ impl SshSessionPool {
         let reuse_hits = self.reuse_hits.load(Ordering::Relaxed);
         let new_handshakes = self.new_handshakes.load(Ordering::Relaxed);
         let reconnects = self.reconnects.load(Ordering::Relaxed);
-        let active_sessions = self.sessions.lock().await.len();
+        let active_sessions =
+            self.sessions.lock().await.len() + self.bastion_shells.lock().await.len();
         let total = reuse_hits + new_handshakes;
         let hit_rate_pct = if total == 0 {
             0.0
@@ -416,6 +422,26 @@ impl SshSessionPool {
         command: &str,
         timeout: Duration,
     ) -> CoreResult<(ExecOutput, String)> {
+        if let TransportMode::BastionShell {
+            ref steps,
+            ref ready_prompt,
+        } = host.transport_mode
+        {
+            return self
+                .exec_on_bastion(
+                    host,
+                    endpoint_id,
+                    address,
+                    port,
+                    auth,
+                    steps,
+                    ready_prompt.as_deref(),
+                    command,
+                    timeout,
+                    false,
+                )
+                .await;
+        }
         // First attempt: multiplex concurrently over cached SSH connection without holding a session mutex.
         if let Some(pooled) = self.get_cached(host.id, endpoint_id).await {
             let attempt = run_exec_on_handle(&pooled.handle, command, timeout).await;
@@ -455,6 +481,26 @@ impl SshSessionPool {
         command: &str,
         timeout: Duration,
     ) -> CoreResult<(ExecOutput, String)> {
+        if let TransportMode::BastionShell {
+            ref steps,
+            ref ready_prompt,
+        } = host.transport_mode
+        {
+            return self
+                .exec_on_bastion(
+                    host,
+                    endpoint_id,
+                    address,
+                    port,
+                    auth,
+                    steps,
+                    ready_prompt.as_deref(),
+                    command,
+                    timeout,
+                    true,
+                )
+                .await;
+        }
         if let Some(pooled) = self.get_cached(host.id, endpoint_id).await {
             let attempt = run_exec_on_handle_partial(&pooled.handle, command, timeout).await;
             if let Ok(output) = attempt {
@@ -470,6 +516,123 @@ impl SshSessionPool {
             .await?;
         let output = run_exec_on_handle_partial(&pooled.handle, command, timeout).await?;
         Ok((output, pooled.fingerprint.clone()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exec_on_bastion(
+        &self,
+        host: &Host,
+        endpoint_id: Uuid,
+        address: &str,
+        port: u16,
+        auth: &ResolvedAuth,
+        steps: &[BastionStep],
+        ready_prompt: Option<&str>,
+        command: &str,
+        timeout: Duration,
+        allow_partial_timeout: bool,
+    ) -> CoreResult<(ExecOutput, String)> {
+        validate_bastion_steps(steps)?;
+
+        if let Some(cached) = { self.bastion_shells.lock().await.get(&host.id).cloned() } {
+            let attempt = {
+                let mut shell = cached.lock().await;
+                if shell.matches(endpoint_id, steps, ready_prompt) {
+                    let fp = shell.fingerprint().to_string();
+                    Some((shell.exec_partial(command, timeout).await, fp))
+                } else {
+                    None
+                }
+            };
+            match attempt {
+                Some((Ok(out), fp)) => {
+                    if out.timed_out {
+                        self.evict_bastion_if_same(host.id, &cached).await;
+                        if !allow_partial_timeout {
+                            return Err(CoreError::Ssh(format!(
+                                "remote command timed out after {}ms",
+                                timeout.as_millis()
+                            )));
+                        }
+                        return Ok((out, fp));
+                    }
+                    self.reuse_hits.fetch_add(1, Ordering::Relaxed);
+                    return Ok((out, fp));
+                }
+                Some((Err(_), _)) => {
+                    self.reconnects.fetch_add(1, Ordering::Relaxed);
+                    self.evict_bastion_if_same(host.id, &cached).await;
+                }
+                None => {
+                    self.evict_bastion_if_same(host.id, &cached).await;
+                }
+            }
+        }
+
+        let (mut handle, observed) = self
+            .open_handshake_for_host(host, address, port, host.fingerprint.clone(), true, timeout)
+            .await?;
+        authenticate_handle(&mut handle, &host.name, address, port, &host.username, auth, timeout)
+            .await?;
+        let fingerprint = observed
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_default();
+
+        let mut shell = BastionShell::open_on_handle(
+            Arc::new(handle),
+            endpoint_id,
+            fingerprint.clone(),
+            steps,
+            ready_prompt,
+            timeout,
+        )
+        .await?;
+        self.new_handshakes.fetch_add(1, Ordering::Relaxed);
+
+        let out = shell.exec_partial(command, timeout).await?;
+        if out.timed_out {
+            shell.close().await;
+            if !allow_partial_timeout {
+                return Err(CoreError::Ssh(format!(
+                    "remote command timed out after {}ms",
+                    timeout.as_millis()
+                )));
+            }
+            return Ok((out, fingerprint));
+        }
+
+        if !shell.is_closed() {
+            let prev = self
+                .bastion_shells
+                .lock()
+                .await
+                .insert(host.id, Arc::new(Mutex::new(shell)));
+            if let Some(old) = prev {
+                old.lock().await.close().await;
+            }
+        }
+
+        Ok((out, fingerprint))
+    }
+
+    async fn evict_bastion_if_same(&self, host_id: HostId, expected: &Arc<Mutex<BastionShell>>) {
+        let removed = {
+            let mut guard = self.bastion_shells.lock().await;
+            if guard
+                .get(&host_id)
+                .map(|cur| Arc::ptr_eq(cur, expected))
+                .unwrap_or(false)
+            {
+                guard.remove(&host_id)
+            } else {
+                None
+            }
+        };
+        if let Some(shell) = removed {
+            shell.lock().await.close().await;
+        }
     }
 
     pub fn keepalive_settings(&self) -> (u64, u32, u64) {
@@ -615,6 +778,10 @@ impl SshSessionPool {
 
     pub async fn evict(&self, host_id: HostId) {
         self.sessions.lock().await.remove(&host_id);
+        let removed_bastion = self.bastion_shells.lock().await.remove(&host_id);
+        if let Some(shell) = removed_bastion {
+            shell.lock().await.close().await;
+        }
         self.sftp_slots.lock().await.remove(&host_id);
         self.sftp_modes.lock().await.remove(&host_id);
     }
@@ -641,6 +808,16 @@ impl SshSessionPool {
 
     pub async fn evict_all(&self) {
         self.sessions.lock().await.clear();
+        let removed_bastions: Vec<Arc<Mutex<BastionShell>>> = self
+            .bastion_shells
+            .lock()
+            .await
+            .drain()
+            .map(|(_, s)| s)
+            .collect();
+        for shell in removed_bastions {
+            shell.lock().await.close().await;
+        }
         self.sftp_slots.lock().await.clear();
         self.sftp_modes.lock().await.clear();
     }
