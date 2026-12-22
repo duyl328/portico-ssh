@@ -47,7 +47,7 @@ pub use proxy_jump::{
     parse_proxy_jump_specs, resolve_jump_chain_from_hosts,
 };
 pub use terminal::{
-    build_ssh_args, build_ssh_args_with_options, build_ssh_args_with_policy,
-    launch_external_terminal,
+    SshAuthDirective, apply_auth_directive, build_ssh_args, build_ssh_args_with_options,
+    build_ssh_args_with_policy, format_ssh_option_path, launch_external_terminal,
 };
 pub use tunnel::TunnelManager;

@@ -809,3 +809,109 @@ async fn password_guidance_save_password_then_upgrade_to_dedicated_key() {
     let _ = rpc(&sock, 99, "daemon.shutdown", json!({})).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), daemon_task).await;
 }
+
+#[tokio::test]
+async fn explicit_bound_key_failure_falls_back_deterministically_to_next_vault_key() {
+    let stale_key = generate_ed25519_key("portico:stale-key").unwrap();
+    let backup_key = generate_ed25519_key("portico:backup-key").unwrap();
+    // Server ONLY accepts `backup_key` (simulating a stale bound key on the host).
+    let (port, _fake_home, _srv) =
+        start_real_shell_ssh(None, vec![backup_key.public_key_openssh.clone()], 6).await;
+
+    let tmp = tempdir().unwrap();
+    let paths = AppPaths::from_data_dir(tmp.path().to_path_buf());
+    let mut vault = portico_core::VaultManager::new(paths.vault_file());
+    vault.init("test-pass").unwrap();
+    let stale_meta = vault
+        .put_secret(
+            "stale-key",
+            portico_core::SecretPayload::SshPrivateKey {
+                private_key_pem: stale_key.private_key_pem.clone(),
+                passphrase: None,
+                public_key: Some(stale_key.public_key_openssh.clone()),
+            },
+            None,
+        )
+        .unwrap();
+    let backup_meta = vault
+        .put_secret(
+            "backup-key",
+            portico_core::SecretPayload::SshPrivateKey {
+                private_key_pem: backup_key.private_key_pem.clone(),
+                passphrase: None,
+                public_key: Some(backup_key.public_key_openssh.clone()),
+            },
+            None,
+        )
+        .unwrap();
+
+    let now = chrono::Utc::now();
+    let host = Host {
+        id: uuid::Uuid::new_v4(),
+        name: "fallback-node".into(),
+        alias: None,
+        group: None,
+        tags: Vec::new(),
+        profile: HostProfile::default(),
+        endpoints: vec![Endpoint::new("LAN", "127.0.0.1", port, 0)],
+        username: "root".into(),
+        auth: AuthRef::VaultSecret {
+            secret_id: stale_meta.id,
+        },
+        proxy_jump: None,
+        fingerprint: None,
+        probe_policy: Default::default(),
+        tier: Default::default(),
+        transport_mode: Default::default(),
+        security_policy: Default::default(),
+        created_at: now,
+        updated_at: now,
+    };
+
+    let plan = portico_core::ssh::build_auth_candidate_plan(&host, &vault);
+    assert!(!plan.host_is_auto);
+    assert!(plan.explicit_auth.is_some());
+    assert!(
+        plan.vault_keys.iter().any(|k| k.secret_id == backup_meta.id),
+        "fallback vault keys must retain other deduplicated Vault keys"
+    );
+    assert!(
+        !plan.vault_keys.iter().any(|k| k.secret_id == stale_meta.id),
+        "stale bound key must be deduplicated from fallback vault keys"
+    );
+
+    let outcome = connect_ssh_with_cascade(
+        &host,
+        "127.0.0.1",
+        port,
+        &plan,
+        AuthCascadeOptions {
+            allow_interactive_agent: false,
+            probe_one_password_silently: false,
+            max_handshakes: 3,
+            timeout: Duration::from_secs(5),
+            trust_new_fingerprint: true,
+        },
+        0,
+        3,
+        60,
+    )
+    .await;
+
+    match outcome {
+        CascadeOutcome::Authenticated(authed) => {
+            assert!(
+                matches!(authed.matched, MatchedCredential::VaultSecret { secret_id, .. } if secret_id == backup_meta.id),
+                "expected deterministic fallback to backup Vault key, got {:?}",
+                authed.matched
+            );
+            assert_eq!(
+                authed.should_auto_bind,
+                Some(AuthRef::VaultSecret {
+                    secret_id: backup_meta.id
+                })
+            );
+        }
+        CascadeOutcome::Failed(f) => panic!("expected fallback auth to succeed, got: {}", f.error),
+    }
+}

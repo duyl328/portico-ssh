@@ -301,6 +301,57 @@ async fn full_m2_m3_ssh_lifecycle_with_mock_server() {
         .expect("should issue isolated per-host SSH agent socket");
     assert!(std::path::Path::new(&agent_sock).exists());
 
+    // Verify ssh_args deterministically lock OpenSSH to Portico's isolated agent socket and beat
+    // any global `~/.ssh/config` `Host * IdentityAgent 1password` rule (no `Too many authentication failures`).
+    let expected_identity_agent = format!(
+        "IdentityAgent={}",
+        portico_core::ssh::format_ssh_option_path(&agent_sock)
+    );
+    assert!(
+        plan.ssh_args.iter().any(|a| a == &expected_identity_agent),
+        "ssh_args must explicitly override IdentityAgent to Portico socket; got: {:?}",
+        plan.ssh_args
+    );
+    assert!(plan.ssh_args.iter().any(|a| a == "IdentityFile=none"));
+    assert!(plan.ssh_args.iter().any(|a| a == "IdentitiesOnly=no"));
+    assert!(plan.ssh_args.iter().any(|a| a == "PreferredAuthentications=publickey"));
+
+    // Real OpenSSH `-G` black-box check: even against a config forcing a fake 1Password IdentityAgent,
+    // `plan.ssh_args` must win and resolve strictly to Portico's isolated single-key socket.
+    let cfg_dir = tempdir().unwrap();
+    let fake_ssh_cfg = cfg_dir.path().join("fake_1password_ssh_config");
+    std::fs::write(
+        &fake_ssh_cfg,
+        "Host *\n  IdentityAgent /tmp/fake-1password-agent.sock\n  IdentitiesOnly no\n",
+    )
+    .unwrap();
+    if let Ok(out) = std::process::Command::new("ssh")
+        .arg("-F")
+        .arg(&fake_ssh_cfg)
+        .arg("-G")
+        .args(&plan.ssh_args)
+        .output()
+    {
+        assert!(
+            out.status.success(),
+            "ssh -G failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let resolved = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            resolved.contains(&format!("identityagent {agent_sock}")),
+            "OpenSSH must resolve identityagent to Portico socket, got:\n{resolved}"
+        );
+        assert!(
+            !resolved.contains("fake-1password-agent.sock"),
+            "OpenSSH must NOT fall back to Host * 1Password IdentityAgent"
+        );
+        assert!(
+            resolved.contains("identityfile none"),
+            "OpenSSH must disable default ~/.ssh/id_* files when using Portico agent"
+        );
+    }
+
     let stream = UnixStream::connect(&agent_sock).await.unwrap();
     let mut agent_client = russh::keys::agent::client::AgentClient::connect(stream);
     let identities: Vec<PublicKey> = agent_client

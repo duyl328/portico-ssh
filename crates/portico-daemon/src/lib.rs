@@ -4,6 +4,7 @@ pub mod ai_fs_dispatch;
 pub mod async_exec;
 pub mod auth_dispatch;
 pub mod bridge_dispatch;
+pub mod connect_plan;
 pub mod dispatch;
 pub mod sftp_dispatch;
 pub mod state;

@@ -159,7 +159,7 @@ pub async fn connect_ssh_with_cascade_in_pool_with_kbi(
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut one_password_key_matched = false;
 
-    // --- Explicit Auth Binding (VaultSecret or ExternalKeyFile) ---
+    // --- Tier 0: Explicit Auth Binding (always forced FIRST when configured) ---
     if !plan.host_is_auto {
         let label = plan
             .explicit_label
@@ -167,6 +167,9 @@ pub async fn connect_ssh_with_cascade_in_pool_with_kbi(
             .unwrap_or_else(|| "已绑定凭证".into());
         match &plan.explicit_auth {
             Some(Ok(auth)) => {
+                if let ResolvedAuth::PrivateKey(key) = auth {
+                    tried_fps.insert(key.public_key().fingerprint(HashAlg::Sha256).to_string());
+                }
                 tried_sources.push(format!("已绑定凭证（{label}）"));
                 match try_resolved_auth(
                     &mut handle,
@@ -206,7 +209,17 @@ pub async fn connect_ssh_with_cascade_in_pool_with_kbi(
                             guidance,
                         });
                     }
-                    ExplicitAuthOutcome::TransportError => {}
+                    ExplicitAuthOutcome::TransportError => {
+                        // Re-open a fresh handshake if the explicit attempt dropped the transport
+                        // so subsequent deterministic fallback tiers can still run cleanly.
+                        if handshakes_used < max_handshakes {
+                            if let Ok((fresh_handle, fresh_obs)) = open_fresh().await {
+                                handshakes_used += 1;
+                                handle = fresh_handle;
+                                observed = fresh_obs;
+                            }
+                        }
+                    }
                 }
             }
             Some(Err(reason)) => {
@@ -214,88 +227,8 @@ pub async fn connect_ssh_with_cascade_in_pool_with_kbi(
             }
             None => {}
         }
-
-        if let Some(ref sock) = plan.one_password_agent_socket {
-            if options.allow_interactive_agent {
-                tried_sources.push("1Password SSH Agent".into());
-                let mut op_seen = tried_fps.clone();
-                match try_ssh_agent(
-                    host,
-                    &mut handle,
-                    &mut observed,
-                    &mut handshakes_used,
-                    max_handshakes,
-                    &open_fresh,
-                    sock,
-                    true,
-                    &mut op_seen,
-                    &mut saw_methods,
-                    &mut remote_allows_password,
-                    options.timeout,
-                )
-                .await
-                {
-                    AgentTryOutcome::Authenticated(comment) => {
-                        return CascadeOutcome::Authenticated(AuthenticatedCascade {
-                            handle,
-                            fingerprint: read_observed_fp(&observed),
-                            matched: MatchedCredential::OnePasswordAgent { comment },
-                            should_auto_bind: None,
-                        });
-                    }
-                    AgentTryOutcome::ProbeMatched => {
-                        one_password_key_matched = true;
-                    }
-                    AgentTryOutcome::NoMatch => {}
-                }
-            } else if options.probe_one_password_silently {
-                let mut op_seen = tried_fps.clone();
-                if matches!(
-                    try_ssh_agent(
-                        host,
-                        &mut handle,
-                        &mut observed,
-                        &mut handshakes_used,
-                        max_handshakes,
-                        &open_fresh,
-                        sock,
-                        false,
-                        &mut op_seen,
-                        &mut saw_methods,
-                        &mut remote_allows_password,
-                        options.timeout,
-                    )
-                    .await,
-                    AgentTryOutcome::ProbeMatched
-                ) {
-                    one_password_key_matched = true;
-                }
-            }
-        }
-
-        if !saw_methods {
-            if let Ok(Ok(AuthResult::Failure {
-                remaining_methods, ..
-            })) = tokio::time::timeout(options.timeout, handle.authenticate_none(&host.username))
-                .await
-            {
-                remote_allows_password |= methods_allow_password(&remaining_methods);
-            }
-        }
-
-        let _ = handle
-            .disconnect(russh::Disconnect::ByApplication, "", "en")
-            .await;
-        let guidance = build_guidance(
-            plan,
-            tried_sources,
-            remote_allows_password,
-            one_password_key_matched,
-        );
-        return CascadeOutcome::Failed(CascadeFailure {
-            error: CoreError::Ssh(guidance.summary.clone()),
-            guidance,
-        });
+        // Bound credential did not succeed -> fall through deterministically to remaining
+        // Portico Vault keys -> local keys -> system agent -> 1Password agent.
     }
 
     // --- Tier 1: Portico Vault SSH Keys ---
