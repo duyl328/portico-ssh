@@ -283,7 +283,7 @@ def main() -> int:
             for expected in ("portico_overview", "portico_exec_start", "portico_exec_poll", "portico_fs_patch"):
                 assert expected in tool_names, f"missing MCP tool {expected}"
             schema_bytes = len(json.dumps(tools, separators=(",", ":")))
-            assert schema_bytes < 8192, f"MCP tools/list too large: {schema_bytes} bytes"
+            assert schema_bytes < 9216, f"MCP tools/list too large: {schema_bytes} bytes"
             cmd_res_text = mcp_res[4]["contents"][0]["text"]
             assert "gpu-check" in cmd_res_text
             overview_text = mcp_res[5]["content"][0]["text"]

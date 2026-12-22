@@ -214,8 +214,8 @@ struct HostOverviewServicesPreviewSection: View {
                             store.copyText(svc.name, toast: "已复制服务名 \(svc.name)")
                         },
                         onViewLogs: svc.suggestedLogCommand.map { cmd in
-                            {
-                                Task {
+                            { () -> Void in
+                                _ = Task<Void, Never> {
                                     await store.launchTerminal(
                                         for: host,
                                         remoteCommand: cmd,
@@ -657,8 +657,8 @@ struct HostServicesPaneView: View {
                                 store.copyText(svc.name, toast: "已复制服务名 \(svc.name)")
                             },
                             onViewLogs: svc.suggestedLogCommand.map { cmd in
-                                {
-                                    Task {
+                                { () -> Void in
+                                    _ = Task<Void, Never> {
                                         await store.launchTerminal(
                                             for: host,
                                             remoteCommand: cmd,
