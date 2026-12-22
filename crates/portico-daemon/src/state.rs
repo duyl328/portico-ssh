@@ -6,8 +6,8 @@ use chrono::{DateTime, Utc};
 use portico_core::ai::{AiActivityTracker, ApprovalQueue, OutputBufferStore};
 use portico_core::paths::atomic_write_file;
 use portico_core::ssh::{
-    AskpassStore, BoxFuture, IsolatedAgentRegistry, JumpHop, JumpResolver, SshSessionPool,
-    TunnelManager, resolve_jump_chain_from_hosts,
+    AskpassStore, BoxFuture, IsolatedAgentRegistry, JumpHop, JumpResolver, KbiChallengeBroker,
+    SshSessionPool, TunnelManager, resolve_jump_chain_from_hosts,
 };
 use portico_core::{
     AppPaths, CommandStore, CoreResult, HostStore, TelemetryHub, TransferManager, TunnelRuleStore,
@@ -59,6 +59,7 @@ pub struct DaemonState {
     pub async_jobs: AsyncJobRegistry,
     pub agents: IsolatedAgentRegistry,
     pub askpass: AskpassStore,
+    pub kbi_broker: Arc<KbiChallengeBroker>,
     pub output_buffer: OutputBufferStore,
     pub approvals: ApprovalQueue,
     pub policy_gate: Arc<PolicyGate>,
@@ -123,6 +124,7 @@ impl DaemonState {
             async_jobs: AsyncJobRegistry::new(),
             agents: IsolatedAgentRegistry::new(),
             askpass: AskpassStore::new(),
+            kbi_broker: Arc::new(KbiChallengeBroker::new()),
             output_buffer: OutputBufferStore::new(),
             approvals: ApprovalQueue::new(),
             policy_gate: Arc::new(PolicyGate::new()),

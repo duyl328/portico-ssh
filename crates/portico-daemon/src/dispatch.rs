@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 
 use crate::state::DaemonState;
 
+#[path = "kbi_dispatch.rs"]
+mod kbi_dispatch;
 #[path = "policy_control_dispatch.rs"]
 mod policy_control_dispatch;
 
@@ -185,6 +187,9 @@ async fn dispatch_inner(
         .await;
         return res;
     }
+    if method.starts_with("kbi.") || matches!(method, "auth.kbi_list" | "auth.kbi_reply") {
+        return kbi_dispatch::dispatch(state, method, params).await;
+    }
     if method.starts_with("approval.")
         || method.starts_with("jit.")
         || method.starts_with("host.security_policy.")
@@ -247,6 +252,7 @@ async fn dispatch_inner(
             state.async_jobs.cancel_all().await;
             state.tunnels.close_all().await;
             state.agents.clear_all().await;
+            state.kbi_broker.cancel_all();
             let live_pool = state.ssh_pool.stats().await;
             state.telemetry.sync_pool_stats(&live_pool);
             let _ = state.telemetry.flush_now();
@@ -721,6 +727,7 @@ async fn dispatch_inner(
         "vault.lock" => {
             state.tunnels.close_all().await;
             state.agents.clear_all().await;
+            state.kbi_broker.cancel_all();
             let mut vault = state.vault.write().await;
             let status = vault.lock();
             Ok(serde_json::to_value(status)?)
