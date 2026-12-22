@@ -1103,7 +1103,7 @@ async fn bastion_shell_sftp_degradation_validation_and_step_timeout_e2e() {
     assert!(summary.contains("menu step #1") && summary.contains("timed out"), "{summary}");
     assert!(timeout_out.action_hint.unwrap_or_default().contains("BastionStep"));
 
-    // 3. Static validation rejects plaintext password/OTP keywords in bastion send text.
+    // 3. Static validation rejects plaintext password/OTP keywords at save time (host.add).
     let bad_secret_host = bastion_host_input(
         "bad-secret-bastion",
         stall_port,
@@ -1112,33 +1112,66 @@ async fn bastion_shell_sftp_degradation_validation_and_step_timeout_e2e() {
         vec![bastion_step("Select target:", "otp:482910", 1_000)],
         None,
     );
-    assert!(rpc(&sock, 530, "host.add", serde_json::to_value(&bad_secret_host).unwrap()).await.error.is_none());
-    let opens_before = stall_opens.load(Ordering::Relaxed);
-    let bad_secret_out = ai_exec_call(&sock, 531, "bad-secret-bastion", "echo hi").await;
-    assert_eq!(bad_secret_out.status, AiExecStatus::Error);
-    let bad_summary = bad_secret_out.summary.unwrap_or_default();
-    assert!(bad_summary.contains("must never be stored"), "{bad_summary}");
-    assert!(!bad_summary.contains("482910"));
-    assert_eq!(stall_opens.load(Ordering::Relaxed), opens_before);
+    let bad_secret_add = rpc(&sock, 530, "host.add", serde_json::to_value(&bad_secret_host).unwrap()).await;
+    let bad_secret_err = bad_secret_add.error.expect("host.add must reject plaintext OTP");
+    assert_eq!(bad_secret_err.code, "invalid_input");
+    assert!(bad_secret_err.message.contains("must never be stored"), "{}", bad_secret_err.message);
+    assert!(!bad_secret_err.message.contains("482910"));
 
-    // 4. Static validation rejects menus exceeding MAX_BASTION_STEPS (20).
+    // 4. Static validation rejects menus exceeding MAX_BASTION_STEPS (20) at save time (host.add).
     let too_many: Vec<BastionStep> = (0..=MAX_BASTION_STEPS)
         .map(|i| bastion_step("Menu:", &i.to_string(), 1_000))
         .collect();
     let bad_count_host = bastion_host_input(
         "too-many-steps-bastion",
         stall_port,
-        key_str,
+        key_str.clone(),
         HostTier::Dev,
         too_many,
         None,
     );
-    assert!(rpc(&sock, 532, "host.add", serde_json::to_value(&bad_count_host).unwrap()).await.error.is_none());
-    let too_many_out = ai_exec_call(&sock, 533, "too-many-steps-bastion", "echo hi").await;
+    let bad_count_add = rpc(&sock, 532, "host.add", serde_json::to_value(&bad_count_host).unwrap()).await;
+    let bad_count_err = bad_count_add.error.expect("host.add must reject >20 steps");
+    assert_eq!(bad_count_err.code, "invalid_input");
+    assert!(bad_count_err.message.contains("maximum of 20 steps"), "{}", bad_count_err.message);
+
+    // 5. Defense-in-depth: hand-edited legacy hosts.json loaded directly is still blocked before SSH connect.
+    let legacy_tmp = tempdir().unwrap();
+    let now = Utc::now().to_rfc3339();
+    let legacy_hosts: Vec<Value> = [bad_secret_host, bad_count_host]
+        .into_iter()
+        .map(|h| {
+            json!({
+                "id": Uuid::new_v4(),
+                "name": h.name,
+                "endpoints": h.endpoints,
+                "username": h.username,
+                "auth": h.auth,
+                "transport_mode": h.transport_mode,
+                "created_at": now,
+                "updated_at": now
+            })
+        })
+        .collect();
+    let legacy_doc = json!({
+        "version": 1,
+        "hosts": legacy_hosts
+    });
+    std::fs::write(legacy_tmp.path().join("hosts.json"), serde_json::to_vec_pretty(&legacy_doc).unwrap()).unwrap();
+    let (legacy_sock, _legacy_state, legacy_task) = start_daemon_with_state(legacy_tmp.path()).await;
+    let opens_before = stall_opens.load(Ordering::Relaxed);
+    let bad_secret_out = ai_exec_call(&legacy_sock, 533, "bad-secret-bastion", "echo hi").await;
+    assert_eq!(bad_secret_out.status, AiExecStatus::Error);
+    let bad_summary = bad_secret_out.summary.unwrap_or_default();
+    assert!(bad_summary.contains("must never be stored"), "{bad_summary}");
+    assert!(!bad_summary.contains("482910"));
+    let too_many_out = ai_exec_call(&legacy_sock, 534, "too-many-steps-bastion", "echo hi").await;
     assert_eq!(too_many_out.status, AiExecStatus::Error);
     assert!(too_many_out.summary.unwrap_or_default().contains("maximum of 20 steps"));
     assert_eq!(stall_opens.load(Ordering::Relaxed), opens_before);
 
+    let _ = rpc(&legacy_sock, 998, "daemon.stop", json!({})).await;
+    let _ = legacy_task.await;
     let _ = rpc(&sock, 999, "daemon.stop", json!({})).await;
     let _ = daemon_task.await;
 }
