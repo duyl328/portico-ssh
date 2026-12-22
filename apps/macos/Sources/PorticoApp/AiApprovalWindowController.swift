@@ -8,6 +8,7 @@ struct FloatingHudPanelPolicy: Equatable, Sendable {
     let becomesKeyOnlyIfNeeded: Bool
 
     static let approvalCard = FloatingHudPanelPolicy(allowKeyFocus: false, becomesKeyOnlyIfNeeded: true)
+    static let approvalCardWithInput = FloatingHudPanelPolicy(allowKeyFocus: true, becomesKeyOnlyIfNeeded: true)
     static let kbiChallenge = FloatingHudPanelPolicy(allowKeyFocus: true, becomesKeyOnlyIfNeeded: false)
 
     var canBecomeKey: Bool { allowKeyFocus }
@@ -17,7 +18,7 @@ struct FloatingHudPanelPolicy: Equatable, Sendable {
 /// Borderless floating `NSPanel` that optionally accepts keyboard focus (required for 2FA/OTP input
 /// in headless `.accessory` mode) without ever becoming the application's main window.
 final class FloatingHudPanel: NSPanel {
-    let hudPolicy: FloatingHudPanelPolicy
+    var hudPolicy: FloatingHudPanelPolicy
 
     init(
         contentRect: NSRect,
@@ -114,6 +115,8 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
 
     private var panel: FloatingHudPanel?
     private var hostingController: NSHostingController<AnyView>?
+    private var renderedApprovalId: String?
+    private var renderedApprovalHadInput: Bool = false
 
     private var kbiPanel: FloatingHudPanel?
     private var kbiHostingController: NSHostingController<AnyView>?
@@ -191,21 +194,52 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
         guard !isRunningTests else { return }
 
         guard let record else {
+            renderedApprovalId = nil
+            renderedApprovalHadInput = false
             panel?.orderOut(nil)
             repositionKbiPanelIfVisible()
             return
         }
 
-        let contentView = AnyView(
-            AiApprovalSheet(store: store, record: record)
-                .environment(\.colorScheme, resolvedColorScheme(for: store.appearanceMode))
+        let matchedHost = store.hostMatchingApproval(record)
+        let hostSec = matchedHost.flatMap { store.securityPolicyState.hostSecurityById[$0.id] }
+        let ext = ApprovalHudResolver.resolveExtendedRecord(
+            from: record,
+            extendedApprovals: store.securityPolicyState.extendedApprovals,
+            hostSecurity: hostSec
         )
+        let actionSpec = ApprovalHudActionSpec.resolve(
+            record: ext,
+            hostTouchIdSudoEnabled: hostSec?.security_policy.touch_id_sudo_enabled,
+            hasMatchedHost: matchedHost != nil,
+            globalBiometricRequired: store.aiApprovalBiometricPolicy.requiresBiometric(forRisk: record.risk)
+        )
+        let needsInput = actionSpec.showInlineSudoPasswordBox
+        let desiredPolicy: FloatingHudPanelPolicy = needsInput ? .approvalCardWithInput : .approvalCard
 
         let wasVisible = panel?.isVisible == true
-        let targetPanel = ensureApprovalPanel(with: contentView)
-        hostingController?.rootView = contentView
+        let isSameInputCard = wasVisible
+            && renderedApprovalId == record.id
+            && renderedApprovalHadInput
+            && needsInput
 
-        resizePanel(targetPanel, hostingController: hostingController, minWidth: 440, minHeight: 184)
+        let targetPanel: FloatingHudPanel
+        if isSameInputCard, let existing = panel {
+            // Preserve in-progress SecureField password input across background metadata refreshes.
+            targetPanel = existing
+        } else {
+            let contentView = AnyView(
+                AiApprovalSheet(store: store, record: record)
+                    .environment(\.colorScheme, resolvedColorScheme(for: store.appearanceMode))
+            )
+            targetPanel = ensureApprovalPanel(with: contentView, policy: desiredPolicy)
+            hostingController?.rootView = contentView
+            renderedApprovalId = record.id
+            renderedApprovalHadInput = needsInput
+            resizePanel(targetPanel, hostingController: hostingController, minWidth: 440, minHeight: 184)
+        }
+        targetPanel.hudPolicy = desiredPolicy
+        targetPanel.becomesKeyOnlyIfNeeded = desiredPolicy.becomesKeyOnlyIfNeeded
 
         if !wasVisible {
             positionTopRightOnActiveScreen(targetPanel, verticalOffset: 0)
@@ -339,13 +373,15 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
 
     // MARK: - Panel Construction & Geometry
 
-    private func ensureApprovalPanel(with rootView: AnyView) -> FloatingHudPanel {
+    private func ensureApprovalPanel(
+        with rootView: AnyView,
+        policy: FloatingHudPanelPolicy = .approvalCard
+    ) -> FloatingHudPanel {
         if let existing = panel {
             return existing
         }
 
         let hc = NSHostingController(rootView: rootView)
-        let policy = FloatingHudPanelPolicy.approvalCard
         let p = FloatingHudPanel(
             contentRect: NSRect(x: 0, y: 0, width: 440, height: 240),
             styleMask: [.nonactivatingPanel, .borderless],

@@ -54,6 +54,28 @@ pub struct ApprovalMetaSnapshot {
 struct ApprovalMetaEntry {
     snapshot: ApprovalMetaSnapshot,
     countdown_cancel: Option<oneshot::Sender<()>>,
+    ephemeral_sudo_password: Option<EphemeralSudoSecret>,
+}
+
+/// One-shot in-memory sudo password supplied explicitly by the user inside an approval prompt.
+/// Zeroized automatically on drop and redacted in all `Debug` output.
+#[derive(Clone)]
+pub struct EphemeralSudoSecret(zeroize::Zeroizing<String>);
+
+impl EphemeralSudoSecret {
+    pub fn new(password: String) -> Self {
+        Self(zeroize::Zeroizing::new(password))
+    }
+
+    pub fn into_zeroizing(self) -> zeroize::Zeroizing<String> {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for EphemeralSudoSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
 }
 
 /// Optional gate/approval options extracted from RPC JSON parameters for channels whose protocol
@@ -92,6 +114,8 @@ pub struct GateAllowed {
     /// True ONLY when this operation was explicitly authorized via `approval.approve_sudo_touchid`
     /// with `touch_id_verified == true` and `host.security_policy.touch_id_sudo_enabled == true`.
     pub use_touch_id_sudo_pipe: bool,
+    /// One-shot sudo password explicitly entered by the user in the approval HUD (`approval.approve_sudo_password`).
+    pub sudo_password_override: Option<EphemeralSudoSecret>,
 }
 
 /// Deterministic outcome returned by [`PolicyGate::evaluate_and_gate`].
@@ -312,6 +336,17 @@ impl PolicyGate {
         }
     }
 
+    /// Attaches a one-shot in-memory sudo password supplied explicitly by the user for `id`.
+    pub async fn attach_ephemeral_sudo_password(&self, id: Uuid, password: String) {
+        let mut guard = self.meta.lock().await;
+        if let Some(entry) = guard.get_mut(&id) {
+            entry.ephemeral_sudo_password = Some(EphemeralSudoSecret::new(password));
+            if let Some(cancel) = entry.countdown_cancel.take() {
+                let _ = cancel.send(());
+            }
+        }
+    }
+
     /// Wakes all RPCs currently waiting in `evaluate_and_gate` for a decision.
     pub fn notify_decision(&self) {
         self.notify.notify_waiters();
@@ -463,6 +498,7 @@ impl PolicyGate {
                 decision,
                 approval_id: req.approval_id,
                 use_touch_id_sudo_pipe: false,
+                sudo_password_override: None,
             }));
         }
 
@@ -476,7 +512,12 @@ impl PolicyGate {
             return match state_res {
                 ApprovalState::Approved => {
                     self.cancel_countdown(approval_id).await;
-                    self.meta.lock().await.remove(&approval_id);
+                    let removed = self.meta.lock().await.remove(&approval_id);
+                    let sudo_password_override = if needs_sudo {
+                        removed.and_then(|e| e.ephemeral_sudo_password)
+                    } else {
+                        None
+                    };
                     let use_touch_id_sudo_pipe = needs_sudo
                         && req.host.security_policy.touch_id_sudo_enabled
                         && meta_snap.as_ref().is_some_and(|m| m.touch_id_verified);
@@ -484,6 +525,7 @@ impl PolicyGate {
                         decision,
                         approval_id: Some(approval_id),
                         use_touch_id_sudo_pipe,
+                        sudo_password_override,
                     }))
                 }
                 ApprovalState::HandedOver => {
@@ -565,6 +607,7 @@ impl PolicyGate {
                 ApprovalMetaEntry {
                     snapshot: snapshot.clone(),
                     countdown_cancel,
+                    ephemeral_sudo_password: None,
                 },
             );
         }
@@ -592,7 +635,12 @@ impl PolicyGate {
                             .verify_and_consume(raw_rec.id, &req.host.name, approval_key)
                             .await;
                         self.cancel_countdown(raw_rec.id).await;
-                        self.meta.lock().await.remove(&raw_rec.id);
+                        let removed = self.meta.lock().await.remove(&raw_rec.id);
+                        let sudo_password_override = if needs_sudo {
+                            removed.and_then(|e| e.ephemeral_sudo_password)
+                        } else {
+                            None
+                        };
                         let use_touch_id_sudo_pipe = needs_sudo
                             && req.host.security_policy.touch_id_sudo_enabled
                             && meta_snap.as_ref().is_some_and(|m| m.touch_id_verified);
@@ -600,6 +648,7 @@ impl PolicyGate {
                             decision,
                             approval_id: Some(raw_rec.id),
                             use_touch_id_sudo_pipe,
+                            sudo_password_override,
                         }));
                     }
                     ApprovalState::HandedOver => {
@@ -641,7 +690,13 @@ impl PolicyGate {
                             .approvals
                             .verify_and_consume(enriched.id, &req.host.name, approval_key)
                             .await;
-                        self.meta.lock().await.remove(&enriched.id);
+                        self.cancel_countdown(enriched.id).await;
+                        let removed = self.meta.lock().await.remove(&enriched.id);
+                        let sudo_password_override = if needs_sudo {
+                            removed.and_then(|e| e.ephemeral_sudo_password)
+                        } else {
+                            None
+                        };
                         let use_touch_id_sudo_pipe = needs_sudo
                             && req.host.security_policy.touch_id_sudo_enabled
                             && meta_snap.as_ref().is_some_and(|m| m.touch_id_verified);
@@ -649,6 +704,7 @@ impl PolicyGate {
                             decision,
                             approval_id: Some(enriched.id),
                             use_touch_id_sudo_pipe,
+                            sudo_password_override,
                         }))
                     }
                     ApprovalState::HandedOver => Ok(GateOutcome::HandedOver {

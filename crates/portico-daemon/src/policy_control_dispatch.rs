@@ -285,6 +285,83 @@ pub async fn dispatch(
                 "touch_id_verified": true,
             }))
         }
+        "approval.approve_sudo_password" => {
+            #[derive(Deserialize)]
+            struct Params {
+                id: Uuid,
+                password: String,
+                #[serde(default)]
+                save_for_touch_id: bool,
+            }
+            let p: Params = parse_params(params)?;
+            if p.password.is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "sudo password must not be empty".into(),
+                ));
+            }
+            let pending = state
+                .approvals
+                .get(p.id)
+                .await
+                .ok_or_else(|| CoreError::NotFound(format!("approval '{}'", p.id)))?;
+            if pending.state != ApprovalState::Pending {
+                return Err(CoreError::InvalidInput(format!(
+                    "approval '{}' is already {:?}",
+                    p.id, pending.state
+                )));
+            }
+            if !command_requires_sudo(&pending.command) {
+                return Err(CoreError::InvalidInput(
+                    "approval command does not invoke sudo".into(),
+                ));
+            }
+            prepare_sudo_command(&pending.command)?;
+
+            let host = resolve_host_fuzzy(state, &pending.host_name).await?;
+            if host.tier == HostTier::ReadOnly {
+                return Err(CoreError::InvalidInput(format!(
+                    "host '{}' is read_only; sudo execution is denied",
+                    host.name
+                )));
+            }
+
+            let mut saved_for_touch_id = false;
+            let mut touch_id_enabled = host.security_policy.touch_id_sudo_enabled;
+            if p.save_for_touch_id {
+                let prev_policy = host.security_policy.clone();
+                let mut next_policy = prev_policy.clone();
+                next_policy.touch_id_sudo_enabled = true;
+                let updated_host = {
+                    let mut hosts = state.hosts.write().await;
+                    hosts.set_security_policy(&host.id.to_string(), next_policy)?
+                };
+                let store_res = {
+                    let mut vault = state.vault.write().await;
+                    HostSudoVault::put_for_host(&mut vault, &updated_host, &p.password)
+                };
+                if let Err(err) = store_res {
+                    let mut hosts = state.hosts.write().await;
+                    let _ = hosts.set_security_policy(&host.id.to_string(), prev_policy);
+                    return Err(err);
+                }
+                saved_for_touch_id = true;
+                touch_id_enabled = true;
+            }
+
+            state
+                .policy_gate
+                .attach_ephemeral_sudo_password(p.id, p.password)
+                .await;
+            let rec = state.approvals.decide(p.id, true).await?;
+            state.policy_gate.notify_decision();
+            state.telemetry.record_approval_outcome("approved");
+            let enriched = state.policy_gate.enrich_record(rec).await;
+            Ok(json!({
+                "approval": enriched,
+                "saved_for_touch_id": saved_for_touch_id,
+                "touch_id_sudo_enabled": touch_id_enabled,
+            }))
+        }
         "approval.handover" => {
             #[derive(Deserialize, Default)]
             struct Params {

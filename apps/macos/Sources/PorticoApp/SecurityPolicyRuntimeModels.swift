@@ -210,6 +210,12 @@ struct SudoTouchIdApprovalResponse: Codable, Equatable, Sendable {
     let touch_id_verified: Bool
 }
 
+struct SudoPasswordApprovalResponse: Codable, Equatable, Sendable {
+    let approval: ExtendedApprovalRecord
+    let saved_for_touch_id: Bool
+    let touch_id_sudo_enabled: Bool
+}
+
 struct DecideWithJitResponse: Codable, Equatable, Sendable {
     let approval: ExtendedApprovalRecord
     let jit_grant: JitGrantModel?
@@ -238,6 +244,15 @@ enum SudoTouchIdApprovalOutcome: Equatable, Sendable {
     case disabledForHost
     case notSudoCommand
     case authFailed(TouchIdAuthResult)
+    case rpcFailed(String)
+}
+
+/// Result of approving a sudo command with an inline one-shot password in the floating HUD.
+enum SudoPasswordApprovalOutcome: Equatable, Sendable {
+    case approved(SudoPasswordApprovalResponse)
+    case emptyPassword
+    case deniedReadOnly
+    case notSudoCommand
     case rpcFailed(String)
 }
 

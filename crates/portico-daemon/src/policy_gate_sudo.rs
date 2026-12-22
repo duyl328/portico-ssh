@@ -9,12 +9,13 @@ use portico_core::ai::sudo_exec::{
 };
 use portico_core::sftp::open_exec_channel_for_host;
 use portico_core::ssh::resolve_host_auth;
-use portico_core::vault::HostSudoVault;
+use portico_core::vault::{HostSudoVault, SudoPassword};
 use portico_core::{CoreError, CoreResult};
 use portico_protocol::Host;
 use russh::ChannelMsg;
 
 use crate::state::DaemonState;
+use crate::state::policy_gate::EphemeralSudoSecret;
 
 /// Validates single-host opt-in + stored sudo password and prepares a rewritten `sudo -S -p <nonce>`
 /// command paired with an armed one-shot `SudoStdinResponder`.
@@ -57,7 +58,40 @@ pub async fn run_controlled_sudo_ssh(
     env: &BTreeMap<String, String>,
     timeout: Duration,
 ) -> CoreResult<(String, String, Option<u32>, bool)> {
-    let (prepared, mut responder) = prepare_touch_id_sudo_execution(state, host, raw_command).await?;
+    run_controlled_sudo_ssh_with_password(
+        state,
+        host,
+        raw_command,
+        cwd,
+        env_bootstrap,
+        env,
+        timeout,
+        None,
+    )
+    .await
+}
+
+/// Executes a controlled `sudo -S -p '<random_nonce>'` command using either a one-shot
+/// user-entered password override (zeroized on drop) or the host's Vault-backed Touch ID secret.
+pub async fn run_controlled_sudo_ssh_with_password(
+    state: &Arc<DaemonState>,
+    host: &Host,
+    raw_command: &str,
+    cwd: Option<&str>,
+    env_bootstrap: Option<&str>,
+    env: &BTreeMap<String, String>,
+    timeout: Duration,
+    password_override: Option<EphemeralSudoSecret>,
+) -> CoreResult<(String, String, Option<u32>, bool)> {
+    let (prepared, mut responder) = match password_override {
+        Some(secret) => {
+            let prepared = prepare_sudo_command(raw_command)?;
+            let password = SudoPassword::new(secret.into_zeroizing().to_string())?;
+            let responder = SudoStdinResponder::new(&prepared.prompt_nonce, password)?;
+            (prepared, responder)
+        }
+        None => prepare_touch_id_sudo_execution(state, host, raw_command).await?,
+    };
     let nonce = prepared.prompt_nonce.clone();
     let exec_cmd = wrap_command_with_env(&prepared.rewritten_command, cwd, env_bootstrap, env);
 

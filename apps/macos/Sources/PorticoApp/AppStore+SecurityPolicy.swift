@@ -334,6 +334,47 @@ extension AppStore {
         }
     }
 
+    /// Approves a sudo command with a one-shot inline password (never exposed to AI or logs),
+    /// optionally saving the credential to the local Vault and enabling Touch ID sudo for future runs.
+    func approveSudoWithPassword(
+        _ record: ExtendedApprovalRecord,
+        password: String,
+        saveForTouchId: Bool
+    ) async -> SudoPasswordApprovalOutcome {
+        guard !password.isEmpty else {
+            return .emptyPassword
+        }
+        guard record.isSudo || record.requires_touch_id else {
+            return .notSudoCommand
+        }
+        guard record.host_tier != .readOnly else {
+            return .deniedReadOnly
+        }
+
+        do {
+            let response: SudoPasswordApprovalResponse = try await callSecurityRpc(
+                "approval.approve_sudo_password",
+                params: [
+                    "id": record.id,
+                    "password": password,
+                    "save_for_touch_id": saveForTouchId
+                ]
+            )
+            removeResolvedApproval(id: record.id)
+            if response.saved_for_touch_id {
+                await refreshHostSecurityMetadata()
+                _ = await refreshSudoCredentialStatus(for: record.host_name)
+                showToast("已受控执行 sudo，并已为「\(record.host_name)」开启 Touch ID 快捷提权")
+            } else {
+                showToast("已通过一次性密码受控执行 sudo（\(record.host_name)）")
+            }
+            notifySecurityPolicyChanged()
+            return .approved(response)
+        } catch {
+            return .rpcFailed(error.localizedDescription)
+        }
+    }
+
     func refreshSudoCredentialStatus(for hostIdOrName: String) async -> SudoCredentialStatusModel? {
         guard let status: SudoCredentialStatusModel = try? await callSecurityRpc(
             "host.sudo_credential.status",

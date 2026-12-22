@@ -8,12 +8,12 @@ struct HostBastionStepsEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("连接方式与堡垒机菜单 (BastionShell)")
+                Text("SSH 连接方式")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(PorticoTheme.textPrimary)
                 Spacer()
                 HStack(spacing: 2) {
-                    transportModeButton(title: "标准直连 (Exec)", selected: !draft.isBastionMode) {
+                    transportModeButton(title: "标准直连", selected: !draft.isBastionMode) {
                         draft.isBastionMode = false
                         validationError = nil
                     }
@@ -159,13 +159,13 @@ struct HostTouchIdSudoEditor: View {
                     .foregroundStyle(tier == .readOnly ? PorticoTheme.textTertiary : PorticoTheme.warn)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("显式 Touch ID 受控 sudo 授权")
+                    Text("用 Touch ID 确认 sudo")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(PorticoTheme.textPrimary)
                     Text(
                         tier == .readOnly
-                            ? "只读主机强制禁止所有提权与写操作，无法启用 Touch ID sudo。"
-                            : "仅在开启后允许审批卡片通过本机 Touch ID 放行 sudo，密码经 stdin 管道受控注入，绝不进入日志或 AI 上下文。"
+                            ? "仅只读模式下不可启用 sudo。"
+                            : "开启后，审批弹窗可按指纹快速放行 sudo（密码加密存本机 Vault，绝不发给 AI）。"
                     )
                     .font(.system(size: 10.5))
                     .foregroundStyle(PorticoTheme.textTertiary)
@@ -181,13 +181,13 @@ struct HostTouchIdSudoEditor: View {
                     .disabled(tier == .readOnly)
             }
 
-            if tier != .readOnly {
+            if tier != .readOnly && touchIdSudoEnabled {
                 let hasStored = sudoStatus?.has_stored_password == true
                 HStack(spacing: 8) {
                     Circle()
                         .fill(hasStored ? PorticoTheme.healthy : PorticoTheme.textTertiary.opacity(0.45))
                         .frame(width: 6, height: 6)
-                    Text(hasStored ? "Vault 已加密保存本机 sudo 密码（不向 AI 或通用 Vault 列表暴露）" : "尚未在 Vault 中录入本机 sudo 密码")
+                    Text(hasStored ? "本机 Vault 已保存加密 sudo 密码" : "请录入一次 sudo 密码以便指纹验证后自动注入")
                         .font(.system(size: 11))
                         .foregroundStyle(hasStored ? PorticoTheme.healthy : PorticoTheme.textSecondary)
                     Spacer()
@@ -200,14 +200,225 @@ struct HostTouchIdSudoEditor: View {
 
                 HStack(spacing: 6) {
                     SecureField(
-                        hasStored ? "输入新 sudo 密码以覆盖 Vault 凭证…" : "输入本机 sudo 密码（加密写入本地 Vault）…",
+                        hasStored ? "输入新密码以更新…" : "输入 sudo 密码（仅加密存本地）…",
                         text: $sudoPasswordInput
                     )
                     .porticoInputField(height: 28)
 
-                    Button(isSavingSudoPassword ? "写入中…" : "存入 Vault", action: onSavePassword)
+                    Button(isSavingSudoPassword ? "保存中…" : "保存密码", action: onSavePassword)
                         .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
                         .disabled(isSavingSudoPassword || sudoPasswordInput.isEmpty)
+                }
+            }
+        }
+    }
+}
+
+/// Sub-editor for learned & manual per-host command rules.
+struct HostPolicyRulesTabView: View {
+    let hostRules: [ExtendedPolicyRuleModel]
+    @Binding var newRuleRisk: String
+    @Binding var newRuleEffect: PolicyEffect
+    @Binding var newRulePattern: String
+    let isSavingRule: Bool
+    let onSubmit: () -> Void
+    let onDelete: (ExtendedPolicyRuleModel) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if hostRules.isEmpty {
+                Text("无需提前填写——审批弹窗点「以后自动放行」后会自动记在这里，随时可删除。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+            } else {
+                VStack(spacing: 5) {
+                    ForEach(hostRules) { rule in
+                        HStack(spacing: 7) {
+                            ruleEffectBadge(rule)
+                            Text(rule.pattern)
+                                .font(PorticoTheme.monoSmall)
+                                .foregroundStyle(PorticoTheme.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if let reason = rule.reason, !reason.isEmpty {
+                                Text("· \(reason)")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(PorticoTheme.textTertiary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                onDelete(rule)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(PorticoTheme.textTertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("删除规则")
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                Picker("类型", selection: $newRuleRisk) {
+                    Text("只读命令").tag("read_only")
+                    Text("一般变更").tag("controlled")
+                    Text("高危操作").tag("high_risk")
+                }
+                .labelsHidden()
+                .frame(width: 86)
+                .onChange(of: newRuleRisk) { _, nextRisk in
+                    let valid = HostSecurityPolicyValidator.allowedEffects(forRisk: nextRisk)
+                    if !valid.contains(newRuleEffect), let fallback = valid.first {
+                        newRuleEffect = fallback
+                    }
+                }
+
+                Picker("处理", selection: $newRuleEffect) {
+                    ForEach(HostSecurityPolicyValidator.allowedEffects(forRisk: newRuleRisk)) { eff in
+                        Text(eff.displayLabel).tag(eff)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 102)
+
+                TextField("手动补充命令前缀（如 docker compose restart）", text: $newRulePattern)
+                    .porticoInputField(height: 28)
+                    .font(PorticoTheme.monoSmall)
+                    .onSubmit(onSubmit)
+
+                Button(isSavingRule ? "添加中…" : "添加", action: onSubmit)
+                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                    .disabled(isSavingRule || newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    private func ruleEffectBadge(_ rule: ExtendedPolicyRuleModel) -> some View {
+        let effect = rule.effect ?? (rule.risk_level == "high_risk" ? .deny : (rule.risk_level == "read_only" ? .allow : .ask))
+        let color: Color = {
+            switch effect {
+            case .allow: return PorticoTheme.healthy
+            case .countdownAuto, .ask: return PorticoTheme.warn
+            case .handoverOnly, .deny: return PorticoTheme.danger
+            }
+        }()
+        let bg: Color = {
+            switch effect {
+            case .allow: return PorticoTheme.healthy.opacity(0.13)
+            case .countdownAuto, .ask: return PorticoTheme.warnSoft
+            case .handoverOnly, .deny: return PorticoTheme.dangerSoft
+            }
+        }()
+        return Text(effect.displayLabel)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(bg, in: Capsule())
+            .fixedSize()
+    }
+}
+
+/// Sub-editor for allowed/denied remote directories with instant persistence callbacks.
+struct HostPolicyPathsTabView: View {
+    @Binding var allowedPaths: [String]
+    @Binding var denyPaths: [String]
+    @Binding var newAllowedPath: String
+    @Binding var newDenyPath: String
+    let isSaving: Bool
+    let onAddAllowed: () -> Void
+    let onAddDeny: () -> Void
+    let onRemoveAllowed: (String) -> Void
+    let onRemoveDeny: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            pathListEditor(
+                title: "只允许 AI 修改这些目录",
+                placeholder: "输入目录路径，如 /srv/app 或 /opt/workspace",
+                emptyHint: "默认不限工作目录（/etc、~/.ssh、/boot 等系统目录始终受保护）",
+                paths: allowedPaths,
+                input: $newAllowedPath,
+                tint: PorticoTheme.healthy,
+                onAdd: onAddAllowed,
+                onRemove: onRemoveAllowed
+            )
+            pathListEditor(
+                title: "额外禁止修改的目录或文件",
+                placeholder: "输入路径，如 /srv/app/.env",
+                emptyHint: "未设置额外禁止路径",
+                paths: denyPaths,
+                input: $newDenyPath,
+                tint: PorticoTheme.danger,
+                onAdd: onAddDeny,
+                onRemove: onRemoveDeny
+            )
+        }
+    }
+
+    private func pathListEditor(
+        title: String,
+        placeholder: String,
+        emptyHint: String,
+        paths: [String],
+        input: Binding<String>,
+        tint: Color,
+        onAdd: @escaping () -> Void,
+        onRemove: @escaping (String) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(PorticoTheme.textSecondary)
+
+            HStack(spacing: 6) {
+                TextField(placeholder, text: input)
+                    .porticoInputField(height: 28)
+                    .font(PorticoTheme.monoSmall)
+                    .onSubmit(onAdd)
+
+                Button("添加", action: onAdd)
+                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                    .disabled(input.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+            }
+
+            if paths.isEmpty {
+                Text(emptyHint)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(paths, id: \.self) { path in
+                        HStack(spacing: 6) {
+                            Image(systemName: tint == PorticoTheme.danger ? "nosign" : "checkmark.shield")
+                                .font(.system(size: 10))
+                                .foregroundStyle(tint)
+                            Text(path)
+                                .font(PorticoTheme.monoSmall)
+                                .foregroundStyle(PorticoTheme.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 4)
+                            Button {
+                                onRemove(path)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(PorticoTheme.textTertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("移除 \(path)")
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
                 }
             }
         }

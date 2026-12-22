@@ -11,6 +11,8 @@ struct AiApprovalSheet: View {
 
     @State private var inlineError: String?
     @State private var isExecutingPolicyAction = false
+    @State private var sudoPassword = ""
+    @State private var saveSudoForTouchId = true
 
     init(store: AppStore, record: AiApprovalRecord, extendedRecord: ExtendedApprovalRecord? = nil) {
         self.store = store
@@ -93,16 +95,26 @@ struct AiApprovalSheet: View {
             onApproveWithJit15m: {
                 Task { await performApproveWithJit15m() }
             },
+            onApproveAndRemember: { pattern in
+                Task { await performApproveAndRemember(pattern: pattern) }
+            },
             onApproveSudoWithTouchId: {
                 Task { await performApproveSudoWithTouchId() }
+            },
+            onApproveSudoWithPassword: {
+                Task { await performApproveSudoWithPassword() }
             },
             onHandoverTerminal: {
                 inlineError = nil
                 Task { await store.takeOverApprovalInTerminal(record) }
-            }
+            },
+            sudoPassword: $sudoPassword,
+            saveSudoForTouchId: $saveSudoForTouchId
         )
         .onChange(of: record.id) { _, _ in
             inlineError = nil
+            sudoPassword = ""
+            saveSudoForTouchId = true
         }
     }
 
@@ -142,6 +154,38 @@ struct AiApprovalSheet: View {
         }
     }
 
+    private func performApproveAndRemember(pattern: String) async {
+        guard !isBusy else { return }
+        let ext = resolvedExtendedRecord
+        guard ext.canGrantJit else {
+            inlineError = "高危、sudo 或只读主机操作禁止记住自动放行"
+            return
+        }
+
+        isExecutingPolicyAction = true
+        inlineError = nil
+        defer { isExecutingPolicyAction = false }
+
+        do {
+            _ = try await store.addScopedPolicyRule(
+                pattern: pattern,
+                riskLevel: "controlled",
+                reason: "审批弹窗记住",
+                scope: .host(ext.host_name),
+                effect: .allow
+            )
+            await store.decideApproval(record, approve: true)
+            store.trackUiEvent(
+                kind: "ui_action",
+                name: "approval.approved_and_remembered",
+                detail: "host=\(ext.host_name) pattern=\(pattern)"
+            )
+            store.showToast("已放行并记住：「\(ext.host_name)」以后自动放行「\(pattern)」")
+        } catch {
+            inlineError = error.localizedDescription
+        }
+    }
+
     private func performApproveSudoWithTouchId() async {
         guard !isBusy else { return }
         let ext = resolvedExtendedRecord
@@ -173,6 +217,44 @@ struct AiApprovalSheet: View {
             case .authenticated:
                 inlineError = nil
             }
+        case .rpcFailed(let message):
+            inlineError = message
+        }
+    }
+
+    private func performApproveSudoWithPassword() async {
+        guard !isBusy else { return }
+        let ext = resolvedExtendedRecord
+        let secret = sudoPassword
+        let shouldSave = saveSudoForTouchId
+        guard !secret.isEmpty else {
+            inlineError = "请输入 sudo 密码，或点击「终端接管」亲自执行"
+            return
+        }
+
+        isExecutingPolicyAction = true
+        inlineError = nil
+        defer { isExecutingPolicyAction = false }
+
+        let outcome = await store.approveSudoWithPassword(
+            ext,
+            password: secret,
+            saveForTouchId: shouldSave
+        )
+        switch outcome {
+        case .approved:
+            sudoPassword = ""
+            store.trackUiEvent(
+                kind: "ui_action",
+                name: "approval.approved_sudo_password",
+                detail: "host=\(ext.host_name) saved=\(shouldSave)"
+            )
+        case .emptyPassword:
+            inlineError = "请输入 sudo 密码"
+        case .deniedReadOnly:
+            inlineError = "只读主机禁止执行 sudo 操作"
+        case .notSudoCommand:
+            inlineError = "当前命令非 sudo 提权操作"
         case .rpcFailed(let message):
             inlineError = message
         }

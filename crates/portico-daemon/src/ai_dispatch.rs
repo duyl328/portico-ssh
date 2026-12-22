@@ -403,12 +403,14 @@ async fn execute_controlled(
         )
         .await?;
 
-    let (effective_risk, resolved_approval_id, use_touch_id_sudo_pipe) = match gate {
-        GateOutcome::Allowed(ok) => (
-            ok.decision.effective_risk,
-            ok.approval_id,
-            ok.use_touch_id_sudo_pipe,
-        ),
+    let (effective_risk, resolved_approval_id, use_touch_id_sudo_pipe, sudo_password_override) =
+        match gate {
+            GateOutcome::Allowed(ok) => (
+                ok.decision.effective_risk,
+                ok.approval_id,
+                ok.use_touch_id_sudo_pipe,
+                ok.sudo_password_override,
+            ),
         GateOutcome::Denied { decision } => {
             return Ok(exec_policy_denied_response(
                 host.name,
@@ -520,7 +522,7 @@ async fn execute_controlled(
     };
 
     let is_bastion = matches!(host.transport_mode, TransportMode::BastionShell { .. });
-    let exec_result = if use_touch_id_sudo_pipe {
+    let exec_result = if use_touch_id_sudo_pipe || sudo_password_override.is_some() {
         if is_windows {
             Err(CoreError::InvalidInput(
                 "controlled sudo -S pipe is only supported on POSIX hosts".into(),
@@ -530,7 +532,7 @@ async fn execute_controlled(
                 "controlled sudo -S pipe is not supported on BastionShell hosts; use interactive terminal handover instead".into(),
             ))
         } else {
-            crate::state::policy_gate::sudo_pipe::run_controlled_sudo_ssh(
+            crate::state::policy_gate::sudo_pipe::run_controlled_sudo_ssh_with_password(
                 state,
                 &host,
                 &req.command,
@@ -538,6 +540,7 @@ async fn execute_controlled(
                 ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
                 &req.env,
                 timeout,
+                sudo_password_override,
             )
             .await
         }

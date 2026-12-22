@@ -175,6 +175,7 @@ struct ApprovalCountdownStateMachine: Equatable, Sendable {
 /// Primary confirmation action shown at the trailing edge of the approval HUD.
 enum ApprovalHudPrimaryAction: Equatable, Sendable {
     case touchIdSudo
+    case inlineSudoPassword
     case handoverTerminal
     case approveNow(requiresGlobalBiometric: Bool)
     case none
@@ -185,7 +186,10 @@ struct ApprovalHudActionSpec: Equatable, Sendable {
     let showCountdownBar: Bool
     let showCancelCountdownButton: Bool
     let showJit15mButton: Bool
+    let showRememberAllowButton: Bool
+    let suggestedRememberPattern: String?
     let showTouchIdSudoButton: Bool
+    let showInlineSudoPasswordBox: Bool
     let showSecondaryHandoverButton: Bool
     let showRejectButton: Bool
     let primaryAction: ApprovalHudPrimaryAction
@@ -195,11 +199,19 @@ struct ApprovalHudActionSpec: Equatable, Sendable {
     }
 
     var jitButtonTitle: String {
-        "放行 15 分钟(JIT)"
+        "15 分钟免批"
+    }
+
+    var rememberAllowButtonTitle: String {
+        "以后自动放行"
     }
 
     var touchIdPrimaryTitle: String {
         "指纹批准执行"
+    }
+
+    var inlineSudoPasswordPrimaryTitle: String {
+        "密码批准执行"
     }
 
     var handoverPrimaryTitle: String {
@@ -222,11 +234,25 @@ struct ApprovalHudActionSpec: Equatable, Sendable {
         // Hard invariant 2: JIT 15m exemption is ONLY offered on L2 Ask (never L3, sudo, RO, handover_only, deny, or countdown).
         let showJit = record.effect == .ask && record.canGrantJit
 
+        // Hard invariant 3: Learn-from-Popup ("以后自动放行") is ONLY offered for simple single-command L2
+        // Ask/CountdownAuto approvals (NEVER L3, sudo, RO, handover_only, deny, or shell-chained/redirected commands).
+        let rememberPattern = (record.effect == .ask || record.effect == .countdownAuto) && record.canGrantJit
+            ? Self.extractSafeRememberPattern(from: record.command)
+            : nil
+        let showRememberAllow = rememberPattern != nil
+
         // Touch ID sudo primary action is offered ONLY when command invokes sudo (or daemon flagged requires_touch_id),
         // the target host has Touch ID sudo explicitly enabled, host is not read_only, and effect is Ask.
         let effectiveTouchIdEnabled = hostTouchIdSudoEnabled ?? record.requires_touch_id
         let showTouchIdSudo = (record.isSudo || record.requires_touch_id)
             && effectiveTouchIdEnabled
+            && record.host_tier != .readOnly
+            && record.effect == .ask
+
+        // When sudo is requested on a host without Touch ID sudo enabled yet, surface an inline password box
+        // directly inside the HUD (with optional one-click Vault save for future Touch ID runs).
+        let showInlineSudoPassword = (record.isSudo || record.requires_touch_id)
+            && !showTouchIdSudo
             && record.host_tier != .readOnly
             && record.effect == .ask
 
@@ -237,6 +263,8 @@ struct ApprovalHudActionSpec: Equatable, Sendable {
             primary = .handoverTerminal
         } else if showTouchIdSudo {
             primary = .touchIdSudo
+        } else if showInlineSudoPassword {
+            primary = .inlineSudoPassword
         } else {
             primary = .approveNow(requiresGlobalBiometric: globalBiometricRequired)
         }
@@ -249,11 +277,52 @@ struct ApprovalHudActionSpec: Equatable, Sendable {
             showCountdownBar: showCountdown,
             showCancelCountdownButton: showCountdown,
             showJit15mButton: showJit,
+            showRememberAllowButton: showRememberAllow,
+            suggestedRememberPattern: rememberPattern,
             showTouchIdSudoButton: showTouchIdSudo,
+            showInlineSudoPasswordBox: showInlineSudoPassword,
             showSecondaryHandoverButton: showSecondaryHandover,
             showRejectButton: true,
             primaryAction: primary
         )
+    }
+
+    /// Extracts a concise, safe command prefix for one-click "remember & auto-allow on this host".
+    /// Rejects shell chains, pipes, redirections, and substitutions so compound payloads are never whitelisted.
+    static func extractSafeRememberPattern(from rawCommand: String) -> String? {
+        let trimmed = rawCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\n") else { return nil }
+        let forbiddenOperators = [";", "&&", "||", "|", ">", "<", "$(", "`"]
+        if forbiddenOperators.contains(where: { trimmed.contains($0) }) {
+            return nil
+        }
+        let tokens = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        var idx = 0
+        while idx < tokens.count,
+              tokens[idx].contains("="),
+              !tokens[idx].hasPrefix("-") {
+            idx += 1
+        }
+        let cmdTokens = Array(tokens[idx...])
+        guard let first = cmdTokens.first, !first.isEmpty else { return nil }
+        let base = (first as NSString).lastPathComponent.lowercased()
+        let forbiddenBases: Set<String> = ["sudo", "su", "doas", "rm", "dd", "mkfs", "reboot", "shutdown", "sh", "bash", "zsh"]
+        if forbiddenBases.contains(base) {
+            return nil
+        }
+
+        // Keep up to 2-3 leading subcommand tokens (stopping before flags or absolute paths)
+        var prefix: [String] = [first]
+        let maxTokens = (base == "docker" || base == "git" || base == "kubectl" || base == "systemctl") ? 3 : 2
+        for tok in cmdTokens.dropFirst() {
+            if prefix.count >= maxTokens { break }
+            if tok.hasPrefix("-") || tok.hasPrefix("/") || tok.hasPrefix("~") || tok.contains("=") {
+                break
+            }
+            prefix.append(tok)
+        }
+        let candidate = prefix.joined(separator: " ")
+        return candidate.count >= 2 ? candidate : nil
     }
 }
 
@@ -304,8 +373,12 @@ struct AiApprovalCountdownCard: View {
     let onReject: () -> Void
     let onApprove: () -> Void
     let onApproveWithJit15m: () -> Void
+    var onApproveAndRemember: ((String) -> Void)? = nil
     let onApproveSudoWithTouchId: () -> Void
+    let onApproveSudoWithPassword: () -> Void
     let onHandoverTerminal: () -> Void
+    @Binding var sudoPassword: String
+    @Binding var saveSudoForTouchId: Bool
 
     @State private var countdownCancelled = false
 
@@ -365,6 +438,17 @@ struct AiApprovalCountdownCard: View {
             }
             if actionSpec.showCountdownBar {
                 countdownBanner
+            }
+            if actionSpec.showInlineSudoPasswordBox {
+                AiApprovalSudoPasswordBox(
+                    hostName: record.host_name,
+                    biometricDescriptor: biometricDescriptor,
+                    password: $sudoPassword,
+                    saveForTouchId: $saveSudoForTouchId,
+                    isBusy: isBusy,
+                    onSubmit: onApproveSudoWithPassword,
+                    onRunWithoutPassword: onApprove
+                )
             }
             if let guidance = sudoOrHandoverGuidance {
                 guidanceRow(guidance)
@@ -620,7 +704,7 @@ struct AiApprovalCountdownCard: View {
                 color: PorticoTheme.warn
             )
         }
-        if record.isSudo {
+        if record.isSudo && !actionSpec.showInlineSudoPasswordBox {
             return (
                 icon: "terminal",
                 text: "含 sudo 提权（当前主机未启用指纹 sudo）：建议点「终端接管」亲自输入密码执行",
@@ -663,21 +747,40 @@ struct AiApprovalCountdownCard: View {
 
     private var actionFooter: some View {
         VStack(alignment: .trailing, spacing: 7) {
-            if actionSpec.showJit15mButton {
+            if actionSpec.showJit15mButton || (actionSpec.showRememberAllowButton && onApproveAndRemember != nil) {
                 HStack(spacing: 6) {
                     Spacer()
-                    Button {
-                        onApproveWithJit15m()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "bolt.shield.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text(actionSpec.jitButtonTitle)
+                    if actionSpec.showRememberAllowButton,
+                       let pattern = actionSpec.suggestedRememberPattern,
+                       let rememberHandler = onApproveAndRemember {
+                        Button {
+                            countdownCancelled = true
+                            rememberHandler(pattern)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text(actionSpec.rememberAllowButtonTitle)
+                            }
                         }
+                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                        .help("批准本次，并记住在「\(record.host_name)」以后自动放行「\(pattern)」")
+                        .disabled(isBusy)
                     }
-                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                    .help("批准本次操作，并在接下来 15 分钟内对该主机的 L2 受控变更免审批（L3 与 sudo 永不免批）")
-                    .disabled(isBusy)
+                    if actionSpec.showJit15mButton {
+                        Button {
+                            onApproveWithJit15m()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "bolt.shield.fill")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(actionSpec.jitButtonTitle)
+                            }
+                        }
+                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                        .help("批准本次操作，并在接下来 15 分钟内对该主机的一般变更免审批（高危与 sudo 永不免批）")
+                        .disabled(isBusy)
+                    }
                 }
             }
 
@@ -741,6 +844,23 @@ struct AiApprovalCountdownCard: View {
             }
             .buttonStyle(TahoePrimaryButtonStyle(compact: true))
             .disabled(isBusy)
+
+        case .inlineSudoPassword:
+            Button {
+                onApproveSudoWithPassword()
+            } label: {
+                HStack(spacing: 5) {
+                    if isBusy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    Text(actionSpec.inlineSudoPasswordPrimaryTitle)
+                }
+            }
+            .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+            .disabled(isBusy || sudoPassword.isEmpty)
 
         case .handoverTerminal:
             Button {
