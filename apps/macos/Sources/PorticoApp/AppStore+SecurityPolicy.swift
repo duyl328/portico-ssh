@@ -61,6 +61,7 @@ extension AppStore {
     func bootstrapAgentOnly() async {
         let state = securityPolicyState
         state.isAgentOnlyMode = true
+        AiApprovalWindowController.shared.bind(store: self)
         notifySecurityPolicyChanged()
         guard !state.agentOnlyBootstrapped else { return }
         state.agentOnlyBootstrapped = true
@@ -93,7 +94,9 @@ extension AppStore {
         guard let list: [HostSecurityMetadata] = try? await callSecurityRpc("host.list") else {
             return
         }
-        securityPolicyState.hostSecurityById = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+        let nextMap = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+        guard nextMap != securityPolicyState.hostSecurityById else { return }
+        securityPolicyState.hostSecurityById = nextMap
         notifySecurityPolicyChanged()
     }
 
@@ -173,6 +176,7 @@ extension AppStore {
         ) else {
             return
         }
+        guard fetched != securityPolicyState.extendedApprovals else { return }
         securityPolicyState.extendedApprovals = fetched
         notifySecurityPolicyChanged()
     }
@@ -366,7 +370,9 @@ extension AppStore {
         guard let challenges: [KbiChallengeModel] = try? await callSecurityRpc("kbi.list") else {
             return
         }
-        securityPolicyState.pendingKbiChallenges = challenges.filter { !$0.isExpired() }
+        let active = challenges.filter { !$0.isExpired() }
+        guard active != securityPolicyState.pendingKbiChallenges else { return }
+        securityPolicyState.pendingKbiChallenges = active
         notifySecurityPolicyChanged()
     }
 
