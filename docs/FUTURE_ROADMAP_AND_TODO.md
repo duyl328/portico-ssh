@@ -1,0 +1,70 @@
+# Portico 终极产品定位、边界与未来演进 TODO（Backlog）
+
+> 文档状态：v1.0（基于 2026-12 社区深度调研：GitHub / V2EX / NodeSeek / LINUX DO，对标 Netcatty、Motty、OxideTerm、OmnySSH、OneSSH、Veilway、agent-ssh-cli、classfang/ssh-mcp-server、flotilla-mcp）  
+> 说明：为避免与正在运行的 `epic/headless-policy-macos` 蓝图锁（[BLUEPRINT_CONTROL_PLANE_V2.md](BLUEPRINT_CONTROL_PLANE_V2.md)）及 `docs/PRD.md` 产生并发改动冲突，本文件作为独立路线图与下一阶段 TODO 真源，待本轮 Epic 合并后按需同步回 `PRD.md` 与 `README.md`。
+
+---
+
+## 一、最终产品定位（North Star）
+
+### 一句话定义
+> **本地优先的 SSH 控制面与 AI 安全执行层（Local-First SSH Control Plane & Safe Execution Layer for AI Agents & Humans）**
+
+### 对外传播一句话
+> **一个 15MB 常驻你电脑上的原生 SSH 控制面：管好你的服务器、算力机与边缘硬件，同时一键无感接入 Claude Code / Codex / Cursor / Antigravity —— 省 80% Token、主机/路径/指令分级拦截、防中转站泄密、Touch ID 放行 `sudo`。**
+
+### 最终产品形态（一体三面，共享同一个 ~15MB `porticod` 内核）
+1. **纯无头内核（Headless Core）**：`porticod` + `portico` / `pssh` CLI + 一键无感注入的 `SKILL.md` / 标准 MCP + 纯终端 `portico approval watch`，无需 GUI 即可满血运行。
+2. **平时 80% 时间形态（无感伴侣 · 对标 1Password / Little Snitch）**：顶部菜单栏安静常驻（不开主窗、不占 Dock），AI 触发 L2 变更时右上角滑出不抢焦点的 5 秒倒计时悬浮卡片（可 1 秒拦截或点 15m JIT），L3 高危或 `sudo` 停住等待确认 / Touch ID 放行 / 一键转交本地终端。
+3. **按需形态（有头原生驾驶舱 · SwiftUI / WPF / GTK4）**：热键 0.2 秒唤出浮岛工作台，查看全机实时硬件/GPU/Jetson/Docker/服务态势、拖拽与跨机互传文件、管理端口隧道、一键拉起外部专业终端（Ghostty / iTerm2 / WT）或内嵌终端、配置主机分级与策略，用完即隐藏。
+
+### 三大核心主打场景
+1. **AI 远程算力与异构编译桥（Remote Compute & Build Bridge）**：本机轻薄本写代码 + 本地 Coding Agent 指挥远端 5090 Linux / 编译机 / Mac Studio 增量同步脏代码、跑异步编译/训练、原子改文件、映射端口预览（替代沉重的 VS Code Remote-SSH，规避海外远端机直接跑 Agent 封号/缺环境风险）。
+2. **无屏物理硬件与边缘集群调试台（Robotics / Jetson / Edge Fleet）**：覆盖机器狗、机械臂、Jetson Nano/Orin、树莓派、工控机、HomeLab/OpenWrt，提供多入口并发测速择优（有线/Wi-Fi/VPN/公网）、`HostKeyAlias` 防 DHCP 漂移错认、Jetson/GPU 零 Agent 探针、设备禁忌自动注入与物理高危 L3 硬阻断。
+3. **多机 / VPS 零侵入安全执行层**：不向远端植入常驻监控 Agent，人机共用同一份主机与密钥真源，凭据与真实公网 IP 不落入模型与中转站日志。
+
+---
+
+## 二、明确不做（Anti-Goals / 战略防线）
+
+- [x] **不做内置 AI 聊天框 / 多模型 API 聚合**：全部推理与对话交给用户已有的最强 Coding Agent（Claude Code / Codex / Cursor / Antigravity），保持极简复杂度与零中转站绑定。
+- [x] **不做异构协议扩张**：不做 MySQL/PostgreSQL/Redis 数据库客户端、不做 RDP/VNC/SPICE 远程桌面、不做串口/ADB（聚焦 SSH 作为唯一协议真源）。
+- [x] **不做中心化 Docker 服务端架构 / 企业 OIDC / 官方云账号订阅**：坚持本地优先、零运维部署、零收费墙与零云锁定。
+- [x] **不向远端植入常驻监控 Agent**：坚持本地按需只读白名单探针。
+- [x] **短期不做移动端 App**：优先把桌面 + 无头 + AI 控制面闭环打穿。
+
+---
+
+## 三、下一阶段演进 TODO 清单（按优先级）
+
+### P0 · AI 零泄密隐私边界与主机准入控制
+- [ ] **面向 AI 隐藏真实 IP 与输出自动脱敏（Zero-Leak Redaction）**
+  - 在 `OutputCompactor` 中增加可选隐私脱敏层（`Prod` 默认开启，`Dev` 可按主机配置）：
+  - 自动将已登记主机的真实公网 IP / 域名替换为稳定代号占位符（如 `<IP:jp-vps>`），确保 AI 全程只见代号不见真 IP；
+  - 自动剥离/脱敏命令输出中的私钥块、`Bearer` Token、`sk-*` API Key、常见连接串密码（替换为 `[REDACTED]`），防中转站日志泄密；
+  - 保留 `127.0.0.1`、端口号及内网拓扑语义，不影响网络与 Nginx/端口映射排错。
+- [ ] **主机三态 AI 准入开关（`ai_access`）与首次会话敲门审批**
+  - 为每台主机增加 `ai_access: Hidden | Enabled | AskOnSession`：
+    - `Hidden`：未授权主机在 `overview` / `inspect` 中对 AI **完全隐身**；
+    - `Enabled`：日常开发机 / 5090 无感直连，不弹连接审批，仅按指令/路径规则拦写操作与高危命令；
+    - `AskOnSession`：`Prod` 生产机 / `Hardware` 物理设备在 Agent 本会话**首次接入**时弹窗审批（如限时 30 分钟有效、可选「仅只读放行 / 受控放行 / 拒绝」），到期或点击菜单栏急停立刻收回接入权。
+
+### P0 · 生态转化与公开发布门面
+- [ ] **BYOS 去中心化加密同步**：复用现有 Argon2id + XChaCha20-Poly1305 Vault 加密信封，支持 WebDAV（兼容 AList/OpenList 302 与 ETag 并发锁）、S3、Git 私有仓库、GitHub Gist 自动加密同步（不设官方云账号）。
+- [ ] **主流客户端一键迁移导入**：在现有 `~/.ssh/config` 基础上补齐 Termius、FinalShell、Xshell、Tabby、WindTerm 导入器（带导入前预览与冲突处理）。
+- [ ] **开源发布门面与零摩擦安装**：
+  - 编写根目录中英双语 `README.md`（首屏量化 Benchmark：省 87.7% 巡检 Token、14.5MB 常驻内存 + 15 秒核心交互 GIF）；
+  - 提供 `AI_INSTALL.md`（一句话口令让 Claude Code / Codex 自助完成 CLI + `SKILL.md` 安装）；
+  - 补齐 `brew` / `curl | sh` / `winget` 与 `portico daemon install/uninstall`（macOS `launchd` / Linux `systemd --user` / Windows 后台任务开机常驻）。
+
+### P1 · 多机协同与日常运维提效
+- [ ] **一键借本机代理给无网远端机（`local_proxy_start`）**：复用现有 `-R` 反向隧道，将本机 `127.0.0.1` HTTP/SOCKS5 代理安全暴露到远端回环口，返回即用环境变量与清理指令（解决内网 5090 / Jetson / 机器狗拉依赖、下模型痛点）。
+- [ ] **舰队级批量执行与跨机比对（`fleet exec` / `fleet diff`）**：支持 `group:` / `tag:` 目标表达式、并行/滚动执行（命中 `Prod` 默认 rolling + 失败熔断）与多机输出/文件摘要分组比对。
+- [ ] **AI 辅助沉淀主机运维记忆（Host Memory Loop）**：AI 排查完成后可提议将新发现的关键服务、排障路径或操作禁忌（经用户一键确认后）写回该主机的 `HostProfile`，实现人机跨会话共享记忆。
+- [ ] **大文件 `.part` 断点续传与原子 `rename`**：面向模型权重、镜像等大文件 SFTP 上传/下载提供断点续传与校验后原子落盘。
+- [ ] **隐私演播模式（Streamer / Demo Mode）**：桌面端一键脱敏遮蔽界面上的公网 IP、域名与用户名，方便社区发帖截图与录屏演示。
+
+### P2 · 中长期自然延伸（待桌面+无头闭环验证后评估）
+- [ ] **本机计算节点统一纳管**：将本机 Docker 容器、OrbStack / Lima 虚拟机、Windows WSL2 抽象为统一 Target 节点，复用同一套省 Token 压缩、分级策略与审批控制面。
+- [ ] **可选受控 Streamable HTTP MCP 入口**：默认关闭，仅在用户显式启用（配合 `127.0.0.1` / Tailscale + Bearer Token + 强审批策略）时供远程/手机/机器人 Agent 安全回连。
+- [ ] **Windows & Linux 端对齐 macOS v2 体验**：将菜单栏/托盘无头伴侣、L2 倒计时/JIT 悬浮审批窗、Windows Hello / Linux Polkit 生物确认 `sudo` 及策略面板横向同步至 WPF 与 GTK4 端。

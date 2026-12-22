@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+  macos-app:
+    name: macOS SwiftUI App
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Swift tests
+        working-directory: apps/macos
+        run: swift test
+      - name: Build release SwiftUI app
+        working-directory: apps/macos
+        run: swift build -c release
+
+  linux-app:
+    name: Linux GTK4 App & Daemon E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Linux GTK4 app unit tests
+        run: python3 -m unittest discover -s apps/linux/tests -v
+      - name: Build daemon and CLI
+        run: cargo build -p portico-daemon -p portico-cli
+      - name: Run live daemon + MCP stdio E2E test
+        run: python3 apps/linux/scripts/e2e_self_test.py
+
+  windows-app:
+    name: Windows WPF App
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Build & test Windows WPF solution
+        run: dotnet test apps/windows/Portico.Windows.sln -c Release

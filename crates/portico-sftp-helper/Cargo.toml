@@ -2,7 +2,7 @@
 name = "portico-sftp-helper"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 description = "Zero-dependency ultra-lightweight SFTP v3 server helper for hosts without sftp-server (OpenWrt, Dropbear, Alpine, embedded Linux)"
 
 [dependencies]

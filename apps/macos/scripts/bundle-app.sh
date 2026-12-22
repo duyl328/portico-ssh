@@ -44,7 +44,9 @@ if [ -d "$ROOT_DIR/dist/helpers" ]; then
     cp "$ROOT_DIR/dist/helpers"/portico-sftp-helper-* "$BUNDLE_DIR/Contents/Resources/helpers/" 2>/dev/null || true
 fi
 
-cat > "$BUNDLE_DIR/Contents/Info.plist" << 'EOF'
+APP_VERSION="${PORTICO_VERSION:-0.1.0}"
+APP_VERSION="${APP_VERSION#v}"
+cat > "$BUNDLE_DIR/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -64,7 +66,7 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -87,10 +89,15 @@ if [ -z "$SIGN_ID" ]; then
     SIGN_ID="-"
 fi
 
+SIGN_FLAGS=(--force --sign "$SIGN_ID")
+if [ "${PORTICO_HARDENED_RUNTIME:-0}" = "1" ] && [ "$SIGN_ID" != "-" ]; then
+    SIGN_FLAGS+=(--options runtime --timestamp)
+fi
+
 echo "==> Code-signing bundle with identity: ${SIGN_ID}..."
-codesign --force --sign "$SIGN_ID" "$BUNDLE_DIR/Contents/MacOS/porticod"
-codesign --force --sign "$SIGN_ID" "$BUNDLE_DIR/Contents/MacOS/portico"
-codesign --force --sign "$SIGN_ID" --identifier "io.portico.macos" "$BUNDLE_DIR"
+codesign "${SIGN_FLAGS[@]}" "$BUNDLE_DIR/Contents/MacOS/porticod"
+codesign "${SIGN_FLAGS[@]}" "$BUNDLE_DIR/Contents/MacOS/portico"
+codesign "${SIGN_FLAGS[@]}" --identifier "io.portico.macos" "$BUNDLE_DIR"
 
 echo "==> Ready: $BUNDLE_DIR"
 echo "    Launch with: open \"$BUNDLE_DIR\""

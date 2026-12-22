@@ -13,3 +13,4 @@ Cargo.lock
 apps/windows/**/bin/
 apps/windows/**/obj/
 qa-shots*/
+.agent/
