@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 @testable import PorticoApp
 
@@ -48,11 +50,14 @@ final class SecurityPolicyViewTests: XCTestCase {
         XCTAssertEqual(HostSecurityPolicyValidator.validatePath("   "), .failure(.emptyPath))
         XCTAssertEqual(HostSecurityPolicyValidator.validatePath("/srv/\0bad"), .failure(.invalidPathNul))
 
-        // Countdown parsing
+        // Countdown parsing (matches Rust Core 1..=60s clamp)
         XCTAssertEqual(HostSecurityPolicyValidator.parseCountdownSecs(""), .success(nil))
+        XCTAssertEqual(HostSecurityPolicyValidator.parseCountdownSecs("1"), .success(1))
         XCTAssertEqual(HostSecurityPolicyValidator.parseCountdownSecs("15"), .success(15))
+        XCTAssertEqual(HostSecurityPolicyValidator.parseCountdownSecs("60"), .success(60))
         XCTAssertEqual(HostSecurityPolicyValidator.parseCountdownSecs("0"), .failure(.invalidCountdown("0")))
-        XCTAssertEqual(HostSecurityPolicyValidator.parseCountdownSecs("301"), .failure(.invalidCountdown("301")))
+        XCTAssertEqual(HostSecurityPolicyValidator.parseCountdownSecs("61"), .failure(.invalidCountdown("61")))
+        XCTAssertEqual(HostSecurityPolicyValidator.parseCountdownSecs("120"), .failure(.invalidCountdown("120")))
         XCTAssertEqual(HostSecurityPolicyValidator.parseCountdownSecs("abc"), .failure(.invalidCountdown("abc")))
 
         // L3 high-risk rules NEVER allow silent allow or countdown auto-approval.
@@ -294,6 +299,78 @@ final class SecurityPolicyViewTests: XCTestCase {
 
         try await store.deleteSudoCredential(for: host.id)
         XCTAssertNil(store.securityPolicyState.sudoCredentialStatuses[host.id])
+    }
+
+    func testStatusGridViewAndCardsPropagateHostTierBadgesAcrossCardAndListModes() async throws {
+        let store = AppStore()
+        let nav = WindowNavigationState()
+        let hosts: [(PorticoHost, HostTier)] = [
+            (makeHost(id: "h-dev", name: "dev-box", alias: nil), .dev),
+            (makeHost(id: "h-stg", name: "stg-box", alias: nil), .staging),
+            (makeHost(id: "h-prod", name: "prod-box", alias: nil), .prod),
+            (makeHost(id: "h-hw", name: "jetson-orin", alias: nil), .hardware),
+            (makeHost(id: "h-ro", name: "audit-ro", alias: nil), .readOnly)
+        ]
+        store.hosts = hosts.map(\.0)
+
+        let payload: [[String: Any]] = hosts.map { host, tier in
+            [
+                "id": host.id,
+                "tier": tier.rawValue,
+                "transport_mode": ["type": "exec"],
+                "security_policy": [
+                    "allowed_write_paths": [],
+                    "deny_paths": [],
+                    "touch_id_sudo_enabled": false
+                ]
+            ]
+        }
+        store.securityPolicyState.rpcInterceptor = { method, _ in
+            guard method == "host.list" else {
+                throw DaemonError.rpcError(code: "unexpected", message: method)
+            }
+            return try JSONSerialization.data(withJSONObject: payload)
+        }
+
+        await store.refreshHostSecurityMetadata()
+
+        for (host, expectedTier) in hosts {
+            let resolved = store.hostTier(for: host.id)
+            XCTAssertEqual(resolved, expectedTier)
+
+            let card = StatusHostCard(
+                host: host,
+                tier: resolved,
+                snapshot: nil,
+                isProbing: false,
+                onSelect: {},
+                onOpenFiles: {},
+                onOpenFilesNewWindow: {},
+                onConnect: {},
+                onExternalConnect: {},
+                onProbe: {},
+                onEnrollKey: {},
+                onEdit: {},
+                onCopyAddress: {},
+                onCopySshCommand: {},
+                onRemove: {}
+            )
+            XCTAssertEqual(card.tier, expectedTier)
+            XCTAssertEqual(card.tier.compactCode, expectedTier.compactCode)
+        }
+
+        // Verify both Card and List modes of StatusGridView host cleanly with populated tiers.
+        store.hostsDisplayMode = .card
+        let cardHostView = NSHostingView(rootView: StatusGridView(store: store, nav: nav))
+        cardHostView.frame = NSRect(x: 0, y: 0, width: 960, height: 640)
+        cardHostView.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(cardHostView.fittingSize.height, 0)
+
+        store.hostsDisplayMode = .list
+        let listHostView = NSHostingView(rootView: StatusGridView(store: store, nav: nav))
+        listHostView.frame = NSRect(x: 0, y: 0, width: 960, height: 640)
+        listHostView.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(listHostView.fittingSize.height, 0)
     }
 
     func testHostDetailViewStaysWithinLineBudget() throws {

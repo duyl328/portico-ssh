@@ -214,7 +214,7 @@ struct HostSecurityPolicySection: View {
                     TextField("默认 5", text: $draft.countdownSecsText)
                         .porticoInputField(height: 26)
                         .frame(width: 84)
-                    Text("秒（1–300，留空用默认；L3 与 sudo 永不倒计时放行）")
+                    Text("秒（1–60，留空用默认；L3 与 sudo 永不倒计时放行）")
                         .font(.system(size: 10.5))
                         .foregroundStyle(PorticoTheme.textTertiary)
                         .lineLimit(1)

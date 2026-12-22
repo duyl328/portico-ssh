@@ -202,7 +202,7 @@ enum HostSecurityValidationError: LocalizedError, Equatable {
         case .invalidPathNul:
             return "路径包含非法控制字符"
         case .invalidCountdown(let raw):
-            return "倒计时秒数「\(raw)」无效，请填写 1～300 之间的整数或留空使用默认值"
+            return "倒计时秒数「\(raw)」无效，请填写 1～60 之间的整数或留空使用默认值"
         case .tooManyBastionSteps(let count):
             return "堡垒机菜单步骤最多支持 20 步（当前 \(count) 步）"
         case .invalidBastionNul(let idx):
@@ -219,6 +219,7 @@ enum HostSecurityValidationError: LocalizedError, Equatable {
 
 enum HostSecurityPolicyValidator {
     static let maxBastionSteps = 20
+    static let maxCountdownSecs: UInt64 = 60
 
     private static let forbiddenSendSubstrings: [String] = [
         "password", "passwd", "passphrase", "passcode", "sshpass",
@@ -256,7 +257,7 @@ enum HostSecurityPolicyValidator {
         if cleaned.isEmpty {
             return .success(nil)
         }
-        guard let value = UInt64(cleaned), (1...300).contains(value) else {
+        guard let value = UInt64(cleaned), (1...maxCountdownSecs).contains(value) else {
             return .failure(.invalidCountdown(cleaned))
         }
         return .success(value)
