@@ -14,6 +14,10 @@ use crate::ssh::auth_discovery::{
 use crate::ssh::client::{
     PorticoClientHandler, ResolvedAuth, SshSessionPool, open_ssh_handshake,
 };
+use crate::ssh::kbi_challenge::{
+    KbiAuthContext, KbiChallengeBroker, KeyboardInteractiveAuthOutcome,
+    drive_keyboard_interactive_auth,
+};
 
 pub struct AuthenticatedCascade {
     pub handle: Handle<PorticoClientHandler>,
@@ -74,6 +78,37 @@ pub async fn connect_ssh_with_cascade_in_pool(
     keepalive_count_max: u32,
     idle_timeout_secs: u64,
 ) -> CascadeOutcome {
+    connect_ssh_with_cascade_in_pool_with_kbi(
+        pool,
+        host,
+        address,
+        port,
+        plan,
+        options,
+        keepalive_interval_secs,
+        keepalive_count_max,
+        idle_timeout_secs,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Runs the 4-tier SSH authentication cascade with optional dynamic `keyboard-interactive` 2FA/OTP support.
+#[allow(clippy::too_many_arguments)]
+pub async fn connect_ssh_with_cascade_in_pool_with_kbi(
+    pool: Option<&SshSessionPool>,
+    host: &Host,
+    address: &str,
+    port: u16,
+    plan: &AuthCandidatePlan,
+    options: AuthCascadeOptions,
+    keepalive_interval_secs: u64,
+    keepalive_count_max: u32,
+    idle_timeout_secs: u64,
+    kbi_broker: Option<&KbiChallengeBroker>,
+    kbi_challenge_timeout: Option<Duration>,
+) -> CascadeOutcome {
     let mut handshakes_used = 0usize;
     let max_handshakes = options.max_handshakes.max(1);
 
@@ -133,8 +168,18 @@ pub async fn connect_ssh_with_cascade_in_pool(
         match &plan.explicit_auth {
             Some(Ok(auth)) => {
                 tried_sources.push(format!("已绑定凭证（{label}）"));
-                match try_resolved_auth(&mut handle, &host.username, auth, options.timeout).await {
-                    Ok(AuthResult::Success) => {
+                match try_resolved_auth(
+                    &mut handle,
+                    &host.name,
+                    &host.username,
+                    auth,
+                    options.timeout,
+                    kbi_broker,
+                    kbi_challenge_timeout,
+                )
+                .await
+                {
+                    ExplicitAuthOutcome::Success => {
                         return CascadeOutcome::Authenticated(AuthenticatedCascade {
                             handle,
                             fingerprint: read_observed_fp(&observed),
@@ -142,13 +187,26 @@ pub async fn connect_ssh_with_cascade_in_pool(
                             should_auto_bind: None,
                         });
                     }
-                    Ok(AuthResult::Failure {
-                        remaining_methods, ..
-                    }) => {
+                    ExplicitAuthOutcome::Failure { remaining_methods } => {
                         saw_methods = true;
                         remote_allows_password |= methods_allow_password(&remaining_methods);
                     }
-                    Err(_) => {}
+                    ExplicitAuthOutcome::KbiAborted(err) => {
+                        let _ = handle
+                            .disconnect(russh::Disconnect::ByApplication, "", "en")
+                            .await;
+                        let guidance = build_guidance(
+                            plan,
+                            tried_sources,
+                            remote_allows_password,
+                            one_password_key_matched,
+                        );
+                        return CascadeOutcome::Failed(CascadeFailure {
+                            error: err,
+                            guidance,
+                        });
+                    }
+                    ExplicitAuthOutcome::TransportError => {}
                 }
             }
             Some(Err(reason)) => {
@@ -487,63 +545,123 @@ fn methods_allow_password(methods: &russh::MethodSet) -> bool {
     methods.contains(&MethodKind::Password) || methods.contains(&MethodKind::KeyboardInteractive)
 }
 
+enum ExplicitAuthOutcome {
+    Success,
+    Failure { remaining_methods: russh::MethodSet },
+    KbiAborted(CoreError),
+    TransportError,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn try_resolved_auth(
     handle: &mut Handle<PorticoClientHandler>,
+    host_name: &str,
     username: &str,
     auth: &ResolvedAuth,
     timeout: Duration,
-) -> Result<AuthResult, russh::Error> {
+    kbi_broker: Option<&KbiChallengeBroker>,
+    kbi_challenge_timeout: Option<Duration>,
+) -> ExplicitAuthOutcome {
     match auth {
         ResolvedAuth::Password(pw) => {
-            let first = tokio::time::timeout(timeout, handle.authenticate_password(username, pw))
-                .await
-                .map_err(|_| russh::Error::Disconnect)??;
+            let Ok(Ok(first)) =
+                tokio::time::timeout(timeout, handle.authenticate_password(username, pw)).await
+            else {
+                return ExplicitAuthOutcome::TransportError;
+            };
             if first.success() {
-                return Ok(first);
+                return ExplicitAuthOutcome::Success;
             }
             if let AuthResult::Failure {
                 ref remaining_methods,
-                ..
+                partial_success,
             } = first
             {
                 if remaining_methods.contains(&MethodKind::KeyboardInteractive) {
-                    if let Ok(Ok(mut resp)) = tokio::time::timeout(
-                        timeout,
-                        handle.authenticate_keyboard_interactive_start(username, None::<String>),
+                    let kbi_res = drive_keyboard_interactive_auth(
+                        handle,
+                        KbiAuthContext {
+                            host_name,
+                            username,
+                            vault_password: if partial_success {
+                                None
+                            } else {
+                                Some(pw.as_str())
+                            },
+                            broker: kbi_broker,
+                            network_timeout: timeout,
+                            challenge_timeout: kbi_challenge_timeout,
+                        },
                     )
-                    .await
-                    {
-                        for _ in 0..4 {
-                            match resp {
-                                russh::client::KeyboardInteractiveAuthResponse::Success => {
-                                    return Ok(AuthResult::Success);
-                                }
-                                russh::client::KeyboardInteractiveAuthResponse::InfoRequest {
-                                    prompts,
-                                    ..
-                                } => {
-                                    let answers = vec![pw.to_string(); prompts.len()];
-                                    match tokio::time::timeout(
-                                        timeout,
-                                        handle.authenticate_keyboard_interactive_respond(answers),
-                                    )
-                                    .await
-                                    {
-                                        Ok(Ok(next)) => resp = next,
-                                        _ => break,
-                                    }
-                                }
-                                russh::client::KeyboardInteractiveAuthResponse::Failure { .. } => {
-                                    break;
-                                }
-                            }
+                    .await;
+                    match kbi_res {
+                        Ok(KeyboardInteractiveAuthOutcome::Success) => {
+                            return ExplicitAuthOutcome::Success;
                         }
+                        Ok(KeyboardInteractiveAuthOutcome::Failure {
+                            remaining_methods: kbi_remaining,
+                            ..
+                        }) => {
+                            return ExplicitAuthOutcome::Failure {
+                                remaining_methods: kbi_remaining,
+                            };
+                        }
+                        Err(err) if kbi_broker.is_some() => {
+                            return ExplicitAuthOutcome::KbiAborted(err);
+                        }
+                        Err(_) => {}
                     }
                 }
             }
-            Ok(first)
+            match first {
+                AuthResult::Success => ExplicitAuthOutcome::Success,
+                AuthResult::Failure {
+                    remaining_methods, ..
+                } => ExplicitAuthOutcome::Failure { remaining_methods },
+            }
         }
-        ResolvedAuth::PrivateKey(key) => try_private_key(handle, username, key, timeout).await,
+        ResolvedAuth::PrivateKey(key) => match try_private_key(handle, username, key, timeout).await
+        {
+            Ok(AuthResult::Success) => ExplicitAuthOutcome::Success,
+            Ok(AuthResult::Failure {
+                remaining_methods,
+                partial_success,
+            }) => {
+                if partial_success && remaining_methods.contains(&MethodKind::KeyboardInteractive) {
+                    let kbi_res = drive_keyboard_interactive_auth(
+                        handle,
+                        KbiAuthContext {
+                            host_name,
+                            username,
+                            vault_password: None,
+                            broker: kbi_broker,
+                            network_timeout: timeout,
+                            challenge_timeout: kbi_challenge_timeout,
+                        },
+                    )
+                    .await;
+                    match kbi_res {
+                        Ok(KeyboardInteractiveAuthOutcome::Success) => {
+                            return ExplicitAuthOutcome::Success;
+                        }
+                        Ok(KeyboardInteractiveAuthOutcome::Failure {
+                            remaining_methods: kbi_remaining,
+                            ..
+                        }) => {
+                            return ExplicitAuthOutcome::Failure {
+                                remaining_methods: kbi_remaining,
+                            };
+                        }
+                        Err(err) if kbi_broker.is_some() => {
+                            return ExplicitAuthOutcome::KbiAborted(err);
+                        }
+                        Err(_) => {}
+                    }
+                }
+                ExplicitAuthOutcome::Failure { remaining_methods }
+            }
+            Err(_) => ExplicitAuthOutcome::TransportError,
+        },
     }
 }
 

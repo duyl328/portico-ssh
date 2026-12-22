@@ -2,8 +2,10 @@ pub mod agent;
 pub mod auth_cascade;
 pub mod auth_discovery;
 pub mod client;
+pub mod client_auth;
 pub mod endpoint;
 pub mod enroll;
+pub mod kbi_challenge;
 pub mod proxy_jump;
 pub mod socks5;
 pub mod terminal;
@@ -12,7 +14,7 @@ pub mod tunnel;
 pub use agent::{AskpassStore, IsolatedAgentRegistry};
 pub use auth_cascade::{
     AuthenticatedCascade, CascadeFailure, CascadeOutcome, connect_ssh_with_cascade,
-    connect_ssh_with_cascade_in_pool,
+    connect_ssh_with_cascade_in_pool, connect_ssh_with_cascade_in_pool_with_kbi,
 };
 pub use auth_discovery::{
     AuthCandidatePlan, AuthCascadeOptions, MatchedCredential, build_auth_candidate_plan,
@@ -21,6 +23,12 @@ pub use auth_discovery::{
 pub use client::{
     ExecOutput, ResolvedAuth, SftpTransportMode, SshSessionPool, connect_and_exec,
     resolve_host_auth,
+};
+pub use client_auth::{PorticoClientHandler, connect_ssh_with_kbi};
+pub use kbi_challenge::{
+    DEFAULT_KBI_TIMEOUT, KbiAuthContext, KbiChallengeBroker, KbiChallengeWaiter, KbiPromptKind,
+    KeyboardInteractiveAuthOutcome, MAX_KBI_ROUNDS, classify_kbi_prompt,
+    drive_keyboard_interactive_auth,
 };
 pub use endpoint::{probe_endpoint, select_endpoint};
 pub use enroll::{
