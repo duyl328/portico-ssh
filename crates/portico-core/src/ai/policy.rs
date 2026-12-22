@@ -557,6 +557,11 @@ impl ApprovalQueue {
             source,
             state: ApprovalState::Pending,
             created_at: Utc::now(),
+            host_tier: Default::default(),
+            effect: Default::default(),
+            countdown_secs: None,
+            matched_rule: None,
+            requires_touch_id: false,
         };
         guard.insert(rec.id, rec.clone());
         rec
@@ -780,6 +785,8 @@ mod tests {
             pattern: "motor_enable".into(),
             risk_level: RiskLevel::HighRisk,
             reason: Some("Physical robot motor activation".into()),
+            scope: Default::default(),
+            effect: None,
         };
         assert_eq!(
             classify_command("./scripts/motor_enable.py", &[lab_rule]).risk,

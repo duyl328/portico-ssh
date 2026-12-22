@@ -241,6 +241,9 @@ async fn full_m2_m3_ssh_lifecycle_with_mock_server() {
         auth: Default::default(),
         proxy_jump: None,
         probe_policy: Default::default(),
+        tier: Default::default(),
+        transport_mode: Default::default(),
+        security_policy: Default::default(),
     };
     let r = rpc(&sock, 2, "host.add", serde_json::to_value(create).unwrap()).await;
     assert!(r.error.is_none(), "host.add failed: {:?}", r.error);

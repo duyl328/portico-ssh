@@ -550,6 +550,9 @@ mod tests {
             proxy_jump: None,
             fingerprint: None,
             probe_policy: Default::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }

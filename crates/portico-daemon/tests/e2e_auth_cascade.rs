@@ -311,6 +311,9 @@ async fn auto_cascade_matches_vault_key_auto_binds_and_upgrades_via_real_shell()
         auth: AuthRef::AgentOrDefault,
         proxy_jump: None,
         probe_policy: Default::default(),
+        tier: Default::default(),
+        transport_mode: Default::default(),
+        security_policy: Default::default(),
     };
     assert!(
         rpc(&sock, 20, "host.add", serde_json::to_value(create).unwrap())
@@ -444,6 +447,9 @@ async fn cascade_rotates_handshake_past_strict_max_auth_tries() {
         auth: AuthRef::AgentOrDefault,
         proxy_jump: None,
         probe_policy: Default::default(),
+        tier: Default::default(),
+        transport_mode: Default::default(),
+        security_policy: Default::default(),
     };
     assert!(
         rpc(&sock, 20, "host.add", serde_json::to_value(create).unwrap())
@@ -510,6 +516,9 @@ async fn locked_vault_returns_unlock_guidance_and_recovers_after_unlock() {
         auth: AuthRef::AgentOrDefault,
         proxy_jump: None,
         probe_policy: Default::default(),
+        tier: Default::default(),
+        transport_mode: Default::default(),
+        security_policy: Default::default(),
     };
     assert!(
         rpc(&sock, 3, "host.add", serde_json::to_value(create).unwrap())
@@ -570,6 +579,9 @@ async fn real_uds_agent_silent_probe_then_interactive_auth_and_dedicated_enroll(
         proxy_jump: None,
         fingerprint: None,
         probe_policy: Default::default(),
+        tier: Default::default(),
+        transport_mode: Default::default(),
+        security_policy: Default::default(),
         created_at: now,
         updated_at: now,
     };
@@ -703,6 +715,9 @@ async fn password_guidance_save_password_then_upgrade_to_dedicated_key() {
         auth: AuthRef::AgentOrDefault,
         proxy_jump: None,
         probe_policy: Default::default(),
+        tier: Default::default(),
+        transport_mode: Default::default(),
+        security_policy: Default::default(),
     };
     assert!(
         rpc(&sock, 3, "host.add", serde_json::to_value(create).unwrap())

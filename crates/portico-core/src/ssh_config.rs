@@ -266,6 +266,9 @@ fn blocks_to_hosts(blocks: Vec<RawBlock>) -> Vec<CreateHostInput> {
                 auth,
                 proxy_jump: block.proxy_jump.clone(),
                 probe_policy: ProbePolicy::default(),
+                tier: Default::default(),
+                transport_mode: Default::default(),
+                security_policy: Default::default(),
             };
             raw_entries.push((base_name.to_lowercase(), pattern.clone(), host_input));
         }

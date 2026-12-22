@@ -605,6 +605,9 @@ mod tests {
             fingerprint: None,
             proxy_jump: proxy_jump.map(str::to_string),
             probe_policy: ProbePolicy::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
             created_at: now,
             updated_at: now,
         }

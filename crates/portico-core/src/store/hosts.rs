@@ -171,6 +171,9 @@ impl HostStore {
             proxy_jump: source.proxy_jump,
             fingerprint: Some(fp),
             probe_policy: source.probe_policy,
+            tier: source.tier,
+            transport_mode: source.transport_mode,
+            security_policy: source.security_policy,
             created_at: now,
             updated_at: now,
         };
@@ -216,6 +219,9 @@ impl HostStore {
             proxy_jump: input.proxy_jump.filter(|p| !p.trim().is_empty()),
             fingerprint: None,
             probe_policy: input.probe_policy,
+            tier: input.tier,
+            transport_mode: input.transport_mode,
+            security_policy: input.security_policy,
             created_at: now,
             updated_at: now,
         };
@@ -398,6 +404,15 @@ impl HostStore {
         }
         if let Some(probe_policy) = input.probe_policy {
             host.probe_policy = probe_policy;
+        }
+        if let Some(tier) = input.tier {
+            host.tier = tier;
+        }
+        if let Some(transport_mode) = input.transport_mode {
+            host.transport_mode = transport_mode;
+        }
+        if let Some(security_policy) = input.security_policy {
+            host.security_policy = security_policy;
         }
 
         host.updated_at = Utc::now();
@@ -618,6 +633,9 @@ impl HostStore {
                 proxy_jump: input.proxy_jump.filter(|p| !p.trim().is_empty()),
                 fingerprint: None,
                 probe_policy: input.probe_policy,
+                tier: input.tier,
+                transport_mode: input.transport_mode,
+                security_policy: input.security_policy,
                 created_at: now,
                 updated_at: now,
             };
@@ -726,6 +744,9 @@ mod tests {
                 auth: Default::default(),
                 proxy_jump: None,
                 probe_policy: Default::default(),
+                tier: Default::default(),
+                transport_mode: Default::default(),
+                security_policy: Default::default(),
             })
             .unwrap();
 
@@ -763,6 +784,9 @@ mod tests {
                 proxy_jump: None,
                 work_dir: Some("/srv/app".into()),
                 probe_policy: None,
+                tier: None,
+                transport_mode: None,
+                security_policy: None,
             })
             .unwrap();
         assert_eq!(updated.name, "Go2-03-Lab");
@@ -808,6 +832,9 @@ mod tests {
                 },
                 proxy_jump: None,
                 probe_policy: portico_protocol::ProbePolicy::default(),
+                tier: Default::default(),
+                transport_mode: Default::default(),
+                security_policy: Default::default(),
             })
             .unwrap();
         let home = store

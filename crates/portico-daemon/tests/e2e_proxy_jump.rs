@@ -251,6 +251,9 @@ async fn e2e_proxy_jump_single_and_multi_hop_probe_and_exec() {
             auth: auth.clone(),
             proxy_jump: None,
             probe_policy: Default::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
         })
         .unwrap(),
     )
@@ -273,6 +276,9 @@ async fn e2e_proxy_jump_single_and_multi_hop_probe_and_exec() {
             auth: auth.clone(),
             proxy_jump: Some("bastion-1".into()),
             probe_policy: Default::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
         })
         .unwrap(),
     )
@@ -295,6 +301,9 @@ async fn e2e_proxy_jump_single_and_multi_hop_probe_and_exec() {
             auth,
             proxy_jump: Some("b2".into()),
             probe_policy: Default::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
         })
         .unwrap(),
     )

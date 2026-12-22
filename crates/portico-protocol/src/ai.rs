@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    HostProfile, HostServicesSummary, RiskLevel, ServiceAutoStartState, ServiceRuntimeState,
+    HostProfile, HostServicesSummary, HostTier, PolicyEffect, RiskLevel, ServiceAutoStartState,
+    ServiceRuntimeState,
 };
 
 /// Compact host summary optimized for minimal LLM token consumption.
@@ -318,6 +319,16 @@ pub struct ApprovalRecord {
     pub source: Option<String>,
     pub state: ApprovalState,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub host_tier: HostTier,
+    #[serde(default)]
+    pub effect: PolicyEffect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub countdown_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_rule: Option<String>,
+    #[serde(default)]
+    pub requires_touch_id: bool,
 }
 
 /// Result of handing an AI approval request over to a human interactive terminal.
