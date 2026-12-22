@@ -6,6 +6,8 @@ use portico_core::AppPaths;
 mod client;
 mod commands;
 mod output;
+#[cfg(test)]
+mod cli_tests;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -62,7 +64,11 @@ pub enum Command {
     Mcp,
     /// Manage user-defined atomic commands, composed playbooks, and safety policy rules
     Cmd(commands::cmd::CmdArgs),
-    /// Review, approve, or reject pending AI command approval requests
+    /// Manage scoped 3D safety policy rules (`add`, `list`, `remove` with `--scope` and `--effect`)
+    Policy(commands::policy::PolicyArgs),
+    /// Inspect and emergency-revoke active Just-In-Time (JIT) L2 approval exemptions
+    Jit(commands::policy::JitArgs),
+    /// Review, approve, watch, or reject pending AI command approval requests
     Approval(commands::cmd::ApprovalArgs),
     /// Auto-detect local AI agents and incrementally install/uninstall Portico SKILL.md & MCP
     Agent(commands::agent::AgentArgs),
@@ -116,6 +122,8 @@ async fn main() {
             Command::Ai(args) => commands::ai::run(args, &paths, json).await,
             Command::Mcp => commands::mcp::run(&paths).await,
             Command::Cmd(args) => commands::cmd::run_cmd(args, &paths, json).await,
+            Command::Policy(args) => commands::policy::run_policy(args, &paths, json).await,
+            Command::Jit(args) => commands::policy::run_jit(args, &paths, json).await,
             Command::Approval(args) => commands::cmd::run_approval(args, &paths, json).await,
             Command::Agent(args) => commands::agent::run(args, json).await,
             Command::Stats(args) => commands::stats::run_stats(args, &paths, json).await,

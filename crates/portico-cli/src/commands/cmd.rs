@@ -1,6 +1,4 @@
-use std::collections::HashSet;
 use std::process::Command;
-use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 use portico_core::ai::{
@@ -9,12 +7,16 @@ use portico_core::ai::{
 use portico_core::{AppPaths, CommandStore};
 use portico_protocol::{
     ApprovalHandoverResult, ApprovalRecord, AtomicCommand, ConnectPlan, CreateAtomicCommandInput,
-    CreatePlaybookInput, ParamSpec, Playbook, PolicyRule, RiskLevel,
+    CreatePlaybookInput, ParamSpec, Playbook, RiskLevel,
 };
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::client::{CliError, CliResult, IpcClient};
+use crate::commands::policy::{
+    PolicyEffectChoice, add_policy_rule, list_policy_rules, remove_policy_rule,
+};
+use crate::commands::watch::{WatchOptions, run_watch};
 use crate::output::print_json;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -80,13 +82,23 @@ pub enum CmdAction {
     /// Remove a playbook by name or ID
     PlaybookRemove { query: String },
     /// List custom command safety policy rules
-    PolicyList,
-    /// Add a custom command safety policy rule (e.g. high-risk robot motor blacklist)
+    PolicyList {
+        /// Optional scope filter (`global`, `tier:prod`, `group:infra`, `tag:gpu`, `host:web-01`)
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Add a custom command safety policy rule (supports `--scope` and `--effect`)
     PolicyAdd {
         #[arg(long)]
         pattern: String,
-        #[arg(long, value_enum, default_value_t = RiskChoice::HighRisk)]
-        risk: RiskChoice,
+        #[arg(long, value_enum)]
+        risk: Option<RiskChoice>,
+        /// Scope selector (`global`, `tier:<tier>`, `group:<name>`, `tag:<name>`, `host:<host>`)
+        #[arg(long, default_value = "global")]
+        scope: String,
+        /// Enforcement effect override (`allow`, `countdown-auto`, `ask`, `handover-only`, `deny`)
+        #[arg(long, value_enum)]
+        effect: Option<PolicyEffectChoice>,
         #[arg(long)]
         reason: Option<String>,
     },
@@ -130,17 +142,26 @@ pub enum ApprovalAction {
         #[arg(long)]
         inline: bool,
     },
-    /// Lightweight CLI watcher that pops a native OS dialog whenever an AI agent requests approval (no Desktop app required)
+    /// Real-time headless approval dashboard with watcher heartbeat, L2 countdown queue, JIT, handover, and 2FA OTP prompt
     Watch {
-        /// Force interactive TTY prompt instead of OS popup dialog
+        /// Explicitly run in interactive headless TTY dashboard mode (now the default)
         #[arg(long)]
         tty: bool,
+        /// Use legacy OS popup dialog mode instead of the headless terminal dashboard
+        #[arg(long)]
+        native_dialog: bool,
         /// Run handed-over SSH commands inline in the current terminal
         #[arg(long)]
         inline: bool,
         /// Polling interval in milliseconds
         #[arg(long, default_value_t = 900)]
         interval_ms: u64,
+        /// Watcher heartbeat interval in seconds reported to porticod
+        #[arg(long, default_value_t = 3)]
+        heartbeat_secs: u64,
+        /// Disable ANSI colors in the headless dashboard
+        #[arg(long)]
+        no_color: bool,
     },
 }
 
@@ -299,73 +320,17 @@ pub async fn run_cmd(args: CmdArgs, paths: &AppPaths, json_out: bool) -> CliResu
             }
             Ok(())
         }
-        CmdAction::PolicyList => {
-            let rules: Vec<PolicyRule> = if use_daemon {
-                client.call("cmd.policy_list", json!({})).await?
-            } else {
-                CommandStore::load(paths.commands_file())?
-                    .list_policy_rules()
-                    .to_vec()
-            };
-            if json_out {
-                print_json(&rules)?;
-            } else if rules.is_empty() {
-                println!("No custom policy rules configured (built-in L1/L2/L3 rules active).");
-            } else {
-                for r in rules {
-                    println!(
-                        "{}  {:<24} {:<12?} {}",
-                        r.id,
-                        r.pattern,
-                        r.risk_level,
-                        r.reason.as_deref().unwrap_or("-")
-                    );
-                }
-            }
-            Ok(())
+        CmdAction::PolicyList { scope } => {
+            list_policy_rules(paths, scope.as_deref(), json_out).await
         }
         CmdAction::PolicyAdd {
             pattern,
             risk,
+            scope,
+            effect,
             reason,
-        } => {
-            let risk_level: RiskLevel = risk.into();
-            let rule: PolicyRule = if use_daemon {
-                client
-                    .call(
-                        "cmd.policy_add",
-                        json!({ "pattern": pattern, "risk_level": risk_level, "reason": reason }),
-                    )
-                    .await?
-            } else {
-                paths.ensure_dirs()?;
-                let mut store = CommandStore::load(paths.commands_file())?;
-                store.add_policy_rule(pattern, risk_level, reason)?
-            };
-            if json_out {
-                print_json(&rule)?;
-            } else {
-                println!(
-                    "Added policy rule '{}' ({:?}) [{}].",
-                    rule.pattern, rule.risk_level, rule.id
-                );
-            }
-            Ok(())
-        }
-        CmdAction::PolicyRemove { id } => {
-            let removed: PolicyRule = if use_daemon {
-                client.call("cmd.policy_remove", json!({ "id": id })).await?
-            } else {
-                let mut store = CommandStore::load(paths.commands_file())?;
-                store.remove_policy_rule(id)?
-            };
-            if json_out {
-                print_json(&removed)?;
-            } else {
-                println!("Removed policy rule '{}' ({}).", removed.pattern, removed.id);
-            }
-            Ok(())
-        }
+        } => add_policy_rule(paths, pattern, risk, Some(scope), effect, reason, json_out).await,
+        CmdAction::PolicyRemove { id } => remove_policy_rule(paths, id, json_out).await,
     }
 }
 
@@ -382,9 +347,26 @@ pub async fn run_approval(args: ApprovalArgs, paths: &AppPaths, json_out: bool) 
                 println!("No pending AI approvals.");
             } else {
                 for rec in list {
+                    let countdown = rec
+                        .countdown_secs
+                        .map(|s| format!(" countdown={}s", s))
+                        .unwrap_or_default();
+                    let rule = rec
+                        .matched_rule
+                        .as_deref()
+                        .map(|r| format!(" rule={r}"))
+                        .unwrap_or_default();
                     println!(
-                        "[{}] {:?} ({:?}) host={} cmd=`{}`",
-                        rec.id, rec.state, rec.risk, rec.host_name, rec.command
+                        "[{}] {:?} ({:?}, tier={}, effect={}{}{}) host={} cmd=`{}`",
+                        rec.id,
+                        rec.state,
+                        rec.risk,
+                        rec.host_tier.as_str(),
+                        rec.effect.as_str(),
+                        countdown,
+                        rule,
+                        rec.host_name,
+                        rec.command
                     );
                     if !rec.host_cautions.is_empty() {
                         println!("  cautions: {}", rec.host_cautions.join(" | "));
@@ -430,40 +412,20 @@ pub async fn run_approval(args: ApprovalArgs, paths: &AppPaths, json_out: bool) 
         }
         ApprovalAction::Watch {
             tty,
+            native_dialog,
             inline,
             interval_ms,
+            heartbeat_secs,
+            no_color,
         } => {
-            let mut seen: HashSet<Uuid> = HashSet::new();
-            let poll = Duration::from_millis(interval_ms.clamp(250, 10_000));
-            println!(
-                "Portico CLI approval watcher active (mode={}). Waiting for AI approval requests... (Ctrl+C to stop)",
-                if tty { "tty" } else { "native-dialog" }
-            );
-            loop {
-                let list: Vec<ApprovalRecord> = match client
-                    .call("approval.list", json!({ "only_pending": true }))
-                    .await
-                {
-                    Ok(v) => v,
-                    Err(_) => {
-                        tokio::time::sleep(poll).await;
-                        continue;
-                    }
-                };
-                let active_ids: HashSet<Uuid> = list.iter().map(|r| r.id).collect();
-                seen.retain(|id| active_ids.contains(id));
-
-                for rec in list {
-                    if seen.insert(rec.id) {
-                        if let Err(err) =
-                            handle_single_prompt(&client, paths, &rec, tty, inline, false).await
-                        {
-                            eprintln!("Prompt handling error for {}: {err}", rec.id);
-                        }
-                    }
-                }
-                tokio::time::sleep(poll).await;
-            }
+            let opts = WatchOptions {
+                native_dialog: native_dialog && !tty,
+                inline,
+                interval_ms,
+                heartbeat_secs,
+                no_color,
+            };
+            run_watch(&client, paths, opts).await
         }
     }
 }
@@ -476,7 +438,7 @@ async fn resolve_approval_id(client: &IpcClient, id: Option<Uuid>) -> CliResult<
     Ok(rec.id)
 }
 
-async fn handle_single_prompt(
+pub(crate) async fn handle_single_prompt(
     client: &IpcClient,
     paths: &AppPaths,
     rec: &ApprovalRecord,
@@ -527,7 +489,7 @@ async fn handle_single_prompt(
     Ok(())
 }
 
-async fn execute_handover(
+pub(crate) async fn execute_handover(
     client: &IpcClient,
     paths: &AppPaths,
     rec: &ApprovalRecord,
