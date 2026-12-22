@@ -4,18 +4,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use portico_core::CoreError;
+use portico_core::ai::PolicyActionKind;
 use portico_core::ai::remote_dev::resolve_workspace_and_path;
 use portico_core::ai::remote_dev_win::{encode_powershell_user_command, normalize_win_path};
 use portico_core::ssh::resolve_host_auth;
 use portico_core::ssh::terminal::shell_quote;
 use portico_protocol::{
-    RemoteCpRequest, RemoteCpResponse, RemoteSyncRequest, RemoteSyncResponse,
+    RemoteCpRequest, RemoteCpResponse, RemoteSyncRequest, RemoteSyncResponse, RiskLevel,
     TransferConflictPolicy, TransferStatus,
 };
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::ai_dispatch::{is_host_windows, resolve_host_fuzzy, run_raw_ssh};
+use crate::state::policy_gate::{GateCallOptions, GateRequest, extract_gate_options};
 use crate::state::DaemonState;
 
 pub const DEFAULT_SYNC_EXCLUDES: &[&str] = &[
@@ -40,17 +42,18 @@ pub async fn dispatch(
     method: &str,
     params: Value,
 ) -> Result<Value, CoreError> {
+    let gate_opts = extract_gate_options(&params);
     match method {
         "remote.cp" => {
             let req: RemoteCpRequest = serde_json::from_value(params)
                 .map_err(|e| CoreError::InvalidInput(format!("invalid remote.cp params: {e}")))?;
-            let resp = handle_cp(state, req).await?;
+            let resp = handle_cp(state, req, gate_opts).await?;
             Ok(serde_json::to_value(resp)?)
         }
         "remote.sync" => {
             let req: RemoteSyncRequest = serde_json::from_value(params)
                 .map_err(|e| CoreError::InvalidInput(format!("invalid remote.sync params: {e}")))?;
-            let resp = handle_sync(state, req).await?;
+            let resp = handle_sync(state, req, gate_opts).await?;
             Ok(serde_json::to_value(resp)?)
         }
         _ => Err(CoreError::InvalidInput(format!("unknown sync method '{method}'"))),
@@ -60,13 +63,10 @@ pub async fn dispatch(
 async fn handle_cp(
     state: &Arc<DaemonState>,
     req: RemoteCpRequest,
+    gate_opts: GateCallOptions,
 ) -> Result<RemoteCpResponse, CoreError> {
     let started = Instant::now();
     let host = resolve_host_fuzzy(state, &req.host).await?;
-    let auth = {
-        let vault = state.vault.read().await;
-        resolve_host_auth(&host, &vault)?
-    };
     let ctx = resolve_workspace_and_path(
         &host,
         req.workspace.as_deref(),
@@ -78,6 +78,29 @@ async fn handle_cp(
 
     match direction.as_str() {
         "upload" | "push" | "up" => {
+            let target_paths = vec![remote_target.clone()];
+            let cp_cmd = format!("remote.cp upload -> {remote_target}");
+            state
+                .policy_gate
+                .enforce_or_err(
+                    state,
+                    GateRequest {
+                        host: &host,
+                        action: PolicyActionKind::SftpWrite,
+                        command: &cp_cmd,
+                        approval_key: None,
+                        base_risk: RiskLevel::Controlled,
+                        target_paths: &target_paths,
+                        reason_override: Some(format!(
+                            "Upload local '{}' to remote '{remote_target}'",
+                            req.local_path
+                        )),
+                        approval_id: gate_opts.approval_id,
+                        source: gate_opts.source,
+                        wait_approval_secs: gate_opts.wait_approval_secs,
+                    },
+                )
+                .await?;
             let local = PathBuf::from(&req.local_path);
             if !local.exists() {
                 return Err(CoreError::NotFound(format!(
@@ -85,6 +108,10 @@ async fn handle_cp(
                     req.local_path
                 )));
             }
+            let auth = {
+                let vault = state.vault.read().await;
+                resolve_host_auth(&host, &vault)?
+            };
             let scp_semantics = local.is_file()
                 && !req.remote_path.ends_with('/')
                 && !req.remote_path.ends_with('\\');
@@ -113,6 +140,10 @@ async fn handle_cp(
             })
         }
         "download" | "pull" | "down" => {
+            let auth = {
+                let vault = state.vault.read().await;
+                resolve_host_auth(&host, &vault)?
+            };
             let local = PathBuf::from(&req.local_path);
             let explicit_dir = req.local_path.ends_with('/') || req.local_path.ends_with('\\');
             let scp_semantics = !local.is_dir() && !explicit_dir;
@@ -153,16 +184,9 @@ async fn handle_cp(
 async fn handle_sync(
     state: &Arc<DaemonState>,
     req: RemoteSyncRequest,
+    gate_opts: GateCallOptions,
 ) -> Result<RemoteSyncResponse, CoreError> {
     let started = Instant::now();
-    let local_dir = PathBuf::from(&req.local_dir);
-    if !local_dir.is_dir() {
-        return Err(CoreError::NotFound(format!(
-            "local_dir '{}' is not an existing directory",
-            req.local_dir
-        )));
-    }
-
     let host = resolve_host_fuzzy(state, &req.host).await?;
     let ctx = resolve_workspace_and_path(
         &host,
@@ -175,6 +199,47 @@ async fn handle_sync(
             "specify `workspace` or `remote_dir` (or configure host default work_dir) for remote.sync".into(),
         )
     })?;
+
+    if !req.dry_run {
+        let mut target_paths = vec![remote_dir.clone()];
+        let base_trimmed = remote_dir.trim_end_matches(['/', '\\']);
+        for sub in &req.paths {
+            let cleaned = sub.trim();
+            if !cleaned.is_empty() {
+                target_paths.push(format!("{base_trimmed}/{cleaned}"));
+            }
+        }
+        let sync_cmd = format!("remote.sync -> {remote_dir}");
+        state
+            .policy_gate
+            .enforce_or_err(
+                state,
+                GateRequest {
+                    host: &host,
+                    action: PolicyActionKind::Sync,
+                    command: &sync_cmd,
+                    approval_key: None,
+                    base_risk: RiskLevel::Controlled,
+                    target_paths: &target_paths,
+                    reason_override: Some(format!(
+                        "Sync local '{}' into remote '{remote_dir}'",
+                        req.local_dir
+                    )),
+                    approval_id: gate_opts.approval_id,
+                    source: gate_opts.source,
+                    wait_approval_secs: gate_opts.wait_approval_secs,
+                },
+            )
+            .await?;
+    }
+
+    let local_dir = PathBuf::from(&req.local_dir);
+    if !local_dir.is_dir() {
+        return Err(CoreError::NotFound(format!(
+            "local_dir '{}' is not an existing directory",
+            req.local_dir
+        )));
+    }
 
     let mut excludes: Vec<String> = DEFAULT_SYNC_EXCLUDES.iter().map(|s| s.to_string()).collect();
     for pat in &req.exclude {

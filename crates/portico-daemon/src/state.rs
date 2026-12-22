@@ -21,6 +21,11 @@ use tokio::sync::{RwLock, watch};
 
 use crate::async_exec::AsyncJobRegistry;
 
+#[path = "policy_gate.rs"]
+pub mod policy_gate;
+
+use policy_gate::PolicyGate;
+
 struct DaemonJumpResolver {
     hosts: Arc<RwLock<HostStore>>,
     vault: Arc<RwLock<VaultManager>>,
@@ -56,6 +61,7 @@ pub struct DaemonState {
     pub askpass: AskpassStore,
     pub output_buffer: OutputBufferStore,
     pub approvals: ApprovalQueue,
+    pub policy_gate: Arc<PolicyGate>,
     pub ai_activity: AiActivityTracker,
     pub telemetry: Arc<TelemetryHub>,
     pub snapshots: RwLock<HashMap<HostId, HostSnapshot>>,
@@ -119,6 +125,7 @@ impl DaemonState {
             askpass: AskpassStore::new(),
             output_buffer: OutputBufferStore::new(),
             approvals: ApprovalQueue::new(),
+            policy_gate: Arc::new(PolicyGate::new()),
             ai_activity,
             telemetry,
             snapshots: RwLock::new(HashMap::new()),
@@ -173,6 +180,8 @@ impl DaemonState {
                 | "fs.undo"
                 | "remote.cp"
                 | "remote.sync"
+                | "ai.remote_cp"
+                | "ai.remote_sync"
         );
         self.in_flight_rpcs.fetch_add(1, Ordering::AcqRel);
         let execs = if is_exec {

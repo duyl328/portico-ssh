@@ -1,19 +1,21 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use portico_core::CoreError;
+use portico_core::ai::PolicyActionKind;
 use portico_core::sftp::{
-    list_bundled_helpers, sftp_chmod, sftp_compress, sftp_create_file, sftp_delete, sftp_dir_size,
-    sftp_extract, sftp_helper_status, sftp_inject_helper, sftp_list_dir, sftp_mkdir,
-    sftp_readlink, sftp_realpath, sftp_remove_helper, sftp_rename, sftp_same_host_op, sftp_search,
-    sftp_stat, sftp_symlink,
+    list_bundled_helpers, parent_remote_path, sftp_chmod, sftp_compress, sftp_create_file,
+    sftp_delete, sftp_dir_size, sftp_extract, sftp_helper_status, sftp_inject_helper,
+    sftp_list_dir, sftp_mkdir, sftp_readlink, sftp_realpath, sftp_remove_helper, sftp_rename,
+    sftp_same_host_op, sftp_search, sftp_stat, sftp_symlink,
 };
 use portico_core::ssh::{ResolvedAuth, resolve_host_auth};
-use portico_core::CoreError;
-use portico_protocol::{ArchiveFormat, Host, TransferConflictPolicy, TransferOperation};
+use portico_protocol::{ArchiveFormat, Host, RiskLevel, TransferConflictPolicy, TransferOperation};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::state::policy_gate::{GateCallOptions, GateRequest, extract_gate_options};
 use crate::state::DaemonState;
 
 /// Handles all `sftp.*` and `transfer.*` IPC methods cleanly in an isolated module.
@@ -33,6 +35,7 @@ async fn dispatch_inner(
     method: &str,
     params: Value,
 ) -> Result<Value, CoreError> {
+    let gate_opts = extract_gate_options(&params);
     match method {
         // --- SFTP File Operations ---
         "sftp.realpath" => {
@@ -77,7 +80,18 @@ async fn dispatch_inner(
                 path: String,
             }
             let p: P = parse(params)?;
-            let (host, auth) = lookup_host_and_auth(state, &p.host).await?;
+            let host = lookup_host_only(state, &p.host).await?;
+            let paths = [p.path.clone()];
+            gate_sftp_op(
+                state,
+                &host,
+                PolicyActionKind::SftpWrite,
+                &format!("sftp.mkdir {}", p.path),
+                &paths,
+                &gate_opts,
+            )
+            .await?;
+            let auth = resolve_auth_only(state, &host).await?;
             sftp_mkdir(&host, &state.ssh_pool, &auth, &p.path).await?;
             Ok(json!({ "ok": true }))
         }
@@ -88,7 +102,18 @@ async fn dispatch_inner(
                 path: String,
             }
             let p: P = parse(params)?;
-            let (host, auth) = lookup_host_and_auth(state, &p.host).await?;
+            let host = lookup_host_only(state, &p.host).await?;
+            let paths = [p.path.clone()];
+            gate_sftp_op(
+                state,
+                &host,
+                PolicyActionKind::SftpWrite,
+                &format!("sftp.create_file {}", p.path),
+                &paths,
+                &gate_opts,
+            )
+            .await?;
+            let auth = resolve_auth_only(state, &host).await?;
             sftp_create_file(&host, &state.ssh_pool, &auth, &p.path).await?;
             Ok(json!({ "ok": true }))
         }
@@ -100,7 +125,18 @@ async fn dispatch_inner(
                 new_path: String,
             }
             let p: P = parse(params)?;
-            let (host, auth) = lookup_host_and_auth(state, &p.host).await?;
+            let host = lookup_host_only(state, &p.host).await?;
+            let paths = [p.old_path.clone(), p.new_path.clone()];
+            gate_sftp_op(
+                state,
+                &host,
+                PolicyActionKind::SftpWrite,
+                &format!("sftp.rename {} -> {}", p.old_path, p.new_path),
+                &paths,
+                &gate_opts,
+            )
+            .await?;
+            let auth = resolve_auth_only(state, &host).await?;
             sftp_rename(&host, &state.ssh_pool, &auth, &p.old_path, &p.new_path).await?;
             Ok(json!({ "ok": true }))
         }
@@ -111,7 +147,17 @@ async fn dispatch_inner(
                 paths: Vec<String>,
             }
             let p: P = parse(params)?;
-            let (host, auth) = lookup_host_and_auth(state, &p.host).await?;
+            let host = lookup_host_only(state, &p.host).await?;
+            gate_sftp_op(
+                state,
+                &host,
+                PolicyActionKind::SftpDelete,
+                &format!("sftp.delete {}", p.paths.join(" ")),
+                &p.paths,
+                &gate_opts,
+            )
+            .await?;
+            let auth = resolve_auth_only(state, &host).await?;
             let deleted = sftp_delete(&host, &state.ssh_pool, &auth, &p.paths).await?;
             Ok(json!({ "ok": true, "deleted": deleted }))
         }
@@ -123,7 +169,18 @@ async fn dispatch_inner(
                 mode: String,
             }
             let p: P = parse(params)?;
-            let (host, auth) = lookup_host_and_auth(state, &p.host).await?;
+            let host = lookup_host_only(state, &p.host).await?;
+            let paths = [p.path.clone()];
+            gate_sftp_op(
+                state,
+                &host,
+                PolicyActionKind::SftpWrite,
+                &format!("sftp.chmod {} {}", p.mode, p.path),
+                &paths,
+                &gate_opts,
+            )
+            .await?;
+            let auth = resolve_auth_only(state, &host).await?;
             let permissions = sftp_chmod(&host, &state.ssh_pool, &auth, &p.path, &p.mode).await?;
             Ok(json!({ "ok": true, "permissions": permissions }))
         }
@@ -135,7 +192,18 @@ async fn dispatch_inner(
                 link_path: String,
             }
             let p: P = parse(params)?;
-            let (host, auth) = lookup_host_and_auth(state, &p.host).await?;
+            let host = lookup_host_only(state, &p.host).await?;
+            let paths = [p.link_path.clone()];
+            gate_sftp_op(
+                state,
+                &host,
+                PolicyActionKind::SftpWrite,
+                &format!("sftp.symlink {} -> {}", p.link_path, p.target_path),
+                &paths,
+                &gate_opts,
+            )
+            .await?;
+            let auth = resolve_auth_only(state, &host).await?;
             sftp_symlink(&host, &state.ssh_pool, &auth, &p.target_path, &p.link_path).await?;
             Ok(json!({ "ok": true }))
         }
@@ -161,7 +229,28 @@ async fn dispatch_inner(
                 archive_name: Option<String>,
             }
             let p: P = parse(params)?;
-            let (host, auth) = lookup_host_and_auth(state, &p.host).await?;
+            let host = lookup_host_only(state, &p.host).await?;
+            let mut dest_paths = Vec::new();
+            if let Some(ref name) = p.archive_name {
+                if name.starts_with('/') || name.starts_with("~/") {
+                    dest_paths.push(name.clone());
+                } else if let Some(first) = p.paths.first() {
+                    let parent = parent_remote_path(first);
+                    dest_paths.push(format!("{}/{}", parent.trim_end_matches('/'), name));
+                }
+            } else if let Some(first) = p.paths.first() {
+                dest_paths.push(parent_remote_path(first));
+            }
+            gate_sftp_op(
+                state,
+                &host,
+                PolicyActionKind::SftpWrite,
+                &format!("sftp.compress {}", dest_paths.join(" ")),
+                &dest_paths,
+                &gate_opts,
+            )
+            .await?;
+            let auth = resolve_auth_only(state, &host).await?;
             let res = sftp_compress(
                 &host,
                 &state.ssh_pool,
@@ -182,7 +271,22 @@ async fn dispatch_inner(
                 dest_dir: Option<String>,
             }
             let p: P = parse(params)?;
-            let (host, auth) = lookup_host_and_auth(state, &p.host).await?;
+            let host = lookup_host_only(state, &p.host).await?;
+            let dest = p
+                .dest_dir
+                .clone()
+                .unwrap_or_else(|| parent_remote_path(&p.archive_path));
+            let paths = [dest.clone()];
+            gate_sftp_op(
+                state,
+                &host,
+                PolicyActionKind::SftpWrite,
+                &format!("sftp.extract {} -> {dest}", p.archive_path),
+                &paths,
+                &gate_opts,
+            )
+            .await?;
+            let auth = resolve_auth_only(state, &host).await?;
             let res = sftp_extract(
                 &host,
                 &state.ssh_pool,
@@ -296,7 +400,18 @@ async fn dispatch_inner(
                 scp_semantics: bool,
             }
             let p: P = parse(params)?;
-            let (host, auth) = lookup_host_and_auth(state, &p.host).await?;
+            let host = lookup_host_only(state, &p.host).await?;
+            let paths = [p.remote_dir.clone()];
+            gate_sftp_op(
+                state,
+                &host,
+                PolicyActionKind::SftpWrite,
+                &format!("transfer.upload -> {}", p.remote_dir),
+                &paths,
+                &gate_opts,
+            )
+            .await?;
+            let auth = resolve_auth_only(state, &host).await?;
             let job = state
                 .transfers
                 .start_upload_with_options(
@@ -354,8 +469,32 @@ async fn dispatch_inner(
                 direct_preferred: bool,
             }
             let p: P = parse(params)?;
-            let (src_host, src_auth) = lookup_host_and_auth(state, &p.source_host).await?;
-            let (dst_host, dst_auth) = lookup_host_and_auth(state, &p.target_host).await?;
+            let src_host = lookup_host_only(state, &p.source_host).await?;
+            let dst_host = lookup_host_only(state, &p.target_host).await?;
+            let dst_paths = [p.target_dir.clone()];
+            gate_sftp_op(
+                state,
+                &dst_host,
+                PolicyActionKind::SftpWrite,
+                &format!("transfer.cross_host -> {}", p.target_dir),
+                &dst_paths,
+                &gate_opts,
+            )
+            .await?;
+            if p.operation == TransferOperation::Move {
+                let src_paths = [p.source_path.clone()];
+                gate_sftp_op(
+                    state,
+                    &src_host,
+                    PolicyActionKind::SftpDelete,
+                    &format!("transfer.cross_host move delete {}", p.source_path),
+                    &src_paths,
+                    &gate_opts,
+                )
+                .await?;
+            }
+            let src_auth = resolve_auth_only(state, &src_host).await?;
+            let dst_auth = resolve_auth_only(state, &dst_host).await?;
             let job = state
                 .transfers
                 .start_cross_host(
@@ -383,7 +522,24 @@ async fn dispatch_inner(
                 operation: TransferOperation,
             }
             let p: P = parse(params)?;
-            let (host, auth) = lookup_host_and_auth(state, &p.host).await?;
+            let host = lookup_host_only(state, &p.host).await?;
+            let mut paths = vec![p.target_dir.clone()];
+            let action = if p.operation == TransferOperation::Move {
+                paths.extend(p.sources.iter().cloned());
+                PolicyActionKind::SftpDelete
+            } else {
+                PolicyActionKind::SftpWrite
+            };
+            gate_sftp_op(
+                state,
+                &host,
+                action,
+                &format!("transfer.same_host {:?} -> {}", p.operation, p.target_dir),
+                &paths,
+                &gate_opts,
+            )
+            .await?;
+            let auth = resolve_auth_only(state, &host).await?;
             let moved = sftp_same_host_op(
                 &host,
                 &state.ssh_pool,
@@ -433,21 +589,54 @@ async fn dispatch_inner(
     }
 }
 
+async fn lookup_host_only(state: &Arc<DaemonState>, query: &str) -> Result<Host, CoreError> {
+    let hosts = state.hosts.read().await;
+    hosts
+        .find(query)
+        .cloned()
+        .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))
+}
+
+async fn resolve_auth_only(state: &Arc<DaemonState>, host: &Host) -> Result<ResolvedAuth, CoreError> {
+    let vault = state.vault.read().await;
+    resolve_host_auth(host, &vault)
+}
+
+async fn gate_sftp_op(
+    state: &Arc<DaemonState>,
+    host: &Host,
+    action: PolicyActionKind,
+    command: &str,
+    target_paths: &[String],
+    gate_opts: &GateCallOptions,
+) -> Result<(), CoreError> {
+    state
+        .policy_gate
+        .enforce_or_err(
+            state,
+            GateRequest {
+                host,
+                action,
+                command,
+                approval_key: None,
+                base_risk: RiskLevel::Controlled,
+                target_paths,
+                reason_override: Some(command.to_string()),
+                approval_id: gate_opts.approval_id,
+                source: gate_opts.source.clone(),
+                wait_approval_secs: gate_opts.wait_approval_secs,
+            },
+        )
+        .await?;
+    Ok(())
+}
+
 async fn lookup_host_and_auth(
     state: &Arc<DaemonState>,
     query: &str,
 ) -> Result<(Host, ResolvedAuth), CoreError> {
-    let host = {
-        let hosts = state.hosts.read().await;
-        hosts
-            .find(query)
-            .cloned()
-            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?
-    };
-    let auth = {
-        let vault = state.vault.read().await;
-        resolve_host_auth(&host, &vault)?
-    };
+    let host = lookup_host_only(state, query).await?;
+    let auth = resolve_auth_only(state, &host).await?;
     Ok((host, auth))
 }
 

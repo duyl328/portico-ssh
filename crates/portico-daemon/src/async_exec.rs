@@ -3,13 +3,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use portico_core::CoreError;
-use portico_core::ai::{ApprovalWaitOutcome, classify_command};
 use portico_core::ai::remote_dev::{resolve_workspace_and_path, wrap_command_with_env};
 use portico_core::ai::remote_dev_win::wrap_win_command_with_env;
+use portico_core::ai::sudo_exec::{SudoStdinResponder, SudoStreamKind};
+use portico_core::ai::{PolicyActionKind, classify_command};
 use portico_core::sftp::open_exec_channel_for_host;
 use portico_core::ssh::resolve_host_auth;
 use portico_protocol::{
-    AiAsyncJobStartRequest, AiAsyncJobStatus, AiExecStatus, ApprovalState, Host, RiskLevel,
+    AiAsyncJobStartRequest, AiAsyncJobStatus, AiExecStatus, Host, PolicyEffect, RiskLevel,
 };
 use russh::ChannelMsg;
 use serde::Deserialize;
@@ -19,6 +20,8 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::ai_dispatch::{is_host_windows, resolve_host_fuzzy};
+use crate::state::policy_gate::sudo_pipe::prepare_touch_id_sudo_execution;
+use crate::state::policy_gate::{GateOutcome, GateRequest};
 use crate::state::DaemonState;
 
 const MAX_STORED_JOBS: usize = 32;
@@ -120,161 +123,103 @@ async fn handle_start(
     req: AiAsyncJobStartRequest,
 ) -> Result<AiAsyncJobStatus, CoreError> {
     let host = resolve_host_fuzzy(state, &req.host).await?;
-    let custom_rules = state.commands.read().await.list_policy_rules().to_vec();
-    let eval = classify_command(&req.command, &custom_rules);
-    let approval_mode = *state.ai_approval_mode.read().await;
+    let host_rules = state.commands.read().await.policy_rules_for_host(&host);
+    let eval = classify_command(&req.command, &host_rules);
 
-    if approval_mode.requires_portico_approval(eval.risk) {
-        if let Some(approval_id) = req.approval_id {
-            match state
-                .approvals
-                .verify_and_consume(approval_id, &host.name, &req.command)
-                .await?
-            {
-                ApprovalState::Approved => {}
-                ApprovalState::HandedOver => {
-                    return Ok(AiAsyncJobStatus {
-                        job_id: String::new(),
-                        host: host.name,
-                        status: AiExecStatus::HandedOver,
-                        risk: eval.risk,
-                        running: false,
-                        exit_code: None,
-                        elapsed_ms: 0,
-                        cursor: 0,
-                        next_cursor: 0,
-                        total_lines: 0,
-                        lines: Vec::new(),
-                        approval_id: Some(approval_id),
-                        reason: Some("User took over this command in an interactive terminal.".into()),
-                        action_hint: Some(
-                            "Wait for the user to finish in their terminal, then verify read-only; do not re-run."
-                                .into(),
-                        ),
-                    });
-                }
-                ApprovalState::Rejected => {
-                    return Ok(AiAsyncJobStatus {
-                        job_id: String::new(),
-                        host: host.name,
-                        status: AiExecStatus::Rejected,
-                        risk: eval.risk,
-                        running: false,
-                        exit_code: None,
-                        elapsed_ms: 0,
-                        cursor: 0,
-                        next_cursor: 0,
-                        total_lines: 0,
-                        lines: Vec::new(),
-                        approval_id: Some(approval_id),
-                        reason: Some("Command was rejected by user.".into()),
-                        action_hint: Some("Do not retry rejected commands without user permission.".into()),
-                    });
-                }
-                ApprovalState::Pending => {
-                    return Ok(AiAsyncJobStatus {
-                        job_id: String::new(),
-                        host: host.name,
-                        status: AiExecStatus::PendingApproval,
-                        risk: eval.risk,
-                        running: false,
-                        exit_code: None,
-                        elapsed_ms: 0,
-                        cursor: 0,
-                        next_cursor: 0,
-                        total_lines: 0,
-                        lines: Vec::new(),
-                        approval_id: Some(approval_id),
-                        reason: Some(eval.reason),
-                        action_hint: Some("Approval is still pending.".into()),
-                    });
-                }
-                ApprovalState::Expired => {
-                    return Err(CoreError::InvalidInput("approval_id expired".into()));
-                }
-            }
-        } else {
-            let wait_secs = req.wait_approval_secs.unwrap_or(0).min(300);
-            match state
-                .approvals
-                .create_and_wait(
-                    host.name.clone(),
-                    req.command.clone(),
-                    eval.risk,
-                    eval.reason.clone(),
-                    host.profile.cautions.clone(),
-                    req.source.clone(),
-                    Duration::from_secs(wait_secs),
-                )
-                .await
-            {
-                ApprovalWaitOutcome::Approved(_) => {}
-                ApprovalWaitOutcome::HandedOver(rec) => {
-                    return Ok(AiAsyncJobStatus {
-                        job_id: String::new(),
-                        host: host.name,
-                        status: AiExecStatus::HandedOver,
-                        risk: eval.risk,
-                        running: false,
-                        exit_code: None,
-                        elapsed_ms: 0,
-                        cursor: 0,
-                        next_cursor: 0,
-                        total_lines: 0,
-                        lines: Vec::new(),
-                        approval_id: Some(rec.id),
-                        reason: Some("User took over this command in an interactive terminal.".into()),
-                        action_hint: Some(
-                            "Wait for the user to finish in their terminal, then verify read-only; do not re-run."
-                                .into(),
-                        ),
-                    });
-                }
-                ApprovalWaitOutcome::Rejected(rec) => {
-                    return Ok(AiAsyncJobStatus {
-                        job_id: String::new(),
-                        host: host.name,
-                        status: AiExecStatus::Rejected,
-                        risk: eval.risk,
-                        running: false,
-                        exit_code: None,
-                        elapsed_ms: 0,
-                        cursor: 0,
-                        next_cursor: 0,
-                        total_lines: 0,
-                        lines: Vec::new(),
-                        approval_id: Some(rec.id),
-                        reason: Some("Command was rejected by user.".into()),
-                        action_hint: Some(
-                            "User rejected this command; do not retry without asking."
-                                .into(),
-                        ),
-                    });
-                }
-                ApprovalWaitOutcome::TimedOut(rec) => {
-                    return Ok(AiAsyncJobStatus {
-                        job_id: String::new(),
-                        host: host.name,
-                        status: AiExecStatus::PendingApproval,
-                        risk: eval.risk,
-                        running: false,
-                        exit_code: None,
-                        elapsed_ms: 0,
-                        cursor: 0,
-                        next_cursor: 0,
-                        total_lines: 0,
-                        lines: Vec::new(),
-                        approval_id: Some(rec.id),
-                        reason: Some(eval.reason),
-                        action_hint: Some(format!(
-                            "Approve in Portico popup or run `portico approval approve {}`, then re-run with --approval-id {}.",
-                            rec.id, rec.id
-                        )),
-                    });
-                }
-            }
+    let gate = state
+        .policy_gate
+        .evaluate_and_gate(
+            state,
+            GateRequest {
+                host: &host,
+                action: PolicyActionKind::ExecStart,
+                command: &req.command,
+                approval_key: None,
+                base_risk: eval.risk,
+                target_paths: &[],
+                reason_override: Some(eval.reason.clone()),
+                approval_id: req.approval_id,
+                source: req.source.clone(),
+                wait_approval_secs: req.wait_approval_secs,
+            },
+        )
+        .await?;
+
+    let (effective_risk, resolved_approval_id, use_touch_id_sudo_pipe) = match gate {
+        GateOutcome::Allowed(ok) => (
+            ok.decision.effective_risk,
+            ok.approval_id,
+            ok.use_touch_id_sudo_pipe,
+        ),
+        GateOutcome::Denied { decision } => {
+            return Ok(async_gate_status(
+                host.name,
+                AiExecStatus::Rejected,
+                decision.effective_risk,
+                None,
+                format!(
+                    "Policy denied ({}): {}",
+                    decision.matched_rule.as_deref().unwrap_or("policy"),
+                    decision.reason
+                ),
+                "Operation blocked by Portico security policy; do not retry or attempt workarounds.".into(),
+            ));
         }
-    }
+        GateOutcome::HandedOver { record, decision } => {
+            return Ok(async_gate_status(
+                host.name,
+                AiExecStatus::HandedOver,
+                decision.effective_risk,
+                Some(record.id),
+                "User took over this command in an interactive terminal.".into(),
+                "Wait for the user to finish in their terminal, then verify read-only; do not re-run.".into(),
+            ));
+        }
+        GateOutcome::Rejected { record, decision } => {
+            return Ok(async_gate_status(
+                host.name,
+                AiExecStatus::Rejected,
+                decision.effective_risk,
+                Some(record.id),
+                "Command was rejected by user.".into(),
+                "User rejected this command; do not retry without asking.".into(),
+            ));
+        }
+        GateOutcome::PendingApproval { record, decision } => {
+            let hint = if let Some(secs) = decision.countdown_secs {
+                format!(
+                    "L2 countdown auto-approve active ({secs}s). Reject/handover in Portico or wait/approve via `portico approval approve {}`.",
+                    record.id
+                )
+            } else if decision.effect == PolicyEffect::HandoverOnly {
+                format!(
+                    "Operation requires interactive terminal handover: run `portico approval handover {}`.",
+                    record.id
+                )
+            } else if decision.requires_touch_id {
+                format!(
+                    "Touch ID sudo approval required in Portico Desktop, or hand over via `portico approval handover {}`.",
+                    record.id
+                )
+            } else {
+                format!(
+                    "Approve in Portico popup or run `portico approval approve {}`, then re-run with --approval-id {}.",
+                    record.id, record.id
+                )
+            };
+            return Ok(async_gate_status(
+                host.name,
+                AiExecStatus::PendingApproval,
+                decision.effective_risk,
+                Some(record.id),
+                decision.reason,
+                hint,
+            ));
+        }
+        GateOutcome::Expired { .. } => {
+            return Err(CoreError::InvalidInput("approval_id expired".into()));
+        }
+    };
 
     let ctx = if req.cwd.is_some() || req.workspace.is_some() {
         Some(resolve_workspace_and_path(
@@ -286,29 +231,49 @@ async fn handle_start(
     } else {
         None
     };
-    let exec_cmd = if is_host_windows(state, &host).await {
+    let is_windows = is_host_windows(state, &host).await;
+    let (raw_for_wrap, sudo_responder) = if use_touch_id_sudo_pipe {
+        if is_windows {
+            return Err(CoreError::InvalidInput(
+                "controlled sudo -S pipe is only supported on POSIX hosts".into(),
+            ));
+        }
+        let (prepared, responder) = prepare_touch_id_sudo_execution(state, &host, &req.command).await?;
+        (prepared.rewritten_command, Some(responder))
+    } else {
+        (req.command.clone(), None)
+    };
+    let exec_cmd = if is_windows {
         wrap_win_command_with_env(
-            &req.command,
+            &raw_for_wrap,
             ctx.as_ref().and_then(|c| c.cwd.as_deref()),
             ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
             &req.env,
         )
     } else {
         wrap_command_with_env(
-            &req.command,
+            &raw_for_wrap,
             ctx.as_ref().and_then(|c| c.cwd.as_deref()),
             ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
             &req.env,
         )
     };
     let timeout = Duration::from_secs(req.timeout_secs.unwrap_or(900).clamp(5, 3600));
-    let (job_id, _done) = spawn_streaming_job(state, &host, &exec_cmd, eval.risk, timeout).await?;
+    let (job_id, _done) = spawn_streaming_job_inner(
+        state,
+        &host,
+        &exec_cmd,
+        effective_risk,
+        timeout,
+        sudo_responder,
+    )
+    .await?;
 
     Ok(AiAsyncJobStatus {
         job_id,
         host: host.name,
         status: AiExecStatus::Ok,
-        risk: eval.risk,
+        risk: effective_risk,
         running: true,
         exit_code: None,
         elapsed_ms: 0,
@@ -316,10 +281,36 @@ async fn handle_start(
         next_cursor: 0,
         total_lines: 0,
         lines: Vec::new(),
-        approval_id: req.approval_id,
+        approval_id: resolved_approval_id,
         reason: None,
         action_hint: Some("Poll incremental output via `portico_exec_poll` / `exec.poll` with job_id and cursor=next_cursor.".into()),
     })
+}
+
+fn async_gate_status(
+    host: String,
+    status: AiExecStatus,
+    risk: RiskLevel,
+    approval_id: Option<Uuid>,
+    reason: String,
+    action_hint: String,
+) -> AiAsyncJobStatus {
+    AiAsyncJobStatus {
+        job_id: String::new(),
+        host,
+        status,
+        risk,
+        running: false,
+        exit_code: None,
+        elapsed_ms: 0,
+        cursor: 0,
+        next_cursor: 0,
+        total_lines: 0,
+        lines: Vec::new(),
+        approval_id,
+        reason: Some(reason),
+        action_hint: Some(action_hint),
+    }
 }
 
 /// Spawns a streaming background SSH exec job registered in `state.async_jobs`, returning
@@ -331,6 +322,17 @@ pub(crate) async fn spawn_streaming_job(
     exec_cmd: &str,
     risk: RiskLevel,
     timeout: Duration,
+) -> Result<(String, Arc<Notify>), CoreError> {
+    spawn_streaming_job_inner(state, host, exec_cmd, risk, timeout, None).await
+}
+
+async fn spawn_streaming_job_inner(
+    state: &Arc<DaemonState>,
+    host: &Host,
+    exec_cmd: &str,
+    risk: RiskLevel,
+    timeout: Duration,
+    mut sudo_responder: Option<SudoStdinResponder>,
 ) -> Result<(String, Arc<Notify>), CoreError> {
     let auth = {
         let vault = state.vault.read().await;
@@ -386,6 +388,7 @@ pub(crate) async fn spawn_streaming_job(
         let deadline = tokio::time::Instant::now() + timeout;
         let mut exit_code: Option<i32> = None;
         let mut timed_out = false;
+        let mut sudo_repeat_blocked = false;
 
         loop {
             let msg = match tokio::time::timeout_at(deadline, channel.wait()).await {
@@ -400,21 +403,53 @@ pub(crate) async fn spawn_streaming_job(
             };
             match msg {
                 ChannelMsg::Data { data } => {
-                    let text = String::from_utf8_lossy(&data);
+                    let bytes_out = if let Some(ref mut resp) = sudo_responder {
+                        let outcome = resp.feed_chunk(SudoStreamKind::Stdout, &data);
+                        if let Some(payload) = outcome.stdin_payload {
+                            let _ = channel.data(payload.as_slice()).await;
+                            drop(payload); // Zeroizing<Vec<u8>> zeroizes buffer immediately on drop
+                        }
+                        if outcome.repeat_prompt_blocked {
+                            sudo_repeat_blocked = true;
+                            break;
+                        }
+                        outcome.cleaned_output
+                    } else {
+                        data.to_vec()
+                    };
+                    let text = String::from_utf8_lossy(&bytes_out);
                     let mut map = state_bg.async_jobs.jobs.lock().await;
                     if let Some(entry) = map.get_mut(&job_id_bg) {
                         if entry.raw_stdout.len() < 2 * 1024 * 1024 {
-                            entry.raw_stdout.extend_from_slice(&data);
+                            entry.raw_stdout.extend_from_slice(&bytes_out);
                         }
                         push_streaming_text(entry, &text);
                     }
                 }
                 ChannelMsg::ExtendedData { data, ext } => {
-                    let text = String::from_utf8_lossy(&data);
+                    let bytes_out = if ext == 1 {
+                        if let Some(ref mut resp) = sudo_responder {
+                            let outcome = resp.feed_chunk(SudoStreamKind::Stderr, &data);
+                            if let Some(payload) = outcome.stdin_payload {
+                                let _ = channel.data(payload.as_slice()).await;
+                                drop(payload); // Zeroizing<Vec<u8>> zeroizes buffer immediately on drop
+                            }
+                            if outcome.repeat_prompt_blocked {
+                                sudo_repeat_blocked = true;
+                                break;
+                            }
+                            outcome.cleaned_output
+                        } else {
+                            data.to_vec()
+                        }
+                    } else {
+                        data.to_vec()
+                    };
+                    let text = String::from_utf8_lossy(&bytes_out);
                     let mut map = state_bg.async_jobs.jobs.lock().await;
                     if let Some(entry) = map.get_mut(&job_id_bg) {
                         if ext == 1 && entry.raw_stderr.len() < 2 * 1024 * 1024 {
-                            entry.raw_stderr.extend_from_slice(&data);
+                            entry.raw_stderr.extend_from_slice(&bytes_out);
                         }
                         push_streaming_text(entry, &text);
                     }
@@ -428,7 +463,24 @@ pub(crate) async fn spawn_streaming_job(
             }
         }
 
-        if timed_out {
+        if let Some(ref mut resp) = sudo_responder {
+            let (stdout_tail, stderr_tail) = resp.finish();
+            if !stdout_tail.is_empty() || !stderr_tail.is_empty() {
+                let mut map = state_bg.async_jobs.jobs.lock().await;
+                if let Some(entry) = map.get_mut(&job_id_bg) {
+                    if !stdout_tail.is_empty() {
+                        entry.raw_stdout.extend_from_slice(&stdout_tail);
+                        push_streaming_text(entry, &String::from_utf8_lossy(&stdout_tail));
+                    }
+                    if !stderr_tail.is_empty() {
+                        entry.raw_stderr.extend_from_slice(&stderr_tail);
+                        push_streaming_text(entry, &String::from_utf8_lossy(&stderr_tail));
+                    }
+                }
+            }
+        }
+
+        if timed_out || sudo_repeat_blocked {
             let _ = channel.close().await;
         }
 
@@ -445,7 +497,11 @@ pub(crate) async fn spawn_streaming_job(
                 entry.exit_code = exit_code;
                 entry.timed_out = timed_out;
                 entry.finished_elapsed_ms = Some(entry.started.elapsed().as_millis() as u64);
-                if timed_out {
+                if sudo_repeat_blocked {
+                    entry.error_reason = Some(
+                        "sudo rejected the stored password or prompted twice; aborted without retry".into(),
+                    );
+                } else if timed_out {
                     entry.error_reason = Some(format!("timed out after {}s", timeout.as_secs()));
                 }
             }
