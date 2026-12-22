@@ -4,6 +4,81 @@ use portico_protocol::{ConnectPlan, EndpointProbeResult, Host, NetworkPolicy, Te
 
 use crate::{CoreError, CoreResult};
 
+/// Deterministic OpenSSH authentication lock chosen by Portico's control plane.
+///
+/// Every variant translates into explicit `-o ...` command-line flags (which take precedence over
+/// `~/.ssh/config`, including `Host * IdentityAgent <1password>`) so OpenSSH strictly tries ONLY
+/// the credential Portico selected instead of spraying 10+ unrelated keys and hitting `MaxAuthTries`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SshAuthDirective {
+    /// Force OpenSSH to authenticate ONLY via Portico's isolated single-key SSH agent socket.
+    PorticoAgent { socket_path: String },
+    /// Force OpenSSH to authenticate ONLY via a specific local private key file (no agent fallback).
+    ExplicitKeyFile { path: String },
+    /// Force OpenSSH to authenticate ONLY via password/keyboard-interactive (no pubkey or agent attempts).
+    PasswordOnly,
+    /// Force OpenSSH to authenticate ONLY via a specific external SSH agent explicitly chosen by
+    /// Portico's ordered fallback cascade (e.g., system agent or 1Password after Portico keys failed).
+    ExternalAgent { socket_path: String },
+    /// Leave authentication method selection unlocked (only used when no deterministic tier matched).
+    Unrestricted,
+}
+
+/// Formats a filesystem/socket path for OpenSSH `-o Key=Value` options.
+/// OpenSSH parses `-o` values using config-file token rules, so paths containing whitespace
+/// (such as macOS `~/Library/Application Support/...`) MUST be double-quoted inside the option string.
+pub fn format_ssh_option_path(path: &str) -> String {
+    if path.chars().any(char::is_whitespace) {
+        let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    } else {
+        path.to_string()
+    }
+}
+
+/// Prepends deterministic OpenSSH `-o` authentication lock flags onto `args` (preserving a leading
+/// `-t` flag when present). Because command-line `-o` options win over `~/.ssh/config` (first-match
+/// semantics), this prevents `Host * IdentityAgent` or default `~/.ssh/id_*` files from hijacking
+/// Portico's chosen credential.
+pub fn apply_auth_directive(args: &mut Vec<String>, directive: &SshAuthDirective) {
+    let insert_at = usize::from(args.first().map(String::as_str) == Some("-t"));
+    let prefix: Vec<String> = match directive {
+        SshAuthDirective::PorticoAgent { socket_path }
+        | SshAuthDirective::ExternalAgent { socket_path } => vec![
+            "-o".into(),
+            format!("IdentityAgent={}", format_ssh_option_path(socket_path)),
+            "-o".into(),
+            "IdentityFile=none".into(),
+            "-o".into(),
+            "IdentitiesOnly=no".into(),
+            "-o".into(),
+            "PreferredAuthentications=publickey".into(),
+        ],
+        SshAuthDirective::ExplicitKeyFile { .. } => {
+            let mut flags = vec!["-o".into(), "IdentityAgent=none".into()];
+            if !args.iter().any(|a| a == "IdentitiesOnly=yes") {
+                flags.push("-o".into());
+                flags.push("IdentitiesOnly=yes".into());
+            }
+            flags.push("-o".into());
+            flags.push("PreferredAuthentications=publickey".into());
+            flags
+        }
+        SshAuthDirective::PasswordOnly => vec![
+            "-o".into(),
+            "IdentityAgent=none".into(),
+            "-o".into(),
+            "PubkeyAuthentication=no".into(),
+            "-o".into(),
+            "PreferredAuthentications=password,keyboard-interactive".into(),
+        ],
+        SshAuthDirective::Unrestricted => Vec::new(),
+    };
+    if !prefix.is_empty() {
+        args.splice(insert_at..insert_at, prefix);
+    }
+}
+
 pub fn build_ssh_args(
     host: &Host,
     endpoint: &EndpointProbeResult,
@@ -690,5 +765,77 @@ mod tests {
         assert!(args.iter().any(|a| a == &format!("HostKeyAlias=portico-{}", host.id)));
         assert!(args.iter().any(|a| a == "CheckHostIP=no"));
         assert!(args.iter().any(|a| a == "StrictHostKeyChecking=accept-new"));
+    }
+
+    #[test]
+    fn apply_auth_directive_locks_single_channel_and_quotes_spaces() {
+        let ep = Endpoint::new("Public", "14.137.229.75", 22, 0);
+        let ep_id = ep.id;
+        let now = Utc::now();
+        let host = Host {
+            id: Uuid::new_v4(),
+            name: "gomami-jp".into(),
+            alias: None,
+            group: None,
+            tags: Vec::new(),
+            profile: HostProfile::default(),
+            endpoints: vec![ep],
+            username: "root".into(),
+            auth: AuthRef::AgentOrDefault,
+            proxy_jump: None,
+            fingerprint: None,
+            probe_policy: ProbePolicy::default(),
+            tier: Default::default(),
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
+            created_at: now,
+            updated_at: now,
+        };
+        let probe = EndpointProbeResult {
+            endpoint_id: ep_id,
+            label: "Public".into(),
+            address: "14.137.229.75".into(),
+            port: 22,
+            priority: 0,
+            locked: false,
+            reachable: true,
+            rtt_ms: Some(2),
+            ssh_banner: None,
+            error: None,
+        };
+
+        // 1. Portico isolated single-key agent with `Application Support` space in path
+        let mut vault_args = build_ssh_args(&host, &probe, None, None, Some("uptime"));
+        let mac_sock = "/tmp/Application Support/io.portico.portico/agents/sample.sock";
+        apply_auth_directive(
+            &mut vault_args,
+            &SshAuthDirective::PorticoAgent {
+                socket_path: mac_sock.into(),
+            },
+        );
+        assert_eq!(vault_args.first().map(String::as_str), Some("-t"));
+        assert!(vault_args.iter().any(|a| a == &format!("IdentityAgent=\"{mac_sock}\"")));
+        assert!(vault_args.iter().any(|a| a == "IdentityFile=none"));
+        assert!(vault_args.iter().any(|a| a == "IdentitiesOnly=no"));
+        assert!(vault_args.iter().any(|a| a == "PreferredAuthentications=publickey"));
+
+        // 2. Explicit local key file disables all agents (including 1Password)
+        let mut key_args = build_ssh_args(&host, &probe, Some("/tmp/id_ed25519"), None, None);
+        apply_auth_directive(
+            &mut key_args,
+            &SshAuthDirective::ExplicitKeyFile {
+                path: "/tmp/id_ed25519".into(),
+            },
+        );
+        assert!(key_args.iter().any(|a| a == "IdentityAgent=none"));
+        assert_eq!(key_args.iter().filter(|a| a.as_str() == "IdentitiesOnly=yes").count(), 1);
+        assert!(key_args.iter().any(|a| a == "PreferredAuthentications=publickey"));
+
+        // 3. Password-only disables agents and pubkey completely
+        let mut pw_args = build_ssh_args(&host, &probe, None, None, None);
+        apply_auth_directive(&mut pw_args, &SshAuthDirective::PasswordOnly);
+        assert!(pw_args.iter().any(|a| a == "IdentityAgent=none"));
+        assert!(pw_args.iter().any(|a| a == "PubkeyAuthentication=no"));
+        assert!(pw_args.iter().any(|a| a == "PreferredAuthentications=password,keyboard-interactive"));
     }
 }

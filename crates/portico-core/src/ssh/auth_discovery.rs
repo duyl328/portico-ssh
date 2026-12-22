@@ -116,7 +116,41 @@ impl MatchedCredential {
     }
 }
 
+/// Collects deduplicated Portico Vault keys (ranked by host relevance) followed by local `~/.ssh`
+/// private keys, skipping any key fingerprints already recorded in `seen_fps`.
+fn collect_ordered_fallback_keys(
+    host: &Host,
+    vault: &VaultManager,
+    seen_fps: &mut HashSet<String>,
+) -> (Vec<VaultKeyCandidate>, Vec<LocalKeyCandidate>) {
+    // Tier 1: Portico Vault SSH private keys, ranked by host name/alias/endpoint similarity.
+    let mut vault_keys = Vec::new();
+    for (meta, pem, passphrase) in vault.list_ssh_private_keys() {
+        if let Ok(key) = decode_secret_key(&pem, passphrase.as_deref()) {
+            let fp = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+            if seen_fps.insert(fp.clone()) {
+                let score = score_key_relevance(&meta.name, host);
+                vault_keys.push(VaultKeyCandidate {
+                    secret_id: meta.id,
+                    name: meta.name,
+                    key: Arc::new(key),
+                    fingerprint: fp,
+                    relevance_score: score,
+                });
+            }
+        }
+    }
+    vault_keys.sort_by(|a, b| b.relevance_score.cmp(&a.relevance_score));
+
+    // Tier 2: System ~/.ssh/config IdentityFiles + local ~/.ssh private key files.
+    let local_keys = discover_local_private_keys(host, seen_fps);
+    (vault_keys, local_keys)
+}
+
 /// Builds the ordered 4-tier candidate plan synchronously while holding a brief read lock on Vault.
+/// Even when a host has an explicit binding (`VaultSecret` or `ExternalKeyFile`), Portico still
+/// populates deduplicated fallback tiers so cascade recovery tries our bound credential FIRST and
+/// then steps deterministically through remaining Vault keys -> local keys -> system agent -> 1Password.
 pub fn build_auth_candidate_plan(host: &Host, vault: &VaultManager) -> AuthCandidatePlan {
     let vault_locked = vault.is_initialized() && !vault.is_unlocked();
     let (system_agent_socket, one_password_agent_socket) = discover_agent_sockets();
@@ -129,54 +163,43 @@ pub fn build_auth_candidate_plan(host: &Host, vault: &VaultManager) -> AuthCandi
                 .and_then(|list| list.into_iter().find(|m| m.id == *secret_id).map(|m| m.name))
                 .unwrap_or_else(|| "密钥库凭证".into());
             let explicit = resolve_host_auth(host, vault).map_err(|e| e.to_string());
+            let mut seen_fps = HashSet::new();
+            if let Ok(ResolvedAuth::PrivateKey(ref key)) = explicit {
+                seen_fps.insert(key.public_key().fingerprint(HashAlg::Sha256).to_string());
+            }
+            let (vault_keys, local_keys) = collect_ordered_fallback_keys(host, vault, &mut seen_fps);
             AuthCandidatePlan {
                 host_is_auto: false,
                 vault_locked,
                 explicit_auth: Some(explicit),
                 explicit_label: Some(label),
-                vault_keys: Vec::new(),
-                local_keys: Vec::new(),
+                vault_keys,
+                local_keys,
                 system_agent_socket,
                 one_password_agent_socket,
             }
         }
         AuthRef::ExternalKeyFile { path } => {
             let explicit = resolve_host_auth(host, vault).map_err(|e| e.to_string());
+            let mut seen_fps = HashSet::new();
+            if let Ok(ResolvedAuth::PrivateKey(ref key)) = explicit {
+                seen_fps.insert(key.public_key().fingerprint(HashAlg::Sha256).to_string());
+            }
+            let (vault_keys, local_keys) = collect_ordered_fallback_keys(host, vault, &mut seen_fps);
             AuthCandidatePlan {
                 host_is_auto: false,
                 vault_locked,
                 explicit_auth: Some(explicit),
                 explicit_label: Some(path.clone()),
-                vault_keys: Vec::new(),
-                local_keys: Vec::new(),
+                vault_keys,
+                local_keys,
                 system_agent_socket,
                 one_password_agent_socket,
             }
         }
         AuthRef::AgentOrDefault => {
             let mut seen_fps = HashSet::new();
-
-            // Tier 1: Portico Vault SSH private keys, ranked by host name/alias/endpoint similarity.
-            let mut vault_keys = Vec::new();
-            for (meta, pem, passphrase) in vault.list_ssh_private_keys() {
-                if let Ok(key) = decode_secret_key(&pem, passphrase.as_deref()) {
-                    let fp = key.public_key().fingerprint(HashAlg::Sha256).to_string();
-                    if seen_fps.insert(fp.clone()) {
-                        let score = score_key_relevance(&meta.name, host);
-                        vault_keys.push(VaultKeyCandidate {
-                            secret_id: meta.id,
-                            name: meta.name,
-                            key: Arc::new(key),
-                            fingerprint: fp,
-                            relevance_score: score,
-                        });
-                    }
-                }
-            }
-            vault_keys.sort_by(|a, b| b.relevance_score.cmp(&a.relevance_score));
-
-            // Tier 2: System ~/.ssh/config IdentityFiles + local ~/.ssh private key files.
-            let local_keys = discover_local_private_keys(host, &mut seen_fps);
+            let (vault_keys, local_keys) = collect_ordered_fallback_keys(host, vault, &mut seen_fps);
 
             AuthCandidatePlan {
                 host_is_auto: true,

@@ -9,13 +9,12 @@ use portico_core::probe::{
     run_host_service_action_with_auth,
 };
 use portico_core::ssh::{
-    AuthCascadeOptions, CascadeOutcome, ResolvedAuth, build_auth_candidate_plan,
-    build_ssh_args_with_options, connect_ssh_with_cascade_in_pool, enroll_ed25519_key_with_pool,
-    launch_external_terminal, resolve_host_auth,
+    build_auth_candidate_plan, enroll_ed25519_key_with_pool, launch_external_terminal,
+    resolve_host_auth,
 };
 use portico_core::{CoreError, SecretPayload, parse_ssh_config_file};
 use portico_protocol::{
-    AiApprovalPolicyConfig, AuthRef, AutoAuthInput, ConnectPlan, ConnectWithPasswordInput,
+    AiApprovalPolicyConfig, AuthRef, AutoAuthInput, ConnectWithPasswordInput,
     CreateHostInput, EnrollKeyInput, EnrollKeyResult, Host, HostServicesFilter, HostSnapshot,
     ImportSshConfigResult, IpcRequest, IpcResponse, LaunchTerminalInput, LaunchTerminalResult,
     NetworkPolicy, ProbeMode, ServiceAction, UpdateHostInput, UpdateHostProfileInput,
@@ -24,6 +23,7 @@ use portico_protocol::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub(crate) use crate::connect_plan::build_connect_plan;
 use crate::state::DaemonState;
 
 #[path = "kbi_dispatch.rs"]
@@ -794,7 +794,7 @@ async fn dispatch_inner(
     }
 }
 
-async fn lookup_host(state: &Arc<DaemonState>, query: &str) -> Result<Host, CoreError> {
+pub(crate) async fn lookup_host(state: &Arc<DaemonState>, query: &str) -> Result<Host, CoreError> {
     let hosts = state.hosts.read().await;
     hosts
         .find(query)
@@ -863,150 +863,6 @@ pub(crate) async fn run_and_cache_probe(
     }
     state.snapshots.write().await.insert(host.id, snap.clone());
     snap
-}
-
-pub(crate) async fn build_connect_plan(
-    state: &Arc<DaemonState>,
-    host_query: &str,
-    working_dir: Option<&str>,
-    remote_command: Option<&str>,
-) -> Result<ConnectPlan, CoreError> {
-    let mut host = lookup_host(state, host_query).await?;
-    let policy = *state.network_policy.read().await;
-    let probe_ms = policy.probe_timeout_ms.max(2000);
-    let selection = state
-        .ssh_pool
-        .select_endpoint(&host, Some(Duration::from_millis(probe_ms)))
-        .await;
-    let endpoint = selection
-        .selected
-        .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
-
-    // If the host is still in automatic mode (`AgentOrDefault`), run a fast silent cascade
-    // against Portico Vault & local keys so opening a terminal immediately reuses any imported
-    // Vault key (and remembers the binding) instead of forcing manual selection.
-    if matches!(host.auth, AuthRef::AgentOrDefault) {
-        let plan = {
-            let vault = state.vault.read().await;
-            build_auth_candidate_plan(&host, &vault)
-        };
-        if !plan.vault_keys.is_empty() || !plan.local_keys.is_empty() {
-            let (ka_interval, ka_max, idle_secs) = state.ssh_pool.keepalive_settings();
-            let cascade_opts = AuthCascadeOptions {
-                allow_interactive_agent: false,
-                probe_one_password_silently: false,
-                max_handshakes: 3,
-                timeout: Duration::from_secs(policy.connect_timeout_secs.clamp(3, 15)),
-                trust_new_fingerprint: true,
-            };
-            if let CascadeOutcome::Authenticated(authed) = connect_ssh_with_cascade_in_pool(
-                Some(&state.ssh_pool),
-                &host,
-                &endpoint.address,
-                endpoint.port,
-                &plan,
-                cascade_opts,
-                ka_interval,
-                ka_max,
-                idle_secs,
-            )
-            .await
-            {
-                let fp_opt = if host.fingerprint.is_none() && !authed.fingerprint.is_empty() {
-                    Some(authed.fingerprint.clone())
-                } else {
-                    None
-                };
-                if let Some(auth_ref) = authed.should_auto_bind {
-                    let mut hosts = state.hosts.write().await;
-                    let _ = hosts.update_auth_and_fingerprint(
-                        host.id,
-                        Some(auth_ref.clone()),
-                        fp_opt,
-                    );
-                    host.auth = auth_ref;
-                }
-                state
-                    .ssh_pool
-                    .insert_authenticated_session(
-                        host.id,
-                        endpoint.endpoint_id,
-                        authed.fingerprint,
-                        authed.handle,
-                    )
-                    .await;
-            }
-        }
-    }
-
-    let mut agent_socket = None;
-    let mut askpass_token = None;
-    let mut identity_file = None;
-
-    match &host.auth {
-        AuthRef::VaultSecret { .. } => {
-            let resolved = {
-                let vault = state.vault.read().await;
-                resolve_host_auth(&host, &vault)?
-            };
-            match resolved {
-                ResolvedAuth::PrivateKey(key) => {
-                    let slot = format!("{}", host.id);
-                    let sock = state.agents.ensure_key_agent(&slot, &key).await?;
-                    agent_socket = Some(sock);
-                }
-                ResolvedAuth::Password(pw) => {
-                    let token = state.askpass.issue(pw).await;
-                    askpass_token = Some(token);
-                }
-            }
-        }
-        AuthRef::ExternalKeyFile { path } => {
-            identity_file = Some(path.clone());
-        }
-        AuthRef::AgentOrDefault => {}
-    }
-
-    let shares_endpoint = state
-        .hosts
-        .read()
-        .await
-        .shares_endpoint_with_other(host.id, &endpoint.address, endpoint.port);
-    let mut ssh_args = build_ssh_args_with_options(
-        &host,
-        &endpoint,
-        identity_file.as_deref(),
-        working_dir,
-        remote_command,
-        policy,
-        shares_endpoint,
-    );
-    // When authenticating with a saved password, disable publickey attempts so OpenSSH never
-    // offers 10+ SSH Agent keys and hits remote `MaxAuthTries` ("Too many authentication failures").
-    if askpass_token.is_some() {
-        ssh_args.splice(
-            0..0,
-            [
-                "-o".into(),
-                "PubkeyAuthentication=no".into(),
-                "-o".into(),
-                "PreferredAuthentications=password,keyboard-interactive".into(),
-            ],
-        );
-    }
-
-    Ok(ConnectPlan {
-        host_id: host.id,
-        host_name: host.name,
-        username: host.username,
-        endpoint,
-        host_key_alias: format!("portico-{}", host.id),
-        agent_socket,
-        askpass_token,
-        identity_file,
-        proxy_jump: host.proxy_jump,
-        ssh_args,
-    })
 }
 
 async fn handle_enroll_key(

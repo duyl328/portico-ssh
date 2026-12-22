@@ -99,6 +99,11 @@ enum DetectedOsKind: Equatable {
 struct OsBadgeIcon: View {
     let kind: DetectedOsKind
     var size: CGFloat = 14
+    var monochrome: Bool = false
+
+    private var resolvedTint: Color {
+        monochrome ? PorticoTheme.textSecondary : kind.tintColor
+    }
 
     var body: some View {
         Group {
@@ -106,58 +111,58 @@ struct OsBadgeIcon: View {
             case .macOS:
                 Image(systemName: "apple.logo")
                     .font(.system(size: size * 0.92, weight: .medium))
-                    .foregroundStyle(kind.tintColor)
+                    .foregroundStyle(resolvedTint)
 
             case .ubuntu:
-                UbuntuCircleGlyph(color: kind.tintColor, size: size)
+                UbuntuCircleGlyph(color: resolvedTint, size: size)
 
             case .windows:
-                WindowsGridGlyph(color: kind.tintColor, size: size * 0.86)
+                WindowsGridGlyph(color: resolvedTint, size: size * 0.86)
 
             case .openwrt:
                 Image(systemName: "wifi.router")
                     .font(.system(size: size * 0.88, weight: .medium))
-                    .foregroundStyle(kind.tintColor)
+                    .foregroundStyle(resolvedTint)
 
             case .alibabaLinux:
                 Image(systemName: "cloud.fill")
                     .font(.system(size: size * 0.82, weight: .medium))
-                    .foregroundStyle(kind.tintColor)
+                    .foregroundStyle(resolvedTint)
 
             case .debian:
                 Image(systemName: "tornado")
                     .font(.system(size: size * 0.88, weight: .semibold))
-                    .foregroundStyle(kind.tintColor)
+                    .foregroundStyle(resolvedTint)
 
             case .redhatCentos:
                 Image(systemName: "shield.lefthalf.filled")
                     .font(.system(size: size * 0.88, weight: .medium))
-                    .foregroundStyle(kind.tintColor)
+                    .foregroundStyle(resolvedTint)
 
             case .fedora:
                 Image(systemName: "f.circle.fill")
                     .font(.system(size: size * 0.92, weight: .medium))
-                    .foregroundStyle(kind.tintColor)
+                    .foregroundStyle(resolvedTint)
 
             case .alpine:
                 Image(systemName: "mountain.2.fill")
                     .font(.system(size: size * 0.78, weight: .medium))
-                    .foregroundStyle(kind.tintColor)
+                    .foregroundStyle(resolvedTint)
 
             case .arch:
                 Image(systemName: "triangle.fill")
                     .font(.system(size: size * 0.78, weight: .medium))
-                    .foregroundStyle(kind.tintColor)
+                    .foregroundStyle(resolvedTint)
 
             case .linux:
                 Image(systemName: "terminal.fill")
                     .font(.system(size: size * 0.82, weight: .medium))
-                    .foregroundStyle(kind.tintColor)
+                    .foregroundStyle(resolvedTint)
 
             case .unknown:
                 Image(systemName: "server.rack")
                     .font(.system(size: size * 0.84, weight: .regular))
-                    .foregroundStyle(kind.tintColor)
+                    .foregroundStyle(resolvedTint)
             }
         }
         .frame(width: size + 2, height: size + 2, alignment: .center)
