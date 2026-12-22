@@ -4,17 +4,12 @@ use std::time::Duration;
 use portico_core::agent::{detect_agents, install_agents, uninstall_agents, user_home_dir};
 use portico_core::ai::remote_dev::{resolve_workspace_and_path, wrap_command_with_env};
 use portico_core::ai::remote_dev_win::{strip_powershell_clixml, wrap_win_command_with_env};
-use portico_core::ai::{
-    ApprovalWaitOutcome, build_handover_remote_command, classify_command,
-    compact_output_with_options,
-};
+use portico_core::ai::{PolicyActionKind, classify_command, compact_output_with_options};
 use portico_core::ssh::resolve_host_auth;
-use portico_core::ssh::terminal::launch_external_terminal;
 use portico_core::{CommandStore, CoreError};
 use portico_protocol::{
-    AiExecRequest, AiExecResponse, AiExecStatus, AiRunAtomicRequest, ApprovalHandoverResult,
-    ApprovalState, CreateAtomicCommandInput, CreatePlaybookInput, Host, HostServicesFilter,
-    RiskLevel, TerminalApp,
+    AiExecRequest, AiExecResponse, AiExecStatus, AiRunAtomicRequest, CreateAtomicCommandInput,
+    CreatePlaybookInput, Host, HostServicesFilter, PolicyEffect, PolicyScope, RiskLevel,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -24,7 +19,7 @@ use crate::ai_fs_dispatch::{
     handle_ai_fs_list, handle_ai_fs_read, handle_ai_inspect, handle_ai_overview, handle_ai_service,
     handle_ai_services,
 };
-use crate::dispatch::build_connect_plan;
+use crate::state::policy_gate::{GateOutcome, GateRequest};
 use crate::state::DaemonState;
 
 pub async fn dispatch(
@@ -235,10 +230,45 @@ pub async fn dispatch(
                 risk_level: RiskLevel,
                 #[serde(default)]
                 reason: Option<String>,
+                #[serde(default)]
+                scope: PolicyScope,
+                #[serde(default)]
+                effect: Option<PolicyEffect>,
             }
             let p: Params = parse_params(params)?;
             let mut cmds = state.commands.write().await;
-            let rule = cmds.add_policy_rule(p.pattern, p.risk_level, p.reason)?;
+            let rule = cmds.add_scoped_policy_rule(
+                p.pattern,
+                p.risk_level,
+                p.reason,
+                p.scope,
+                p.effect,
+            )?;
+            Ok(serde_json::to_value(rule)?)
+        }
+        "cmd.policy_update" => {
+            #[derive(Deserialize)]
+            struct Params {
+                id: Uuid,
+                pattern: String,
+                risk_level: RiskLevel,
+                #[serde(default)]
+                reason: Option<String>,
+                #[serde(default)]
+                scope: PolicyScope,
+                #[serde(default)]
+                effect: Option<PolicyEffect>,
+            }
+            let p: Params = parse_params(params)?;
+            let mut cmds = state.commands.write().await;
+            let rule = cmds.update_policy_rule(
+                p.id,
+                p.pattern,
+                p.risk_level,
+                p.reason,
+                p.scope,
+                p.effect,
+            )?;
             Ok(serde_json::to_value(rule)?)
         }
         "cmd.policy_remove" => {
@@ -250,107 +280,6 @@ pub async fn dispatch(
             let mut cmds = state.commands.write().await;
             let removed = cmds.remove_policy_rule(p.id)?;
             Ok(serde_json::to_value(removed)?)
-        }
-
-        // --- Approval Queue (shared with Desktop UI & CLI) ---
-        "approval.list" => {
-            #[derive(Deserialize, Default)]
-            struct Params {
-                #[serde(default = "default_true")]
-                only_pending: bool,
-            }
-            let p: Params = parse_params_or_default(params)?;
-            let list = state.approvals.list(p.only_pending).await;
-            Ok(serde_json::to_value(list)?)
-        }
-        "approval.get" => {
-            #[derive(Deserialize, Default)]
-            struct Params {
-                #[serde(default)]
-                id: Option<Uuid>,
-            }
-            let p: Params = parse_params_or_default(params)?;
-            let rec = match p.id {
-                Some(id) => state
-                    .approvals
-                    .get(id)
-                    .await
-                    .ok_or_else(|| CoreError::NotFound(format!("approval '{id}'")))?,
-                None => state
-                    .approvals
-                    .latest_pending()
-                    .await
-                    .ok_or_else(|| CoreError::NotFound("no pending approvals".into()))?,
-            };
-            Ok(serde_json::to_value(rec)?)
-        }
-        "approval.decide" => {
-            #[derive(Deserialize)]
-            struct Params {
-                id: Uuid,
-                approve: bool,
-            }
-            let p: Params = parse_params(params)?;
-            let rec = state.approvals.decide(p.id, p.approve).await?;
-            state
-                .telemetry
-                .record_approval_outcome(if p.approve { "approved" } else { "rejected" });
-            Ok(serde_json::to_value(rec)?)
-        }
-        "approval.handover" => {
-            #[derive(Deserialize, Default)]
-            struct Params {
-                #[serde(default)]
-                id: Option<Uuid>,
-                #[serde(default)]
-                terminal: TerminalApp,
-            }
-            let p: Params = parse_params_or_default(params)?;
-            let rec = match p.id {
-                Some(id) => state
-                    .approvals
-                    .get(id)
-                    .await
-                    .ok_or_else(|| CoreError::NotFound(format!("approval '{id}'")))?,
-                None => state
-                    .approvals
-                    .latest_pending()
-                    .await
-                    .ok_or_else(|| CoreError::NotFound("no pending approvals".into()))?,
-            };
-            // Mark pending request as handed over to the human's interactive SSH terminal so waiting
-            // AI callers receive `status=handed_over` instead of `rejected` and avoid double-running it.
-            let final_rec = if rec.state == ApprovalState::Pending {
-                state.approvals.handover(rec.id).await?
-            } else {
-                rec
-            };
-            state.telemetry.record_approval_outcome("handover");
-
-            let remote_cmd = build_handover_remote_command(&final_rec.command);
-            let plan = build_connect_plan(
-                state,
-                &final_rec.host_name,
-                None,
-                Some(&remote_cmd),
-            )
-            .await?;
-            let terminal_used = launch_external_terminal(
-                &plan,
-                p.terminal,
-                &state.portico_bin,
-                &state.paths.data_dir().to_string_lossy(),
-                &state.paths.ipc_endpoint(),
-            )?;
-            let res = ApprovalHandoverResult {
-                approval: final_rec,
-                launched: true,
-                terminal_used,
-                host_name: plan.host_name,
-                endpoint_label: plan.endpoint.label,
-                endpoint_address: plan.endpoint.address,
-            };
-            Ok(serde_json::to_value(res)?)
         }
 
         // --- Auto-Detection & Incremental Agent Installer ---
@@ -446,128 +375,120 @@ async fn execute_controlled(
     min_risk_floor: Option<RiskLevel>,
 ) -> Result<AiExecResponse, CoreError> {
     let host = resolve_host_fuzzy(state, &req.host).await?;
-    let policy_rules = state.commands.read().await.list_policy_rules().to_vec();
-    let eval = classify_command(&req.command, &policy_rules);
+    let host_rules = state.commands.read().await.policy_rules_for_host(&host);
+    let eval = classify_command(&req.command, &host_rules);
 
-    let effective_risk = match min_risk_floor {
+    let base_risk = match min_risk_floor {
         Some(floor) if floor > eval.risk => floor,
         _ => eval.risk,
     };
 
-    // Enforce Portico approval gate according to configured AiApprovalMode
-    // (Strict: L2+L3; GuardHighRisk: L3 fuse only, L2 delegated to host Agent; DelegateToAgent: pure bridge).
-    let approval_mode = *state.ai_approval_mode.read().await;
-    if approval_mode.requires_portico_approval(effective_risk) {
-        if let Some(approval_id) = req.approval_id {
-            match state
-                .approvals
-                .verify_and_consume(approval_id, &host.name, &req.command)
-                .await?
-            {
-                ApprovalState::Approved => {}
-                ApprovalState::HandedOver => {
-                    return Ok(exec_gate_response(
-                        AiExecStatus::HandedOver,
-                        host.name,
-                        effective_risk,
-                        "User took over this command in an interactive terminal.".into(),
-                        approval_id,
-                        eval.reason,
-                        "User is running this command interactively in their terminal (e.g. for sudo/password). Wait for them to finish, then verify with a read-only check; do not re-run the mutating command.".into(),
-                    ));
-                }
-                ApprovalState::Rejected => {
-                    return Ok(exec_gate_response(
-                        AiExecStatus::Rejected,
-                        host.name,
-                        effective_risk,
-                        "Command was rejected by the user.".into(),
-                        approval_id,
-                        eval.reason,
-                        "User rejected this operation; do not retry or attempt workarounds.".into(),
-                    ));
-                }
-                ApprovalState::Pending => {
-                    return Ok(exec_gate_response(
-                        AiExecStatus::PendingApproval,
-                        host.name,
-                        effective_risk,
-                        "Still waiting for user approval.".into(),
-                        approval_id,
-                        eval.reason,
-                        format!(
-                            "Confirm in Portico popup, or CLI-only: `portico approval prompt {approval_id}` / `portico approval approve {approval_id}`."
-                        ),
-                    ));
-                }
-                ApprovalState::Expired => {
-                    return Ok(exec_gate_response(
-                        AiExecStatus::Error,
-                        host.name,
-                        effective_risk,
-                        "Approval expired.".into(),
-                        approval_id,
-                        "approval request timed out".into(),
-                        "Re-submit the request to create a fresh approval.".into(),
-                    ));
-                }
-            }
-        } else {
-            let wait_secs = req.wait_approval_secs.unwrap_or(0).min(300);
-            state.telemetry.record_approval_outcome("pending");
-            match state
-                .approvals
-                .create_and_wait(
-                    host.name.clone(),
-                    req.command.clone(),
-                    effective_risk,
-                    eval.reason.clone(),
-                    host.profile.cautions.clone(),
-                    req.source.clone(),
-                    Duration::from_secs(wait_secs),
-                )
-                .await
-            {
-                ApprovalWaitOutcome::Approved(_) => {}
-                ApprovalWaitOutcome::HandedOver(rec) => {
-                    return Ok(exec_gate_response(
-                        AiExecStatus::HandedOver,
-                        host.name,
-                        effective_risk,
-                        "User took over this command in an interactive terminal.".into(),
-                        rec.id,
-                        eval.reason,
-                        "User is running this command interactively in their terminal (e.g. for sudo/password). Wait for them to finish, then verify with a read-only check; do not re-run the mutating command.".into(),
-                    ));
-                }
-                ApprovalWaitOutcome::Rejected(rec) => {
-                    return Ok(exec_gate_response(
-                        AiExecStatus::Rejected,
-                        host.name,
-                        effective_risk,
-                        "User rejected AI execution.".into(),
-                        rec.id,
-                        eval.reason,
-                        "User rejected this operation; do not retry or attempt workarounds.".into(),
-                    ));
-                }
-                ApprovalWaitOutcome::TimedOut(rec) => {
-                    return Ok(exec_gate_response(
-                        AiExecStatus::PendingApproval,
-                        host.name,
-                        effective_risk,
-                        format!("Approval required ({:?}) before executing on host.", effective_risk),
-                        rec.id,
-                        eval.reason,
-                        format!(
-                            "Confirm in Portico popup, or CLI-only: `portico approval prompt {}` / `portico approval approve {}`.",
-                            rec.id, rec.id
-                        ),
-                    ));
-                }
-            }
+    let gate = state
+        .policy_gate
+        .evaluate_and_gate(
+            state,
+            GateRequest {
+                host: &host,
+                action: PolicyActionKind::Exec,
+                command: &req.command,
+                approval_key: None,
+                base_risk,
+                target_paths: &[],
+                reason_override: Some(eval.reason.clone()),
+                approval_id: req.approval_id,
+                source: req.source.clone(),
+                wait_approval_secs: req.wait_approval_secs,
+            },
+        )
+        .await?;
+
+    let (effective_risk, resolved_approval_id, use_touch_id_sudo_pipe) = match gate {
+        GateOutcome::Allowed(ok) => (
+            ok.decision.effective_risk,
+            ok.approval_id,
+            ok.use_touch_id_sudo_pipe,
+        ),
+        GateOutcome::Denied { decision } => {
+            return Ok(exec_policy_denied_response(
+                host.name,
+                decision.effective_risk,
+                decision.matched_rule.as_deref(),
+                decision.reason,
+            ));
         }
-    }
+        GateOutcome::HandedOver { record, decision } => {
+            return Ok(exec_gate_response(
+                AiExecStatus::HandedOver,
+                host.name,
+                decision.effective_risk,
+                "User took over this command in an interactive terminal.".into(),
+                record.id,
+                decision.reason,
+                "User is running this command interactively in their terminal (e.g. for sudo/password). Wait for them to finish, then verify with a read-only check; do not re-run the mutating command.".into(),
+            ));
+        }
+        GateOutcome::Rejected { record, decision } => {
+            return Ok(exec_gate_response(
+                AiExecStatus::Rejected,
+                host.name,
+                decision.effective_risk,
+                "Command was rejected by the user.".into(),
+                record.id,
+                decision.reason,
+                "User rejected this operation; do not retry or attempt workarounds.".into(),
+            ));
+        }
+        GateOutcome::PendingApproval { record, decision } => {
+            let hint = if let Some(secs) = decision.countdown_secs {
+                format!(
+                    "L2 countdown auto-approve active ({secs}s). Reject/handover in Portico or wait/approve via `portico approval approve {}`.",
+                    record.id
+                )
+            } else if decision.effect == PolicyEffect::HandoverOnly {
+                format!(
+                    "Operation requires interactive terminal handover: run `portico approval handover {}`.",
+                    record.id
+                )
+            } else if decision.requires_touch_id {
+                format!(
+                    "Touch ID sudo approval required in Portico Desktop, or hand over via `portico approval handover {}`.",
+                    record.id
+                )
+            } else {
+                format!(
+                    "Confirm in Portico popup, or CLI-only: `portico approval prompt {}` / `portico approval approve {}`.",
+                    record.id, record.id
+                )
+            };
+            return Ok(exec_gate_response(
+                AiExecStatus::PendingApproval,
+                host.name,
+                decision.effective_risk,
+                format!(
+                    "Approval required ({:?}, effect={}) before executing on host.",
+                    decision.effective_risk,
+                    decision.effect.as_str()
+                ),
+                record.id,
+                decision.reason,
+                hint,
+            ));
+        }
+        GateOutcome::Expired {
+            approval_id,
+            decision,
+        } => {
+            return Ok(exec_gate_response(
+                AiExecStatus::Error,
+                host.name,
+                decision.effective_risk,
+                "Approval expired.".into(),
+                approval_id,
+                "approval request timed out".into(),
+                "Re-submit the request to create a fresh approval.".into(),
+            ));
+        }
+    };
 
     let timeout = Duration::from_secs(req.sample_secs.unwrap_or(15).clamp(1, 300));
     let ctx = if req.cwd.is_some() || req.workspace.is_some() {
@@ -597,10 +518,24 @@ async fn execute_controlled(
         )
     };
 
-    // Seamless sync-to-async promotion: when `auto_async == Some(true)`, start a streaming job
-    // and wait up to `timeout`. Fast commands return immediately as `status="ok"`; long builds
-    // stay alive in the background and return `status="running"` with `job_id` + `next_cursor`.
-    let exec_result = if req.auto_async == Some(true) {
+    let exec_result = if use_touch_id_sudo_pipe {
+        if is_windows {
+            Err(CoreError::InvalidInput(
+                "controlled sudo -S pipe is only supported on POSIX hosts".into(),
+            ))
+        } else {
+            crate::state::policy_gate::sudo_pipe::run_controlled_sudo_ssh(
+                state,
+                &host,
+                &req.command,
+                ctx.as_ref().and_then(|c| c.cwd.as_deref()),
+                ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
+                &req.env,
+                timeout,
+            )
+            .await
+        }
+    } else if req.auto_async == Some(true) {
         let bg_timeout = Duration::from_secs(900);
         match crate::async_exec::spawn_streaming_job(
             state,
@@ -649,7 +584,7 @@ async fn execute_controlled(
                         content_hash: None,
                         job_id: Some(job_id.clone()),
                         next_cursor: Some(total_lines),
-                        approval_id: req.approval_id,
+                        approval_id: resolved_approval_id,
                         reason: None,
                         action_hint: Some(format!(
                             "Command is still running in background; poll incremental output via `portico_exec_poll(job_id=\"{job_id}\", cursor={total_lines})` or `pssh poll {job_id} --cursor {total_lines}`."
@@ -728,7 +663,7 @@ async fn execute_controlled(
                     content_hash: None,
                     job_id: None,
                     next_cursor: None,
-                    approval_id: req.approval_id,
+                    approval_id: resolved_approval_id,
                     reason: Some("remote command timed out".into()),
                     action_hint: Some(hint),
                 });
@@ -781,7 +716,7 @@ async fn execute_controlled(
                 content_hash: None,
                 job_id: None,
                 next_cursor: None,
-                approval_id: req.approval_id,
+                approval_id: resolved_approval_id,
                 reason: None,
                 action_hint,
             })
@@ -800,10 +735,43 @@ async fn execute_controlled(
             content_hash: None,
             job_id: None,
             next_cursor: None,
-            approval_id: req.approval_id,
+            approval_id: resolved_approval_id,
             reason: None,
             action_hint: Some(build_error_hint(&err.to_string())),
         }),
+    }
+}
+
+fn exec_policy_denied_response(
+    host: String,
+    risk: RiskLevel,
+    matched_rule: Option<&str>,
+    reason: String,
+) -> AiExecResponse {
+    AiExecResponse {
+        status: AiExecStatus::Rejected,
+        host,
+        risk,
+        exit_code: None,
+        summary: Some(format!(
+            "Policy denied ({}): {}",
+            matched_rule.unwrap_or("policy"),
+            reason
+        )),
+        errors: Vec::new(),
+        lines: Vec::new(),
+        total_lines: 0,
+        truncated: false,
+        output_ref: None,
+        content_hash: None,
+        job_id: None,
+        next_cursor: None,
+        approval_id: None,
+        reason: Some(reason),
+        action_hint: Some(
+            "Operation blocked by Portico security policy; do not retry or attempt workarounds."
+                .into(),
+        ),
     }
 }
 

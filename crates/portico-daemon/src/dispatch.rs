@@ -2,7 +2,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use portico_core::probe::{
     DockerAction, ProbeRuntimeHint, filter_services, inspect_container_with_auth,
     inspect_host_service_with_auth, probe_host_services_with_auth,
@@ -26,6 +25,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::state::DaemonState;
+
+#[path = "policy_control_dispatch.rs"]
+mod policy_control_dispatch;
 
 pub async fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
     let started = std::time::Instant::now();
@@ -96,6 +98,8 @@ pub(crate) fn canonical_rpc_method(method: &str) -> &str {
         "tunnel.open" => "ai.tunnel_open",
         "tunnel.list" => "ai.tunnel_list",
         "tunnel.close" => "ai.tunnel_close",
+        "ai.remote_sync" => "remote.sync",
+        "ai.remote_cp" => "remote.cp",
         other => other,
     }
 }
@@ -181,9 +185,15 @@ async fn dispatch_inner(
         .await;
         return res;
     }
+    if method.starts_with("approval.")
+        || method.starts_with("jit.")
+        || method.starts_with("host.security_policy.")
+        || method.starts_with("host.sudo_credential.")
+    {
+        return policy_control_dispatch::dispatch(state, method, params).await;
+    }
     if method.starts_with("ai.")
         || method.starts_with("cmd.")
-        || method.starts_with("approval.")
         || method.starts_with("agent.")
     {
         let started = std::time::Instant::now();
@@ -272,9 +282,11 @@ async fn dispatch_inner(
             let p: Params = parse_params(params)?;
             let mut hosts = state.hosts.write().await;
             let removed = hosts.remove(&p.query)?;
+            drop(hosts);
             state.ssh_pool.evict(removed.id).await;
             state.snapshots.write().await.remove(&removed.id);
             state.cpu_samples.write().await.remove(&removed.id);
+            policy_control_dispatch::cleanup_host_sudo_credential(state, removed.id).await;
             Ok(serde_json::to_value(removed)?)
         }
         "host.merge" => {
@@ -713,46 +725,8 @@ async fn dispatch_inner(
             let status = vault.lock();
             Ok(serde_json::to_value(status)?)
         }
-        "vault.list" => {
-            let vault = state.vault.read().await;
-            let secrets = vault.list_meta()?;
-            Ok(serde_json::to_value(secrets)?)
-        }
-        "vault.put_secret" => {
-            #[derive(Deserialize)]
-            struct Params {
-                name: String,
-                payload: SecretPayload,
-                #[serde(default)]
-                expires_at: Option<DateTime<Utc>>,
-            }
-            let p: Params = parse_params(params)?;
-            let mut vault = state.vault.write().await;
-            let meta = vault.put_secret(p.name, p.payload, p.expires_at)?;
-            Ok(serde_json::to_value(meta)?)
-        }
-        "vault.reveal_secret" => {
-            #[derive(Deserialize)]
-            struct Params {
-                query: String,
-            }
-            let p: Params = parse_params(params)?;
-            let vault = state.vault.read().await;
-            let (meta, payload) = vault.get_secret(&p.query)?;
-            Ok(json!({
-                "meta": meta,
-                "payload": payload,
-            }))
-        }
-        "vault.delete_secret" => {
-            #[derive(Deserialize)]
-            struct Params {
-                query: String,
-            }
-            let p: Params = parse_params(params)?;
-            let mut vault = state.vault.write().await;
-            let removed = vault.delete_secret(&p.query)?;
-            Ok(serde_json::to_value(removed)?)
+        "vault.list" | "vault.put_secret" | "vault.reveal_secret" | "vault.delete_secret" => {
+            policy_control_dispatch::dispatch_guarded_vault_secret(state, method, params).await
         }
         "vault.export_backup" => {
             #[derive(Deserialize)]
