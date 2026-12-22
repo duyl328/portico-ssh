@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use chrono::Utc;
 use portico_protocol::{
-    AuthRef, CreateHostInput, Host, HostId, HostProfile, UpdateHostInput, UpdateHostProfileInput,
-    WorkspaceProfile,
+    AuthRef, CreateHostInput, Host, HostId, HostProfile, HostSecurityPolicy, HostTier,
+    TransportMode, UpdateHostInput, UpdateHostProfileInput, WorkspaceProfile,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -13,9 +13,15 @@ use crate::{CoreError, CoreResult};
 
 const STORE_VERSION: u32 = 1;
 
+const fn default_store_version() -> u32 {
+    STORE_VERSION
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct HostsDocument {
+    #[serde(default = "default_store_version")]
     version: u32,
+    #[serde(default)]
     hosts: Vec<Host>,
 }
 
@@ -221,7 +227,7 @@ impl HostStore {
             probe_policy: input.probe_policy,
             tier: input.tier,
             transport_mode: input.transport_mode,
-            security_policy: input.security_policy,
+            security_policy: sanitize_security_policy(input.security_policy),
             created_at: now,
             updated_at: now,
         };
@@ -329,6 +335,18 @@ impl HostStore {
         if target.fingerprint.is_none() {
             target.fingerprint = source.fingerprint;
         }
+        for denied in source.security_policy.deny_paths {
+            let trimmed = denied.trim();
+            if !trimmed.is_empty()
+                && !target
+                    .security_policy
+                    .deny_paths
+                    .iter()
+                    .any(|existing| existing == trimmed)
+            {
+                target.security_policy.deny_paths.push(trimmed.to_string());
+            }
+        }
 
         target.updated_at = Utc::now();
         let merged = target.clone();
@@ -412,9 +430,72 @@ impl HostStore {
             host.transport_mode = transport_mode;
         }
         if let Some(security_policy) = input.security_policy {
-            host.security_policy = security_policy;
+            host.security_policy = sanitize_security_policy(security_policy);
         }
 
+        host.updated_at = Utc::now();
+        let updated = host.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    pub fn list_by_tier(&self, tier: HostTier) -> Vec<&Host> {
+        self.hosts.iter().filter(|h| h.tier == tier).collect()
+    }
+
+    pub fn set_tier(&mut self, query: &str, tier: HostTier) -> CoreResult<Host> {
+        let id = self
+            .find(query)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?;
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?;
+        host.tier = tier;
+        host.updated_at = Utc::now();
+        let updated = host.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    pub fn set_security_policy(
+        &mut self,
+        query: &str,
+        security_policy: HostSecurityPolicy,
+    ) -> CoreResult<Host> {
+        let id = self
+            .find(query)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?;
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?;
+        host.security_policy = sanitize_security_policy(security_policy);
+        host.updated_at = Utc::now();
+        let updated = host.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    pub fn set_transport_mode(
+        &mut self,
+        query: &str,
+        transport_mode: TransportMode,
+    ) -> CoreResult<Host> {
+        let id = self
+            .find(query)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?;
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{query}'")))?;
+        host.transport_mode = transport_mode;
         host.updated_at = Utc::now();
         let updated = host.clone();
         self.save()?;
@@ -635,7 +716,7 @@ impl HostStore {
                 probe_policy: input.probe_policy,
                 tier: input.tier,
                 transport_mode: input.transport_mode,
-                security_policy: input.security_policy,
+                security_policy: sanitize_security_policy(input.security_policy),
                 created_at: now,
                 updated_at: now,
             };
@@ -702,6 +783,13 @@ fn normalize_tags(tags: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+fn sanitize_security_policy(mut policy: HostSecurityPolicy) -> HostSecurityPolicy {
+    policy.allowed_write_paths = normalize_tags(policy.allowed_write_paths);
+    policy.deny_paths = normalize_tags(policy.deny_paths);
+    policy.countdown_secs = policy.countdown_secs.map(|secs| secs.clamp(1, 60));
+    policy
 }
 
 fn non_empty_opt(val: String) -> Option<String> {
@@ -859,5 +947,81 @@ mod tests {
         assert_ne!(office.id, home.id);
         assert!(store.shares_endpoint_with_other(home.id, "192.168.8.1", 22));
         assert!(store.shares_endpoint_with_other(office.id, "192.168.8.1", 22));
+    }
+
+    #[test]
+    fn persists_host_tier_security_policy_and_bastion_transport_and_upgrades_legacy_json() {
+        use portico_protocol::BastionStep;
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("hosts.json");
+
+        // 1. Write a legacy hosts.json lacking tier, transport_mode, and security_policy.
+        let legacy_id = Uuid::new_v4();
+        let now = Utc::now().to_rfc3339();
+        let legacy_json = serde_json::json!({
+            "version": 1,
+            "hosts": [{
+                "id": legacy_id,
+                "name": "legacy-prod",
+                "alias": "lp",
+                "group": "core",
+                "tags": ["linux"],
+                "endpoints": [{
+                    "id": Uuid::new_v4(),
+                    "label": "LAN",
+                    "address": "10.0.1.10",
+                    "port": 22
+                }],
+                "username": "ops",
+                "created_at": now,
+                "updated_at": now
+            }]
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&legacy_json).unwrap()).unwrap();
+
+        let mut store = HostStore::load(path.clone()).unwrap();
+        let loaded = store.find("legacy-prod").unwrap();
+        assert_eq!(loaded.id, legacy_id);
+        assert_eq!(loaded.tier, HostTier::Dev);
+        assert_eq!(loaded.transport_mode, TransportMode::Exec);
+        assert_eq!(loaded.security_policy, HostSecurityPolicy::default());
+
+        // 2. Upgrade fields via dedicated setters and verify persistence across reload.
+        store.set_tier("lp", HostTier::Prod).unwrap();
+        store
+            .set_security_policy(
+                "legacy-prod",
+                HostSecurityPolicy {
+                    allowed_write_paths: vec![" /srv/app ".into(), "".into(), "/srv/app".into()],
+                    deny_paths: vec![" /srv/app/secrets ".into()],
+                    touch_id_sudo_enabled: true,
+                    countdown_secs: Some(0), // sanitized to 1
+                },
+            )
+            .unwrap();
+        let bastion_mode = TransportMode::BastionShell {
+            steps: vec![BastionStep {
+                expect: "Select target:".into(),
+                send: "prod-01".into(),
+                send_newline: true,
+                timeout_ms: 8_000,
+            }],
+            ready_prompt: Some("$ ".into()),
+        };
+        store
+            .set_transport_mode("legacy-prod", bastion_mode.clone())
+            .unwrap();
+
+        let reloaded = HostStore::load(path).unwrap();
+        assert_eq!(reloaded.list_by_tier(HostTier::Prod).len(), 1);
+        let h = reloaded.get_by_id(legacy_id).unwrap();
+        assert_eq!(h.name, "legacy-prod");
+        assert_eq!(h.tier, HostTier::Prod);
+        assert_eq!(h.transport_mode, bastion_mode);
+        assert_eq!(h.security_policy.allowed_write_paths, vec!["/srv/app"]);
+        assert_eq!(h.security_policy.deny_paths, vec!["/srv/app/secrets"]);
+        assert!(h.security_policy.touch_id_sudo_enabled);
+        assert_eq!(h.security_policy.countdown_secs, Some(1));
     }
 }

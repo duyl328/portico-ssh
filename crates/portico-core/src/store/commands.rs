@@ -2,23 +2,32 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use portico_protocol::{
-    AtomicCommand, CreateAtomicCommandInput, CreatePlaybookInput, Playbook, PlaybookStep,
-    PolicyRule, RiskLevel,
+    AtomicCommand, CreateAtomicCommandInput, CreatePlaybookInput, Host, Playbook, PlaybookStep,
+    PolicyEffect, PolicyRule, PolicyScope, RiskLevel,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::ai::policy_matrix::scope_matches_host;
 use crate::paths::atomic_write_file;
 use crate::ssh::terminal::shell_quote;
 use crate::{CoreError, CoreResult};
 
 const COMMAND_STORE_VERSION: u32 = 1;
 
+const fn default_command_store_version() -> u32 {
+    COMMAND_STORE_VERSION
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CommandDocument {
+    #[serde(default = "default_command_store_version")]
     version: u32,
+    #[serde(default)]
     commands: Vec<AtomicCommand>,
+    #[serde(default)]
     playbooks: Vec<Playbook>,
+    #[serde(default)]
     policy_rules: Vec<PolicyRule>,
 }
 
@@ -318,21 +327,108 @@ impl CommandStore {
         risk_level: RiskLevel,
         reason: Option<String>,
     ) -> CoreResult<PolicyRule> {
+        self.add_scoped_policy_rule(pattern, risk_level, reason, PolicyScope::Global, None)
+    }
+
+    pub fn add_scoped_policy_rule(
+        &mut self,
+        pattern: String,
+        risk_level: RiskLevel,
+        reason: Option<String>,
+        scope: PolicyScope,
+        effect: Option<PolicyEffect>,
+    ) -> CoreResult<PolicyRule> {
         let pat = pattern.trim().to_string();
         if pat.is_empty() {
-            return Err(CoreError::InvalidInput("policy rule pattern cannot be empty".into()));
+            return Err(CoreError::InvalidInput(
+                "policy rule pattern cannot be empty".into(),
+            ));
         }
+        let cleaned_scope = normalize_policy_scope(scope)?;
+        let cleaned_reason = reason.and_then(|r| {
+            let trimmed = r.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
         let rule = PolicyRule {
             id: Uuid::new_v4(),
             pattern: pat,
             risk_level,
-            reason,
-            scope: Default::default(),
-            effect: None,
+            reason: cleaned_reason,
+            scope: cleaned_scope,
+            effect,
         };
         self.doc.policy_rules.push(rule.clone());
         self.save()?;
         Ok(rule)
+    }
+
+    pub fn update_policy_rule(
+        &mut self,
+        id: Uuid,
+        pattern: String,
+        risk_level: RiskLevel,
+        reason: Option<String>,
+        scope: PolicyScope,
+        effect: Option<PolicyEffect>,
+    ) -> CoreResult<PolicyRule> {
+        let pat = pattern.trim().to_string();
+        if pat.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "policy rule pattern cannot be empty".into(),
+            ));
+        }
+        let cleaned_scope = normalize_policy_scope(scope)?;
+        let cleaned_reason = reason.and_then(|r| {
+            let trimmed = r.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+
+        let rule = self
+            .doc
+            .policy_rules
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("policy rule '{id}'")))?;
+        rule.pattern = pat;
+        rule.risk_level = risk_level;
+        rule.reason = cleaned_reason;
+        rule.scope = cleaned_scope;
+        rule.effect = effect;
+        let updated = rule.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    pub fn find_policy_rule(&self, id: Uuid) -> Option<&PolicyRule> {
+        self.doc.policy_rules.iter().find(|r| r.id == id)
+    }
+
+    /// Returns all policy rules applicable to `host`, ordered by scope specificity descending
+    /// (`Host > Tag > Group > Tier > Global`) and stricter effect descending.
+    pub fn policy_rules_for_host(&self, host: &Host) -> Vec<PolicyRule> {
+        let mut matched: Vec<PolicyRule> = self
+            .doc
+            .policy_rules
+            .iter()
+            .filter(|r| scope_matches_host(&r.scope, host))
+            .cloned()
+            .collect();
+        matched.sort_by(|a, b| {
+            b.scope
+                .specificity()
+                .cmp(&a.scope.specificity())
+                .then_with(|| b.effect.cmp(&a.effect))
+                .then_with(|| b.risk_level.cmp(&a.risk_level))
+        });
+        matched
     }
 
     pub fn remove_policy_rule(&mut self, id: Uuid) -> CoreResult<PolicyRule> {
@@ -378,6 +474,46 @@ impl CommandStore {
     fn save(&self) -> CoreResult<()> {
         let bytes = serde_json::to_vec_pretty(&self.doc)?;
         atomic_write_file(&self.path, &bytes, true)
+    }
+}
+
+fn normalize_policy_scope(scope: PolicyScope) -> CoreResult<PolicyScope> {
+    match scope {
+        PolicyScope::Global => Ok(PolicyScope::Global),
+        PolicyScope::Tier { tier } => Ok(PolicyScope::Tier { tier }),
+        PolicyScope::Group { group } => {
+            let trimmed = group.trim();
+            if trimmed.is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "policy rule group scope cannot be empty".into(),
+                ));
+            }
+            Ok(PolicyScope::Group {
+                group: trimmed.to_string(),
+            })
+        }
+        PolicyScope::Tag { tag } => {
+            let trimmed = tag.trim();
+            if trimmed.is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "policy rule tag scope cannot be empty".into(),
+                ));
+            }
+            Ok(PolicyScope::Tag {
+                tag: trimmed.to_string(),
+            })
+        }
+        PolicyScope::Host { host } => {
+            let trimmed = host.trim();
+            if trimmed.is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "policy rule host scope cannot be empty".into(),
+                ));
+            }
+            Ok(PolicyScope::Host {
+                host: trimmed.to_string(),
+            })
+        }
     }
 }
 
@@ -478,5 +614,127 @@ mod tests {
         let removed_rule = store.remove_policy_rule(rule.id).unwrap();
         assert_eq!(removed_rule.id, rule.id);
         assert!(store.list_policy_rules().is_empty());
+    }
+
+    #[test]
+    fn persists_scoped_policy_rules_and_upgrades_legacy_json_losslessly() {
+        use chrono::Utc;
+        use portico_protocol::{
+            AuthRef, Endpoint, HostProfile, HostSecurityPolicy, HostTier, ProbePolicy,
+            TransportMode,
+        };
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("commands.json");
+
+        // 1. Legacy JSON containing a policy rule without `scope` or `effect`.
+        let legacy_rule_id = Uuid::new_v4();
+        let legacy_json = serde_json::json!({
+            "version": 1,
+            "commands": [],
+            "playbooks": [],
+            "policy_rules": [{
+                "id": legacy_rule_id,
+                "pattern": "motor_enable",
+                "risk_level": "high_risk",
+                "reason": "legacy robot interlock"
+            }]
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&legacy_json).unwrap()).unwrap();
+
+        let mut store = CommandStore::load(path.clone()).unwrap();
+        let legacy = store.find_policy_rule(legacy_rule_id).unwrap();
+        assert_eq!(legacy.scope, PolicyScope::Global);
+        assert_eq!(legacy.effect, None);
+
+        // 2. Reject empty scoped targets.
+        assert!(store
+            .add_scoped_policy_rule(
+                "systemctl".into(),
+                RiskLevel::Controlled,
+                None,
+                PolicyScope::Host { host: "   ".into() },
+                Some(PolicyEffect::Ask),
+            )
+            .is_err());
+
+        // 3. Add scoped rules across Tier / Group / Tag / Host and update one.
+        let tier_rule = store
+            .add_scoped_policy_rule(
+                "systemctl restart".into(),
+                RiskLevel::Controlled,
+                Some("tier policy".into()),
+                PolicyScope::Tier {
+                    tier: HostTier::Staging,
+                },
+                Some(PolicyEffect::CountdownAuto),
+            )
+            .unwrap();
+        let host_rule = store
+            .add_scoped_policy_rule(
+                "systemctl restart".into(),
+                RiskLevel::Controlled,
+                Some("host override".into()),
+                PolicyScope::Host {
+                    host: " staging-api ".into(),
+                },
+                Some(PolicyEffect::Ask),
+            )
+            .unwrap();
+        assert_eq!(
+            host_rule.scope,
+            PolicyScope::Host {
+                host: "staging-api".into()
+            }
+        );
+
+        let updated = store
+            .update_policy_rule(
+                tier_rule.id,
+                "systemctl reload".into(),
+                RiskLevel::Controlled,
+                Some("updated tier rule".into()),
+                PolicyScope::Tag {
+                    tag: " web ".into(),
+                },
+                Some(PolicyEffect::Allow),
+            )
+            .unwrap();
+        assert_eq!(
+            updated.scope,
+            PolicyScope::Tag {
+                tag: "web".into()
+            }
+        );
+        assert_eq!(updated.effect, Some(PolicyEffect::Allow));
+
+        // 4. Reload from disk and verify lossless persistence + host specificity ordering.
+        let reloaded = CommandStore::load(path).unwrap();
+        assert_eq!(reloaded.list_policy_rules().len(), 3);
+        let now = Utc::now();
+        let host = Host {
+            id: Uuid::new_v4(),
+            name: "staging-api".into(),
+            alias: None,
+            group: Some("backend".into()),
+            tags: vec!["web".into()],
+            profile: HostProfile::default(),
+            endpoints: vec![Endpoint::new("LAN", "10.0.0.5", 22, 0)],
+            username: "ops".into(),
+            auth: AuthRef::AgentOrDefault,
+            proxy_jump: None,
+            fingerprint: None,
+            probe_policy: ProbePolicy::default(),
+            tier: HostTier::Staging,
+            transport_mode: TransportMode::Exec,
+            security_policy: HostSecurityPolicy::default(),
+            created_at: now,
+            updated_at: now,
+        };
+        let matching = reloaded.policy_rules_for_host(&host);
+        assert_eq!(matching.len(), 3);
+        assert_eq!(matching[0].id, host_rule.id); // Host (4)
+        assert_eq!(matching[1].id, tier_rule.id); // Tag (3)
+        assert_eq!(matching[2].id, legacy_rule_id); // Global (0)
     }
 }
