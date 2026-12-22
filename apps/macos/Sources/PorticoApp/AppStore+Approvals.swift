@@ -2,6 +2,22 @@ import AppKit
 import Foundation
 import SwiftUI
 
+/// Shared cadence policy for approval and 2FA/OTP polling so L2 countdown cards
+/// (default 5s on STAGING) and KBI prompts always surface within 1 second.
+enum ApprovalPollingSchedule {
+    static let activeIntervalNs: UInt64 = 800_000_000   // 0.8s (<= 1.0s, strictly < 5s L2 countdown)
+    static let idleIntervalNs: UInt64 = 2_500_000_000   // 2.5s fallback when no watcher or session is active
+    static let maxActiveLatencySecs: TimeInterval = 1.0
+
+    static func heartbeatIntervalSecs(forTtl ttlSecs: UInt64) -> UInt64 {
+        max(3, ttlSecs / 2)
+    }
+
+    static func pollIntervalNs(isWatching: Bool) -> UInt64 {
+        isWatching ? activeIntervalNs : idleIntervalNs
+    }
+}
+
 /// Live AI approval queue polling, 3-mode approval delegation, macOS Touch ID gate, and terminal handover.
 extension AppStore {
     func loadAiApprovalMode() async {
@@ -164,16 +180,28 @@ extension AppStore {
         }
     }
 
+    var isApprovalWatcherActive: Bool {
+        if let heartbeatTask = securityPolicyState.watcherHeartbeatTask, !heartbeatTask.isCancelled {
+            return true
+        }
+        return securityPolicyState.isAgentOnlyMode
+            || !pendingApprovals.isEmpty
+            || !securityPolicyState.extendedApprovals.isEmpty
+            || !securityPolicyState.pendingKbiChallenges.isEmpty
+            || !aiActivity.active_sessions.isEmpty
+    }
+
+    func currentApprovalPollIntervalNs() -> UInt64 {
+        ApprovalPollingSchedule.pollIntervalNs(isWatching: isApprovalWatcherActive)
+    }
+
     func startApprovalPolling() {
         approvalPollTask?.cancel()
         approvalPollTask = Task { [weak self] in
             while !Task.isCancelled {
-                var intervalNs: UInt64 = 5_000_000_000
-                if let self {
-                    await self.pollPendingApprovals()
-                    let active = !self.pendingApprovals.isEmpty || !self.aiActivity.active_sessions.isEmpty
-                    intervalNs = active ? 1_200_000_000 : 5_000_000_000
-                }
+                guard let self else { break }
+                await self.pollPendingApprovals()
+                let intervalNs = self.currentApprovalPollIntervalNs()
                 try? await Task.sleep(nanoseconds: intervalNs)
             }
         }
@@ -184,38 +212,49 @@ extension AppStore {
         approvalPollTask = nil
     }
 
-    func pollPendingApprovals() async {
+    func pollPendingApprovals(includeActivity: Bool = true) async {
+        // Refresh pending KBI 2FA/OTP challenges concurrently in the same lightweight tick
+        // so 2FA popups never wait on the 7s watcher heartbeat cycle.
+        async let kbiTask: Void = refreshKbiChallenges()
+
         // Also refresh live AI connections & recent audited activity in the same lightweight tick.
-        if let activitySnap: AiActivitySnapshotModel = try? await client.call(
-            "ai.activity",
-            params: ["limit": 60]
-        ) {
-            let prevEventIds = Set(aiActivity.recent_events.map(\.id))
-            let newEvents = activitySnap.recent_events.filter { !prevEventIds.contains($0.id) }
-            let needsCommandRefresh = aiActivity.total_calls == 0 && activitySnap.total_calls > 0
-                || newEvents.contains { ev in
-                    let act = ev.action.lowercased()
-                    return act.contains("cmd")
-                        || act.contains("save_command")
-                        || act.contains("policy")
-                        || act.contains("playbook")
-                        || act.contains("run_atomic")
-                }
-            if activitySnap != aiActivity {
-                aiActivity = activitySnap
+        if includeActivity {
+            let activitySnap: AiActivitySnapshotModel?
+            if let interceptor = securityPolicyState.rpcInterceptor {
+                activitySnap = (try? await interceptor("ai.activity", ["limit": 60]))
+                    .flatMap { try? JSONDecoder().decode(AiActivitySnapshotModel.self, from: $0) }
+            } else {
+                activitySnap = try? await client.call("ai.activity", params: ["limit": 60])
             }
-            if needsCommandRefresh {
-                await refreshCommandsAndPolicies()
+            if let activitySnap {
+                let prevEventIds = Set(aiActivity.recent_events.map(\.id))
+                let newEvents = activitySnap.recent_events.filter { !prevEventIds.contains($0.id) }
+                let needsCommandRefresh = aiActivity.total_calls == 0 && activitySnap.total_calls > 0
+                    || newEvents.contains { ev in
+                        let act = ev.action.lowercased()
+                        return act.contains("cmd")
+                            || act.contains("save_command")
+                            || act.contains("policy")
+                            || act.contains("playbook")
+                            || act.contains("run_atomic")
+                    }
+                if activitySnap != aiActivity {
+                    aiActivity = activitySnap
+                }
+                if needsCommandRefresh {
+                    await refreshCommandsAndPolicies()
+                }
             }
         }
 
-        let fetched: [AiApprovalRecord]
+        let fetchedExtended: [ExtendedApprovalRecord]
         do {
-            fetched = try await client.call(
+            fetchedExtended = try await callSecurityRpc(
                 "approval.list",
                 params: ["only_pending": true]
             )
         } catch {
+            await kbiTask
             trackUiEvent(
                 kind: "ui_error",
                 name: "approval.list_failed",
@@ -224,6 +263,13 @@ extension AppStore {
             return
         }
 
+        await kbiTask
+
+        // Populate ExtendedApprovalRecord BEFORE updating activeApproval so the first HUD frame
+        // already has countdown_secs, host_tier, effect, and requires_touch_id with no extra RPC.
+        applyExtendedApprovals(fetchedExtended)
+
+        let fetched = fetchedExtended.map(\.asLegacyRecord)
         let previousIds = Set(pendingApprovals.map(\.id))
         let currentIds = Set(fetched.map(\.id))
         pendingApprovals = fetched

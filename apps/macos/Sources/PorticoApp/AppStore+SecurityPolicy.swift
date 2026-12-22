@@ -173,6 +173,12 @@ extension AppStore {
 
     // MARK: - Extended Approvals & JIT Grants
 
+    func applyExtendedApprovals(_ fetched: [ExtendedApprovalRecord]) {
+        guard fetched != securityPolicyState.extendedApprovals else { return }
+        securityPolicyState.extendedApprovals = fetched
+        notifySecurityPolicyChanged()
+    }
+
     func refreshExtendedApprovals(onlyPending: Bool = true) async {
         guard let fetched: [ExtendedApprovalRecord] = try? await callSecurityRpc(
             "approval.list",
@@ -180,9 +186,7 @@ extension AppStore {
         ) else {
             return
         }
-        guard fetched != securityPolicyState.extendedApprovals else { return }
-        securityPolicyState.extendedApprovals = fetched
-        notifySecurityPolicyChanged()
+        applyExtendedApprovals(fetched)
     }
 
     func refreshJitGrants(includeInactive: Bool = false) async {
@@ -516,12 +520,22 @@ extension AppStore {
 
     func startWatcherHeartbeatLoop(kind: String = "macos-menubar", ttlSecs: UInt64 = 15) {
         stopWatcherHeartbeatLoop()
-        let intervalSecs = max(3, ttlSecs / 2)
+        let heartbeatIntervalSecs = TimeInterval(ApprovalPollingSchedule.heartbeatIntervalSecs(forTtl: ttlSecs))
+        let pollIntervalNs = ApprovalPollingSchedule.activeIntervalNs
         securityPolicyState.watcherHeartbeatTask = Task { [weak self] in
+            var lastHeartbeatAt: TimeInterval?
             while !Task.isCancelled {
                 guard let self else { break }
-                _ = await self.performWatcherHeartbeatTick(kind: kind, ttlSecs: ttlSecs)
-                try? await Task.sleep(nanoseconds: intervalSecs * 1_000_000_000)
+                let now = ProcessInfo.processInfo.systemUptime
+                if let last = lastHeartbeatAt, now - last < heartbeatIntervalSecs {
+                    if self.approvalPollTask == nil || self.approvalPollTask?.isCancelled == true {
+                        await self.pollPendingApprovals(includeActivity: false)
+                    }
+                } else {
+                    _ = await self.performWatcherHeartbeatTick(kind: kind, ttlSecs: ttlSecs)
+                    lastHeartbeatAt = ProcessInfo.processInfo.systemUptime
+                }
+                try? await Task.sleep(nanoseconds: pollIntervalNs)
             }
         }
     }
