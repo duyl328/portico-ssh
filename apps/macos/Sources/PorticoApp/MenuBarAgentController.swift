@@ -74,6 +74,7 @@ final class MenuBarAgentController: NSObject, NSMenuDelegate {
     private var openWorkbenchHandler: (() -> Void)?
     private var hideWorkbenchHandler: (() -> Void)?
     private var cancellables: Set<AnyCancellable> = []
+    private var menuRefreshTask: Task<Void, Never>?
     private var windowObserver: NSObjectProtocol?
     private(set) var currentActivationPolicy: NSApplication.ActivationPolicy = .regular
     private(set) var latestSnapshot: MenuBarMenuSnapshot = .build(
@@ -199,6 +200,14 @@ final class MenuBarAgentController: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         refreshStatusSnapshot()
+        guard let store = boundStore else { return }
+        menuRefreshTask?.cancel()
+        menuRefreshTask = Task { @MainActor [weak self, weak store] in
+            guard let store else { return }
+            await store.refreshMenuBarLiveState()
+            guard !Task.isCancelled else { return }
+            self?.refreshStatusSnapshot()
+        }
     }
 
     // MARK: - Menu Actions

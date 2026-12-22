@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var mainWindow: NSWindow?
     private weak var store: AppStore?
     private weak var primaryNav: WindowNavigationState?
+    private var isUnregisteringWatcherForQuit = false
+    private var hasUnregisteredWatcherForQuit = false
     let launchesAgentOnly = PorticoLaunchMode.isAgentOnly()
 
     func bind(store: AppStore, primaryNav: WindowNavigationState) {
@@ -52,9 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         onTerminate = {
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 store.stopWatcherHeartbeatLoop()
-                await store.unregisterWatcher()
                 GlobalHotkeyManager.shared.unregister()
                 store.terminateAllTerminalSessions()
                 store.terminateAllPortForwards()
@@ -124,26 +125,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let running = runningTerminalCountProvider?() ?? 0
-        guard running > 0 else { return .terminateNow }
-
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "当前有 \(running) 个 SSH 终端正在运行"
-        alert.informativeText = "退出 Portico 将断开所有活跃终端会话。如果只是想暂时收起界面，可以选择隐藏窗口（Shift+Esc 或点击左上角关闭按钮），后台终端将继续运行。"
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "仅隐藏窗口")
-        alert.addButton(withTitle: "退出并断开")
-
-        switch alert.runModal() {
-        case .alertSecondButtonReturn:
-            (mainWindow ?? NSApp.keyWindow)?.orderOut(nil)
-            return .terminateCancel
-        case .alertThirdButtonReturn:
+        if hasUnregisteredWatcherForQuit {
             return .terminateNow
-        default:
-            return .terminateCancel
         }
+        if isUnregisteringWatcherForQuit {
+            return .terminateLater
+        }
+
+        let running = runningTerminalCountProvider?() ?? 0
+        if running > 0 {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "当前有 \(running) 个 SSH 终端正在运行"
+            alert.informativeText = "退出 Portico 将断开所有活跃终端会话。如果只是想暂时收起界面，可以选择隐藏窗口（Shift+Esc 或点击左上角关闭按钮），后台终端将继续运行。"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "仅隐藏窗口")
+            alert.addButton(withTitle: "退出并断开")
+
+            switch alert.runModal() {
+            case .alertSecondButtonReturn:
+                (mainWindow ?? NSApp.keyWindow)?.orderOut(nil)
+                return .terminateCancel
+            case .alertThirdButtonReturn:
+                break
+            default:
+                return .terminateCancel
+            }
+        }
+
+        let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        guard !isRunningTests, let store else {
+            return .terminateNow
+        }
+
+        // Stop heartbeats synchronously so no late tick re-registers the watcher after unregister.
+        MainActor.assumeIsolated {
+            store.stopWatcherHeartbeatLoop()
+        }
+
+        isUnregisteringWatcherForQuit = true
+        let finishQuit: @MainActor () -> Void = { [weak self] in
+            guard let self, !self.hasUnregisteredWatcherForQuit else { return }
+            self.hasUnregisteredWatcherForQuit = true
+            self.isUnregisteringWatcherForQuit = false
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+
+        // Bounded unregister (400ms max) so porticod drops the watcher immediately on quit
+        // without blocking shutdown if the daemon is unreachable.
+        Task { @MainActor in
+            await store.unregisterWatcher()
+            finishQuit()
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            finishQuit()
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {

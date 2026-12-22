@@ -495,4 +495,111 @@ final class MenuBarAndPolicyModelTests: XCTestCase {
         XCTAssertEqual(revoked, 2)
         XCTAssertEqual(recordedCalls.last?.0, "jit.revoke_all")
     }
+
+    func testWatcherHeartbeatTickRefreshesLiveJitKbiApprovalsAndHosts() async throws {
+        let store = AppStore()
+        store.securityPolicyState.isAgentOnlyMode = true
+
+        let (h1, s1Offline) = makeHost(id: "h1", name: "dev-1", reachable: false)
+        let (h2, s2Online) = makeHost(id: "h2", name: "prod-1", reachable: true)
+        let (_, s1Online) = makeHost(id: "h1", name: "dev-1", reachable: true)
+        store.hosts = [h1, h2]
+        store.snapshots = ["h1": s1Offline, "h2": s2Online]
+
+        let encoder = JSONEncoder()
+        var currentGrants: [JitGrantModel] = []
+        var currentKbi: [KbiChallengeModel] = []
+        var currentApprovals: [ExtendedApprovalRecord] = []
+        var currentSnapshots: [HostSnapshot] = [s1Offline, s2Online]
+        var heartbeatCount = 0
+
+        store.securityPolicyState.rpcInterceptor = { method, params in
+            switch method {
+            case "approval.watcher_heartbeat":
+                heartbeatCount += 1
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "watcher_id": params["watcher_id"] as? String ?? "",
+                    "active_watchers": 1,
+                    "expires_at": "2099-01-01T00:00:15Z"
+                ]
+                return try JSONSerialization.data(withJSONObject: payload)
+            case "jit.list":
+                return try encoder.encode(currentGrants)
+            case "kbi.list":
+                return try encoder.encode(currentKbi)
+            case "approval.list":
+                return try encoder.encode(currentApprovals)
+            case "host.list":
+                return try encoder.encode([h1, h2])
+            case "host.snapshots":
+                return try encoder.encode(currentSnapshots)
+            default:
+                throw DaemonError.rpcError(code: "unexpected", message: method)
+            }
+        }
+
+        // Tick 1: initial empty state (1/2 online)
+        let hb1 = await store.performWatcherHeartbeatTick(kind: "macos-menubar", ttlSecs: 15)
+        XCTAssertEqual(hb1?.active_watchers, 1)
+        let initial = store.makeMenuBarStatusSummary()
+        XCTAssertEqual(initial.onlineHostCount, 1)
+        XCTAssertEqual(initial.totalHostCount, 2)
+        XCTAssertEqual(initial.activeJitCount, 0)
+        XCTAssertEqual(initial.pendingKbiCount, 0)
+        XCTAssertEqual(initial.pendingApprovalCount, 0)
+
+        // Simulate external CLI JIT grant, new 2FA challenge, pending approval, and host coming online.
+        currentGrants = [
+            JitGrantModel(
+                id: "jit-live-1",
+                created_at: "2026-12-22T08:00:00Z",
+                expires_at: "2099-01-01T00:15:00Z"
+            )
+        ]
+        currentKbi = [
+            KbiChallengeModel(
+                challenge_id: "kbi-live-1",
+                host_name: "prod-1",
+                created_at: "2026-12-22T08:00:00Z",
+                expires_at: "2099-01-01T00:02:00Z"
+            )
+        ]
+        currentApprovals = [
+            ExtendedApprovalRecord(
+                id: "ap-live-1",
+                host_name: "prod-1",
+                command: "systemctl restart nginx",
+                risk: "controlled",
+                reason: "restart",
+                state: "pending",
+                created_at: "2026-12-22T08:00:00Z"
+            )
+        ]
+        currentSnapshots = [s1Online, s2Online]
+
+        // Tick 2: live state updates without opening the full workbench.
+        _ = await store.performWatcherHeartbeatTick(kind: "macos-menubar", ttlSecs: 15)
+        XCTAssertEqual(heartbeatCount, 2)
+        XCTAssertEqual(store.securityPolicyState.activeJitGrants.count, 1)
+        XCTAssertEqual(store.securityPolicyState.pendingKbiChallenges.count, 1)
+        let updated = store.makeMenuBarStatusSummary()
+        XCTAssertEqual(updated.onlineHostCount, 2)
+        XCTAssertEqual(updated.activeJitCount, 1)
+        XCTAssertEqual(updated.pendingKbiCount, 1)
+        XCTAssertEqual(updated.pendingApprovalCount, 1)
+        XCTAssertEqual(updated.attentionCount, 2)
+
+        // Tick 3: external revocation / resolution clears counts back to 0.
+        currentGrants = []
+        currentKbi = []
+        currentApprovals = []
+        _ = await store.performWatcherHeartbeatTick(kind: "macos-menubar", ttlSecs: 15)
+        XCTAssertEqual(heartbeatCount, 3)
+        let cleared = store.makeMenuBarStatusSummary()
+        XCTAssertEqual(cleared.activeJitCount, 0)
+        XCTAssertEqual(cleared.pendingKbiCount, 0)
+        XCTAssertEqual(cleared.pendingApprovalCount, 0)
+        XCTAssertFalse(cleared.hasUrgentAttention)
+    }
 }

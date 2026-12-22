@@ -448,13 +448,69 @@ extension AppStore {
         notifySecurityPolicyChanged()
     }
 
+    /// Performs one watcher heartbeat tick and refreshes lightweight runtime policy state so
+    /// `--agent-only` / `.accessory` menu bar counts never freeze at launch values.
+    @discardableResult
+    func performWatcherHeartbeatTick(
+        kind: String = "macos-menubar",
+        ttlSecs: UInt64 = 15,
+        refreshHostSnapshots: Bool? = nil
+    ) async -> WatcherHeartbeatResponse? {
+        let hb = await sendWatcherHeartbeat(kind: kind, ttlSecs: ttlSecs)
+        await refreshMenuBarLiveState(includeHosts: refreshHostSnapshots ?? securityPolicyState.isAgentOnlyMode)
+        return hb
+    }
+
+    func refreshMenuBarLiveState(includeHosts: Bool? = nil) async {
+        let shouldRefreshHosts = includeHosts ?? securityPolicyState.isAgentOnlyMode
+        async let jitTask: Void = refreshJitGrants(includeInactive: false)
+        async let kbiTask: Void = refreshKbiChallenges()
+        async let approvalsTask: Void = refreshExtendedApprovals(onlyPending: true)
+        if shouldRefreshHosts {
+            async let hostTask: Void = refreshAgentOnlyHostStatus()
+            _ = await (jitTask, kbiTask, approvalsTask, hostTask)
+        } else {
+            _ = await (jitTask, kbiTask, approvalsTask)
+        }
+    }
+
+    func refreshAgentOnlyHostStatus() async {
+        let fetchedHosts: [PorticoHost]?
+        let fetchedSnapshots: [HostSnapshot]?
+        if let interceptor = securityPolicyState.rpcInterceptor {
+            fetchedHosts = (try? await interceptor("host.list", [:]))
+                .flatMap { try? JSONDecoder().decode([PorticoHost].self, from: $0) }
+            fetchedSnapshots = (try? await interceptor("host.snapshots", [:]))
+                .flatMap { try? JSONDecoder().decode([HostSnapshot].self, from: $0) }
+        } else {
+            fetchedHosts = try? await client.call("host.list")
+            fetchedSnapshots = try? await client.call("host.snapshots")
+        }
+
+        var changed = false
+        if let fetchedHosts, fetchedHosts != hosts {
+            hosts = fetchedHosts
+            changed = true
+        }
+        if let fetchedSnapshots {
+            let nextMap = Dictionary(uniqueKeysWithValues: fetchedSnapshots.map { ($0.host_id, $0) })
+            if nextMap != snapshots {
+                snapshots = nextMap
+                changed = true
+            }
+        }
+        if changed {
+            notifySecurityPolicyChanged()
+        }
+    }
+
     func startWatcherHeartbeatLoop(kind: String = "macos-menubar", ttlSecs: UInt64 = 15) {
         stopWatcherHeartbeatLoop()
         let intervalSecs = max(3, ttlSecs / 2)
         securityPolicyState.watcherHeartbeatTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
-                _ = await self.sendWatcherHeartbeat(kind: kind, ttlSecs: ttlSecs)
+                _ = await self.performWatcherHeartbeatTick(kind: kind, ttlSecs: ttlSecs)
                 try? await Task.sleep(nanoseconds: intervalSecs * 1_000_000_000)
             }
         }
