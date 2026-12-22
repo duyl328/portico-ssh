@@ -206,6 +206,7 @@ impl HostStore {
                 return Err(CoreError::AlreadyExists(format!("host alias '{alias}'")));
             }
         }
+        crate::ssh::validate_transport_mode(&input.transport_mode)?;
 
         let now = Utc::now();
         let host = Host {
@@ -379,6 +380,9 @@ impl HostStore {
                 ));
             }
         }
+        if let Some(ref transport_mode) = input.transport_mode {
+            crate::ssh::validate_transport_mode(transport_mode)?;
+        }
 
         let host = self
             .hosts
@@ -486,6 +490,7 @@ impl HostStore {
         query: &str,
         transport_mode: TransportMode,
     ) -> CoreResult<Host> {
+        crate::ssh::validate_transport_mode(&transport_mode)?;
         let id = self
             .find(query)
             .map(|h| h.id)
