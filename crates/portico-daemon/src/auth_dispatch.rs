@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use portico_core::ssh::{
     AuthCascadeOptions, CascadeOutcome, MatchedCredential, ResolvedAuth, build_auth_candidate_plan,
-    connect_ssh_with_cascade_in_pool, enroll_ed25519_key_on_handle_with_pool,
+    connect_ssh_with_cascade_in_pool_with_kbi, enroll_ed25519_key_on_handle_with_pool,
     enroll_ed25519_key_with_pool,
 };
 use portico_core::{CoreError, SecretPayload};
@@ -54,7 +54,7 @@ pub(crate) async fn handle_auto_auth(
         trust_new_fingerprint: input.trust_new_fingerprint,
     };
 
-    match connect_ssh_with_cascade_in_pool(
+    match connect_ssh_with_cascade_in_pool_with_kbi(
         Some(&state.ssh_pool),
         &host,
         &endpoint.address,
@@ -64,6 +64,8 @@ pub(crate) async fn handle_auto_auth(
         ka_interval,
         ka_max,
         idle_secs,
+        Some(state.kbi_broker.as_ref()),
+        None,
     )
     .await
     {
@@ -510,7 +512,7 @@ pub(crate) async fn handle_upgrade_to_dedicated_key(
         trust_new_fingerprint: input.trust_new_fingerprint,
     };
 
-    let authed = match connect_ssh_with_cascade_in_pool(
+    let authed = match connect_ssh_with_cascade_in_pool_with_kbi(
         Some(&state.ssh_pool),
         &host,
         &endpoint.address,
@@ -520,6 +522,8 @@ pub(crate) async fn handle_upgrade_to_dedicated_key(
         ka_interval,
         ka_max,
         idle_secs,
+        Some(state.kbi_broker.as_ref()),
+        None,
     )
     .await
     {

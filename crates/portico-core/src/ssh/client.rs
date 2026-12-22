@@ -14,11 +14,12 @@ use uuid::Uuid;
 use crate::ssh::bastion::{BastionShell, validate_bastion_steps};
 pub use crate::ssh::client_auth::{PorticoClientHandler, ResolvedAuth, resolve_host_auth};
 pub(crate) use crate::ssh::client_auth::{
-    authenticate_generic_handle, authenticate_handle, build_client_config, connect_ssh,
+    authenticate_generic_handle, authenticate_handle_with_kbi, build_client_config, connect_ssh,
     connect_ssh_over_stream, open_ssh_handshake, open_ssh_handshake_on_stream,
     resolve_default_local_key_auth,
 };
 use crate::ssh::endpoint::{format_host_port, select_endpoint as select_endpoint_direct};
+use crate::ssh::kbi_challenge::KbiChallengeBroker;
 use crate::ssh::proxy_jump::{
     JumpResolver, host_has_proxy_jump, open_jump_stream, probe_endpoints_via_jumps,
 };
@@ -63,6 +64,7 @@ pub struct SshSessionPool {
     sftp_slots: Mutex<HashMap<HostId, Arc<Mutex<Option<crate::sftp::client::SftpClient>>>>>,
     sftp_modes: Mutex<HashMap<HostId, SftpTransportMode>>,
     jump_resolver: std::sync::RwLock<Option<Arc<dyn JumpResolver>>>,
+    kbi_broker: std::sync::RwLock<Option<Arc<KbiChallengeBroker>>>,
     keepalive: std::sync::RwLock<(u64, u32)>,
     idle_timeout_secs: AtomicU64,
     reuse_hits: AtomicU64,
@@ -78,6 +80,7 @@ impl Default for SshSessionPool {
             sftp_slots: Mutex::new(HashMap::new()),
             sftp_modes: Mutex::new(HashMap::new()),
             jump_resolver: std::sync::RwLock::new(None),
+            kbi_broker: std::sync::RwLock::new(None),
             keepalive: std::sync::RwLock::new((20, 3)),
             // 5-minute idle TTL keeps multi-turn AI/IDE sessions feeling local without hogging sockets.
             idle_timeout_secs: AtomicU64::new(300),
@@ -101,6 +104,16 @@ impl SshSessionPool {
 
     fn jump_resolver(&self) -> Option<Arc<dyn JumpResolver>> {
         self.jump_resolver.read().ok().and_then(|g| g.clone())
+    }
+
+    pub fn set_kbi_broker(&self, broker: Arc<KbiChallengeBroker>) {
+        if let Ok(mut guard) = self.kbi_broker.write() {
+            *guard = Some(broker);
+        }
+    }
+
+    pub fn kbi_broker(&self) -> Option<Arc<KbiChallengeBroker>> {
+        self.kbi_broker.read().ok().and_then(|g| g.clone())
     }
 
     /// Selects the best reachable endpoint for `host`, transparently probing through
@@ -275,8 +288,19 @@ impl SshSessionPool {
                 timeout,
             )
             .await?;
-        authenticate_handle(&mut handle, &host.name, address, port, &host.username, auth, timeout)
-            .await?;
+        let kbi_broker = self.kbi_broker();
+        authenticate_handle_with_kbi(
+            &mut handle,
+            &host.name,
+            address,
+            port,
+            &host.username,
+            auth,
+            timeout,
+            kbi_broker.as_deref(),
+            None,
+        )
+        .await?;
         let fp = observed
             .lock()
             .ok()
@@ -341,8 +365,19 @@ impl SshSessionPool {
         let (mut handle, observed) = self
             .open_handshake_for_host(host, address, port, host.fingerprint.clone(), true, timeout)
             .await?;
-        authenticate_handle(&mut handle, &host.name, address, port, &host.username, auth, timeout)
-            .await?;
+        let kbi_broker = self.kbi_broker();
+        authenticate_handle_with_kbi(
+            &mut handle,
+            &host.name,
+            address,
+            port,
+            &host.username,
+            auth,
+            timeout,
+            kbi_broker.as_deref(),
+            None,
+        )
+        .await?;
         let fingerprint = observed
             .lock()
             .ok()
@@ -572,8 +607,19 @@ impl SshSessionPool {
         let (mut handle, observed) = self
             .open_handshake_for_host(host, address, port, host.fingerprint.clone(), true, timeout)
             .await?;
-        authenticate_handle(&mut handle, &host.name, address, port, &host.username, auth, timeout)
-            .await?;
+        let kbi_broker = self.kbi_broker();
+        authenticate_handle_with_kbi(
+            &mut handle,
+            &host.name,
+            address,
+            port,
+            &host.username,
+            auth,
+            timeout,
+            kbi_broker.as_deref(),
+            None,
+        )
+        .await?;
         let fingerprint = observed
             .lock()
             .ok()
