@@ -422,7 +422,7 @@ pub async fn dispatch(
                 deny_paths: Option<Vec<String>>,
                 #[serde(default)]
                 touch_id_sudo_enabled: Option<bool>,
-                #[serde(default)]
+                #[serde(default, deserialize_with = "deserialize_double_option")]
                 countdown_secs: Option<Option<u64>>,
             }
             let p: Params = parse_params(params)?;
@@ -614,4 +614,12 @@ fn parse_params_or_default<T: for<'de> Deserialize<'de> + Default>(
 
 const fn default_true() -> bool {
     true
+}
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
