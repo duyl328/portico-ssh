@@ -71,6 +71,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 MenuBarAgentController.shared.enterAccessoryMode(hiding: self?.mainWindow)
             }
         )
+        // Bind the floating approval / 2FA HUD controller at startup so incoming KBI challenges
+        // auto-surface in both headed and `--agent-only` (.accessory) modes before any approval arrives.
+        AiApprovalWindowController.shared.bind(store: store)
     }
 
     @MainActor

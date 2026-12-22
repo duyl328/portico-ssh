@@ -718,4 +718,189 @@ final class ApprovalHudTests: XCTestCase {
         XCTAssertFalse(FloatingHudPanelPolicy.kbiChallenge.canBecomeMain)
         XCTAssertFalse(FloatingHudPanelPolicy.kbiChallenge.becomesKeyOnlyIfNeeded)
     }
+
+    // MARK: - 7. Gate Regressions: Startup Binding, No Focus-Steal Loop, No IPC Refresh Loop
+
+    func testAppStartupBindsHudSoKbiSurfacesAutomaticallyWithoutPriorApproval() async throws {
+        let store = AppStore()
+        store.securityPolicyState.isAgentOnlyMode = true
+        XCTAssertNil(store.activeApproval)
+
+        // Simulate real app startup (`AppDelegate.configureAgentAndLifecycle`) without manually
+        // calling `AiApprovalWindowController.shared.bind` or `syncKbiQueue`.
+        let delegate = AppDelegate()
+        delegate.configureAgentAndLifecycle(for: store)
+
+        let incoming = KbiChallengeModel(
+            challenge_id: "kbi-startup-1",
+            host_name: "bastion-headless",
+            username: "ops",
+            prompts: [KbiPromptModel(prompt: "Authenticator Code:", echo: false)],
+            created_at: "2026-12-22T08:00:00Z",
+            expires_at: "2099-01-01T00:05:00Z"
+        )
+        let encoder = JSONEncoder()
+        store.securityPolicyState.rpcInterceptor = { method, _ in
+            guard method == "kbi.list" else {
+                throw DaemonError.rpcError(code: "unexpected", message: method)
+            }
+            return try encoder.encode([incoming])
+        }
+
+        await store.refreshKbiChallenges()
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        let controller = AiApprovalWindowController.shared
+        XCTAssertEqual(controller.activeKbiChallenge?.challenge_id, "kbi-startup-1")
+        XCTAssertEqual(controller.presentationState.kbiForceFrontCount, 1)
+        XCTAssertEqual(controller.presentationState.kbiViewRebuildCount, 1)
+    }
+
+    func testRepeatedSameKbiChallengeDoesNotForceFrontOrRebuildForm() async throws {
+        let store = AppStore()
+        let delegate = AppDelegate()
+        delegate.configureAgentAndLifecycle(for: store)
+
+        let challenge1 = KbiChallengeModel(
+            challenge_id: "kbi-repeat-1",
+            host_name: "bastion-a",
+            username: "ops",
+            prompts: [KbiPromptModel(prompt: "OTP:", echo: false)],
+            created_at: "2026-12-22T08:00:00Z",
+            expires_at: "2099-01-01T00:05:00Z"
+        )
+        let challenge2 = KbiChallengeModel(
+            challenge_id: "kbi-repeat-2",
+            host_name: "bastion-b",
+            username: "ops",
+            prompts: [KbiPromptModel(prompt: "OTP:", echo: false)],
+            created_at: "2026-12-22T08:00:05Z",
+            expires_at: "2099-01-01T00:06:00Z"
+        )
+
+        let encoder = JSONEncoder()
+        store.securityPolicyState.rpcInterceptor = { method, _ in
+            guard method == "kbi.list" else {
+                throw DaemonError.rpcError(code: "unexpected", message: method)
+            }
+            return try encoder.encode([challenge1])
+        }
+
+        // First arrival pops to front and builds the form once.
+        await store.refreshKbiChallenges()
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        let controller = AiApprovalWindowController.shared
+        XCTAssertEqual(controller.activeKbiChallenge?.challenge_id, "kbi-repeat-1")
+        XCTAssertEqual(controller.presentationState.kbiForceFrontCount, 1)
+        XCTAssertEqual(controller.presentationState.kbiViewRebuildCount, 1)
+
+        // Repeated 7s heartbeat polls and forced `@Published` re-emissions of the same challenge_id
+        // must NEVER forceFront/steal focus or rebuild the SwiftUI form.
+        for _ in 0..<3 {
+            await store.refreshKbiChallenges()
+            store.securityPolicyState.pendingKbiChallenges = [challenge1]
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        XCTAssertEqual(controller.presentationState.kbiForceFrontCount, 1)
+        XCTAssertEqual(controller.presentationState.kbiViewRebuildCount, 1)
+
+        // When a genuinely new challenge_id takes over, forceFront and view rebuild increment once.
+        store.securityPolicyState.pendingKbiChallenges = [challenge2]
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(controller.activeKbiChallenge?.challenge_id, "kbi-repeat-2")
+        XCTAssertEqual(controller.presentationState.kbiForceFrontCount, 2)
+        XCTAssertEqual(controller.presentationState.kbiViewRebuildCount, 2)
+        XCTAssertEqual(controller.presentationState.lastKbiForceFrontChallengeId, "kbi-repeat-2")
+    }
+
+    func testMissingExtendedApprovalAndEmptyHostMetaDoNotLoopRefreshRpcs() async throws {
+        let store = AppStore()
+        let controller = AiApprovalWindowController.shared
+        controller.bind(store: store)
+
+        var approvalListCalls = 0
+        var hostListCalls = 0
+        store.securityPolicyState.rpcInterceptor = { method, _ in
+            switch method {
+            case "approval.list":
+                approvalListCalls += 1
+                return Data("[]".utf8)
+            case "host.list":
+                hostListCalls += 1
+                return Data("[]".utf8)
+            default:
+                throw DaemonError.rpcError(code: "unexpected", message: method)
+            }
+        }
+
+        let missingRecord = AiApprovalRecord(
+            id: "ap-missing-ext",
+            host_name: "prod-01",
+            command: "systemctl reload nginx",
+            risk: "controlled",
+            reason: "reload",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z"
+        )
+        store.activeApproval = missingRecord
+
+        let t0 = try XCTUnwrap(SecurityPolicyDateParser.parse("2026-12-22T08:00:00Z"))
+        await controller.refreshMissingMetadataIfNeeded(for: missingRecord, store: store, now: t0)
+        XCTAssertEqual(approvalListCalls, 1)
+        XCTAssertEqual(hostListCalls, 1)
+
+        // Immediate repeat calls within the 5s cooldown must be deduplicated even though
+        // `extendedApprovals` still lacks `ap-missing-ext` and `hostSecurityById` is still empty.
+        await controller.refreshMissingMetadataIfNeeded(
+            for: missingRecord,
+            store: store,
+            now: t0.addingTimeInterval(1.0)
+        )
+        await controller.refreshMissingMetadataIfNeeded(
+            for: missingRecord,
+            store: store,
+            now: t0.addingTimeInterval(4.5)
+        )
+        XCTAssertEqual(approvalListCalls, 1)
+        XCTAssertEqual(hostListCalls, 1)
+
+        // Publishing an unrelated extendedApproval triggers the Combine observer, which passes
+        // `allowMetadataRefresh: false` and must NOT re-enter `approval.list` / `host.list`.
+        store.securityPolicyState.extendedApprovals = [
+            ExtendedApprovalRecord(
+                id: "ap-other",
+                host_name: "dev-01",
+                command: "echo ok",
+                risk: "read_only",
+                reason: "other",
+                state: "pending",
+                created_at: "2026-12-22T08:00:00Z"
+            )
+        ]
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(approvalListCalls, 1)
+        XCTAssertEqual(hostListCalls, 1)
+
+        // After the 5s cooldown elapses, a single fresh check is permitted again.
+        await controller.refreshMissingMetadataIfNeeded(
+            for: missingRecord,
+            store: store,
+            now: t0.addingTimeInterval(6.0)
+        )
+        XCTAssertEqual(approvalListCalls, 2)
+        XCTAssertEqual(hostListCalls, 2)
+
+        // Verify pure in-flight guard blocks concurrent re-entry before finish is called.
+        var guardState = ApprovalMetadataRefreshGuard(cooldownSecs: 5.0)
+        XCTAssertTrue(guardState.beginExtendedRefreshIfAllowed(for: "rec-1", now: t0))
+        XCTAssertFalse(guardState.beginExtendedRefreshIfAllowed(for: "rec-1", now: t0.addingTimeInterval(10.0)))
+        guardState.finishExtendedRefresh(for: "rec-1")
+        XCTAssertTrue(guardState.beginExtendedRefreshIfAllowed(for: "rec-1", now: t0.addingTimeInterval(10.0)))
+
+        XCTAssertTrue(guardState.beginHostMetaRefreshIfAllowed(now: t0))
+        XCTAssertFalse(guardState.beginHostMetaRefreshIfAllowed(now: t0.addingTimeInterval(10.0)))
+        guardState.finishHostMetaRefresh()
+        XCTAssertTrue(guardState.beginHostMetaRefreshIfAllowed(now: t0.addingTimeInterval(10.0)))
+    }
 }

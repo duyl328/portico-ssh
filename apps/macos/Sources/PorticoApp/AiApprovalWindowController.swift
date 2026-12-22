@@ -32,11 +32,56 @@ final class FloatingHudPanel: NSPanel {
     override var canBecomeMain: Bool { hudPolicy.canBecomeMain }
 }
 
+/// In-flight and cooldown deduplication guard preventing unbounded `approval.list` / `host.list`
+/// refresh loops when `extendedApprovals` lacks an active record ID or `hostSecurityById` is empty.
+struct ApprovalMetadataRefreshGuard: Equatable, Sendable {
+    var cooldownSecs: TimeInterval = 5.0
+    private(set) var extendedRefreshInFlight: Set<String> = []
+    private(set) var lastExtendedRefreshAt: [String: Date] = [:]
+    private(set) var hostMetaRefreshInFlight: Bool = false
+    private(set) var lastHostMetaRefreshAt: Date?
+
+    mutating func beginExtendedRefreshIfAllowed(for recordId: String, now: Date = Date()) -> Bool {
+        if extendedRefreshInFlight.contains(recordId) {
+            return false
+        }
+        if let last = lastExtendedRefreshAt[recordId], now.timeIntervalSince(last) < cooldownSecs {
+            return false
+        }
+        extendedRefreshInFlight.insert(recordId)
+        lastExtendedRefreshAt[recordId] = now
+        return true
+    }
+
+    mutating func finishExtendedRefresh(for recordId: String) {
+        extendedRefreshInFlight.remove(recordId)
+    }
+
+    mutating func beginHostMetaRefreshIfAllowed(now: Date = Date()) -> Bool {
+        if hostMetaRefreshInFlight {
+            return false
+        }
+        if let last = lastHostMetaRefreshAt, now.timeIntervalSince(last) < cooldownSecs {
+            return false
+        }
+        hostMetaRefreshInFlight = true
+        lastHostMetaRefreshAt = now
+        return true
+    }
+
+    mutating func finishHostMetaRefresh() {
+        hostMetaRefreshInFlight = false
+    }
+}
+
 /// Pure, unit-testable scheduling state for the dual floating HUD panels (Approval + 2FA/OTP KBI).
 struct ApprovalHudPresentationState: Equatable, Sendable {
     var activeApprovalId: String?
     var activeKbiChallengeId: String?
     var dismissedKbiIds: Set<String> = []
+    var kbiForceFrontCount: Int = 0
+    var kbiViewRebuildCount: Int = 0
+    var lastKbiForceFrontChallengeId: String?
 
     /// Selects the first non-expired, non-dismissed KBI challenge while pruning resolved IDs.
     mutating func resolveNextKbiChallenge(
@@ -78,6 +123,7 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
     private var cancellables: Set<AnyCancellable> = []
 
     private(set) var presentationState = ApprovalHudPresentationState()
+    private(set) var metadataRefreshGuard = ApprovalMetadataRefreshGuard()
     private(set) var activeKbiChallenge: KbiChallengeModel?
 
     private override init() {
@@ -105,7 +151,10 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self, weak store] _ in
                 guard let self, let store else { return }
-                self.syncKbiQueue(store: store, forceFront: true)
+                // Pass `forceFront: false` so periodic heartbeat refreshes of the same challenge_id
+                // never steal keyboard focus or reset an in-progress OTP form; `syncKbiQueue` still
+                // sets `forceFront: true` whenever a genuinely new challenge_id arrives.
+                self.syncKbiQueue(store: store, forceFront: false)
             }
             .store(in: &cancellables)
 
@@ -116,30 +165,26 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
         .receive(on: RunLoop.main)
         .sink { [weak self, weak store] in
             guard let self, let store, let active = store.activeApproval else { return }
-            self.sync(store: store, record: active, forceFront: false)
+            self.sync(store: store, record: active, forceFront: false, allowMetadataRefresh: false)
         }
         .store(in: &cancellables)
 
         syncKbiQueue(store: store, forceFront: false)
     }
 
-    func sync(store: AppStore, record: AiApprovalRecord?, forceFront: Bool = false) {
+    func sync(
+        store: AppStore,
+        record: AiApprovalRecord?,
+        forceFront: Bool = false,
+        allowMetadataRefresh: Bool = true
+    ) {
         bind(store: store)
         presentationState.activeApprovalId = record?.id
 
-        if let record, !isRunningTests {
-            let needsExtendedRefresh = !store.securityPolicyState.extendedApprovals.contains(where: { $0.id == record.id })
-            let needsHostMetaRefresh = store.securityPolicyState.hostSecurityById.isEmpty
-            if needsExtendedRefresh || needsHostMetaRefresh {
-                Task { @MainActor [weak store] in
-                    guard let store else { return }
-                    if needsExtendedRefresh {
-                        await store.refreshExtendedApprovals(onlyPending: true)
-                    }
-                    if needsHostMetaRefresh {
-                        await store.refreshHostSecurityMetadata()
-                    }
-                }
+        if let record, allowMetadataRefresh, !isRunningTests {
+            Task { @MainActor [weak self, weak store] in
+                guard let self, let store else { return }
+                await self.refreshMissingMetadataIfNeeded(for: record, store: store)
             }
         }
 
@@ -174,6 +219,32 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
         repositionKbiPanelIfVisible()
     }
 
+    /// Deduplicated, cooldown-bounded metadata enrichment for a newly surfaced approval record.
+    /// Prevents unbounded `approval.list` / `host.list` loops when the daemon returns an empty list
+    /// or omits a recently resolved record ID.
+    func refreshMissingMetadataIfNeeded(
+        for record: AiApprovalRecord,
+        store: AppStore,
+        now: Date = Date()
+    ) async {
+        let missingExtended = !store.securityPolicyState.extendedApprovals.contains(where: { $0.id == record.id })
+        let missingHostMeta = store.securityPolicyState.hostSecurityById.isEmpty
+
+        let shouldFetchExtended = missingExtended
+            && metadataRefreshGuard.beginExtendedRefreshIfAllowed(for: record.id, now: now)
+        let shouldFetchHostMeta = missingHostMeta
+            && metadataRefreshGuard.beginHostMetaRefreshIfAllowed(now: now)
+
+        if shouldFetchExtended {
+            defer { metadataRefreshGuard.finishExtendedRefresh(for: record.id) }
+            await store.refreshExtendedApprovals(onlyPending: true)
+        }
+        if shouldFetchHostMeta {
+            defer { metadataRefreshGuard.finishHostMetaRefresh() }
+            await store.refreshHostSecurityMetadata()
+        }
+    }
+
     /// Evaluates `store.securityPolicyState.pendingKbiChallenges` and presents the next active 2FA/OTP prompt.
     func syncKbiQueue(store: AppStore, forceFront: Bool = false, now: Date = Date()) {
         bind(store: store)
@@ -189,35 +260,59 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
     /// Presents or hides the standalone floating 2FA/OTP challenge panel (works without any main window).
     func syncKbi(store: AppStore, challenge: KbiChallengeModel?, forceFront: Bool = false) {
         bind(store: store)
+        let previousId = activeKbiChallenge?.challenge_id
         activeKbiChallenge = challenge
         presentationState.activeKbiChallengeId = challenge?.challenge_id
 
-        guard !isRunningTests else { return }
-
         guard let challenge else {
+            guard !isRunningTests else { return }
             kbiPanel?.orderOut(nil)
             return
         }
 
-        let contentView = AnyView(
-            KbiChallengeSheet(store: store, challenge: challenge) { [weak self, weak store] in
-                guard let self, let store else { return }
-                self.syncKbiQueue(store: store, forceFront: false)
-            }
-            .environment(\.colorScheme, resolvedColorScheme(for: store.appearanceMode))
-        )
+        let isSameChallenge = previousId == challenge.challenge_id
+        let wasVisible = isRunningTests ? isSameChallenge : (kbiPanel?.isVisible == true)
+        let shouldRebuildView = !wasVisible || !isSameChallenge
+        let shouldFocusPanel = forceFront || !wasVisible
 
-        let wasVisible = kbiPanel?.isVisible == true
-        let targetPanel = ensureKbiPanel(with: contentView)
-        kbiHostingController?.rootView = contentView
+        if shouldRebuildView {
+            presentationState.kbiViewRebuildCount += 1
+        }
+        if shouldFocusPanel {
+            presentationState.kbiForceFrontCount += 1
+            presentationState.lastKbiForceFrontChallengeId = challenge.challenge_id
+        }
 
-        resizePanel(targetPanel, hostingController: kbiHostingController, minWidth: 404, minHeight: 180)
+        guard !isRunningTests else { return }
+
+        // Preserve user focus and in-progress OTP input when the same challenge is already visible.
+        if wasVisible && isSameChallenge && !forceFront {
+            return
+        }
+
+        let targetPanel: FloatingHudPanel
+        if shouldRebuildView {
+            let contentView = AnyView(
+                KbiChallengeSheet(store: store, challenge: challenge) { [weak self, weak store] in
+                    guard let self, let store else { return }
+                    self.syncKbiQueue(store: store, forceFront: false)
+                }
+                .environment(\.colorScheme, resolvedColorScheme(for: store.appearanceMode))
+            )
+            targetPanel = ensureKbiPanel(with: contentView)
+            kbiHostingController?.rootView = contentView
+            resizePanel(targetPanel, hostingController: kbiHostingController, minWidth: 404, minHeight: 180)
+        } else if let existing = kbiPanel {
+            targetPanel = existing
+        } else {
+            return
+        }
 
         if !wasVisible {
             positionKbiPanel(targetPanel)
         }
 
-        if forceFront || !wasVisible {
+        if shouldFocusPanel {
             targetPanel.orderFrontRegardless()
             targetPanel.makeKey()
         }
@@ -239,6 +334,7 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
         boundStoreIdentifier = nil
         activeKbiChallenge = nil
         presentationState = ApprovalHudPresentationState()
+        metadataRefreshGuard = ApprovalMetadataRefreshGuard()
     }
 
     // MARK: - Panel Construction & Geometry
