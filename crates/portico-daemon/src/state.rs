@@ -97,7 +97,9 @@ impl DaemonState {
         let vault = Arc::new(RwLock::new(VaultManager::new(paths.vault_file())));
         let network_policy = load_network_policy(&paths.network_config_file());
         let ai_approval_mode = load_ai_approval_mode(&paths.ai_config_file());
+        let kbi_broker = Arc::new(KbiChallengeBroker::new());
         let ssh_pool = Arc::new(SshSessionPool::new());
+        ssh_pool.set_kbi_broker(Arc::clone(&kbi_broker));
         ssh_pool.set_jump_resolver(Arc::new(DaemonJumpResolver {
             hosts: Arc::clone(&hosts),
             vault: Arc::clone(&vault),
@@ -124,7 +126,7 @@ impl DaemonState {
             async_jobs: AsyncJobRegistry::new(),
             agents: IsolatedAgentRegistry::new(),
             askpass: AskpassStore::new(),
-            kbi_broker: Arc::new(KbiChallengeBroker::new()),
+            kbi_broker,
             output_buffer: OutputBufferStore::new(),
             approvals: ApprovalQueue::new(),
             policy_gate: Arc::new(PolicyGate::new()),
