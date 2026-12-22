@@ -1,0 +1,571 @@
+import Foundation
+import ObjectiveC
+
+/// Associated per-`AppStore` container for Wave 0 security policy, JIT, KBI, watcher, and Touch ID state.
+/// Kept outside `AppStore.swift` to avoid bloating the >1200-line legacy facade file.
+@MainActor
+final class SecurityPolicyStoreState: ObservableObject {
+    @Published var hostSecurityById: [String: HostSecurityMetadata] = [:]
+    @Published var extendedPolicyRules: [ExtendedPolicyRuleModel] = []
+    @Published var extendedApprovals: [ExtendedApprovalRecord] = []
+    @Published var activeJitGrants: [JitGrantModel] = []
+    @Published var pendingKbiChallenges: [KbiChallengeModel] = []
+    @Published var watcherStatus: WatcherStatusResponse?
+    @Published var lastWatcherHeartbeatAt: Date?
+    @Published var sudoCredentialStatuses: [String: SudoCredentialStatusModel] = [:]
+    @Published var isAgentOnlyMode: Bool = false
+    @Published var watcherId: String = "macos-app-\(ProcessInfo.processInfo.processIdentifier)"
+
+    /// Injectable Touch ID verifier (defaults to live `LocalAuthentication`).
+    var touchIdAuthenticator: any TouchIdAuthenticating = LocalTouchIdAuthenticator()
+
+    /// Optional unit-test RPC interceptor returning encoded JSON `result` payload.
+    var rpcInterceptor: ((_ method: String, _ params: [String: Any]) async throws -> Data)?
+
+    var watcherHeartbeatTask: Task<Void, Never>?
+    var agentOnlyBootstrapped = false
+}
+
+private enum SecurityPolicyAssociatedKeys {
+    nonisolated(unsafe) static var state: UInt8 = 0
+}
+
+extension AppStore {
+    var securityPolicyState: SecurityPolicyStoreState {
+        withUnsafePointer(to: &SecurityPolicyAssociatedKeys.state) { keyPtr in
+            if let existing = objc_getAssociatedObject(self, keyPtr) as? SecurityPolicyStoreState {
+                return existing
+            }
+            let created = SecurityPolicyStoreState()
+            objc_setAssociatedObject(self, keyPtr, created, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            return created
+        }
+    }
+
+    /// Dispatches a JSON-RPC call through `DaemonClient` (or the test interceptor when injected).
+    func callSecurityRpc<R: Decodable & Sendable>(_ method: String, params: [String: Any] = [:]) async throws -> R {
+        if let interceptor = securityPolicyState.rpcInterceptor {
+            let data = try await interceptor(method, params)
+            return try JSONDecoder().decode(R.self, from: data)
+        }
+        return try await client.call(method, params: params)
+    }
+
+    private func notifySecurityPolicyChanged() {
+        objectWillChange.send()
+    }
+
+    // MARK: - Bootstrap for `--agent-only` Menu Bar Mode
+
+    /// Lightweight daemon + policy + approval + watcher bootstrap used when launching without a main window.
+    func bootstrapAgentOnly() async {
+        let state = securityPolicyState
+        state.isAgentOnlyMode = true
+        notifySecurityPolicyChanged()
+        guard !state.agentOnlyBootstrapped else { return }
+        state.agentOnlyBootstrapped = true
+
+        do {
+            try await client.ensureRunning()
+            await reloadAll()
+            await ensureVaultAutoReady()
+            await loadAiApprovalMode()
+            await refreshSecurityPolicySnapshot()
+            startApprovalPolling()
+            startWatcherHeartbeatLoop(kind: "macos-menubar", ttlSecs: 15)
+        } catch {
+            state.agentOnlyBootstrapped = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Host Security Metadata & Tier Policy
+
+    func hostSecurityMetadata(for hostId: String) -> HostSecurityMetadata {
+        securityPolicyState.hostSecurityById[hostId] ?? HostSecurityMetadata(id: hostId)
+    }
+
+    func hostTier(for hostId: String) -> HostTier {
+        hostSecurityMetadata(for: hostId).tier
+    }
+
+    func refreshHostSecurityMetadata() async {
+        guard let list: [HostSecurityMetadata] = try? await callSecurityRpc("host.list") else {
+            return
+        }
+        securityPolicyState.hostSecurityById = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+        notifySecurityPolicyChanged()
+    }
+
+    @discardableResult
+    func updateHostSecurityPolicy(
+        host: String,
+        tier: HostTier? = nil,
+        allowedWritePaths: [String]? = nil,
+        denyPaths: [String]? = nil,
+        touchIdSudoEnabled: Bool? = nil,
+        countdownSecs: UInt64?? = nil
+    ) async throws -> HostSecurityMetadata {
+        var params: [String: Any] = ["host": host]
+        if let tier {
+            params["tier"] = tier.rawValue
+        }
+        if let allowedWritePaths {
+            params["allowed_write_paths"] = allowedWritePaths
+        }
+        if let denyPaths {
+            params["deny_paths"] = denyPaths
+        }
+        if let touchIdSudoEnabled {
+            params["touch_id_sudo_enabled"] = touchIdSudoEnabled
+        }
+        if let countdownSecs {
+            params["countdown_secs"] = countdownSecs as Any
+        }
+        let updated: HostSecurityMetadata = try await callSecurityRpc("host.security_policy.set", params: params)
+        securityPolicyState.hostSecurityById[updated.id] = updated
+        notifySecurityPolicyChanged()
+        return updated
+    }
+
+    // MARK: - Scoped Policy Rules
+
+    func refreshExtendedPolicyRules() async {
+        guard let rules: [ExtendedPolicyRuleModel] = try? await callSecurityRpc("cmd.policy_list") else {
+            return
+        }
+        securityPolicyState.extendedPolicyRules = rules
+        policyRules = rules.map(\.asLegacyRule)
+        notifySecurityPolicyChanged()
+    }
+
+    @discardableResult
+    func addScopedPolicyRule(
+        pattern: String,
+        riskLevel: String,
+        reason: String? = nil,
+        scope: PolicyScope = .global,
+        effect: PolicyEffect? = nil
+    ) async throws -> ExtendedPolicyRuleModel {
+        let cleaned = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        var params: [String: Any] = [
+            "pattern": cleaned,
+            "risk_level": riskLevel,
+            "scope": scope.jsonDictionary
+        ]
+        if let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+            params["reason"] = reason
+        }
+        if let effect {
+            params["effect"] = effect.rawValue
+        }
+        let rule: ExtendedPolicyRuleModel = try await callSecurityRpc("cmd.policy_add", params: params)
+        await refreshExtendedPolicyRules()
+        return rule
+    }
+
+    // MARK: - Extended Approvals & JIT Grants
+
+    func refreshExtendedApprovals(onlyPending: Bool = true) async {
+        guard let fetched: [ExtendedApprovalRecord] = try? await callSecurityRpc(
+            "approval.list",
+            params: ["only_pending": onlyPending]
+        ) else {
+            return
+        }
+        securityPolicyState.extendedApprovals = fetched
+        notifySecurityPolicyChanged()
+    }
+
+    func refreshJitGrants(includeInactive: Bool = false) async {
+        guard let grants: [JitGrantModel] = try? await callSecurityRpc(
+            "jit.list",
+            params: ["include_inactive": includeInactive]
+        ) else {
+            return
+        }
+        securityPolicyState.activeJitGrants = grants.filter { includeInactive || $0.isActive() }
+        notifySecurityPolicyChanged()
+    }
+
+    @discardableResult
+    func grantJit(
+        scope: PolicyScope = .global,
+        ttlSecs: Int = JitGrantModel.defaultTtlSecs,
+        allowedPaths: [String] = [],
+        commandPrefixes: [String] = [],
+        reason: String? = nil,
+        maxWritesPerMin: UInt32? = nil,
+        sessionId: String? = nil
+    ) async throws -> JitGrantModel {
+        var params: [String: Any] = [
+            "scope": scope.jsonDictionary,
+            "ttl_secs": ttlSecs,
+            "allowed_paths": allowedPaths,
+            "command_prefixes": commandPrefixes,
+            "source": "macos-app"
+        ]
+        if let reason, !reason.isEmpty { params["reason"] = reason }
+        if let maxWritesPerMin { params["max_writes_per_min"] = maxWritesPerMin }
+        if let sessionId, !sessionId.isEmpty { params["session_id"] = sessionId }
+        let grant: JitGrantModel = try await callSecurityRpc("jit.grant", params: params)
+        await refreshJitGrants()
+        return grant
+    }
+
+    @discardableResult
+    func decideApprovalWithJit(
+        _ record: ExtendedApprovalRecord,
+        ttlSecs: Int = JitGrantModel.defaultTtlSecs,
+        scope: PolicyScope? = nil,
+        allowedPaths: [String] = [],
+        commandPrefixes: [String] = [],
+        maxWritesPerMin: UInt32? = nil,
+        reason: String? = nil
+    ) async throws -> DecideWithJitResponse {
+        guard record.canGrantJit else {
+            throw DaemonError.rpcError(
+                code: "jit_forbidden",
+                message: "L3 高危、sudo、只读主机或仅终端接管操作禁止授予 JIT 免批"
+            )
+        }
+        let targetScope = scope ?? .host(record.host_name)
+        var params: [String: Any] = [
+            "id": record.id,
+            "approve": true,
+            "ttl_secs": ttlSecs,
+            "scope": targetScope.jsonDictionary,
+            "allowed_paths": allowedPaths,
+            "command_prefixes": commandPrefixes
+        ]
+        if let maxWritesPerMin { params["max_writes_per_min"] = maxWritesPerMin }
+        if let reason, !reason.isEmpty { params["reason"] = reason }
+        let response: DecideWithJitResponse = try await callSecurityRpc("approval.decide_with_jit", params: params)
+        removeResolvedApproval(id: record.id)
+        if let grant = response.jit_grant {
+            securityPolicyState.activeJitGrants.append(grant)
+        }
+        notifySecurityPolicyChanged()
+        return response
+    }
+
+    @discardableResult
+    func revokeJit(id: String) async throws -> JitRevokeResponse {
+        let res: JitRevokeResponse = try await callSecurityRpc("jit.revoke", params: ["id": id])
+        if res.revoked {
+            securityPolicyState.activeJitGrants.removeAll { $0.id == id }
+            notifySecurityPolicyChanged()
+        }
+        return res
+    }
+
+    /// Emergency kill switch: revokes every active JIT exemption on `porticod`.
+    @discardableResult
+    func revokeAllJitGrants() async -> Int {
+        do {
+            let res: JitRevokeAllResponse = try await callSecurityRpc("jit.revoke_all")
+            securityPolicyState.activeJitGrants.removeAll()
+            notifySecurityPolicyChanged()
+            showToast(res.revoked_count > 0 ? "已急停撤销 \(res.revoked_count) 项活跃 JIT 免批" : "当前无活跃 JIT 免批")
+            return res.revoked_count
+        } catch {
+            errorMessage = error.localizedDescription
+            return 0
+        }
+    }
+
+    // MARK: - Touch ID Controlled Sudo Approval & Credentials
+
+    /// Verifies policy eligibility and macOS Touch ID before calling `approval.approve_sudo_touchid`.
+    /// Never calls the daemon RPC if local authentication fails, is cancelled, or is unavailable.
+    func approveSudoWithTouchId(_ record: ExtendedApprovalRecord) async -> SudoTouchIdApprovalOutcome {
+        guard record.isSudo || record.requires_touch_id else {
+            return .notSudoCommand
+        }
+        guard record.host_tier != .readOnly else {
+            return .deniedReadOnly
+        }
+
+        if let host = hostMatchingName(record.host_name),
+           let meta = securityPolicyState.hostSecurityById[host.id],
+           !meta.security_policy.touch_id_sudo_enabled
+        {
+            return .disabledForHost
+        }
+
+        let reason = "使用 Touch ID 授权在「\(record.host_name)」上受控执行 sudo 操作"
+        let authResult = await securityPolicyState.touchIdAuthenticator.authenticate(
+            reason: reason,
+            allowDeviceOwnerFallback: true
+        )
+        guard authResult.isAuthenticated else {
+            if case .cancelled = authResult {
+                showToast("Touch ID 验证已取消，sudo 操作保持待审批")
+            }
+            return .authFailed(authResult)
+        }
+
+        do {
+            let response: SudoTouchIdApprovalResponse = try await callSecurityRpc(
+                "approval.approve_sudo_touchid",
+                params: [
+                    "id": record.id,
+                    "touch_id_verified": true
+                ]
+            )
+            removeResolvedApproval(id: record.id)
+            notifySecurityPolicyChanged()
+            showToast("Touch ID 验证通过，已批准受控 sudo 执行（\(record.host_name)）")
+            return .approved(response)
+        } catch {
+            return .rpcFailed(error.localizedDescription)
+        }
+    }
+
+    func refreshSudoCredentialStatus(for hostIdOrName: String) async -> SudoCredentialStatusModel? {
+        guard let status: SudoCredentialStatusModel = try? await callSecurityRpc(
+            "host.sudo_credential.status",
+            params: ["host": hostIdOrName]
+        ) else {
+            return nil
+        }
+        securityPolicyState.sudoCredentialStatuses[status.host_id] = status
+        notifySecurityPolicyChanged()
+        return status
+    }
+
+    @discardableResult
+    func setSudoCredential(for hostIdOrName: String, password: String) async throws -> SudoCredentialStatusModel {
+        let status: SudoCredentialStatusModel = try await callSecurityRpc(
+            "host.sudo_credential.set",
+            params: [
+                "host": hostIdOrName,
+                "password": password
+            ]
+        )
+        securityPolicyState.sudoCredentialStatuses[status.host_id] = status
+        notifySecurityPolicyChanged()
+        return status
+    }
+
+    func deleteSudoCredential(for hostIdOrName: String) async throws {
+        struct DeleteResult: Decodable, Sendable {
+            let host_id: String
+        }
+        let res: DeleteResult = try await callSecurityRpc(
+            "host.sudo_credential.delete",
+            params: ["host": hostIdOrName]
+        )
+        securityPolicyState.sudoCredentialStatuses.removeValue(forKey: res.host_id)
+        notifySecurityPolicyChanged()
+    }
+
+    // MARK: - Keyboard-Interactive (2FA / OTP) Challenges
+
+    func refreshKbiChallenges() async {
+        guard let challenges: [KbiChallengeModel] = try? await callSecurityRpc("kbi.list") else {
+            return
+        }
+        securityPolicyState.pendingKbiChallenges = challenges.filter { !$0.isExpired() }
+        notifySecurityPolicyChanged()
+    }
+
+    @discardableResult
+    func respondToKbiChallenge(
+        challengeId: String,
+        responses: [String],
+        cancelled: Bool = false
+    ) async throws -> KbiRespondResponse {
+        let payload = KbiChallengeReplyModel(
+            challenge_id: challengeId,
+            responses: cancelled ? [] : responses,
+            cancelled: cancelled
+        )
+        let res: KbiRespondResponse = try await callSecurityRpc(
+            "kbi.respond",
+            params: [
+                "challenge_id": payload.challenge_id,
+                "responses": payload.responses,
+                "cancelled": payload.cancelled
+            ]
+        )
+        securityPolicyState.pendingKbiChallenges.removeAll { $0.challenge_id == challengeId }
+        notifySecurityPolicyChanged()
+        return res
+    }
+
+    func cancelKbiChallenge(challengeId: String) async throws {
+        let _: KbiRespondResponse = try await callSecurityRpc(
+            "kbi.cancel",
+            params: ["challenge_id": challengeId]
+        )
+        securityPolicyState.pendingKbiChallenges.removeAll { $0.challenge_id == challengeId }
+        notifySecurityPolicyChanged()
+    }
+
+    // MARK: - Approval Watcher Heartbeat (L2 Countdown Safety Floor)
+
+    @discardableResult
+    func sendWatcherHeartbeat(
+        kind: String = "macos-menubar",
+        ttlSecs: UInt64 = 15
+    ) async -> WatcherHeartbeatResponse? {
+        let state = securityPolicyState
+        let pid = UInt32(max(0, ProcessInfo.processInfo.processIdentifier))
+        guard let res: WatcherHeartbeatResponse = try? await callSecurityRpc(
+            "approval.watcher_heartbeat",
+            params: [
+                "watcher_id": state.watcherId,
+                "kind": kind,
+                "pid": pid,
+                "ttl_secs": ttlSecs
+            ]
+        ) else {
+            return nil
+        }
+        state.lastWatcherHeartbeatAt = Date()
+        let prevWatchers = state.watcherStatus?.watchers ?? []
+        state.watcherStatus = WatcherStatusResponse(
+            active_watchers: res.active_watchers,
+            watchers: prevWatchers
+        )
+        notifySecurityPolicyChanged()
+        return res
+    }
+
+    func unregisterWatcher() async {
+        let _: WatcherUnregisterResponse? = try? await callSecurityRpc(
+            "approval.watcher_unregister",
+            params: ["watcher_id": securityPolicyState.watcherId]
+        )
+    }
+
+    func refreshWatcherStatus() async {
+        guard let status: WatcherStatusResponse = try? await callSecurityRpc("approval.watcher_status") else {
+            return
+        }
+        securityPolicyState.watcherStatus = status
+        notifySecurityPolicyChanged()
+    }
+
+    /// Performs one watcher heartbeat tick and refreshes lightweight runtime policy state so
+    /// `--agent-only` / `.accessory` menu bar counts never freeze at launch values.
+    @discardableResult
+    func performWatcherHeartbeatTick(
+        kind: String = "macos-menubar",
+        ttlSecs: UInt64 = 15,
+        refreshHostSnapshots: Bool? = nil
+    ) async -> WatcherHeartbeatResponse? {
+        let hb = await sendWatcherHeartbeat(kind: kind, ttlSecs: ttlSecs)
+        await refreshMenuBarLiveState(includeHosts: refreshHostSnapshots ?? securityPolicyState.isAgentOnlyMode)
+        return hb
+    }
+
+    func refreshMenuBarLiveState(includeHosts: Bool? = nil) async {
+        let shouldRefreshHosts = includeHosts ?? securityPolicyState.isAgentOnlyMode
+        async let jitTask: Void = refreshJitGrants(includeInactive: false)
+        async let kbiTask: Void = refreshKbiChallenges()
+        async let approvalsTask: Void = refreshExtendedApprovals(onlyPending: true)
+        if shouldRefreshHosts {
+            async let hostTask: Void = refreshAgentOnlyHostStatus()
+            _ = await (jitTask, kbiTask, approvalsTask, hostTask)
+        } else {
+            _ = await (jitTask, kbiTask, approvalsTask)
+        }
+    }
+
+    func refreshAgentOnlyHostStatus() async {
+        let fetchedHosts: [PorticoHost]?
+        let fetchedSnapshots: [HostSnapshot]?
+        if let interceptor = securityPolicyState.rpcInterceptor {
+            fetchedHosts = (try? await interceptor("host.list", [:]))
+                .flatMap { try? JSONDecoder().decode([PorticoHost].self, from: $0) }
+            fetchedSnapshots = (try? await interceptor("host.snapshots", [:]))
+                .flatMap { try? JSONDecoder().decode([HostSnapshot].self, from: $0) }
+        } else {
+            fetchedHosts = try? await client.call("host.list")
+            fetchedSnapshots = try? await client.call("host.snapshots")
+        }
+
+        var changed = false
+        if let fetchedHosts, fetchedHosts != hosts {
+            hosts = fetchedHosts
+            changed = true
+        }
+        if let fetchedSnapshots {
+            let nextMap = Dictionary(uniqueKeysWithValues: fetchedSnapshots.map { ($0.host_id, $0) })
+            if nextMap != snapshots {
+                snapshots = nextMap
+                changed = true
+            }
+        }
+        if changed {
+            notifySecurityPolicyChanged()
+        }
+    }
+
+    func startWatcherHeartbeatLoop(kind: String = "macos-menubar", ttlSecs: UInt64 = 15) {
+        stopWatcherHeartbeatLoop()
+        let intervalSecs = max(3, ttlSecs / 2)
+        securityPolicyState.watcherHeartbeatTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { break }
+                _ = await self.performWatcherHeartbeatTick(kind: kind, ttlSecs: ttlSecs)
+                try? await Task.sleep(nanoseconds: intervalSecs * 1_000_000_000)
+            }
+        }
+    }
+
+    func stopWatcherHeartbeatLoop() {
+        securityPolicyState.watcherHeartbeatTask?.cancel()
+        securityPolicyState.watcherHeartbeatTask = nil
+    }
+
+    // MARK: - Combined Snapshot & Menu Bar Summary
+
+    func refreshSecurityPolicySnapshot() async {
+        async let hostsTask: Void = refreshHostSecurityMetadata()
+        async let rulesTask: Void = refreshExtendedPolicyRules()
+        async let approvalsTask: Void = refreshExtendedApprovals(onlyPending: true)
+        async let jitTask: Void = refreshJitGrants(includeInactive: false)
+        async let kbiTask: Void = refreshKbiChallenges()
+        async let watcherTask: Void = refreshWatcherStatus()
+        _ = await (hostsTask, rulesTask, approvalsTask, jitTask, kbiTask, watcherTask)
+    }
+
+    func makeMenuBarStatusSummary(now: Date = Date()) -> MenuBarStatusSummary {
+        let knownHostIds = Set(hosts.map(\.id))
+        let onlineCount = knownHostIds.filter { snapshots[$0]?.reachable == true }.count
+
+        let pendingIds = Set(pendingApprovals.map(\.id)).union(
+            securityPolicyState.extendedApprovals
+                .filter { $0.state == "pending" }
+                .map(\.id)
+        )
+        let pendingKbiCount = securityPolicyState.pendingKbiChallenges
+            .filter { !$0.isExpired(at: now) }
+            .count
+        let activeJitCount = securityPolicyState.activeJitGrants
+            .filter { $0.isActive(at: now) }
+            .count
+
+        return MenuBarStatusSummary(
+            onlineHostCount: onlineCount,
+            totalHostCount: hosts.count,
+            pendingApprovalCount: pendingIds.count,
+            pendingKbiCount: pendingKbiCount,
+            activeJitCount: activeJitCount,
+            activeWatcherCount: securityPolicyState.watcherStatus?.active_watchers ?? 0,
+            isAgentOnlyMode: securityPolicyState.isAgentOnlyMode
+        )
+    }
+
+    private func removeResolvedApproval(id: String) {
+        pendingApprovals.removeAll { $0.id == id }
+        seenApprovalIds.remove(id)
+        securityPolicyState.extendedApprovals.removeAll { $0.id == id }
+        if activeApproval?.id == id {
+            activeApproval = pendingApprovals.first
+        }
+    }
+}

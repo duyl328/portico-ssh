@@ -5,49 +5,183 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (() -> Void)?
     var runningTerminalCountProvider: (() -> Int)?
     weak var mainWindow: NSWindow?
+    private weak var store: AppStore?
+    private weak var primaryNav: WindowNavigationState?
+    private var isUnregisteringWatcherForQuit = false
+    private var hasUnregisteredWatcherForQuit = false
+    let launchesAgentOnly = PorticoLaunchMode.isAgentOnly()
+
+    func bind(store: AppStore, primaryNav: WindowNavigationState) {
+        self.store = store
+        self.primaryNav = primaryNav
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if launchesAgentOnly {
+            NSApplication.shared.setActivationPolicy(.accessory)
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApplication.shared.setActivationPolicy(.regular)
         PorticoAppIconLoader.applyIfNeeded()
-        NSApplication.shared.activate()
+        if let store {
+            MainActor.assumeIsolated {
+                configureAgentAndLifecycle(for: store)
+            }
+        }
+        if launchesAgentOnly {
+            NSApplication.shared.setActivationPolicy(.accessory)
+            if let store {
+                Task { @MainActor in
+                    await store.bootstrapAgentOnly()
+                    MenuBarAgentController.shared.refreshStatusSnapshot()
+                }
+            }
+        } else {
+            NSApplication.shared.setActivationPolicy(.regular)
+            NSApplication.shared.activate()
+        }
+    }
+
+    @MainActor
+    func configureAgentAndLifecycle(for store: AppStore) {
+        store.mainWindowProvider = { [weak self] in
+            self?.mainWindow
+        }
+        runningTerminalCountProvider = {
+            MainActor.assumeIsolated {
+                store.runningTerminalCount
+            }
+        }
+        onTerminate = {
+            MainActor.assumeIsolated {
+                store.stopWatcherHeartbeatLoop()
+                GlobalHotkeyManager.shared.unregister()
+                store.terminateAllTerminalSessions()
+                store.terminateAllPortForwards()
+            }
+        }
+        MenuBarAgentController.shared.configure(
+            store: store,
+            agentOnly: launchesAgentOnly,
+            openWorkbench: { [weak self] in
+                self?.showOrCreateMainWindow()
+            },
+            hideWorkbench: { [weak self] in
+                MenuBarAgentController.shared.enterAccessoryMode(hiding: self?.mainWindow)
+            }
+        )
+    }
+
+    @MainActor
+    func showOrCreateMainWindow() {
+        if let existing = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeKey && !($0 is NSPanel) }) {
+            mainWindow = existing
+            if existing.isMiniaturized {
+                existing.deminiaturize(nil)
+            }
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        guard let store, let primaryNav else { return }
+        let rootView = MainView(store: store, nav: primaryNav)
+            .preferredColorScheme(store.appearanceMode.colorScheme)
+            .background(
+                NornWindowConfigurator(hideOnClosePreference: true) { [weak self] window in
+                    self?.mainWindow = window
+                }
+            )
+            .frame(minWidth: 940, minHeight: 600)
+        let hosting = NSHostingController(rootView: rootView)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Portico"
+        window.contentViewController = hosting
+        window.isReleasedWhenClosed = false
+        window.center()
+        mainWindow = window
+        window.makeKeyAndOrderFront(nil)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        if launchesAgentOnly {
+            return false
+        }
         let hideOnClose = UserDefaults.standard.object(forKey: "portico.hideWindowOnClose") as? Bool ?? true
         return !hideOnClose
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
-            if let window = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeKey }) {
-                window.makeKeyAndOrderFront(nil)
+            MainActor.assumeIsolated {
+                MenuBarAgentController.shared.openFullWorkbench()
             }
-            NSApp.activate(ignoringOtherApps: true)
         }
         return true
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let running = runningTerminalCountProvider?() ?? 0
-        guard running > 0 else { return .terminateNow }
-
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "当前有 \(running) 个 SSH 终端正在运行"
-        alert.informativeText = "退出 Portico 将断开所有活跃终端会话。如果只是想暂时收起界面，可以选择隐藏窗口（Shift+Esc 或点击左上角关闭按钮），后台终端将继续运行。"
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "仅隐藏窗口")
-        alert.addButton(withTitle: "退出并断开")
-
-        switch alert.runModal() {
-        case .alertSecondButtonReturn:
-            (mainWindow ?? NSApp.keyWindow)?.orderOut(nil)
-            return .terminateCancel
-        case .alertThirdButtonReturn:
+        if hasUnregisteredWatcherForQuit {
             return .terminateNow
-        default:
-            return .terminateCancel
         }
+        if isUnregisteringWatcherForQuit {
+            return .terminateLater
+        }
+
+        let running = runningTerminalCountProvider?() ?? 0
+        if running > 0 {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "当前有 \(running) 个 SSH 终端正在运行"
+            alert.informativeText = "退出 Portico 将断开所有活跃终端会话。如果只是想暂时收起界面，可以选择隐藏窗口（Shift+Esc 或点击左上角关闭按钮），后台终端将继续运行。"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "仅隐藏窗口")
+            alert.addButton(withTitle: "退出并断开")
+
+            switch alert.runModal() {
+            case .alertSecondButtonReturn:
+                (mainWindow ?? NSApp.keyWindow)?.orderOut(nil)
+                return .terminateCancel
+            case .alertThirdButtonReturn:
+                break
+            default:
+                return .terminateCancel
+            }
+        }
+
+        let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        guard !isRunningTests, let store else {
+            return .terminateNow
+        }
+
+        // Stop heartbeats synchronously so no late tick re-registers the watcher after unregister.
+        MainActor.assumeIsolated {
+            store.stopWatcherHeartbeatLoop()
+        }
+
+        isUnregisteringWatcherForQuit = true
+        let finishQuit: @MainActor () -> Void = { [weak self] in
+            guard let self, !self.hasUnregisteredWatcherForQuit else { return }
+            self.hasUnregisteredWatcherForQuit = true
+            self.isUnregisteringWatcherForQuit = false
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+
+        // Bounded unregister (400ms max) so porticod drops the watcher immediately on quit
+        // without blocking shutdown if the daemon is unreachable.
+        Task { @MainActor in
+            await store.unregisterWatcher()
+            finishQuit()
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            finishQuit()
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -204,9 +338,22 @@ struct NornWindowConfigurator: NSViewRepresentable {
             let hideOnClose = UserDefaults.standard.object(forKey: "portico.hideWindowOnClose") as? Bool ?? true
             if hideOnClose {
                 sender.orderOut(nil)
+                MainActor.assumeIsolated {
+                    MenuBarAgentController.shared.syncActivationPolicyAfterWindowChange(excluding: sender)
+                }
                 return false
             }
             return true
+        }
+
+        func windowWillClose(_ notification: Notification) {
+            guard let closingWindow = notification.object as? NSWindow else { return }
+            let hideOnClose = UserDefaults.standard.object(forKey: "portico.hideWindowOnClose") as? Bool ?? true
+            if hideOnClose || PorticoLaunchMode.isAgentOnly() {
+                MainActor.assumeIsolated {
+                    MenuBarAgentController.shared.syncActivationPolicyAfterWindowChange(excluding: closingWindow)
+                }
+            }
         }
 
         private func layoutTrafficLights(in window: NSWindow) {
@@ -255,11 +402,22 @@ struct NornWindowConfigurator: NSViewRepresentable {
 @main
 struct PorticoApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var store = AppStore()
-    @StateObject private var primaryNav = WindowNavigationState(isPrimaryWindow: true)
+    @StateObject private var store: AppStore
+    @StateObject private var primaryNav: WindowNavigationState
+    private let launchesAgentOnly = PorticoLaunchMode.isAgentOnly()
+
+    init() {
+        let sharedStore = AppStore()
+        let nav = WindowNavigationState(isPrimaryWindow: true)
+        _store = StateObject(wrappedValue: sharedStore)
+        _primaryNav = StateObject(wrappedValue: nav)
+        // Hand store/nav references to AppDelegate before applicationDidFinishLaunching runs
+        // so `--agent-only` launches can bootstrap daemon polling and menu bar state without a window.
+        appDelegate.bind(store: sharedStore, primaryNav: nav)
+    }
 
     var body: some Scene {
-        WindowGroup("Portico") {
+        WindowGroup("Portico", id: "portico-main") {
             MainView(store: store, nav: primaryNav)
                 .preferredColorScheme(store.appearanceMode.colorScheme)
                 .background(
@@ -269,32 +427,18 @@ struct PorticoApp: App {
                 )
                 .frame(minWidth: 940, minHeight: 600)
                 .onAppear {
-                    let delegate = appDelegate
-                    store.mainWindowProvider = { [weak delegate] in
-                        delegate?.mainWindow
-                    }
+                    appDelegate.bind(store: store, primaryNav: primaryNav)
+                    appDelegate.configureAgentAndLifecycle(for: store)
                     store.applyAppearanceAndTerminalTheme()
                     store.syncGlobalHotkey()
                     store.installSystemObserversIfNeeded()
-
-                    appDelegate.runningTerminalCountProvider = {
-                        MainActor.assumeIsolated {
-                            store.runningTerminalCount
-                        }
-                    }
-                    appDelegate.onTerminate = {
-                        Task { @MainActor in
-                            // Cleanly terminate interactive PTYs and active port forwards on explicit Quit,
-                            // while keeping porticod warm in the background.
-                            GlobalHotkeyManager.shared.unregister()
-                            store.terminateAllTerminalSessions()
-                            store.terminateAllPortForwards()
-                        }
-                    }
+                    store.startWatcherHeartbeatLoop(kind: "macos-menubar", ttlSecs: 15)
+                    Task { await store.refreshSecurityPolicySnapshot() }
                 }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 740)
+        .defaultLaunchBehavior(launchesAgentOnly ? .suppressed : .presented)
         .commands {
             PorticoWindowCommands(store: store, primaryNav: primaryNav)
         }
@@ -308,6 +452,7 @@ struct PorticoApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1120, height: 720)
+        .defaultLaunchBehavior(.suppressed)
     }
 }
 
