@@ -1,0 +1,793 @@
+import AppKit
+import SwiftUI
+
+// MARK: - Host Security Tier Visual Semantics
+
+/// Semantic color and badge metadata for each `HostTier` rendered on the floating approval HUD.
+struct HostTierBadgeStyle: Equatable {
+    let tier: HostTier
+    let shortLabel: String
+    let fullLabel: String
+    let icon: String
+    let foreground: Color
+    let background: Color
+    let border: Color
+
+    static func style(for tier: HostTier) -> HostTierBadgeStyle {
+        switch tier {
+        case .dev:
+            return HostTierBadgeStyle(
+                tier: .dev,
+                shortLabel: "DEV",
+                fullLabel: tier.displayLabel,
+                icon: "hammer.fill",
+                foreground: PorticoTheme.healthy,
+                background: adaptive(
+                    light: NSColor(red: 0.063, green: 0.725, blue: 0.506, alpha: 0.12),
+                    dark: NSColor(red: 0.204, green: 0.827, blue: 0.600, alpha: 0.16)
+                ),
+                border: PorticoTheme.healthy.opacity(0.32)
+            )
+        case .staging:
+            return HostTierBadgeStyle(
+                tier: .staging,
+                shortLabel: "STAGING",
+                fullLabel: tier.displayLabel,
+                icon: "dial.medium.fill",
+                foreground: PorticoTheme.warn,
+                background: PorticoTheme.warnSoft,
+                border: PorticoTheme.warn.opacity(0.35)
+            )
+        case .prod:
+            return HostTierBadgeStyle(
+                tier: .prod,
+                shortLabel: "PROD",
+                fullLabel: tier.displayLabel,
+                icon: "exclamationmark.octagon.fill",
+                foreground: PorticoTheme.danger,
+                background: PorticoTheme.dangerSoft,
+                border: PorticoTheme.danger.opacity(0.42)
+            )
+        case .hardware:
+            let purple = adaptive(
+                light: NSColor(red: 0.486, green: 0.227, blue: 0.929, alpha: 1.0),
+                dark: NSColor(red: 0.655, green: 0.545, blue: 0.980, alpha: 1.0)
+            )
+            return HostTierBadgeStyle(
+                tier: .hardware,
+                shortLabel: "HW",
+                fullLabel: tier.displayLabel,
+                icon: "cpu.fill",
+                foreground: purple,
+                background: adaptive(
+                    light: NSColor(red: 0.486, green: 0.227, blue: 0.929, alpha: 0.11),
+                    dark: NSColor(red: 0.655, green: 0.545, blue: 0.980, alpha: 0.17)
+                ),
+                border: purple.opacity(0.38)
+            )
+        case .readOnly:
+            return HostTierBadgeStyle(
+                tier: .readOnly,
+                shortLabel: "RO",
+                fullLabel: tier.displayLabel,
+                icon: "lock.fill",
+                foreground: PorticoTheme.textSecondary,
+                background: PorticoTheme.subBg,
+                border: PorticoTheme.inputBorder
+            )
+        }
+    }
+
+    private static func adaptive(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        })
+    }
+}
+
+// MARK: - Countdown State Machine
+
+/// Lifecycle state of an L2 `CountdownAuto` approval progress bar.
+enum ApprovalCountdownPhase: Equatable, Sendable {
+    case disabled
+    case running(remainingSeconds: Double, totalSeconds: Double, progress: Double)
+    case expired
+    case cancelled
+
+    var isRunning: Bool {
+        if case .running = self { return true }
+        return false
+    }
+
+    var displayRemainingSeconds: Int {
+        switch self {
+        case .running(let remaining, _, _):
+            return max(1, Int(ceil(remaining)))
+        case .expired, .cancelled, .disabled:
+            return 0
+        }
+    }
+
+    var progressFraction: Double {
+        switch self {
+        case .running(_, _, let progress):
+            return min(1.0, max(0.0, progress))
+        case .expired, .cancelled, .disabled:
+            return 0.0
+        }
+    }
+}
+
+/// Deterministic, unit-testable state machine governing `CountdownAuto` progress and 1-click cancellation.
+/// Hard safety invariant: L3 (`high_risk`), `sudo`, and `read_only` hosts stay `.disabled` forever.
+struct ApprovalCountdownStateMachine: Equatable, Sendable {
+    let recordId: String
+    let isAllowed: Bool
+    let totalSeconds: Double
+    let startedAt: Date
+    private(set) var isCancelled: Bool
+    private(set) var phase: ApprovalCountdownPhase
+
+    init(record: ExtendedApprovalRecord, now: Date = Date()) {
+        self.recordId = record.id
+        let secs = Double(record.countdown_secs ?? 0)
+        self.isAllowed = record.isCountdownAllowed && secs > 0
+        self.totalSeconds = max(0, secs)
+        self.startedAt = SecurityPolicyDateParser.parse(record.created_at) ?? now
+        self.isCancelled = false
+        self.phase = .disabled
+        self.phase = evaluate(at: now)
+    }
+
+    var deadline: Date {
+        startedAt.addingTimeInterval(totalSeconds)
+    }
+
+    /// Pure evaluation at an arbitrary wall-clock timestamp (safe inside SwiftUI `TimelineView`).
+    func evaluate(at now: Date) -> ApprovalCountdownPhase {
+        guard isAllowed, totalSeconds > 0 else { return .disabled }
+        guard !isCancelled else { return .cancelled }
+        let remaining = deadline.timeIntervalSince(now)
+        if remaining <= 0 {
+            return .expired
+        }
+        let clampedRemaining = min(totalSeconds, remaining)
+        let progress = min(1.0, max(0.0, clampedRemaining / totalSeconds))
+        return .running(remainingSeconds: clampedRemaining, totalSeconds: totalSeconds, progress: progress)
+    }
+
+    @discardableResult
+    mutating func tick(now: Date) -> ApprovalCountdownPhase {
+        let next = evaluate(at: now)
+        phase = next
+        return next
+    }
+
+    mutating func cancel() {
+        guard isAllowed else { return }
+        isCancelled = true
+        phase = .cancelled
+    }
+}
+
+// MARK: - Action Visibility Matrix & Record Resolver
+
+/// Primary confirmation action shown at the trailing edge of the approval HUD.
+enum ApprovalHudPrimaryAction: Equatable, Sendable {
+    case touchIdSudo
+    case handoverTerminal
+    case approveNow(requiresGlobalBiometric: Bool)
+    case none
+}
+
+/// Pure, unit-testable button visibility specification derived from policy invariants.
+struct ApprovalHudActionSpec: Equatable, Sendable {
+    let showCountdownBar: Bool
+    let showCancelCountdownButton: Bool
+    let showJit15mButton: Bool
+    let showTouchIdSudoButton: Bool
+    let showSecondaryHandoverButton: Bool
+    let showRejectButton: Bool
+    let primaryAction: ApprovalHudPrimaryAction
+
+    var rejectButtonTitle: String {
+        showCancelCountdownButton ? "取消并拒绝" : "拒绝"
+    }
+
+    var jitButtonTitle: String {
+        "放行 15 分钟(JIT)"
+    }
+
+    var touchIdPrimaryTitle: String {
+        "指纹批准执行"
+    }
+
+    var handoverPrimaryTitle: String {
+        "终端接管执行"
+    }
+
+    var handoverSecondaryTitle: String {
+        "终端接管"
+    }
+
+    static func resolve(
+        record: ExtendedApprovalRecord,
+        hostTouchIdSudoEnabled: Bool?,
+        hasMatchedHost: Bool,
+        globalBiometricRequired: Bool
+    ) -> ApprovalHudActionSpec {
+        // Hard invariant 1: L3 HighRisk, sudo, and read_only hosts NEVER show countdown auto-approve.
+        let showCountdown = record.isCountdownAllowed && (record.countdown_secs ?? 0) > 0
+
+        // Hard invariant 2: JIT 15m exemption is ONLY offered on L2 Ask (never L3, sudo, RO, handover_only, deny, or countdown).
+        let showJit = record.effect == .ask && record.canGrantJit
+
+        // Touch ID sudo primary action is offered ONLY when command invokes sudo (or daemon flagged requires_touch_id),
+        // the target host has Touch ID sudo explicitly enabled, host is not read_only, and effect is Ask.
+        let effectiveTouchIdEnabled = hostTouchIdSudoEnabled ?? record.requires_touch_id
+        let showTouchIdSudo = (record.isSudo || record.requires_touch_id)
+            && effectiveTouchIdEnabled
+            && record.host_tier != .readOnly
+            && record.effect == .ask
+
+        let primary: ApprovalHudPrimaryAction
+        if record.effect == .deny {
+            primary = .none
+        } else if record.effect == .handoverOnly {
+            primary = .handoverTerminal
+        } else if showTouchIdSudo {
+            primary = .touchIdSudo
+        } else {
+            primary = .approveNow(requiresGlobalBiometric: globalBiometricRequired)
+        }
+
+        let showSecondaryHandover = (hasMatchedHost || record.isSudo || showCountdown)
+            && primary != .handoverTerminal
+            && record.effect != .deny
+
+        return ApprovalHudActionSpec(
+            showCountdownBar: showCountdown,
+            showCancelCountdownButton: showCountdown,
+            showJit15mButton: showJit,
+            showTouchIdSudoButton: showTouchIdSudo,
+            showSecondaryHandoverButton: showSecondaryHandover,
+            showRejectButton: true,
+            primaryAction: primary
+        )
+    }
+}
+
+/// Bridges legacy `AiApprovalRecord` with live `ExtendedApprovalRecord` and `HostSecurityMetadata`.
+enum ApprovalHudResolver {
+    static func resolveExtendedRecord(
+        from legacy: AiApprovalRecord,
+        extendedApprovals: [ExtendedApprovalRecord],
+        hostSecurity: HostSecurityMetadata?
+    ) -> ExtendedApprovalRecord {
+        if let matched = extendedApprovals.first(where: { $0.id == legacy.id }) {
+            return matched
+        }
+        let isSudo = SudoCommandInspector.requiresSudo(legacy.command)
+        let hostTouchId = hostSecurity?.security_policy.touch_id_sudo_enabled ?? false
+        return ExtendedApprovalRecord(
+            id: legacy.id,
+            host_name: legacy.host_name,
+            command: legacy.command,
+            risk: legacy.risk,
+            reason: legacy.reason,
+            host_cautions: legacy.host_cautions,
+            source: legacy.source,
+            state: legacy.state,
+            created_at: legacy.created_at,
+            host_tier: hostSecurity?.tier ?? .dev,
+            effect: .ask,
+            countdown_secs: nil,
+            matched_rule: nil,
+            requires_touch_id: isSudo && hostTouchId
+        )
+    }
+}
+
+// MARK: - Upgraded Floating Approval Card View
+
+/// Floating approval card displaying host tier badge, policy reason, device cautions,
+/// scrollable monospace command preview, smooth L2 countdown bar, 15m JIT button, and Touch ID sudo action.
+struct AiApprovalCountdownCard: View {
+    let record: ExtendedApprovalRecord
+    let hostAddress: String?
+    let queuePositionText: String?
+    let actionSpec: ApprovalHudActionSpec
+    let biometricDescriptor: TouchIdDescriptor
+    let isBusy: Bool
+    let inlineError: String?
+    let onDismiss: () -> Void
+    let onReject: () -> Void
+    let onApprove: () -> Void
+    let onApproveWithJit15m: () -> Void
+    let onApproveSudoWithTouchId: () -> Void
+    let onHandoverTerminal: () -> Void
+
+    @State private var countdownCancelled = false
+
+    private var tierStyle: HostTierBadgeStyle {
+        HostTierBadgeStyle.style(for: record.host_tier)
+    }
+
+    private var countdownMachine: ApprovalCountdownStateMachine {
+        ApprovalCountdownStateMachine(record: record)
+    }
+
+    private var riskBadgeTitle: String {
+        switch record.risk {
+        case "high_risk": return "L3 高危"
+        case "controlled": return "L2 受控"
+        default: return "L1 只读"
+        }
+    }
+
+    private var sourceDisplayName: String {
+        guard let raw = record.source?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return "AI Agent"
+        }
+        switch raw.lowercased() {
+        case "mcp": return "MCP Agent"
+        case "cli-ai": return "Portico CLI"
+        default: return raw
+        }
+    }
+
+    private var nonEmptyCautions: [String] {
+        record.host_cautions
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private var cardBorderColor: Color {
+        if record.isHighRisk || record.host_tier == .prod {
+            return PorticoTheme.danger.opacity(0.42)
+        }
+        if actionSpec.showCountdownBar {
+            return PorticoTheme.warn.opacity(0.45)
+        }
+        if record.host_tier == .hardware {
+            return tierStyle.border
+        }
+        return PorticoTheme.cardBorder
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            headerRow
+            commandPreviewBox
+            policyMetadataSection
+            if !nonEmptyCautions.isEmpty {
+                cautionsSection
+            }
+            if actionSpec.showCountdownBar {
+                countdownBanner
+            }
+            if let guidance = sudoOrHandoverGuidance {
+                guidanceRow(guidance)
+            }
+            if let inlineError, !inlineError.isEmpty {
+                errorBanner(inlineError)
+            }
+            actionFooter
+        }
+        .padding(14)
+        .frame(width: 440)
+        .background(PorticoTheme.modalBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(cardBorderColor, lineWidth: 1)
+        )
+        .onChange(of: record.id) { _, _ in
+            countdownCancelled = false
+        }
+    }
+
+    // MARK: - Subviews
+
+    private var headerRow: some View {
+        HStack(spacing: 6) {
+            // Host Security Tier Badge (DEV / STAGING / PROD / HW / RO)
+            HStack(spacing: 3.5) {
+                Image(systemName: tierStyle.icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(tierStyle.shortLabel)
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+            }
+            .foregroundStyle(tierStyle.foreground)
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2.5)
+            .background(tierStyle.background, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(tierStyle.border, lineWidth: 0.75)
+            )
+            .help(tierStyle.fullLabel)
+
+            // Risk Level Pill
+            Text(riskBadgeTitle)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(record.isHighRisk ? PorticoTheme.danger : PorticoTheme.warn)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2.5)
+                .background(
+                    record.isHighRisk ? PorticoTheme.dangerSoft : PorticoTheme.warnSoft,
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                )
+
+            if record.isSudo {
+                Text("SUDO")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(PorticoTheme.danger)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2.5)
+                    .background(PorticoTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            }
+
+            Text(record.host_name)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(PorticoTheme.textPrimary)
+                .lineLimit(1)
+
+            if let hostAddress, !hostAddress.isEmpty {
+                Text(hostAddress)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            if let pos = queuePositionText {
+                Text(pos)
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(PorticoTheme.subBg, in: Capsule())
+            }
+
+            Text(sourceDisplayName)
+                .font(.system(size: 10.5))
+                .foregroundStyle(PorticoTheme.textTertiary)
+                .lineLimit(1)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("暂时收起")
+        }
+    }
+
+    private var commandPreviewBox: some View {
+        ZStack(alignment: .topTrailing) {
+            ScrollView([.vertical, .horizontal], showsIndicators: true) {
+                Text(record.command)
+                    .font(PorticoTheme.monoSmall)
+                    .foregroundStyle(PorticoTheme.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .padding(.trailing, 24)
+            }
+            .frame(minHeight: 36, maxHeight: 92)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(PorticoTheme.inputBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(PorticoTheme.inputBorder, lineWidth: 1)
+            )
+
+            InlineCopyButton(text: record.command, helpText: "复制命令")
+                .padding(.top, 4)
+                .padding(.trailing, 4)
+        }
+    }
+
+    private var policyMetadataSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(record.effect.displayLabel)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+                if let rule = record.matched_rule, !rule.isEmpty {
+                    Text("规则: \(rule)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            if !record.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(record.reason)
+                    .font(.system(size: 11))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private var cautionsSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(nonEmptyCautions.prefix(3).enumerated()), id: \.offset) { _, caution in
+                HStack(alignment: .top, spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10.5))
+                        .padding(.top, 1.5)
+                    Text(caution)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(PorticoTheme.warn)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PorticoTheme.warnSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+
+    private var countdownBanner: some View {
+        TimelineView(.animation(minimumInterval: 0.05, paused: countdownCancelled || isBusy)) { context in
+            let livePhase: ApprovalCountdownPhase = countdownCancelled
+                ? .cancelled
+                : countdownMachine.evaluate(at: context.date)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: countdownCancelled ? "hand.raised.fill" : "timer")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(countdownCancelled ? PorticoTheme.danger : PorticoTheme.warn)
+
+                    Text(countdownStatusLabel(for: livePhase))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(PorticoTheme.textPrimary)
+
+                    Spacer()
+
+                    if !countdownCancelled {
+                        Button("1秒取消") {
+                            countdownCancelled = true
+                            onReject()
+                        }
+                        .buttonStyle(TahoeDestructiveButtonStyle(compact: true))
+                        .disabled(isBusy)
+                    }
+                }
+
+                GeometryReader { proxy in
+                    let fraction = livePhase.progressFraction
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(PorticoTheme.ringTrack)
+                        Capsule()
+                            .fill(countdownCancelled ? PorticoTheme.danger : PorticoTheme.warn)
+                            .frame(width: max(0, proxy.size.width * fraction))
+                            .animation(.linear(duration: 0.08), value: fraction)
+                    }
+                }
+                .frame(height: 5)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                (countdownCancelled ? PorticoTheme.dangerSoft : PorticoTheme.warnSoft),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+        }
+    }
+
+    private func countdownStatusLabel(for phase: ApprovalCountdownPhase) -> String {
+        switch phase {
+        case .running:
+            return "将在 \(phase.displayRemainingSeconds) 秒后自动放行（随时可取消）"
+        case .expired:
+            return "倒计时结束，正在自动放行…"
+        case .cancelled:
+            return "已取消自动放行，正在拒绝…"
+        case .disabled:
+            return ""
+        }
+    }
+
+    private var sudoOrHandoverGuidance: (icon: String, text: String, color: Color)? {
+        if actionSpec.showTouchIdSudoButton {
+            return (
+                icon: biometricDescriptor.icon,
+                text: "受控 sudo：点击「\(actionSpec.touchIdPrimaryTitle)」经本机 \(biometricDescriptor.methodLabel) 验证后由守护进程安全注入提权",
+                color: PorticoTheme.healthy
+            )
+        }
+        if record.effect == .handoverOnly {
+            return (
+                icon: "terminal.fill",
+                text: "策略要求仅终端接管：请在原生终端中亲自执行此高危或硬件操作",
+                color: PorticoTheme.warn
+            )
+        }
+        if record.isSudo {
+            return (
+                icon: "terminal",
+                text: "含 sudo 提权（当前主机未启用指纹 sudo）：建议点「终端接管」亲自输入密码执行",
+                color: PorticoTheme.textSecondary
+            )
+        }
+        return nil
+    }
+
+    private func guidanceRow(_ item: (icon: String, text: String, color: Color)) -> some View {
+        HStack(alignment: .top, spacing: 5) {
+            Image(systemName: item.icon)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(item.color)
+                .padding(.top, 1)
+            Text(item.text)
+                .font(.system(size: 11))
+                .foregroundStyle(PorticoTheme.textSecondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(PorticoTheme.danger)
+                .padding(.top, 1)
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(PorticoTheme.danger)
+                .lineLimit(3)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PorticoTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+
+    private var actionFooter: some View {
+        VStack(alignment: .trailing, spacing: 7) {
+            if actionSpec.showJit15mButton {
+                HStack(spacing: 6) {
+                    Spacer()
+                    Button {
+                        onApproveWithJit15m()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bolt.shield.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(actionSpec.jitButtonTitle)
+                        }
+                    }
+                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                    .help("批准本次操作，并在接下来 15 分钟内对该主机的 L2 受控变更免审批（L3 与 sudo 永不免批）")
+                    .disabled(isBusy)
+                }
+            }
+
+            HStack(spacing: 7) {
+                if actionSpec.showRejectButton {
+                    if actionSpec.showCancelCountdownButton {
+                        Button(actionSpec.rejectButtonTitle) {
+                            countdownCancelled = true
+                            onReject()
+                        }
+                        .buttonStyle(TahoeDestructiveButtonStyle(compact: true))
+                        .disabled(isBusy)
+                    } else {
+                        Button(actionSpec.rejectButtonTitle) {
+                            onReject()
+                        }
+                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                        .disabled(isBusy)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                if actionSpec.showSecondaryHandoverButton {
+                    Button {
+                        countdownCancelled = true
+                        onHandoverTerminal()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "terminal")
+                                .font(.system(size: 10.5))
+                            Text(actionSpec.handoverSecondaryTitle)
+                        }
+                    }
+                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
+                    .help("取消 AI 执行，打开本地 SSH 终端亲自运行（密码绝不经过 AI）")
+                    .disabled(isBusy)
+                }
+
+                primaryActionButton
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var primaryActionButton: some View {
+        switch actionSpec.primaryAction {
+        case .touchIdSudo:
+            Button {
+                onApproveSudoWithTouchId()
+            } label: {
+                HStack(spacing: 5) {
+                    if isBusy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: biometricDescriptor.icon)
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    Text(actionSpec.touchIdPrimaryTitle)
+                }
+            }
+            .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+            .disabled(isBusy)
+
+        case .handoverTerminal:
+            Button {
+                onHandoverTerminal()
+            } label: {
+                HStack(spacing: 5) {
+                    if isBusy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "terminal.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    Text(actionSpec.handoverPrimaryTitle)
+                }
+            }
+            .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+            .disabled(isBusy)
+
+        case .approveNow(let requiresGlobalBiometric):
+            Button {
+                onApprove()
+            } label: {
+                HStack(spacing: 5) {
+                    if isBusy {
+                        ProgressView().controlSize(.small)
+                    } else if requiresGlobalBiometric {
+                        Image(systemName: biometricDescriptor.icon)
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    Text(approveButtonTitle(requiresGlobalBiometric: requiresGlobalBiometric))
+                }
+            }
+            .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+            .disabled(isBusy)
+
+        case .none:
+            EmptyView()
+        }
+    }
+
+    private func approveButtonTitle(requiresGlobalBiometric: Bool) -> String {
+        if actionSpec.showCountdownBar {
+            return "立即放行"
+        }
+        if requiresGlobalBiometric {
+            return biometricDescriptor.shortLabel
+        }
+        return "批准执行"
+    }
+}

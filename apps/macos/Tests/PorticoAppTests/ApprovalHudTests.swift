@@ -1,0 +1,721 @@
+import AppKit
+import Foundation
+import XCTest
+@testable import PorticoApp
+
+private final class HudMockTouchIdAuthenticator: TouchIdAuthenticating {
+    var stubDescriptor = TouchIdDescriptor(
+        icon: "touchid",
+        shortLabel: "Touch ID 批准",
+        methodLabel: "Touch ID",
+        isBiometricAvailable: true
+    )
+    var nextResult: TouchIdAuthResult = .authenticated(method: .biometrics)
+    private(set) var callCount = 0
+    private(set) var lastReason: String?
+
+    func descriptor() -> TouchIdDescriptor {
+        stubDescriptor
+    }
+
+    func authenticate(reason: String, allowDeviceOwnerFallback: Bool) async -> TouchIdAuthResult {
+        callCount += 1
+        lastReason = reason
+        return nextResult
+    }
+}
+
+@MainActor
+final class ApprovalHudTests: XCTestCase {
+    override func tearDown() {
+        AiApprovalWindowController.shared.resetForTesting()
+        super.tearDown()
+    }
+
+    private func makeHost(id: String, name: String) -> PorticoHost {
+        PorticoHost(
+            id: id,
+            name: name,
+            alias: nil,
+            group: nil,
+            tags: [],
+            profile: HostProfile(),
+            endpoints: [
+                Endpoint(
+                    id: "ep-\(id)",
+                    label: "LAN",
+                    address: "10.10.0.10",
+                    port: 22,
+                    priority: 0,
+                    locked: false
+                )
+            ],
+            username: "ops",
+            auth: AuthRef(type: "agent_or_default", secret_id: nil, path: nil),
+            proxy_jump: nil,
+            fingerprint: nil,
+            probe_policy: ProbePolicy(mode: "focus_auto", interval_secs: 5, collect_docker: false, collect_gpu: false),
+            created_at: "2026-12-22T08:00:00Z",
+            updated_at: "2026-12-22T08:00:00Z"
+        )
+    }
+
+    // MARK: - 1. Host Security Tier Color & Badge Mapping
+
+    func testHostTierBadgesCoverAllFiveSecurityTiers() {
+        let expected: [(HostTier, String)] = [
+            (.dev, "DEV"),
+            (.staging, "STAGING"),
+            (.prod, "PROD"),
+            (.hardware, "HW"),
+            (.readOnly, "RO")
+        ]
+
+        var seenIcons = Set<String>()
+        for (tier, shortLabel) in expected {
+            let style = HostTierBadgeStyle.style(for: tier)
+            XCTAssertEqual(style.tier, tier)
+            XCTAssertEqual(style.shortLabel, shortLabel)
+            XCTAssertFalse(style.fullLabel.isEmpty)
+            XCTAssertFalse(style.icon.isEmpty)
+            seenIcons.insert(style.icon)
+        }
+        XCTAssertEqual(seenIcons.count, 5, "Each host tier must have a distinct semantic icon")
+    }
+
+    // MARK: - 2. Countdown State Machine
+
+    func testCountdownStateMachineProgressExpirationAndCancellation() throws {
+        let start = try XCTUnwrap(SecurityPolicyDateParser.parse("2026-12-22T08:00:00Z"))
+        let record = ExtendedApprovalRecord(
+            id: "cd-1",
+            host_name: "staging-api",
+            command: "systemctl reload nginx",
+            risk: "controlled",
+            reason: "staging L2 reload",
+            host_cautions: ["Reloads active edge workers"],
+            source: "mcp",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .staging,
+            effect: .countdownAuto,
+            countdown_secs: 10,
+            matched_rule: "staging_l2_countdown"
+        )
+
+        var machine = ApprovalCountdownStateMachine(record: record, now: start)
+        XCTAssertTrue(machine.isAllowed)
+        XCTAssertTrue(machine.phase.isRunning)
+        XCTAssertEqual(machine.phase.displayRemainingSeconds, 10)
+        XCTAssertEqual(machine.phase.progressFraction, 1.0, accuracy: 0.001)
+
+        // Smooth fractional tick at 2.5s elapsed -> 7.5s remaining -> 0.75 progress, display 8s.
+        let t2_5 = start.addingTimeInterval(2.5)
+        let p2_5 = machine.tick(now: t2_5)
+        XCTAssertTrue(p2_5.isRunning)
+        XCTAssertEqual(p2_5.displayRemainingSeconds, 8)
+        XCTAssertEqual(p2_5.progressFraction, 0.75, accuracy: 0.001)
+
+        // Smooth fractional tick at 9.8s elapsed -> 0.2s remaining -> display 1s.
+        let t9_8 = start.addingTimeInterval(9.8)
+        let p9_8 = machine.tick(now: t9_8)
+        XCTAssertTrue(p9_8.isRunning)
+        XCTAssertEqual(p9_8.displayRemainingSeconds, 1)
+        XCTAssertEqual(p9_8.progressFraction, 0.02, accuracy: 0.005)
+
+        // Expiration at 10.0s.
+        let t10 = start.addingTimeInterval(10.0)
+        XCTAssertEqual(machine.tick(now: t10), .expired)
+        XCTAssertEqual(machine.phase.displayRemainingSeconds, 0)
+        XCTAssertEqual(machine.phase.progressFraction, 0.0, accuracy: 0.001)
+
+        // 1-second cancel immediately freezes into `.cancelled` even if ticked again.
+        var cancellable = ApprovalCountdownStateMachine(record: record, now: t2_5)
+        XCTAssertTrue(cancellable.phase.isRunning)
+        cancellable.cancel()
+        XCTAssertEqual(cancellable.phase, .cancelled)
+        XCTAssertEqual(cancellable.tick(now: t9_8), .cancelled)
+        XCTAssertEqual(cancellable.tick(now: t10), .cancelled)
+    }
+
+    func testCountdownStateMachineForbidsHighRiskSudoAndReadOnly() throws {
+        let now = try XCTUnwrap(SecurityPolicyDateParser.parse("2026-12-22T08:00:02Z"))
+
+        let l3Forced = ExtendedApprovalRecord(
+            id: "cd-l3",
+            host_name: "staging-01",
+            command: "rm -rf /var/lib/app",
+            risk: "high_risk",
+            reason: "destructive",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .staging,
+            effect: .countdownAuto,
+            countdown_secs: 15
+        )
+        let l3Machine = ApprovalCountdownStateMachine(record: l3Forced, now: now)
+        XCTAssertFalse(l3Machine.isAllowed)
+        XCTAssertEqual(l3Machine.phase, .disabled)
+
+        let sudoForced = ExtendedApprovalRecord(
+            id: "cd-sudo",
+            host_name: "staging-01",
+            command: "sudo systemctl restart postgresql",
+            risk: "controlled",
+            reason: "sudo",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .staging,
+            effect: .countdownAuto,
+            countdown_secs: 15
+        )
+        let sudoMachine = ApprovalCountdownStateMachine(record: sudoForced, now: now)
+        XCTAssertFalse(sudoMachine.isAllowed)
+        XCTAssertEqual(sudoMachine.phase, .disabled)
+
+        let roForced = ExtendedApprovalRecord(
+            id: "cd-ro",
+            host_name: "ro-monitor",
+            command: "touch /tmp/ping",
+            risk: "controlled",
+            reason: "ro write",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .readOnly,
+            effect: .countdownAuto,
+            countdown_secs: 10
+        )
+        let roMachine = ApprovalCountdownStateMachine(record: roForced, now: now)
+        XCTAssertFalse(roMachine.isAllowed)
+        XCTAssertEqual(roMachine.phase, .disabled)
+
+        let zeroSecs = ExtendedApprovalRecord(
+            id: "cd-zero",
+            host_name: "staging-01",
+            command: "npm run build",
+            risk: "controlled",
+            reason: "zero",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .staging,
+            effect: .countdownAuto,
+            countdown_secs: 0
+        )
+        let zeroMachine = ApprovalCountdownStateMachine(record: zeroSecs, now: now)
+        XCTAssertFalse(zeroMachine.isAllowed)
+        XCTAssertEqual(zeroMachine.phase, .disabled)
+    }
+
+    // MARK: - 3. Action Visibility Matrix (L3 / sudo Invariants)
+
+    func testApprovalHudActionVisibilityEnforcesL3SudoJitAndTouchIdInvariants() {
+        // Case A: Staging L2 CountdownAuto -> shows countdown + 1s cancel + handover, NO JIT, NO Touch ID sudo.
+        let stagingCountdown = ExtendedApprovalRecord(
+            id: "vis-1",
+            host_name: "staging-01",
+            command: "docker compose restart web",
+            risk: "controlled",
+            reason: "staging L2",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .staging,
+            effect: .countdownAuto,
+            countdown_secs: 12
+        )
+        let specA = ApprovalHudActionSpec.resolve(
+            record: stagingCountdown,
+            hostTouchIdSudoEnabled: false,
+            hasMatchedHost: true,
+            globalBiometricRequired: false
+        )
+        XCTAssertTrue(specA.showCountdownBar)
+        XCTAssertTrue(specA.showCancelCountdownButton)
+        XCTAssertTrue(specA.showSecondaryHandoverButton)
+        XCTAssertFalse(specA.showJit15mButton)
+        XCTAssertFalse(specA.showTouchIdSudoButton)
+        XCTAssertEqual(specA.primaryAction, .approveNow(requiresGlobalBiometric: false))
+
+        // Case B: Prod L2 Ask (non-sudo) -> shows 15m JIT button, NO countdown, NO Touch ID sudo.
+        let prodL2Ask = ExtendedApprovalRecord(
+            id: "vis-2",
+            host_name: "prod-web",
+            command: "systemctl reload nginx",
+            risk: "controlled",
+            reason: "prod L2 ask",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .prod,
+            effect: .ask
+        )
+        let specB = ApprovalHudActionSpec.resolve(
+            record: prodL2Ask,
+            hostTouchIdSudoEnabled: true,
+            hasMatchedHost: true,
+            globalBiometricRequired: false
+        )
+        XCTAssertFalse(specB.showCountdownBar)
+        XCTAssertTrue(specB.showJit15mButton)
+        XCTAssertEqual(specB.jitButtonTitle, "放行 15 分钟(JIT)")
+        XCTAssertFalse(specB.showTouchIdSudoButton)
+        XCTAssertEqual(specB.primaryAction, .approveNow(requiresGlobalBiometric: false))
+
+        // Case C: L3 HighRisk Ask (even if someone forces countdownAuto) -> NEVER shows countdown or JIT.
+        let l3Ask = ExtendedApprovalRecord(
+            id: "vis-3",
+            host_name: "prod-db",
+            command: "reboot",
+            risk: "high_risk",
+            reason: "reboot prod",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .prod,
+            effect: .ask
+        )
+        let specC = ApprovalHudActionSpec.resolve(
+            record: l3Ask,
+            hostTouchIdSudoEnabled: true,
+            hasMatchedHost: true,
+            globalBiometricRequired: true
+        )
+        XCTAssertFalse(specC.showCountdownBar)
+        XCTAssertFalse(specC.showCancelCountdownButton)
+        XCTAssertFalse(specC.showJit15mButton, "L3 HighRisk MUST NEVER display the 15m JIT button")
+        XCTAssertFalse(specC.showTouchIdSudoButton)
+        XCTAssertEqual(specC.primaryAction, .approveNow(requiresGlobalBiometric: true))
+
+        let l3ForcedCountdown = ExtendedApprovalRecord(
+            id: "vis-3b",
+            host_name: "staging-01",
+            command: "mkfs.ext4 /dev/sdb",
+            risk: "high_risk",
+            reason: "format disk",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .staging,
+            effect: .countdownAuto,
+            countdown_secs: 10
+        )
+        let specC2 = ApprovalHudActionSpec.resolve(
+            record: l3ForcedCountdown,
+            hostTouchIdSudoEnabled: false,
+            hasMatchedHost: true,
+            globalBiometricRequired: false
+        )
+        XCTAssertFalse(specC2.showCountdownBar, "L3 HighRisk MUST NEVER display a countdown bar")
+        XCTAssertFalse(specC2.showJit15mButton, "L3 HighRisk MUST NEVER display JIT")
+
+        // Case D: sudo + host Touch ID enabled -> primary action is Touch ID sudo; NEVER countdown or JIT.
+        let sudoTouchId = ExtendedApprovalRecord(
+            id: "vis-4",
+            host_name: "prod-api",
+            command: "sudo systemctl restart nginx",
+            risk: "controlled",
+            reason: "sudo ask",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .prod,
+            effect: .ask,
+            requires_touch_id: true
+        )
+        let specD = ApprovalHudActionSpec.resolve(
+            record: sudoTouchId,
+            hostTouchIdSudoEnabled: true,
+            hasMatchedHost: true,
+            globalBiometricRequired: false
+        )
+        XCTAssertFalse(specD.showCountdownBar, "sudo MUST NEVER display a countdown bar")
+        XCTAssertFalse(specD.showJit15mButton, "sudo MUST NEVER display the 15m JIT button")
+        XCTAssertTrue(specD.showTouchIdSudoButton)
+        XCTAssertEqual(specD.primaryAction, .touchIdSudo)
+        XCTAssertEqual(specD.touchIdPrimaryTitle, "指纹批准执行")
+        XCTAssertTrue(specD.showSecondaryHandoverButton)
+
+        // Case E: sudo + host Touch ID disabled -> NO Touch ID primary button, NO JIT, NO countdown.
+        let specE = ApprovalHudActionSpec.resolve(
+            record: sudoTouchId,
+            hostTouchIdSudoEnabled: false,
+            hasMatchedHost: true,
+            globalBiometricRequired: false
+        )
+        XCTAssertFalse(specE.showCountdownBar)
+        XCTAssertFalse(specE.showJit15mButton)
+        XCTAssertFalse(specE.showTouchIdSudoButton)
+        XCTAssertTrue(specE.showSecondaryHandoverButton)
+
+        // Case F: Hardware L3 HandoverOnly -> primary action is terminal handover, NO JIT/countdown/Touch ID.
+        let hwHandover = ExtendedApprovalRecord(
+            id: "vis-5",
+            host_name: "robot-orin",
+            command: "ros2 launch arm_control move.py",
+            risk: "high_risk",
+            reason: "hardware actuator",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .hardware,
+            effect: .handoverOnly
+        )
+        let specF = ApprovalHudActionSpec.resolve(
+            record: hwHandover,
+            hostTouchIdSudoEnabled: true,
+            hasMatchedHost: true,
+            globalBiometricRequired: false
+        )
+        XCTAssertFalse(specF.showCountdownBar)
+        XCTAssertFalse(specF.showJit15mButton)
+        XCTAssertFalse(specF.showTouchIdSudoButton)
+        XCTAssertEqual(specF.primaryAction, .handoverTerminal)
+        XCTAssertFalse(specF.showSecondaryHandoverButton)
+
+        // Case G: ReadOnly host -> NO countdown, NO JIT, NO Touch ID sudo even when sudo flag is set.
+        let roSudo = ExtendedApprovalRecord(
+            id: "vis-6",
+            host_name: "ro-audit",
+            command: "sudo cat /var/log/audit.log",
+            risk: "controlled",
+            reason: "ro host",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .readOnly,
+            effect: .ask,
+            requires_touch_id: true
+        )
+        let specG = ApprovalHudActionSpec.resolve(
+            record: roSudo,
+            hostTouchIdSudoEnabled: true,
+            hasMatchedHost: true,
+            globalBiometricRequired: false
+        )
+        XCTAssertFalse(specG.showCountdownBar)
+        XCTAssertFalse(specG.showJit15mButton)
+        XCTAssertFalse(specG.showTouchIdSudoButton)
+
+        // Case H: Deny effect -> only reject button visible, primary action is `.none`.
+        let denied = ExtendedApprovalRecord(
+            id: "vis-7",
+            host_name: "prod-01",
+            command: "chmod 777 /etc/shadow",
+            risk: "high_risk",
+            reason: "protected path /etc",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .prod,
+            effect: .deny
+        )
+        let specH = ApprovalHudActionSpec.resolve(
+            record: denied,
+            hostTouchIdSudoEnabled: true,
+            hasMatchedHost: true,
+            globalBiometricRequired: false
+        )
+        XCTAssertFalse(specH.showCountdownBar)
+        XCTAssertFalse(specH.showJit15mButton)
+        XCTAssertFalse(specH.showTouchIdSudoButton)
+        XCTAssertFalse(specH.showSecondaryHandoverButton)
+        XCTAssertTrue(specH.showRejectButton)
+        XCTAssertEqual(specH.primaryAction, .none)
+    }
+
+    // MARK: - 4. Resolver & Real RPC Wiring (Touch ID Sudo + 15m JIT)
+
+    func testResolverAndHudTouchIdSudoAndJitFlowsHitRealRpcAfterAuth() async throws {
+        let store = AppStore()
+        let prodHost = makeHost(id: "host-prod", name: "prod-api")
+        store.hosts = [prodHost]
+        let hostMeta = HostSecurityMetadata(
+            id: "host-prod",
+            tier: .prod,
+            transport_mode: .exec,
+            security_policy: HostSecurityPolicy(touch_id_sudo_enabled: true)
+        )
+        store.securityPolicyState.hostSecurityById["host-prod"] = hostMeta
+
+        let legacySudo = AiApprovalRecord(
+            id: "ap-sudo",
+            host_name: "prod-api",
+            command: "sudo nginx -s reload",
+            risk: "controlled",
+            reason: "reload via sudo",
+            host_cautions: ["Live customer traffic"],
+            source: "mcp",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z"
+        )
+        let resolvedFallback = ApprovalHudResolver.resolveExtendedRecord(
+            from: legacySudo,
+            extendedApprovals: [],
+            hostSecurity: hostMeta
+        )
+        XCTAssertEqual(resolvedFallback.host_tier, .prod)
+        XCTAssertTrue(resolvedFallback.isSudo)
+        XCTAssertTrue(resolvedFallback.requires_touch_id)
+
+        let mockAuth = HudMockTouchIdAuthenticator()
+        store.securityPolicyState.touchIdAuthenticator = mockAuth
+
+        var calls: [(String, [String: Any])] = []
+        store.securityPolicyState.rpcInterceptor = { method, params in
+            calls.append((method, params))
+            switch method {
+            case "approval.approve_sudo_touchid":
+                let payload: [String: Any] = [
+                    "approval": [
+                        "id": params["id"] as? String ?? "",
+                        "host_name": "prod-api",
+                        "command": "sudo nginx -s reload",
+                        "risk": "controlled",
+                        "reason": "reload via sudo",
+                        "state": "approved",
+                        "created_at": "2026-12-22T08:00:00Z",
+                        "host_tier": "prod",
+                        "effect": "ask",
+                        "requires_touch_id": true
+                    ],
+                    "touch_id_verified": true
+                ]
+                return try JSONSerialization.data(withJSONObject: payload)
+            case "approval.decide_with_jit":
+                let payload: [String: Any] = [
+                    "approval": [
+                        "id": params["id"] as? String ?? "",
+                        "host_name": "prod-api",
+                        "command": "systemctl reload nginx",
+                        "risk": "controlled",
+                        "reason": "reload",
+                        "state": "approved",
+                        "created_at": "2026-12-22T08:00:00Z",
+                        "host_tier": "prod",
+                        "effect": "ask"
+                    ],
+                    "jit_grant": [
+                        "id": "jit-15m",
+                        "scope": ["type": "host", "host": "prod-api"],
+                        "max_risk": "controlled",
+                        "allowed_paths": [],
+                        "created_at": "2026-12-22T08:00:00Z",
+                        "expires_at": "2099-01-01T00:15:00Z",
+                        "max_writes_per_min": 12
+                    ]
+                ]
+                return try JSONSerialization.data(withJSONObject: payload)
+            default:
+                throw DaemonError.rpcError(code: "unexpected", message: method)
+            }
+        }
+
+        // Touch ID cancelled -> 0 RPCs dispatched.
+        mockAuth.nextResult = .cancelled
+        let cancelled = await store.approveSudoWithTouchId(resolvedFallback)
+        XCTAssertEqual(cancelled, .authFailed(.cancelled))
+        XCTAssertEqual(mockAuth.callCount, 1)
+        XCTAssertTrue(calls.isEmpty)
+
+        // Touch ID authenticated -> dispatches `approval.approve_sudo_touchid`.
+        mockAuth.nextResult = .authenticated(method: .biometrics)
+        let approved = await store.approveSudoWithTouchId(resolvedFallback)
+        guard case .approved(let sudoResp) = approved else {
+            return XCTFail("Expected .approved, got \(approved)")
+        }
+        XCTAssertTrue(sudoResp.touch_id_verified)
+        XCTAssertEqual(mockAuth.callCount, 2)
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls[0].0, "approval.approve_sudo_touchid")
+        XCTAssertEqual(calls[0].1["touch_id_verified"] as? Bool, true)
+
+        // L2 Ask -> 15m JIT dispatches `approval.decide_with_jit` with ttl_secs=900.
+        let l2Ask = ExtendedApprovalRecord(
+            id: "ap-l2",
+            host_name: "prod-api",
+            command: "systemctl reload nginx",
+            risk: "controlled",
+            reason: "reload",
+            state: "pending",
+            created_at: "2026-12-22T08:00:00Z",
+            host_tier: .prod,
+            effect: .ask
+        )
+        let jitRes = try await store.decideApprovalWithJit(l2Ask, ttlSecs: JitGrantModel.defaultTtlSecs)
+        XCTAssertEqual(jitRes.jit_grant?.id, "jit-15m")
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls[1].0, "approval.decide_with_jit")
+        XCTAssertEqual(calls[1].1["ttl_secs"] as? Int, 900)
+        XCTAssertEqual(store.securityPolicyState.activeJitGrants.count, 1)
+    }
+
+    // MARK: - 5. 2FA / OTP KBI Form Validation & `kbi.respond` Submission
+
+    func testKbiChallengeFormValidationRedactionAndRespondRpc() async throws {
+        let now = try XCTUnwrap(SecurityPolicyDateParser.parse("2026-12-22T08:00:30Z"))
+        let afterExpiry = try XCTUnwrap(SecurityPolicyDateParser.parse("2026-12-22T08:03:00Z"))
+
+        let challenge = KbiChallengeModel(
+            challenge_id: "kbi-2fa-1",
+            host_name: "bastion-prod",
+            username: "ops",
+            name: "Duo / TOTP Verification",
+            instructions: "Enter your authenticator code and PIN.",
+            prompts: [
+                KbiPromptModel(prompt: "Verification code: ", echo: true),
+                KbiPromptModel(prompt: "Hardware PIN:", echo: false)
+            ],
+            created_at: "2026-12-22T08:00:00Z",
+            expires_at: "2026-12-22T08:02:00Z"
+        )
+
+        var form = KbiChallengeFormState(challenge: challenge)
+        XCTAssertEqual(form.remainingSeconds(now: now), 90)
+        XCTAssertFalse(form.canSubmit(now: now))
+        XCTAssertEqual(
+            form.validate(now: now),
+            .missingAnswer(promptIndex: 0, promptLabel: "Verification code")
+        )
+
+        // Whitespace-only input must still fail validation.
+        form.answers[0] = "   \n "
+        XCTAssertEqual(
+            form.validate(now: now),
+            .missingAnswer(promptIndex: 0, promptLabel: "Verification code")
+        )
+
+        // First prompt filled, second missing -> flags index 1.
+        form.answers[0] = "482910\n"
+        XCTAssertEqual(
+            form.validate(now: now),
+            .missingAnswer(promptIndex: 1, promptLabel: "Hardware PIN")
+        )
+
+        // Both filled -> valid before expiry, blocked after expiry.
+        form.answers[1] = "994422"
+        XCTAssertNil(form.validate(now: now))
+        XCTAssertTrue(form.canSubmit(now: now))
+        XCTAssertEqual(form.validate(now: afterExpiry), .expired)
+        XCTAssertFalse(form.canSubmit(now: afterExpiry))
+
+        // Secret answers must NEVER leak into string descriptions.
+        XCTAssertFalse(form.description.contains("482910"))
+        XCTAssertFalse(form.description.contains("994422"))
+        let reply = form.buildReply(cancelled: false)
+        XCTAssertEqual(reply.responses, ["482910", "994422"])
+        XCTAssertFalse(reply.description.contains("994422"))
+
+        // Empty-prompt informational KBI challenge is valid without answers until expiry.
+        let infoOnly = KbiChallengeModel(
+            challenge_id: "kbi-info",
+            host_name: "bastion-prod",
+            username: "ops",
+            name: "Notice",
+            instructions: "Tap YubiKey and press continue",
+            prompts: [],
+            created_at: "2026-12-22T08:00:00Z",
+            expires_at: "2026-12-22T08:02:00Z"
+        )
+        let infoForm = KbiChallengeFormState(challenge: infoOnly)
+        XCTAssertNil(infoForm.validate(now: now))
+        XCTAssertEqual(infoForm.validate(now: afterExpiry), .expired)
+
+        // Submit through AppStore -> hits real `kbi.respond` RPC and clears pending queue.
+        let store = AppStore()
+        store.securityPolicyState.pendingKbiChallenges = [challenge]
+        var capturedMethod: String?
+        var capturedParams: [String: Any]?
+        store.securityPolicyState.rpcInterceptor = { method, params in
+            capturedMethod = method
+            capturedParams = params
+            let resp: [String: Any] = [
+                "ok": true,
+                "accepted": true,
+                "cancelled": params["cancelled"] as? Bool ?? false,
+                "challenge_id": params["challenge_id"] as? String ?? ""
+            ]
+            return try JSONSerialization.data(withJSONObject: resp)
+        }
+
+        let res = try await store.respondToKbiChallenge(
+            challengeId: reply.challenge_id,
+            responses: reply.responses,
+            cancelled: false
+        )
+        XCTAssertTrue(res.ok)
+        XCTAssertFalse(res.cancelled)
+        XCTAssertEqual(capturedMethod, "kbi.respond")
+        XCTAssertEqual(capturedParams?["challenge_id"] as? String, "kbi-2fa-1")
+        XCTAssertEqual(capturedParams?["responses"] as? [String], ["482910", "994422"])
+        XCTAssertEqual(capturedParams?["cancelled"] as? Bool, false)
+        XCTAssertTrue(store.securityPolicyState.pendingKbiChallenges.isEmpty)
+
+        form.wipeSecrets()
+        XCTAssertEqual(form.answers, ["", ""])
+    }
+
+    // MARK: - 6. Headless KBI Scheduling via AiApprovalWindowController
+
+    func testWindowControllerSchedulesKbiChallengesWithoutMainWindow() throws {
+        let now = try XCTUnwrap(SecurityPolicyDateParser.parse("2026-12-22T08:00:30Z"))
+        let store = AppStore()
+        store.securityPolicyState.isAgentOnlyMode = true
+        XCTAssertNil(store.activeApproval)
+
+        let expiredChallenge = KbiChallengeModel(
+            challenge_id: "kbi-expired",
+            host_name: "bastion-old",
+            created_at: "2026-12-22T07:55:00Z",
+            expires_at: "2026-12-22T07:59:00Z"
+        )
+        let firstLive = KbiChallengeModel(
+            challenge_id: "kbi-live-1",
+            host_name: "bastion-a",
+            username: "ops",
+            prompts: [KbiPromptModel(prompt: "OTP:", echo: false)],
+            created_at: "2026-12-22T08:00:00Z",
+            expires_at: "2026-12-22T08:02:00Z"
+        )
+        let secondLive = KbiChallengeModel(
+            challenge_id: "kbi-live-2",
+            host_name: "bastion-b",
+            username: "admin",
+            prompts: [KbiPromptModel(prompt: "Token:", echo: false)],
+            created_at: "2026-12-22T08:00:10Z",
+            expires_at: "2026-12-22T08:02:30Z"
+        )
+
+        store.securityPolicyState.pendingKbiChallenges = [expiredChallenge, firstLive, secondLive]
+
+        let controller = AiApprovalWindowController.shared
+        controller.syncKbiQueue(store: store, forceFront: true, now: now)
+        XCTAssertEqual(controller.activeKbiChallenge?.challenge_id, "kbi-live-1")
+        XCTAssertEqual(controller.presentationState.activeKbiChallengeId, "kbi-live-1")
+
+        // Dismissing first temporarily advances to second live challenge on next queue sync.
+        controller.dismissActiveKbiTemporarily()
+        XCTAssertNil(controller.activeKbiChallenge)
+        controller.syncKbiQueue(store: store, forceFront: false, now: now)
+        XCTAssertEqual(controller.activeKbiChallenge?.challenge_id, "kbi-live-2")
+
+        // Clearing pending challenges hides the KBI HUD cleanly and prunes dismissed IDs.
+        store.securityPolicyState.pendingKbiChallenges = []
+        controller.syncKbiQueue(store: store, forceFront: false, now: now)
+        XCTAssertNil(controller.activeKbiChallenge)
+        XCTAssertTrue(controller.presentationState.dismissedKbiIds.isEmpty)
+
+        // Reactive Combine observer automatically surfaces a newly arriving KBI challenge in headless mode.
+        let reactiveChallenge = KbiChallengeModel(
+            challenge_id: "kbi-reactive-1",
+            host_name: "bastion-reactive",
+            username: "ops",
+            prompts: [KbiPromptModel(prompt: "2FA Code:", echo: false)],
+            created_at: "2026-12-22T08:00:00Z",
+            expires_at: "2099-01-01T00:05:00Z"
+        )
+        store.securityPolicyState.pendingKbiChallenges = [reactiveChallenge]
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(controller.activeKbiChallenge?.challenge_id, "kbi-reactive-1")
+
+        // Verify FloatingHudPanelPolicy key-window semantics for headless 2FA input vs non-activating approval card.
+        XCTAssertFalse(FloatingHudPanelPolicy.approvalCard.canBecomeKey)
+        XCTAssertFalse(FloatingHudPanelPolicy.approvalCard.canBecomeMain)
+        XCTAssertTrue(FloatingHudPanelPolicy.approvalCard.becomesKeyOnlyIfNeeded)
+
+        XCTAssertTrue(FloatingHudPanelPolicy.kbiChallenge.canBecomeKey)
+        XCTAssertFalse(FloatingHudPanelPolicy.kbiChallenge.canBecomeMain)
+        XCTAssertFalse(FloatingHudPanelPolicy.kbiChallenge.becomesKeyOnlyIfNeeded)
+    }
+}
