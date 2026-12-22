@@ -2,21 +2,16 @@ use std::fmt;
 use std::future::Future;
 
 use portico_protocol::Host;
+use rand::RngCore;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::vault::SudoPassword;
 use crate::{CoreError, CoreResult};
 
-mod rewrite;
-#[cfg(test)]
-mod tests;
-
-pub use rewrite::{
-    SudoPreparedCommand, build_stdin_sudo_command, command_requires_sudo, generate_sudo_nonce,
-    prepare_sudo_command, rewrite_sudo_command_with_nonce, strip_leading_sudo,
-    validate_prompt_nonce,
-};
+const SUDO_NONCE_PREFIX: &str = "__PORTICO_SUDO_PROMPT_";
+const SUDO_NONCE_SUFFIX: &str = "__:";
+const SUDO_NONCE_BYTES: usize = 16;
 
 /// How a `sudo` command may be elevated for a given host.
 /// Invariant: Neither mode permits silent or countdown auto-approval.
@@ -26,6 +21,15 @@ pub enum SudoElevationMode {
     HandoverOnly,
     /// Allow Touch ID-gated elevation on macOS using Portico's secure stdin pipe (`sudo -S -p <nonce>`).
     TouchIdPipe,
+}
+
+/// Result of safely rewriting a remote command to use `sudo -S -p '<random_nonce>'`.
+/// Invariant: Never holds or embeds any password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SudoPreparedCommand {
+    pub original_command: String,
+    pub rewritten_command: String,
+    pub prompt_nonce: String,
 }
 
 /// Identifies which SSH output stream produced a chunk during `sudo -S` execution.
@@ -38,28 +42,18 @@ pub enum SudoStreamKind {
 /// Lifecycle state of [`SudoStdinResponder`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SudoResponderState {
-    /// Armed with an in-memory password waiting for the exact random prompt nonce.
     Armed,
-    /// Password has been emitted once and immediately zeroized from responder memory.
     InjectedOnce,
-    /// A repeat prompt nonce arrived after injection and was blocked.
     BlockedRepeatPrompt,
-    /// Explicitly disarmed before any injection; password memory has been zeroized.
     Disarmed,
 }
 
 /// Output of feeding one stdout/stderr chunk into [`SudoStdinResponder`].
-///
 /// `Debug` intentionally redacts `stdin_payload` so passwords can never appear in logs.
 pub struct SudoChunkOutcome {
-    /// Sanitized stream bytes with any prompt nonce stripped.
     pub cleaned_output: Vec<u8>,
-    /// One-shot stdin write buffer (`<password>\n`), wrapped in `Zeroizing`.
-    /// Guaranteed `Some` at most once across the lifetime of the responder.
     pub stdin_payload: Option<Zeroizing<Vec<u8>>>,
-    /// True when one or more additional nonce prompts appeared after password consumption.
     pub repeat_prompt_blocked: bool,
-    /// Total number of exact nonce prompt matches observed in this chunk.
     pub prompts_matched: usize,
 }
 
@@ -82,6 +76,132 @@ pub struct SudoSanitizedOutput {
     pub stderr: String,
     pub password_injected: bool,
     pub repeat_prompt_blocked: bool,
+}
+
+/// Generates a fresh cryptographically random 128-bit prompt sentinel for `sudo -S -p`.
+pub fn generate_sudo_nonce() -> String {
+    let mut bytes = [0u8; SUDO_NONCE_BYTES];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let mut out = String::with_capacity(
+        SUDO_NONCE_PREFIX.len() + SUDO_NONCE_BYTES * 2 + SUDO_NONCE_SUFFIX.len(),
+    );
+    out.push_str(SUDO_NONCE_PREFIX);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out.push_str(SUDO_NONCE_SUFFIX);
+    out
+}
+
+/// Validates that a prompt nonce is non-empty and safe to embed inside POSIX single quotes.
+pub fn validate_prompt_nonce(nonce: &str) -> CoreResult<()> {
+    if nonce.is_empty() || nonce.len() > 256 {
+        return Err(CoreError::InvalidInput(
+            "sudo prompt nonce must be between 1 and 256 bytes".into(),
+        ));
+    }
+    let safe = nonce
+        .bytes()
+        .all(|b| (0x21..=0x7e).contains(&b) && !matches!(b, b'\'' | b'"' | b'\\' | b'`' | b'$'));
+    if !safe {
+        return Err(CoreError::InvalidInput(
+            "sudo prompt nonce contains unsafe characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Returns true when any command segment invokes privilege escalation (`sudo`, `su`, `doas`, `pkexec`).
+pub fn command_requires_sudo(command: &str) -> bool {
+    for seg in split_segments_with_spans(command) {
+        let slice = &command[seg.start..seg.end];
+        let first = slice
+            .split_whitespace()
+            .find(|tok| !is_env_assignment(tok))
+            .unwrap_or("");
+        let cleaned = first.trim_matches(['\'', '"']);
+        let base = cleaned.rsplit('/').next().unwrap_or(cleaned);
+        if matches!(
+            base.to_ascii_lowercase().as_str(),
+            "sudo" | "su" | "doas" | "pkexec"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns the command following a leading `sudo` invocation, if any.
+pub fn strip_leading_sudo(command: &str) -> Option<&str> {
+    let trimmed = command.trim_start();
+    let rest = trimmed
+        .strip_prefix("sudo")
+        .or_else(|| trimmed.strip_prefix("/usr/bin/sudo"))?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let after = rest.trim_start();
+    if after.is_empty() { None } else { Some(after) }
+}
+
+/// Rewrites a leading `sudo ...` command to read its password strictly from stdin with an empty
+/// prompt (`sudo -S -p '' ...`). Passwords must NEVER be embedded in command arguments or logs.
+pub fn build_stdin_sudo_command(command: &str) -> String {
+    match strip_leading_sudo(command) {
+        Some(rest) => format!("sudo -S -p '' {rest}"),
+        None => command.to_string(),
+    }
+}
+
+/// Prepares a remote command for controlled `sudo -S -p '<random_nonce>'` execution.
+pub fn prepare_sudo_command(command: &str) -> CoreResult<SudoPreparedCommand> {
+    let nonce = generate_sudo_nonce();
+    rewrite_sudo_command_with_nonce(command, &nonce)
+}
+
+/// Rewrites `sudo` invocations in `command` to enforce `sudo -S -p '<nonce>'`, stripping any
+/// conflicting `-S`/`--stdin`/`-p`/`--prompt` flags while preserving target command flags and quotes.
+/// Rejects commands without `sudo`, piped `... | sudo ...`, or bare `sudo` without target/action.
+pub fn rewrite_sudo_command_with_nonce(
+    command: &str,
+    prompt_nonce: &str,
+) -> CoreResult<SudoPreparedCommand> {
+    validate_prompt_nonce(prompt_nonce)?;
+    let segments = split_segments_with_spans(command);
+    if segments.is_empty() {
+        return Err(CoreError::InvalidInput("command cannot be empty".into()));
+    }
+
+    let mut rewritten = String::with_capacity(command.len() + prompt_nonce.len() + 16);
+    let mut cursor = 0usize;
+    let mut sudo_rewritten_count = 0usize;
+
+    for seg in segments {
+        rewritten.push_str(&command[cursor..seg.start]);
+        let seg_slice = &command[seg.start..seg.end];
+        if let Some(rewritten_seg) =
+            rewrite_segment_if_sudo(seg_slice, seg.preceded_by_pipe, prompt_nonce)?
+        {
+            rewritten.push_str(&rewritten_seg);
+            sudo_rewritten_count += 1;
+        } else {
+            rewritten.push_str(seg_slice);
+        }
+        cursor = seg.end;
+    }
+    rewritten.push_str(&command[cursor..]);
+
+    if sudo_rewritten_count == 0 {
+        return Err(CoreError::InvalidInput(
+            "command does not contain a supported sudo invocation".into(),
+        ));
+    }
+    Ok(SudoPreparedCommand {
+        original_command: command.to_string(),
+        rewritten_command: rewritten,
+        prompt_nonce: prompt_nonce.to_string(),
+    })
 }
 
 /// Removes any accidental occurrence of a secret password from output/error strings before logging.
@@ -147,14 +267,8 @@ pub fn can_use_touch_id_sudo_pipe(
 }
 
 /// Streaming responder for controlled `sudo -S -p '<random_nonce>'` execution.
-///
-/// Security invariants:
-/// - Monitors both `stdout` and `stderr` across arbitrary chunk boundaries for exact `prompt_nonce`.
-/// - Emits `<password>\n` AT MOST ONCE upon exact nonce match, then immediately zeroizes and drops
-///   its in-memory password buffer.
-/// - Blocks any second or subsequent prompt nonce without ever re-injecting.
-/// - Strips prompt nonce fragments cleanly from streaming output chunks.
-/// - Zeroizes any unused password on `disarm()` or `Drop`.
+/// Monitors stdout/stderr across chunk boundaries, emits `<password>\n` at most once on exact nonce
+/// match, immediately zeroizes its in-memory password buffer, and blocks repeat prompt injections.
 #[derive(ZeroizeOnDrop)]
 pub struct SudoStdinResponder {
     #[zeroize(skip)]
@@ -173,7 +287,6 @@ pub struct SudoStdinResponder {
 }
 
 impl SudoStdinResponder {
-    /// Creates an armed streaming responder for `prompt_nonce` and `password`.
     pub fn new(prompt_nonce: impl Into<String>, password: SudoPassword) -> CoreResult<Self> {
         let prompt_nonce = prompt_nonce.into();
         validate_prompt_nonce(&prompt_nonce)?;
@@ -193,22 +306,18 @@ impl SudoStdinResponder {
         })
     }
 
-    /// Returns the current lifecycle state of this responder.
     pub fn state(&self) -> SudoResponderState {
         self.state
     }
 
-    /// Returns true while the password is still resident in memory awaiting the first nonce prompt.
     pub fn has_secret_in_memory(&self) -> bool {
         self.secret.is_some()
     }
 
-    /// Number of times the password payload was emitted (always 0 or 1).
     pub fn injection_count(&self) -> usize {
         self.injection_count
     }
 
-    /// Number of repeat nonce prompts blocked after password consumption or disarm.
     pub fn blocked_repeat_count(&self) -> usize {
         self.blocked_repeat_count
     }
@@ -223,36 +332,31 @@ impl SudoStdinResponder {
         }
     }
 
-    /// Feeds one raw chunk from `stdout` or `stderr`, stripping prompt nonces and emitting the
-    /// one-shot `Zeroizing<Vec<u8>>` stdin payload on the first exact nonce match.
+    /// Feeds one raw stdout/stderr chunk, stripping prompt nonces and emitting the one-shot
+    /// `Zeroizing<Vec<u8>>` stdin payload on the first exact nonce match.
     pub fn feed_chunk(&mut self, stream: SudoStreamKind, chunk: &[u8]) -> SudoChunkOutcome {
         let cleaner = match stream {
             SudoStreamKind::Stdout => &mut self.stdout_cleaner,
             SudoStreamKind::Stderr => &mut self.stderr_cleaner,
         };
         let (cleaned_output, prompts_matched) = cleaner.process_chunk(chunk, &self.prompt_nonce);
-
         let mut stdin_payload = None;
         let mut repeat_prompt_blocked = false;
 
         for _ in 0..prompts_matched {
-            if self.state == SudoResponderState::Armed {
-                if let Some(secret) = self.secret.take() {
-                    let mut raw_pw = secret.into_zeroizing();
-                    let mut payload = Zeroizing::new(Vec::with_capacity(raw_pw.len() + 1));
-                    payload.extend_from_slice(raw_pw.as_bytes());
-                    payload.push(b'\n');
-                    raw_pw.zeroize();
-                    drop(raw_pw);
+            if self.state == SudoResponderState::Armed
+                && let Some(secret) = self.secret.take()
+            {
+                let mut raw_pw = secret.into_zeroizing();
+                let mut payload = Zeroizing::new(Vec::with_capacity(raw_pw.len() + 1));
+                payload.extend_from_slice(raw_pw.as_bytes());
+                payload.push(b'\n');
+                raw_pw.zeroize();
+                drop(raw_pw);
 
-                    self.state = SudoResponderState::InjectedOnce;
-                    self.injection_count += 1;
-                    stdin_payload = Some(payload);
-                } else {
-                    self.state = SudoResponderState::BlockedRepeatPrompt;
-                    self.blocked_repeat_count += 1;
-                    repeat_prompt_blocked = true;
-                }
+                self.state = SudoResponderState::InjectedOnce;
+                self.injection_count += 1;
+                stdin_payload = Some(payload);
             } else {
                 self.state = SudoResponderState::BlockedRepeatPrompt;
                 self.blocked_repeat_count += 1;
@@ -268,17 +372,13 @@ impl SudoStdinResponder {
         }
     }
 
-    /// Flushes any non-matching trailing prefix bytes buffered at EOF for `(stdout, stderr)`
-    /// and guarantees any unused secret is zeroized immediately.
+    /// Flushes non-matching buffered tails at EOF for `(stdout, stderr)` and zeroizes any unused secret.
     pub fn finish(&mut self) -> (Vec<u8>, Vec<u8>) {
         self.disarm();
-        let stdout_tail = self.stdout_cleaner.finish();
-        let stderr_tail = self.stderr_cleaner.finish();
-        (stdout_tail, stderr_tail)
+        (self.stdout_cleaner.finish(), self.stderr_cleaner.finish())
     }
 
-    /// Finishes both streams (flushing non-matching EOF tails and zeroizing any unused secret)
-    /// and produces a secret-free [`SudoSanitizedOutput`] from accumulated cleaned buffers.
+    /// Finishes both streams and builds a secret-free [`SudoSanitizedOutput`].
     pub fn finalize_output(
         &mut self,
         mut cleaned_stdout: Vec<u8>,
@@ -307,15 +407,11 @@ impl fmt::Debug for SudoStdinResponder {
     }
 }
 
-/// Writes a one-shot stdin payload to an `AsyncWrite` sink, flushes it, and immediately zeroizes
-/// the memory buffer regardless of whether the write succeeded or failed.
-pub async fn write_stdin_payload_and_zeroize<W>(
+/// Writes a one-shot stdin payload to an `AsyncWrite` sink, flushes, and zeroizes immediately.
+pub async fn write_stdin_payload_and_zeroize<W: AsyncWrite + Unpin>(
     writer: &mut W,
     mut payload: Zeroizing<Vec<u8>>,
-) -> CoreResult<()>
-where
-    W: AsyncWrite + Unpin,
-{
+) -> CoreResult<()> {
     let write_res = writer.write_all(payload.as_slice()).await;
     let flush_res = if write_res.is_ok() {
         writer.flush().await
@@ -329,7 +425,7 @@ where
     Ok(())
 }
 
-/// Delivers a one-shot stdin payload via an async callback (such as `russh::Channel::data`),
+/// Delivers a one-shot stdin payload via an async callback (e.g. `russh::Channel::data`),
 /// immediately zeroizing the byte buffer on both success and failure paths.
 pub async fn deliver_stdin_payload_and_zeroize<F, Fut, E>(
     mut payload: Zeroizing<Vec<u8>>,
@@ -345,7 +441,6 @@ where
     res
 }
 
-/// Streaming prompt-nonce stripper that handles arbitrary chunk splits and standalone prompt lines.
 #[derive(Default)]
 struct StreamCleaner {
     pending: Vec<u8>,
@@ -368,7 +463,6 @@ impl StreamCleaner {
         if nonce.is_empty() {
             return (chunk.to_vec(), 0);
         }
-
         let mut buf = std::mem::take(&mut self.pending);
         buf.extend_from_slice(chunk);
 
@@ -388,7 +482,6 @@ impl StreamCleaner {
                 out.push(b'\r');
                 self.at_line_start = false;
             }
-
             if self.swallow_line_break_after_bol_nonce {
                 if buf[i] == b'\n' {
                     i += 1;
@@ -428,13 +521,10 @@ impl StreamCleaner {
                 }
             } else {
                 let max_hold = rem.len().min(nonce.len().saturating_sub(1));
-                let mut hold = 0usize;
-                for len in (1..=max_hold).rev() {
-                    if rem[rem.len() - len..] == nonce[..len] {
-                        hold = len;
-                        break;
-                    }
-                }
+                let hold = (1..=max_hold)
+                    .rev()
+                    .find(|&len| rem[rem.len() - len..] == nonce[..len])
+                    .unwrap_or(0);
                 let emit_end = rem.len() - hold;
                 if emit_end > 0 {
                     let safe = &rem[..emit_end];
@@ -445,7 +535,6 @@ impl StreamCleaner {
                 break;
             }
         }
-
         (out, matches)
     }
 
@@ -468,7 +557,529 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || needle.len() > haystack.len() {
         return None;
     }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SegmentSpan {
+    start: usize,
+    end: usize,
+    preceded_by_pipe: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TokenSpan {
+    start: usize,
+    end: usize,
+}
+
+fn split_segments_with_spans(cmd: &str) -> Vec<SegmentSpan> {
+    let bytes = cmd.as_bytes();
+    let mut out = Vec::new();
+    let (mut seg_start, mut preceded_by_pipe) = (0usize, false);
+    let (mut in_single, mut in_double, mut escaped) = (false, false, false);
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' && !in_single {
+            escaped = true;
+        } else if b == b'\'' && !in_double {
+            in_single = !in_single;
+        } else if b == b'"' && !in_single {
+            in_double = !in_double;
+        } else if !in_single && !in_double {
+            let (sep_len, next_pipe) = match b {
+                b'|' if i + 1 < bytes.len() && bytes[i + 1] == b'|' => (2, false),
+                b'|' => (1, true),
+                b'&' if i + 1 < bytes.len() && bytes[i + 1] == b'&' => (2, false),
+                b'&' | b';' | b'\n' => (1, false),
+                _ => (0, false),
+            };
+            if sep_len > 0 {
+                if !cmd[seg_start..i].trim().is_empty() {
+                    out.push(SegmentSpan { start: seg_start, end: i, preceded_by_pipe });
+                }
+                i += sep_len;
+                seg_start = i;
+                preceded_by_pipe = next_pipe;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if seg_start < cmd.len() && !cmd[seg_start..].trim().is_empty() {
+        out.push(SegmentSpan { start: seg_start, end: cmd.len(), preceded_by_pipe });
+    }
+    out
+}
+
+fn scan_shell_tokens(segment: &str) -> Vec<TokenSpan> {
+    let bytes = segment.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        let (mut in_single, mut in_double, mut escaped) = (false, false, false);
+        while i < bytes.len() {
+            let b = bytes[i];
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' && !in_single {
+                escaped = true;
+            } else if b == b'\'' && !in_double {
+                in_single = !in_single;
+            } else if b == b'"' && !in_single {
+                in_double = !in_double;
+            } else if !in_single && !in_double && b.is_ascii_whitespace() {
+                break;
+            }
+            i += 1;
+        }
+        tokens.push(TokenSpan { start, end: i });
+    }
+    tokens
+}
+
+fn rewrite_segment_if_sudo(
+    segment: &str,
+    preceded_by_pipe: bool,
+    prompt_nonce: &str,
+) -> CoreResult<Option<String>> {
+    let tokens = scan_shell_tokens(segment);
+    let Some(cmd_idx) = tokens
+        .iter()
+        .position(|t| !is_env_assignment(&segment[t.start..t.end]))
+    else {
+        return Ok(None);
+    };
+
+    let cmd_tok = tokens[cmd_idx];
+    let cmd_cleaned = segment[cmd_tok.start..cmd_tok.end].trim_matches(['\'', '"']);
+    let cmd_base = cmd_cleaned.rsplit('/').next().unwrap_or(cmd_cleaned);
+    if !cmd_base.eq_ignore_ascii_case("sudo") {
+        return Ok(None);
+    }
+    if preceded_by_pipe {
+        return Err(CoreError::InvalidInput(
+            "cannot inject sudo -S password when sudo stdin is piped; use interactive handover"
+                .into(),
+        ));
+    }
+
+    let mut kept_sudo_flags: Vec<String> = Vec::new();
+    let mut remainder_start: Option<usize> = None;
+    let mut has_sudo_action_flag = false;
+    let mut idx = cmd_idx + 1;
+
+    while idx < tokens.len() {
+        let span = tokens[idx];
+        let tok = &segment[span.start..span.end];
+        if tok == "--" || (!is_env_assignment(tok) && (!tok.starts_with('-') || tok == "-")) {
+            remainder_start = Some(span.start);
+            break;
+        }
+        if is_env_assignment(tok) {
+            kept_sudo_flags.push(tok.to_string());
+            idx += 1;
+            continue;
+        }
+        if tok.starts_with("--") {
+            if tok == "--stdin" || tok.starts_with("--prompt=") {
+                idx += 1;
+                continue;
+            }
+            if tok == "--prompt" {
+                idx += 2;
+                continue;
+            }
+            if matches!(tok, "--validate" | "--list" | "--shell" | "--login") {
+                has_sudo_action_flag = true;
+            }
+            kept_sudo_flags.push(tok.to_string());
+            if sudo_long_flag_takes_value(tok) && idx + 1 < tokens.len() {
+                idx += 1;
+                kept_sudo_flags.push(segment[tokens[idx].start..tokens[idx].end].to_string());
+            }
+            idx += 1;
+            continue;
+        }
+
+        let flags_body = &tok[1..];
+        let mut kept_cluster = String::new();
+        let (mut skip_next, mut keep_next_val) = (false, false);
+        for (pos, ch) in flags_body.char_indices() {
+            match ch {
+                'S' => {}
+                'p' => {
+                    if pos + ch.len_utf8() >= flags_body.len() {
+                        skip_next = true;
+                    }
+                    break;
+                }
+                c if sudo_short_flag_takes_value(c) => {
+                    kept_cluster.push(c);
+                    let rest = pos + ch.len_utf8();
+                    if rest < flags_body.len() {
+                        kept_cluster.push_str(&flags_body[rest..]);
+                    } else {
+                        keep_next_val = true;
+                    }
+                    break;
+                }
+                c => {
+                    if matches!(c, 'v' | 'l' | 's' | 'i') {
+                        has_sudo_action_flag = true;
+                    }
+                    kept_cluster.push(c);
+                }
+            }
+        }
+        if !kept_cluster.is_empty() {
+            kept_sudo_flags.push(format!("-{kept_cluster}"));
+        }
+        if keep_next_val && idx + 1 < tokens.len() {
+            idx += 1;
+            kept_sudo_flags.push(segment[tokens[idx].start..tokens[idx].end].to_string());
+        } else if skip_next && idx + 1 < tokens.len() {
+            idx += 1;
+        }
+        idx += 1;
+    }
+
+    if remainder_start.is_none() && !has_sudo_action_flag {
+        return Err(CoreError::InvalidInput(
+            "sudo command is missing a target command or action flag".into(),
+        ));
+    }
+
+    let mut out = String::with_capacity(segment.len() + prompt_nonce.len() + 16);
+    out.push_str(&segment[..cmd_tok.end]);
+    out.push_str(" -S -p '");
+    out.push_str(prompt_nonce);
+    out.push('\'');
+    for flag in &kept_sudo_flags {
+        out.push(' ');
+        out.push_str(flag);
+    }
+    if let Some(rem) = remainder_start {
+        out.push(' ');
+        out.push_str(&segment[rem..]);
+    } else if let Some(last) = tokens.last()
+        && last.end < segment.len()
+    {
+        out.push_str(&segment[last.end..]);
+    }
+    Ok(Some(out))
+}
+
+fn sudo_short_flag_takes_value(ch: char) -> bool {
+    matches!(ch, 'C' | 'D' | 'R' | 'T' | 'U' | 'a' | 'c' | 'g' | 'h' | 'r' | 't' | 'u')
+}
+
+fn sudo_long_flag_takes_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--close-from" | "--chdir" | "--chroot" | "--command-timeout" | "--other-user"
+            | "--login-class" | "--auth-type" | "--group" | "--host" | "--role" | "--type"
+            | "--user"
+    )
+}
+
+fn is_env_assignment(token: &str) -> bool {
+    token
+        .split_once('=')
+        .is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use portico_protocol::{
+        AuthRef, Endpoint, Host, HostProfile, HostSecurityPolicy, HostTier, ProbePolicy,
+        TransportMode,
+    };
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn sample_host(touch_id_sudo_enabled: bool) -> Host {
+        let now = Utc::now();
+        Host {
+            id: Uuid::new_v4(),
+            name: "prod-web".into(),
+            alias: None,
+            group: None,
+            tags: Vec::new(),
+            profile: HostProfile::default(),
+            endpoints: vec![Endpoint::new("LAN", "10.0.0.5", 22, 0)],
+            username: "ops".into(),
+            auth: AuthRef::AgentOrDefault,
+            proxy_jump: None,
+            fingerprint: None,
+            probe_policy: ProbePolicy::default(),
+            tier: HostTier::Prod,
+            transport_mode: TransportMode::Exec,
+            security_policy: HostSecurityPolicy {
+                touch_id_sudo_enabled,
+                ..HostSecurityPolicy::default()
+            },
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn detects_sudo_and_privilege_escalation_without_false_positives() {
+        assert!(command_requires_sudo("sudo systemctl restart nginx"));
+        assert!(command_requires_sudo("DEBIAN_FRONTEND=noninteractive /usr/bin/sudo apt update"));
+        assert!(command_requires_sudo("ls -la && doas rcctl restart httpd"));
+        assert!(command_requires_sudo("echo ok; su - root"));
+        assert!(!command_requires_sudo("echo sudo_is_an_argument"));
+        assert!(!command_requires_sudo("grep sudo /var/log/auth.log"));
+    }
+
+    #[test]
+    fn rewrites_sudo_for_stdin_pipe_and_redacts_secret() {
+        assert_eq!(
+            build_stdin_sudo_command("sudo systemctl restart nginx"),
+            "sudo -S -p '' systemctl restart nginx"
+        );
+        assert_eq!(
+            redact_sensitive_text("sorry, super-secret-pw failed", "super-secret-pw"),
+            "sorry, [REDACTED] failed"
+        );
+    }
+
+    #[test]
+    fn rewrites_sudo_command_with_random_nonce_and_preserves_target_flags_and_quotes() {
+        let nonce = "__PORTICO_SUDO_PROMPT_0123456789abcdef0123456789abcdef__:";
+
+        let basic = rewrite_sudo_command_with_nonce("sudo systemctl restart nginx", nonce).unwrap();
+        assert_eq!(basic.rewritten_command, format!("sudo -S -p '{nonce}' systemctl restart nginx"));
+
+        let with_env = rewrite_sudo_command_with_nonce(
+            "DEBIAN_FRONTEND=noninteractive /usr/bin/sudo -E mkdir -p /srv/app/logs",
+            nonce,
+        )
+        .unwrap();
+        assert_eq!(
+            with_env.rewritten_command,
+            format!("DEBIAN_FRONTEND=noninteractive /usr/bin/sudo -S -p '{nonce}' -E mkdir -p /srv/app/logs")
+        );
+
+        let strip_conflicts = rewrite_sudo_command_with_nonce(
+            "sudo -SE -p 'Old Prompt:' --prompt=Evil: --stdin -u www-data sh -c 'echo \"hi\"'",
+            nonce,
+        )
+        .unwrap();
+        assert_eq!(
+            strip_conflicts.rewritten_command,
+            format!("sudo -S -p '{nonce}' -E -u www-data sh -c 'echo \"hi\"'")
+        );
+
+        let clustered_p = rewrite_sudo_command_with_nonce("sudo -Ep 'Custom:' id", nonce).unwrap();
+        assert_eq!(clustered_p.rewritten_command, format!("sudo -S -p '{nonce}' -E id"));
+
+        let chained =
+            rewrite_sudo_command_with_nonce("cd /srv/app && sudo -u root -- ls -p /srv/app", nonce)
+                .unwrap();
+        assert_eq!(
+            chained.rewritten_command,
+            format!("cd /srv/app && sudo -S -p '{nonce}' -u root -- ls -p /srv/app")
+        );
+
+        let before_pipe =
+            rewrite_sudo_command_with_nonce("sudo journalctl -u nginx -n 20 | grep error", nonce)
+                .unwrap();
+        assert_eq!(
+            before_pipe.rewritten_command,
+            format!("sudo -S -p '{nonce}' journalctl -u nginx -n 20 | grep error")
+        );
+
+        assert!(matches!(
+            rewrite_sudo_command_with_nonce("echo data | sudo tee /srv/app/out", nonce),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            rewrite_sudo_command_with_nonce("doas rcctl restart httpd", nonce),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            rewrite_sudo_command_with_nonce("sudo", nonce),
+            Err(CoreError::InvalidInput(_))
+        ));
+
+        let p1 = prepare_sudo_command("sudo id").unwrap();
+        let p2 = prepare_sudo_command("sudo id").unwrap();
+        assert_ne!(p1.prompt_nonce, p2.prompt_nonce);
+        assert!(p1.prompt_nonce.starts_with(SUDO_NONCE_PREFIX));
+        assert!(p1.prompt_nonce.ends_with(SUDO_NONCE_SUFFIX));
+        assert!(p1.rewritten_command.contains(&p1.prompt_nonce));
+    }
+
+    #[test]
+    fn responder_injects_once_on_exact_nonce_split_across_chunks_and_zeroizes_immediately() {
+        let nonce = generate_sudo_nonce();
+        let pw = SudoPassword::new("top-secret-sudo-pw!").unwrap();
+        let mut responder = SudoStdinResponder::new(&nonce, pw).unwrap();
+
+        assert_eq!(responder.state(), SudoResponderState::Armed);
+        assert!(responder.has_secret_in_memory());
+        assert!(!format!("{responder:?}").contains("top-secret-sudo-pw!"));
+
+        let fake = responder.feed_chunk(
+            SudoStreamKind::Stderr,
+            b"[sudo] password for ops: \n__PORTICO_SUDO_PROMPT_wrong__:",
+        );
+        assert!(fake.stdin_payload.is_none());
+        assert_eq!(fake.prompts_matched, 0);
+        assert!(!fake.repeat_prompt_blocked);
+        assert!(responder.has_secret_in_memory());
+
+        let split_at = nonce.len() / 2;
+        let part1 = responder.feed_chunk(SudoStreamKind::Stderr, nonce[..split_at].as_bytes());
+        assert!(part1.stdin_payload.is_none());
+        assert!(responder.has_secret_in_memory());
+
+        let mut second_bytes = nonce[split_at..].as_bytes().to_vec();
+        second_bytes.extend_from_slice(b"service restarted\n");
+        let part2 = responder.feed_chunk(SudoStreamKind::Stderr, &second_bytes);
+
+        assert_eq!(part2.prompts_matched, 1);
+        assert!(!part2.repeat_prompt_blocked);
+        assert!(!format!("{part2:?}").contains("top-secret-sudo-pw!"));
+        assert_eq!(responder.state(), SudoResponderState::InjectedOnce);
+        assert!(!responder.has_secret_in_memory());
+        assert_eq!(responder.injection_count(), 1);
+        assert_eq!(part2.stdin_payload.unwrap().as_slice(), b"top-secret-sudo-pw!\n");
+
+        let cleaned = String::from_utf8(part2.cleaned_output).unwrap();
+        assert!(!cleaned.contains(&nonce));
+        assert_eq!(cleaned, "service restarted\n");
+    }
+
+    #[test]
+    fn responder_blocks_repeat_injection_across_stderr_stdout_and_same_chunk() {
+        let nonce = generate_sudo_nonce();
+        let pw = SudoPassword::new("one-shot-only").unwrap();
+        let mut responder = SudoStdinResponder::new(&nonce, pw).unwrap();
+
+        let first = responder.feed_chunk(SudoStreamKind::Stdout, format!("{nonce}\r\n").as_bytes());
+        assert!(first.stdin_payload.is_some());
+        assert!(!first.repeat_prompt_blocked);
+        assert!(first.cleaned_output.is_empty());
+        assert!(!responder.has_secret_in_memory());
+
+        let retry = format!("{nonce}Sorry, try again.\n{nonce}sudo: 1 incorrect password\n");
+        let second = responder.feed_chunk(SudoStreamKind::Stderr, retry.as_bytes());
+        assert!(second.stdin_payload.is_none());
+        assert!(second.repeat_prompt_blocked);
+        assert_eq!(second.prompts_matched, 2);
+        assert_eq!(responder.state(), SudoResponderState::BlockedRepeatPrompt);
+        assert_eq!(responder.injection_count(), 1);
+        assert_eq!(responder.blocked_repeat_count(), 2);
+        assert_eq!(
+            String::from_utf8(second.cleaned_output).unwrap(),
+            "Sorry, try again.\nsudo: 1 incorrect password\n"
+        );
+
+        let mut responder2 =
+            SudoStdinResponder::new(&nonce, SudoPassword::new("burst-once").unwrap()).unwrap();
+        let res = responder2.feed_chunk(SudoStreamKind::Stderr, format!("{nonce}{nonce}done\n").as_bytes());
+        assert_eq!(res.prompts_matched, 2);
+        assert!(res.stdin_payload.is_some());
+        assert!(res.repeat_prompt_blocked);
+        assert_eq!(responder2.injection_count(), 1);
+        assert_eq!(responder2.blocked_repeat_count(), 1);
+        assert_eq!(String::from_utf8(res.cleaned_output).unwrap(), "done\n");
+    }
+
+    #[test]
+    fn output_sanitization_strips_nonce_lines_and_redacts_secrets_in_output_and_errors() {
+        let nonce = "__PORTICO_SUDO_PROMPT_fedcba9876543210fedcba9876543210__:";
+
+        assert_eq!(sanitize_sudo_output(&format!("before\n{nonce}\nafter\n"), nonce), "before\nafter\n");
+        assert_eq!(sanitize_sudo_output(&format!("{nonce}\r\nok\r\n"), nonce), "ok\r\n");
+        assert_eq!(
+            sanitize_sudo_output(&format!("{nonce}nginx: configuration file ok\n"), nonce),
+            "nginx: configuration file ok\n"
+        );
+
+        let clean_err = sanitize_sudo_error(
+            &format!("ssh exec failed at {nonce} using my-ultra-secret-pw"),
+            nonce,
+            &["my-ultra-secret-pw"],
+        );
+        assert!(!clean_err.contains(nonce));
+        assert!(!clean_err.contains("my-ultra-secret-pw"));
+        assert!(clean_err.contains("[REDACTED]"));
+
+        let mut responder =
+            SudoStdinResponder::new(nonce, SudoPassword::new("unused-pw").unwrap()).unwrap();
+        let out_chunk = responder.feed_chunk(SudoStreamKind::Stdout, b"ok\n");
+        let mut collected_err = Vec::new();
+        for b in format!("line1\n{nonce}\r\n__PORTICO_PARTIAL").bytes() {
+            collected_err.extend_from_slice(&responder.feed_chunk(SudoStreamKind::Stderr, &[b]).cleaned_output);
+        }
+        let report = responder.finalize_output(out_chunk.cleaned_output, collected_err);
+        assert_eq!(report.stdout, "ok\n");
+        assert_eq!(report.stderr, "line1\n__PORTICO_PARTIAL");
+        assert!(report.password_injected && !report.repeat_prompt_blocked);
+        assert!(!responder.has_secret_in_memory());
+        let report_debug = format!("{report:?}");
+        assert!(!report_debug.contains("unused-pw") && !report_debug.contains(nonce));
+    }
+
+    #[tokio::test]
+    async fn async_stdin_writer_delivers_once_and_zeroizes_on_both_success_and_error() {
+        let nonce = generate_sudo_nonce();
+        let mut r1 = SudoStdinResponder::new(&nonce, SudoPassword::new("async-sudo-pass").unwrap()).unwrap();
+        let payload1 = r1.feed_chunk(SudoStreamKind::Stderr, nonce.as_bytes()).stdin_payload.unwrap();
+        let mut sink = Vec::new();
+        write_stdin_payload_and_zeroize(&mut sink, payload1).await.unwrap();
+        assert_eq!(sink, b"async-sudo-pass\n");
+
+        let mut r2 = SudoStdinResponder::new(&nonce, SudoPassword::new("callback-sudo-pass").unwrap()).unwrap();
+        let payload2 = r2.feed_chunk(SudoStreamKind::Stderr, nonce.as_bytes()).stdin_payload.unwrap();
+        let mut captured = Vec::new();
+        deliver_stdin_payload_and_zeroize(payload2, |bytes| {
+            captured.extend_from_slice(bytes);
+            async { Ok::<(), std::io::Error>(()) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(captured, b"callback-sudo-pass\n");
+
+        let mut r3 = SudoStdinResponder::new(&nonce, SudoPassword::new("failing-sink-pass").unwrap()).unwrap();
+        let payload3 = r3.feed_chunk(SudoStreamKind::Stderr, nonce.as_bytes()).stdin_payload.unwrap();
+        let err = deliver_stdin_payload_and_zeroize(payload3, |_| async {
+            Err::<(), std::io::Error>(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "channel closed"))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+        assert!(!err.to_string().contains("failing-sink-pass"));
+    }
+
+    #[test]
+    fn elevation_mode_requires_touch_id_flag_vault_password_and_rewritable_command() {
+        let host_off = sample_host(false);
+        let host_on = sample_host(true);
+        assert_eq!(resolve_sudo_elevation_mode(&host_off, true), SudoElevationMode::HandoverOnly);
+        assert_eq!(resolve_sudo_elevation_mode(&host_on, false), SudoElevationMode::HandoverOnly);
+        assert_eq!(resolve_sudo_elevation_mode(&host_on, true), SudoElevationMode::TouchIdPipe);
+        assert!(can_use_touch_id_sudo_pipe(&host_on, "sudo systemctl restart nginx", true, true));
+        assert!(!can_use_touch_id_sudo_pipe(&host_on, "sudo systemctl restart nginx", true, false));
+        assert!(!can_use_touch_id_sudo_pipe(&host_on, "echo hi | sudo tee /srv/app/out", true, true));
+        assert!(!can_use_touch_id_sudo_pipe(&host_off, "sudo systemctl restart nginx", true, true));
+    }
 }
