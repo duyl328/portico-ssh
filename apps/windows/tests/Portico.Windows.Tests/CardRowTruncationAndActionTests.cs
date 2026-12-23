@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 using Portico.Windows.Models;
 using Portico.Windows.Views;
@@ -76,17 +77,42 @@ internal static class CardRowTruncationAndActionTests
         _ = PackUriHelper.UriSchemePack;
 
         var root = CreateNarrowHostPanel();
+        var hostWindow = new Window
+        {
+            Width = NarrowWidth + 100,
+            Height = 1000,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -32000,
+            Top = -32000,
+            ShowInTaskbar = false,
+            ShowActivated = false,
+            Content = new Grid { Children = { root } }
+        };
 
-        VerifyPersistentTunnelRuleCard(root, assert);
-        VerifyRemotePortContainerCard(root, assert);
-        VerifyServiceCardsTruncationAndActions(root, assert);
-        VerifyWorkspaceEndpointAndContainerCards(root, assert);
-        VerifySecurityPolicyRuleCard(root, assert);
+        hostWindow.Show();
+        try
+        {
+            VerifyPersistentTunnelRuleCard(root, assert);
+            VerifyRemotePortContainerCard(root, assert);
+            VerifyServiceCardsTruncationAndActions(root, assert);
+            VerifyWorkspaceEndpointAndContainerCards(root, assert);
+            VerifySecurityPolicyRuleCard(root, assert);
+        }
+        finally
+        {
+            hostWindow.Close();
+            Dispatcher.CurrentDispatcher.InvokeShutdown();
+        }
     }
 
     private static StackPanel CreateNarrowHostPanel()
     {
-        var panel = new StackPanel { Width = NarrowWidth };
+        var panel = new StackPanel
+        {
+            Width = NarrowWidth,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top
+        };
         panel.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary
         {
             Theme = Wpf.Ui.Appearance.ApplicationTheme.Light
@@ -130,20 +156,10 @@ internal static class CardRowTruncationAndActionTests
         {
             Rule = new PortForwardRuleModel
             {
-                Id = "rule-long",
-                HostId = "h-1",
-                HostName = "gpu-5090",
-                Kind = "local",
-                Label = LongRuleName,
-                BindAddress = "127.0.0.1",
-                LocalPort = 8000,
-                RemoteHost = "127.0.0.1",
-                RemotePort = 8000,
-                AutoStart = true
+                Id = "rule-long", HostId = "h-1", HostName = "gpu-5090", Kind = "local", Label = LongRuleName,
+                BindAddress = "127.0.0.1", LocalPort = 8000, RemoteHost = "127.0.0.1", RemotePort = 8000, AutoStart = true
             },
-            Active = true,
-            ActiveConnections = 2,
-            AccessUrl = "http://127.0.0.1:8000"
+            Active = true, ActiveConnections = 2, AccessUrl = "http://127.0.0.1:8000"
         };
 
         TunnelsRowBuilder.PopulatePersistentRules(
@@ -172,14 +188,7 @@ internal static class CardRowTruncationAndActionTests
         busyListener.Start();
         int busyPort = ((IPEndPoint)busyListener.LocalEndpoint).Port;
 
-        var port = new ListeningPort
-        {
-            Proto = "tcp",
-            BindAddress = "0.0.0.0",
-            Port = busyPort,
-            Container = LongContainerName,
-            Pid = 4120
-        };
+        var port = new ListeningPort { Proto = "tcp", BindAddress = "0.0.0.0", Port = busyPort, Container = LongContainerName, Pid = 4120 };
 
         TunnelsRowBuilder.PopulateRemotePorts(
             root,
@@ -226,41 +235,22 @@ internal static class CardRowTruncationAndActionTests
             OnStatusMessage: _ => { });
 
         var drawerState = new HostServiceDrawerState(
-            IsExpanded: false,
-            InspectInfo: null,
-            IsInspecting: false,
-            InspectError: null,
-            IsBusy: false,
-            PrivilegePrompt: null,
-            ActionError: null,
-            IsUnitFileExpanded: false);
+            IsExpanded: false, InspectInfo: null, IsInspecting: false, InspectError: null,
+            IsBusy: false, PrivilegePrompt: null, ActionError: null, IsUnitFileExpanded: false);
 
         var runningManaged = new HostServiceEntry
         {
-            Name = LongServiceName,
-            Manager = "systemd",
-            Scope = "system",
-            State = "running",
-            AutoStart = true,
-            Pid = 99,
-            Description = "Distributed metrics background daemon"
+            Name = LongServiceName, Manager = "systemd", Scope = "system", State = "running",
+            AutoStart = true, Pid = 99, Description = "Distributed metrics background daemon"
         };
         var stoppedManaged = new HostServiceEntry
         {
-            Name = "stopped-" + LongServiceName,
-            Manager = "systemd",
-            Scope = "system",
-            State = "stopped",
-            AutoStart = false
+            Name = "stopped-" + LongServiceName, Manager = "systemd", Scope = "system", State = "stopped", AutoStart = false
         };
         var readOnlyService = new HostServiceEntry
         {
-            Name = LongReadOnlyServiceName,
-            Manager = "brew",
-            Scope = "user",
-            State = "running",
-            AutoStart = true,
-            Description = "Read-only Homebrew managed formula"
+            Name = LongReadOnlyServiceName, Manager = "brew", Scope = "user", State = "running",
+            AutoStart = true, Description = "Read-only Homebrew managed formula"
         };
 
         assert(runningManaged.SupportsLifecycleActions, "systemd service must support lifecycle actions");
@@ -333,54 +323,23 @@ internal static class CardRowTruncationAndActionTests
     {
         var host = new HostItem
         {
-            Id = "h-narrow",
-            Name = "gpu-5090",
-            Username = "jimmy",
-            Endpoints =
-            [
-                new HostEndpoint
-                {
-                    Label = LongEndpointLabel,
-                    Address = "100.88.12.4",
-                    Port = 22,
-                    Priority = 0,
-                    Locked = true
-                }
-            ],
+            Id = "h-narrow", Name = "gpu-5090", Username = "jimmy",
+            Endpoints = [new HostEndpoint { Label = LongEndpointLabel, Address = "100.88.12.4", Port = 22, Priority = 0, Locked = true }],
             Profile = new HostProfile
             {
-                Workspaces =
-                [
-                    new HostWorkspace
-                    {
-                        Name = LongWorkspaceName,
-                        Root = "/srv/enterprise/workspaces/distributed-inference-orchestrator"
-                    }
-                ]
+                Workspaces = [new HostWorkspace { Name = LongWorkspaceName, Root = "/srv/enterprise/workspaces/distributed-inference-orchestrator" }]
             }
         };
         var snap = new HostSnapshot
         {
-            HostId = host.Id,
-            HostName = host.Name,
-            Reachable = true,
-            ActiveEndpoint = new EndpointHit
-            {
-                Label = LongEndpointLabel,
-                Address = "100.88.12.4",
-                Port = 22,
-                RttMs = 14
-            },
+            HostId = host.Id, HostName = host.Name, Reachable = true,
+            ActiveEndpoint = new EndpointHit { Label = LongEndpointLabel, Address = "100.88.12.4", Port = 22, RttMs = 14 },
             Containers =
             [
                 new ContainerSummary
                 {
-                    Id = "c-long",
-                    Name = LongContainerName,
-                    Image = "vllm/vllm-openai:latest",
-                    State = "running",
-                    Status = "Up 3 days",
-                    CpuPercent = 12.4
+                    Id = "c-long", Name = LongContainerName, Image = "vllm/vllm-openai:latest",
+                    State = "running", Status = "Up 3 days", CpuPercent = 12.4
                 }
             ]
         };
@@ -439,11 +398,8 @@ internal static class CardRowTruncationAndActionTests
         root.Children.Clear();
         var rule = new PolicyRuleItem
         {
-            Id = "pol-long-1",
-            Pattern = LongPolicyPattern,
-            Effect = PolicyEffectHelper.Allow,
-            Scope = PolicyScopeModel.ForHost("gpu-5090"),
-            Reason = "日常巡检"
+            Id = "pol-long-1", Pattern = LongPolicyPattern, Effect = PolicyEffectHelper.Allow,
+            Scope = PolicyScopeModel.ForHost("gpu-5090"), Reason = "日常巡检"
         };
 
         var card = HostSecurityPolicyRowBuilder.BuildRuleRowCard(rule, () => { });
@@ -462,6 +418,14 @@ internal static class CardRowTruncationAndActionTests
     private static void LayoutNarrow(Panel root)
     {
         root.Width = NarrowWidth;
+        if (Window.GetWindow(root) is Window win)
+        {
+            win.UpdateLayout();
+            win.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            win.UpdateLayout();
+            return;
+        }
+
         root.Measure(new Size(NarrowWidth, double.PositiveInfinity));
         root.Arrange(new Rect(0, 0, NarrowWidth, Math.Max(1.0, root.DesiredSize.Height)));
         root.UpdateLayout();
@@ -480,11 +444,11 @@ internal static class CardRowTruncationAndActionTests
         assert(title.TextTrimming == TextTrimming.CharacterEllipsis,
             $"{label}: title must enable TextTrimming.CharacterEllipsis");
 
-        var parent = LogicalTreeHelper.GetParent(title);
+        var parent = GetParent(title);
         assert(parent is Grid,
             $"{label}: title parent must be a constrained Grid (got {parent?.GetType().Name ?? "null"})");
 
-        for (var cur = parent; cur is not null && !ReferenceEquals(cur, card); cur = LogicalTreeHelper.GetParent(cur))
+        for (var cur = parent; cur is not null && !ReferenceEquals(cur, card); cur = GetParent(cur))
         {
             assert(cur is not StackPanel { Orientation: Orientation.Horizontal },
                 $"{label}: title must not be hosted inside a horizontal StackPanel");
@@ -493,7 +457,7 @@ internal static class CardRowTruncationAndActionTests
         double unconstrainedWidth = MeasureUnconstrainedTextWidth(title);
         assert(unconstrainedWidth > NarrowWidth,
             $"{label}: 80+ char title should measure wider than {NarrowWidth}px unconstrained (got {unconstrainedWidth:F1}px)");
-        assert(title.ActualWidth < unconstrainedWidth && title.ActualWidth < NarrowWidth,
+        assert(title.ActualWidth > 0.0 && title.ActualWidth < unconstrainedWidth && title.ActualWidth < NarrowWidth,
             $"{label}: title must be constrained below unconstrained width at {NarrowWidth}px (actual={title.ActualWidth:F1}px, full={unconstrainedWidth:F1}px)");
     }
 
@@ -506,13 +470,12 @@ internal static class CardRowTruncationAndActionTests
         assert(element is not null, $"{label}: element not found");
         assert(element!.ActualWidth > 0.0 && element.ActualHeight > 0.0,
             $"{label}: must remain visible with ActualWidth/ActualHeight > 0 at {NarrowWidth}px (got {element.ActualWidth:F1}x{element.ActualHeight:F1})");
+        assert(card.IsAncestorOf(element),
+            $"{label}: element must be mounted inside CardControl visual tree");
 
-        if (card.IsAncestorOf(element))
-        {
-            var rightEdge = element.TransformToAncestor(card).Transform(new Point(element.ActualWidth, 0));
-            assert(rightEdge.X <= NarrowWidth + 0.5,
-                $"{label}: right edge ({rightEdge.X:F1}px) must not be pushed outside {NarrowWidth}px card");
-        }
+        var rightEdge = element.TransformToAncestor(card).Transform(new Point(element.ActualWidth, 0));
+        assert(rightEdge.X <= NarrowWidth + 0.5,
+            $"{label}: right edge ({rightEdge.X:F1}px) must not be pushed outside {NarrowWidth}px card");
     }
 
     private static double MeasureUnconstrainedTextWidth(TextBlock source)
@@ -531,12 +494,23 @@ internal static class CardRowTruncationAndActionTests
 
     private static bool IsInsideHoverOverlay(DependencyObject node)
     {
-        for (var cur = LogicalTreeHelper.GetParent(node); cur is not null; cur = LogicalTreeHelper.GetParent(cur))
+        for (var cur = GetParent(node); cur is not null; cur = GetParent(cur))
         {
             if (cur is Border b && Panel.GetZIndex(b) >= 2 && Math.Abs(b.Opacity) < 0.01)
                 return true;
         }
         return false;
+    }
+
+    private static DependencyObject? GetParent(DependencyObject node)
+    {
+        if (node is Visual or Visual3D)
+        {
+            var visualParent = VisualTreeHelper.GetParent(node);
+            if (visualParent is not null)
+                return visualParent;
+        }
+        return LogicalTreeHelper.GetParent(node);
     }
 
     private static TextBlock? FindTextBlock(DependencyObject root, Func<string, bool> predicate)
@@ -548,19 +522,38 @@ internal static class CardRowTruncationAndActionTests
     private static List<T> CollectDescendants<T>(DependencyObject root) where T : DependencyObject
     {
         var result = new List<T>();
+        var visited = new HashSet<DependencyObject>();
         var queue = new Queue<DependencyObject>();
-        queue.Enqueue(root);
+        if (visited.Add(root))
+            queue.Enqueue(root);
+
         while (queue.Count > 0)
         {
             var cur = queue.Dequeue();
             if (cur is T match)
                 result.Add(match);
 
+            if (cur is Visual or Visual3D)
+            {
+                int childCount = VisualTreeHelper.GetChildrenCount(cur);
+                for (int i = 0; i < childCount; i++)
+                {
+                    var visualChild = VisualTreeHelper.GetChild(cur, i);
+                    if (visualChild is not null && visited.Add(visualChild))
+                        queue.Enqueue(visualChild);
+                }
+            }
+
+            if (cur is CardControl cc && cc.Header is DependencyObject cardHeader && visited.Add(cardHeader))
+                queue.Enqueue(cardHeader);
+            if (cur is CardExpander ce && ce.Header is DependencyObject expHeader && visited.Add(expHeader))
+                queue.Enqueue(expHeader);
+
             if (cur is FrameworkElement fe)
             {
                 foreach (object child in LogicalTreeHelper.GetChildren(fe))
                 {
-                    if (child is DependencyObject dep)
+                    if (child is DependencyObject dep && visited.Add(dep))
                         queue.Enqueue(dep);
                 }
             }
