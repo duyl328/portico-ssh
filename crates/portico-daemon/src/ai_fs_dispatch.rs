@@ -1,20 +1,21 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::Utc;
 use portico_core::CoreError;
 use portico_core::ai::remote_dev::{
     build_fs_read_with_hash_command, build_service_probe_command, resolve_workspace_and_path,
-    split_hash_prefix,
+    shell_quote_path, split_hash_prefix,
 };
 use portico_core::ai::remote_dev_win::{
     build_win_fs_list_command, build_win_fs_read_with_hash_command, build_win_service_command,
 };
 use portico_core::ai::{
-    compact_output, compact_output_with_options, infer_edge_hardware_hint, normalize_os_family,
+    compact_output, compact_output_with_options, detect_dossier_drift, infer_edge_hardware_hint,
+    normalize_os_family,
 };
 use portico_core::probe::{filter_services, probe_host_services_with_auth};
 use portico_core::ssh::resolve_host_auth;
-use portico_core::ssh::terminal::shell_quote;
 use portico_protocol::{
     AiAtomicBrief, AiContainerBrief, AiExecResponse, AiExecStatus, AiFleetOverview, AiHostBrief,
     AiHostInspect, AiHostServicesReport, AiPlaybookBrief, AiServiceBrief, AiServiceReport, Host,
@@ -36,7 +37,7 @@ pub(crate) async fn handle_ai_fs_list(
     let cmd = if is_host_windows(state, &host_obj).await {
         build_win_fs_list_command(&ctx.target_path)
     } else {
-        format!("ls -la {}", shell_quote(&ctx.target_path))
+        format!("ls -la {}", shell_quote_path(&ctx.target_path))
     };
     let (stdout, stderr, exit_code) =
         run_raw_ssh(state, &host_obj, &cmd, Duration::from_secs(8)).await?;
@@ -292,6 +293,7 @@ pub(crate) async fn handle_ai_inspect(
         .error
         .as_deref()
         .map(build_error_hint)
+        .or_else(|| detect_dossier_drift(&host, &snap, Utc::now()))
         .or_else(|| infer_edge_hardware_hint(&host, &snap))
         .or_else(|| {
             if atomic_commands.is_empty() {

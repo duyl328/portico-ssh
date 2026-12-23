@@ -254,27 +254,37 @@ pub async fn record_ai_rpc_call(
         })
         .await;
 
-    if let Some(ref host_name_hint) = host_for_distill {
+    let async_poll_done = if action_for_dossier == "exec_poll"
+        && result.as_ref().ok().and_then(|v| v.get("running")).and_then(|v| v.as_bool()) == Some(false)
+    {
+        match params.get("job_id").and_then(|v| v.as_str()) {
+            Some(jid) => state.async_jobs.meta_for_job(jid).await,
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    if let Some(host_name_hint) = async_poll_done
+        .as_ref()
+        .map(|(h, _, _)| h.as_str())
+        .or(host_for_distill.as_deref())
+    {
+        let (eff_action, eff_cmd, eff_ws) = match &async_poll_done {
+            Some((_, raw_cmd, ws)) => ("exec", raw_cmd.as_str(), ws.as_deref()),
+            None => (action_for_dossier.as_str(), cmd_for_distill.as_str(), workspace.as_deref()),
+        };
         let succeeded_for_dossier =
             result.is_ok() && status_for_dossier == "ok" && exit_code.map(|c| c == 0).unwrap_or(true);
-        let root_from_result = result
-            .as_ref()
-            .ok()
-            .and_then(|v| v.get("root"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
+        let root_from_result = result.as_ref().ok().and_then(|v| v.get("root")).and_then(|v| v.as_str());
         if let Some(hint) = evaluate_dossier_signal(
             state,
             session_for_distill.as_deref().unwrap_or("default"),
             host_name_hint,
-            &action_for_dossier,
-            &cmd_for_distill,
-            if succeeded_for_dossier {
-                &summary_for_dossier
-            } else {
-                &error_text_for_friction
-            },
-            root_from_result.as_deref().or(workspace.as_deref()),
+            eff_action,
+            eff_cmd,
+            if succeeded_for_dossier { &summary_for_dossier } else { &error_text_for_friction },
+            root_from_result.or(eff_ws),
             succeeded_for_dossier,
         )
         .await

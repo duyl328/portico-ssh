@@ -254,7 +254,11 @@ pub struct AgentHostDossierPatch {
     #[serde(default)]
     pub key_services: Option<Vec<String>>,
     #[serde(default)]
+    pub remove_key_services: Option<Vec<String>>,
+    #[serde(default)]
     pub cautions: Option<Vec<String>>,
+    #[serde(default)]
+    pub remove_cautions: Option<Vec<String>>,
     #[serde(default)]
     pub notes: Option<String>,
     #[serde(default)]

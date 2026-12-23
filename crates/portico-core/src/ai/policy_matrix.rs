@@ -771,15 +771,29 @@ fn extract_redirection_targets(command: &str, paths: &mut Vec<String>) {
             let mut j = i + 1;
             if matches!(chars.get(j), Some('>') | Some('|')) { j += 1; }
             while j < chars.len() && chars[j].is_ascii_whitespace() { j += 1; }
-            let (mut target, mut ts, mut td, mut te) = (String::new(), false, false, false);
+            let (mut target, mut ts, mut td, mut te, mut paren_depth) =
+                (String::new(), false, false, false, 0usize);
             while j < chars.len() {
                 let c = chars[j];
                 if te { target.push(c); te = false; }
                 else if c == '\\' && !ts { te = true; }
                 else if c == '\'' && !td { ts = !ts; }
                 else if c == '"' && !ts { td = !td; }
-                else if !ts && !td && (c.is_ascii_whitespace() || matches!(c, ';' | '|' | '&' | '\n' | '<' | '>')) { break; }
-                else { target.push(c); }
+                else if !ts && !td && c == '(' && target.ends_with('$') {
+                    paren_depth += 1;
+                    target.push(c);
+                } else if !ts && !td && c == ')' && paren_depth > 0 {
+                    paren_depth -= 1;
+                    target.push(c);
+                } else if !ts
+                    && !td
+                    && (c.is_ascii_whitespace()
+                        || matches!(c, ';' | '|' | '&' | '\n' | '<' | '>' | '(' | ')' | '}'))
+                {
+                    break;
+                } else {
+                    target.push(c);
+                }
                 j += 1;
             }
             let cleaned = target.trim();
@@ -1162,5 +1176,22 @@ mod tests {
         let ro_sudo = eval_case(&ro, PolicyActionKind::Exec, "sudo systemctl restart app", RiskLevel::Controlled, &[], &[], &[], 2, now);
         assert_eq!(ro_sudo.effect, PolicyEffect::Deny);
         assert!(!ro_sudo.requires_touch_id);
+    }
+
+    #[test]
+    fn subshell_dev_null_redirection_is_not_misclassified_as_protected_write() {
+        // `(ss -tulpn 2>/dev/null || netstat -tulpn 2>/dev/null)` must extract ZERO write paths
+        let safe = extract_write_paths_from_command(
+            "echo ok && (ss -tulpn 2>/dev/null || netstat -tulpn 2>/dev/null)",
+        );
+        assert!(safe.is_empty(), "expected no write paths, got: {safe:?}");
+
+        // Real protected write inside subshell must still be caught!
+        let bad = extract_write_paths_from_command("(echo evil > /etc/passwd)");
+        assert_eq!(bad, vec!["/etc/passwd"]);
+
+        // Command substitution inside protected write path must still be caught!
+        let subst = extract_write_paths_from_command("echo evil > /etc/app-$(id).conf");
+        assert_eq!(subst, vec!["/etc/app-$(id).conf"]);
     }
 }

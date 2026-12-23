@@ -38,7 +38,7 @@ Treat every Portico host as a **native embedded machine**, not a fragile SSH hop
    - **Files** (pass `workspace` when set): `portico_repo_status`, `portico_fs_search`, `portico_fs_list`, `portico_fs_read` (`content_hash`), `portico_fs_patch` (`edits[]` + `expected_hash`), `portico_fs_write` (<=1MiB, `.bak`), `portico_fs_undo`
    - **Exec**: `portico_exec` (`workspace`/`cwd`/`env`/`raw`; auto-async `job_id` -> `portico_exec_poll`, paginate via `portico_read_output`)
    - **Sync & preview**: `portico_sync` (`only_git_changed`), `portico_cp`, `portico_tunnel_open` (`127.0.0.1` + TTL)
-4. **Ops & Living Dossier**: `portico_service`, `portico_services`, `portico_update_host_dossier`, `portico_run_atomic`, `portico_save_command`, `portico_open_terminal`. Update a host's dossier (`purpose`, `architecture`, `key_services`, `cautions`; <=40 lines, no secrets) when learning durable topology/why, installing services/Docker/models, or hitting hardware redlines.
+4. **Ops & Living Dossier**: `portico_service`, `portico_services`, `portico_update_host_dossier`, `portico_run_atomic`, `portico_save_command`, `portico_open_terminal`. Treat host dossier as cached index (live `inspect`/`services` is truth on conflict); before replying, save or prune stale entries (`remove_key_services`/`remove_cautions`) via `portico_update_host_dossier` (local-only, <=40 lines, no secrets).
 5. **Safety & `sudo` Handover**:
    - Obey `profile.cautions`; pass a 3-8 word `task` on `exec`/`exec_start`/`fs_patch`/`fs_write` (omit on polls/reads).
    - **Keep `sudo`/password tasks in Portico**: never raw `ssh` or `interactive-ssh`/`issh`, skip `sudo -n`. Call `portico_exec` directly (`approval.handover` runs in terminal & returns exit code).

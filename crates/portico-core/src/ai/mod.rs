@@ -3,6 +3,7 @@ pub mod attribution;
 pub mod command_distiller;
 pub mod command_intent;
 pub mod compactor;
+pub mod dossier_drift;
 pub mod friction_radar;
 pub mod host_dossier;
 pub mod native_prompt;
@@ -25,6 +26,9 @@ pub use command_distiller::{
 };
 pub use command_intent::{
     describe_skeleton_deterministically, resolve_command_description, sanitize_task_intent,
+};
+pub use dossier_drift::{
+    caution_entry_matches, detect_dossier_drift, leading_service_token, service_entry_matches,
 };
 pub use host_dossier::{
     DossierMomentKind, DossierObservation, DossierSignalTracker, infer_edge_hardware_hint,

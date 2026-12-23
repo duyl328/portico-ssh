@@ -935,7 +935,9 @@ fn tool_definitions() -> Value {
                     "purpose": { "type": "string" },
                     "architecture": { "type": "string" },
                     "key_services": { "type": "array", "items": { "type": "string" } },
+                    "remove_key_services": { "type": "array", "items": { "type": "string" } },
                     "cautions": { "type": "array", "items": { "type": "string" } },
+                    "remove_cautions": { "type": "array", "items": { "type": "string" } },
                     "notes": { "type": "string" },
                     "work_dir": { "type": "string" }
                 }

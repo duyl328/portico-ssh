@@ -18,8 +18,10 @@ pub const DOSSIER_MAX_SERVICES: usize = 20;
 pub const DOSSIER_MAX_WORKSPACES: usize = 12;
 
 const BLANK_HOST_EXPLORE_THRESHOLD: u32 = 3;
-const DOSSIER_HINT_COOLDOWN_SECS: i64 = 300;
-const DOSSIER_HINT_MIN_CALLS_GAP: u32 = 6;
+const DOSSIER_UPDATED_COOLDOWN_SECS: i64 = 300;
+const DOSSIER_UPDATED_MIN_CALLS_GAP: u32 = 6;
+const DOSSIER_UNACTED_COOLDOWN_SECS: i64 = 60;
+const DOSSIER_UNACTED_MIN_CALLS_GAP: u32 = 3;
 const MAX_TRACKED_KEYS: usize = 128;
 
 /// High-signal "Information Growth Moments" (M1–M8) where an Agent likely learned durable
@@ -70,6 +72,7 @@ struct SessionHostSignalState {
     explore_calls: u32,
     calls_since_hint: u32,
     last_hint_at: Option<DateTime<Utc>>,
+    last_updated_at: Option<DateTime<Utc>>,
     had_recent_failure: bool,
     last_seen: Option<DateTime<Utc>>,
 }
@@ -108,12 +111,15 @@ impl DossierSignalTracker {
         if !obs.succeeded {
             st.had_recent_failure = true;
             // M7: immediate redline detection on OOM / disk-full failures
-            if detect_output_redline(obs.output_summary) && can_emit_hint(st, now) {
+            if detect_output_redline(obs.output_summary)
+                && can_emit_hint(st, now, true)
+            {
                 return Some(record_and_format_hint(
                     st,
                     now,
                     obs.host_name,
                     DossierMomentKind::HardwareOrEnvRedline,
+                    is_profile_blank(obs.profile),
                 ));
             }
             return None;
@@ -131,18 +137,32 @@ impl DossierSignalTracker {
         }
 
         let moment = classify_information_growth_moment(obs, st.explore_calls, was_failing)?;
-        if !can_emit_hint(st, now) {
+        let is_strong_followup = matches!(
+            moment,
+            DossierMomentKind::HardwareOrEnvRedline
+                | DossierMomentKind::ConfigOrTroubleshootingMilestone
+                | DossierMomentKind::DockerStackChange
+                | DossierMomentKind::NetworkGatewayChange
+        ) && matches!(obs.action, "fs_patch" | "fs_write" | "exec" | "exec_start");
+        if !can_emit_hint(st, now, is_strong_followup) {
             return None;
         }
-        Some(record_and_format_hint(st, now, obs.host_name, moment))
+        Some(record_and_format_hint(
+            st,
+            now,
+            obs.host_name,
+            moment,
+            is_profile_blank(obs.profile),
+        ))
     }
 
-    /// Resets pending signals and starts a fresh cooldown once the Agent updates the host dossier.
+    /// Resets pending signals and starts a full quiet cooldown once the Agent updates the host dossier.
     pub fn mark_updated(&mut self, session_id: Option<&str>, host_id: Uuid, now: DateTime<Utc>) {
         if let Some(sid) = session_id {
             if let Some(st) = self.states.get_mut(&(sid.to_string(), host_id)) {
                 st.calls_since_hint = 0;
                 st.last_hint_at = Some(now);
+                st.last_updated_at = Some(now);
                 st.had_recent_failure = false;
             }
         } else {
@@ -150,6 +170,7 @@ impl DossierSignalTracker {
                 if *hid == host_id {
                     st.calls_since_hint = 0;
                     st.last_hint_at = Some(now);
+                    st.last_updated_at = Some(now);
                     st.had_recent_failure = false;
                 }
             }
@@ -295,35 +316,12 @@ pub fn sanitize_agent_dossier_patch(mut patch: AgentHostDossierPatch) -> CoreRes
     patch.work_dir = sanitize_opt_text(patch.work_dir, 260, 1)?;
     patch.notes = sanitize_opt_text(patch.notes, DOSSIER_MAX_NOTES_CHARS, DOSSIER_MAX_NOTES_LINES)?;
 
-    if let Some(svcs) = patch.key_services {
-        let mut clean = Vec::new();
-        for s in svcs {
-            if let Some(v) = sanitize_opt_text(Some(s), 80, 1)? {
-                if !clean.iter().any(|x: &String| x.eq_ignore_ascii_case(&v)) {
-                    clean.push(v);
-                }
-            }
-            if clean.len() >= DOSSIER_MAX_SERVICES {
-                break;
-            }
-        }
-        patch.key_services = Some(clean);
-    }
-
-    if let Some(cautions) = patch.cautions {
-        let mut clean = Vec::new();
-        for c in cautions {
-            if let Some(v) = sanitize_opt_text(Some(c), 180, 2)? {
-                if !clean.iter().any(|x: &String| x.eq_ignore_ascii_case(&v)) {
-                    clean.push(v);
-                }
-            }
-            if clean.len() >= DOSSIER_MAX_CAUTIONS {
-                break;
-            }
-        }
-        patch.cautions = Some(clean);
-    }
+    patch.key_services = sanitize_string_list(patch.key_services, 80, 1, DOSSIER_MAX_SERVICES)?;
+    patch.remove_key_services =
+        sanitize_string_list(patch.remove_key_services, 80, 1, DOSSIER_MAX_SERVICES)?;
+    patch.cautions = sanitize_string_list(patch.cautions, 180, 2, DOSSIER_MAX_CAUTIONS)?;
+    patch.remove_cautions =
+        sanitize_string_list(patch.remove_cautions, 180, 2, DOSSIER_MAX_CAUTIONS)?;
 
     if let Some(wss) = patch.workspaces {
         let mut clean = Vec::new();
@@ -344,6 +342,29 @@ pub fn sanitize_agent_dossier_patch(mut patch: AgentHostDossierPatch) -> CoreRes
     }
 
     Ok(patch)
+}
+
+fn sanitize_string_list(
+    items: Option<Vec<String>>,
+    max_chars: usize,
+    max_lines: usize,
+    max_items: usize,
+) -> CoreResult<Option<Vec<String>>> {
+    let Some(list) = items else {
+        return Ok(None);
+    };
+    let mut clean = Vec::new();
+    for item in list {
+        if let Some(v) = sanitize_opt_text(Some(item), max_chars, max_lines)? {
+            if !clean.iter().any(|x: &String| x.eq_ignore_ascii_case(&v)) {
+                clean.push(v);
+            }
+        }
+        if clean.len() >= max_items {
+            break;
+        }
+    }
+    Ok(Some(clean))
 }
 
 fn sanitize_opt_text(
@@ -396,13 +417,27 @@ fn detect_output_redline(lower_out: &str) -> bool {
     ])
 }
 
-fn can_emit_hint(st: &SessionHostSignalState, now: DateTime<Utc>) -> bool {
-    match st.last_hint_at {
-        None => true,
-        Some(prev) => {
-            now.signed_duration_since(prev) >= Duration::seconds(DOSSIER_HINT_COOLDOWN_SECS)
-                && st.calls_since_hint >= DOSSIER_HINT_MIN_CALLS_GAP
-        }
+fn can_emit_hint(st: &SessionHostSignalState, now: DateTime<Utc>, strong_followup: bool) -> bool {
+    let Some(prev) = st.last_hint_at else {
+        return true;
+    };
+    let elapsed = now.signed_duration_since(prev);
+    let was_updated_since_hint = st
+        .last_updated_at
+        .is_some_and(|u| u >= prev);
+
+    if was_updated_since_hint {
+        // After the Agent actually saved the dossier, stay quiet for the full cooldown window.
+        elapsed >= Duration::seconds(DOSSIER_UPDATED_COOLDOWN_SECS)
+            && st.calls_since_hint >= DOSSIER_UPDATED_MIN_CALLS_GAP
+    } else if strong_followup {
+        // Mid-task hint went unacted and a concrete config/docker/recovery milestone just landed:
+        // allow a single wrap-up reminder once enough time OR steps have passed.
+        elapsed >= Duration::seconds(DOSSIER_UNACTED_COOLDOWN_SECS)
+            || st.calls_since_hint >= DOSSIER_UNACTED_MIN_CALLS_GAP
+    } else {
+        elapsed >= Duration::seconds(DOSSIER_UNACTED_COOLDOWN_SECS)
+            && st.calls_since_hint >= DOSSIER_UNACTED_MIN_CALLS_GAP
     }
 }
 
@@ -411,13 +446,21 @@ fn record_and_format_hint(
     now: DateTime<Utc>,
     host_name: &str,
     moment: DossierMomentKind,
+    profile_blank: bool,
 ) -> String {
     st.last_hint_at = Some(now);
     st.calls_since_hint = 0;
-    format!(
-        "[Host Dossier · {}] If you learned durable context for '{host_name}' (role, topology/why, key paths/services, or hardware cautions), briefly call `portico_update_host_dossier` (<=40 lines; omit secrets/one-off commands).",
-        moment.label()
-    )
+    if profile_blank {
+        format!(
+            "[Before final reply · Host Dossier] '{host_name}' has no saved dossier yet ({}). Before replying to the user, call `portico_update_host_dossier` (local-only metadata, safe in read-only audits) to record its role, architecture/paths, key services, or pitfalls (<=40 lines, no secrets).",
+            moment.label()
+        )
+    } else {
+        format!(
+            "[Before final reply · Host Dossier · {}] If this changed '{host_name}' architecture, services, paths, or revealed a pitfall, call `portico_update_host_dossier` before replying (local-only metadata; <=40 lines, no secrets).",
+            moment.label()
+        )
+    }
 }
 
 fn matches_any(haystack: &str, needles: &[&str]) -> bool {
@@ -502,6 +545,34 @@ mod tests {
         assert!(tracker.observe(&blank_obs, now).is_none());
         let hint_m1 = tracker.observe(&blank_obs, now).expect("M1 blank host hint");
         assert!(hint_m1.contains("blank host explored"));
+        assert!(hint_m1.contains("Before final reply"));
+
+        // Unacted mid-task hint: immediate follow-up is suppressed, but a config patch 70s later re-reminds!
+        let compose_patch = DossierObservation {
+            host_id: blank_id,
+            host_name: "new-box",
+            action: "fs_patch",
+            command_or_path: "/Users/ops/docker/navidrome/docker-compose.yml",
+            output_summary: "patched",
+            workspace_root: None,
+            succeeded: true,
+            profile: &blank,
+            session_id: "s1",
+        };
+        assert!(tracker.observe(&compose_patch, now + Duration::seconds(10)).is_none());
+        let followup = tracker
+            .observe(&compose_patch, now + Duration::seconds(70))
+            .expect("unacted hint should allow wrap-up reminder after 60s on config patch");
+        assert!(followup.contains("Before final reply"));
+
+        // Once Agent calls mark_updated, full 5-minute quiet cooldown applies even on strong milestones!
+        tracker.mark_updated(Some("s1"), blank_id, now + Duration::seconds(75));
+        assert!(
+            tracker
+                .observe(&compose_patch, now + Duration::seconds(180))
+                .is_none(),
+            "post-update cooldown must stay quiet for 5 minutes"
+        );
     }
 
     #[test]

@@ -347,6 +347,50 @@ async fn host_dossier_moments_human_locks_and_progressive_disclosure_e2e() {
         "unlocked additive list fields must still merge cleanly"
     );
 
+    // 5b. Pruning & in-place service update: agent removes obsolete service and updates existing service label
+    let pruned_host: Host = serde_json::from_value(
+        rpc(
+            &sock,
+            18,
+            "host.dossier_update",
+            json!({
+                "host": "us-vps-1",
+                "remove_key_services": ["x-ui"],
+                "key_services": ["nginx (443 SNI stream)"],
+                "remove_cautions": ["nginx -t"]
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !pruned_host.profile.key_services.iter().any(|s| s.contains("x-ui")),
+        "removed service must be pruned: {:?}",
+        pruned_host.profile.key_services
+    );
+    assert!(
+        pruned_host
+            .profile
+            .key_services
+            .iter()
+            .filter(|s| s.to_ascii_lowercase().starts_with("nginx"))
+            .count()
+            == 1
+            && pruned_host
+                .profile
+                .key_services
+                .contains(&"nginx (443 SNI stream)".to_string()),
+        "updating an existing service token must replace in-place without duplicates: {:?}",
+        pruned_host.profile.key_services
+    );
+    assert!(
+        pruned_host.profile.cautions.is_empty(),
+        "matching caution must be pruned: {:?}",
+        pruned_host.profile.cautions
+    );
+
     // 6. Progressive Disclosure:
     //    - Tier 1 (fleet.overview) surfaces concise `purpose`
     //    - Tier 2 (host.inspect) caps `atomic_commands` to Top 5 prioritizing human commands over `auto`

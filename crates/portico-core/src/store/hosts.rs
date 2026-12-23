@@ -619,17 +619,40 @@ impl HostStore {
                 host.profile.notes = Some(notes);
             }
         }
+        if let Some(removals) = patch.remove_key_services {
+            if !locked("key_services", !host.profile.key_services.is_empty()) {
+                host.profile.key_services.retain(|existing| {
+                    !removals
+                        .iter()
+                        .any(|needle| crate::ai::service_entry_matches(existing, needle))
+                });
+            }
+        }
         if let Some(services) = patch.key_services {
             for svc in services {
-                if !host
+                if let Some(existing) = host
                     .profile
                     .key_services
-                    .iter()
-                    .any(|s| s.eq_ignore_ascii_case(&svc))
-                    && host.profile.key_services.len() < crate::ai::host_dossier::DOSSIER_MAX_SERVICES
+                    .iter_mut()
+                    .find(|s| crate::ai::service_entry_matches(s, &svc))
+                {
+                    if !locked("key_services", true) {
+                        *existing = svc;
+                    }
+                } else if host.profile.key_services.len()
+                    < crate::ai::host_dossier::DOSSIER_MAX_SERVICES
                 {
                     host.profile.key_services.push(svc);
                 }
+            }
+        }
+        if let Some(removals) = patch.remove_cautions {
+            if !locked("cautions", !host.profile.cautions.is_empty()) {
+                host.profile.cautions.retain(|existing| {
+                    !removals
+                        .iter()
+                        .any(|needle| crate::ai::caution_entry_matches(existing, needle))
+                });
             }
         }
         if let Some(cautions) = patch.cautions {

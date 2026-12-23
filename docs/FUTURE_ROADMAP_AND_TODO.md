@@ -47,6 +47,8 @@
   - 修复 `apps/macos/Sources/PorticoApp/MenuBarAgentController.swift` 中 `pendingKbiLine` 当前 `action: nil`、`isEnabled = false` 不可点击的问题；当用户临时关闭自动弹出的 2FA 输入浮窗后，可从菜单栏一键点击重新拉起 `KbiChallengeSheet`。
 - [ ] **macOS UI 补齐“本机 → 远端 `-R` 反向端口映射”新建入口**
   - 底层 `porticod` 与 `portico tunnel add --kind remote` 已支持持久 `-R` 规则且 UI 已可启停已有规则，在 `apps/macos/Sources/PorticoApp/Views/PortForwardSheet.swift` 补齐“本机端口 → 远端暴露（`-R`）”的可视化创建表单入口。
+- [ ] **AI 协同页 Agent 接入（Skill / MCP）更新状态反馈明确化**
+  - 优化 AI 协同页点击「更新 / 同步接入」后的状态展示：清晰区分「本次已更新（含更新项摘要）」「已是最新（无需写入）」「更新失败」，并直观展示当前各 Agent 绑定的二进制路径、Skill 版本/最后同步时间，以及是否需要重载 MCP 生效，避免用户反复点击却不确定是否成功。
 - [ ] **macOS 发行兼容性与安装渠道收口**
   - 评估放宽 `apps/macos/scripts/bundle-app.sh` 中写死的 `LSMinimumSystemVersion = 26.0` 最低系统版本门槛；按需补齐 Intel（`x86_64` / Universal）构建与 Homebrew Cask / `curl | sh` 一键安装。
 
