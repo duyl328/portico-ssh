@@ -1,23 +1,16 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Shapes;
-using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
-using ControlAppearance = Wpf.Ui.Controls.ControlAppearance;
-using SymbolIcon = Wpf.Ui.Controls.SymbolIcon;
-using SymbolRegular = Wpf.Ui.Controls.SymbolRegular;
-using UiButton = Wpf.Ui.Controls.Button;
-using UiTextBox = Wpf.Ui.Controls.TextBox;
+using Wpf.Ui.Controls;
+using TextBlock = System.Windows.Controls.TextBlock;
 
 namespace Portico.Windows.Views;
 
 public partial class HostSecurityPolicyControl : UserControl
 {
-    private sealed class BastionStepDraft { public string Expect = "", Send = "", TimeoutText = "10000"; public bool SendNewline = true; }
-
     private SecurityPolicyService? _policyService;
     private HostItem? _host;
     private string? _loadedHostId, _sudoStatusHostId;
@@ -38,7 +31,12 @@ public partial class HostSecurityPolicyControl : UserControl
         foreach (var r in TierRadios()) r.GroupName = $"Tier_{uid}";
         foreach (var r in new[] { TabRules, TabPaths, TabSudo, TabBastion }) r.GroupName = $"Tab_{uid}";
         RadTransportExec.GroupName = RadTransportBastion.GroupName = $"Transport_{uid}";
-        foreach (var (rad, tier) in new[] { (RadTierDev, HostTierHelper.Dev), (RadTierStaging, HostTierHelper.Staging), (RadTierProd, HostTierHelper.Prod), (RadTierHardware, HostTierHelper.Hardware), (RadTierReadOnly, HostTierHelper.ReadOnly) })
+        foreach (var (rad, tier) in new[]
+        {
+            (RadTierDev, HostTierHelper.Dev), (RadTierStaging, HostTierHelper.Staging),
+            (RadTierProd, HostTierHelper.Prod), (RadTierHardware, HostTierHelper.Hardware),
+            (RadTierReadOnly, HostTierHelper.ReadOnly)
+        })
             rad.ToolTip = HostTierHelper.PresetSubtitle(tier);
     }
 
@@ -54,12 +52,18 @@ public partial class HostSecurityPolicyControl : UserControl
         if (switched)
         {
             _pathsDirty = _bastionDirty = _sudoStatusLoading = false;
-            _sudoStatus = null; _sudoStatusHostId = null;
-            SudoPasswordBox.Clear(); TxtRulePattern.Text = ""; ClearError();
+            _sudoStatus = null;
+            _sudoStatusHostId = null;
+            SudoPasswordBox.Clear();
+            TxtRulePattern.Text = "";
+            ClearError();
         }
         if (switched || !_pathsDirty) LoadPathsEditor(host);
         if (switched || !_bastionDirty) LoadBastionEditor(host);
-        RenderHeaderAndMatrix(host); RenderRulesList(); RenderSudoState(); UpdateAdvancedToggleLabel();
+        RenderHeaderAndMatrix(host);
+        RenderRulesList();
+        RenderSudoState();
+        UpdateAdvancedToggleLabel();
 
         if (_policyService is null) return;
         if (allRules is null && (switched || _allRules.Count == 0)) _ = RefreshPolicyRulesAsync(host.Id);
@@ -75,34 +79,24 @@ public partial class HostSecurityPolicyControl : UserControl
     {
         string tier = host.EffectiveTier;
         var pol = host.EffectiveSecurityPolicy;
-        TierBadgeHost.Content = HostTierBadgeFactory.Create(tier, compact: false);
+        TierBadgeHost.Content = FleetUiPrimitives.CreateTierTag(tier);
 
         HeaderFlagsPanel.Children.Clear();
         if (pol.TouchIdSudoEnabled && tier != HostTierHelper.ReadOnly)
-            HeaderFlagsPanel.Children.Add(MakePill("受控 sudo", "BadgeWarnBgBrush", "BadgeWarnFgBrush"));
+            HeaderFlagsPanel.Children.Add(FleetUiPrimitives.CreateSubtleTag("受控 sudo", "StatusWarnBgBrush", "StatusWarnBrush", bold: true));
         if (host.EffectiveTransportMode.IsBastionShell)
-            HeaderFlagsPanel.Children.Add(MakePill("堡垒机", "LatencyPillBgBrush", "GpuAccentBrush"));
+            HeaderFlagsPanel.Children.Add(FleetUiPrimitives.CreateSubtleTag("堡垒机", "SubtleFillColorSecondaryBrush", "GpuAccentBrush", bold: true));
 
-        WithSuppressedEvents(() => { foreach (var r in TierRadios()) r.IsChecked = string.Equals(r.Tag as string, tier, StringComparison.OrdinalIgnoreCase); });
+        WithSuppressedEvents(() =>
+        {
+            foreach (var r in TierRadios())
+                r.IsChecked = string.Equals(r.Tag as string, tier, StringComparison.OrdinalIgnoreCase);
+        });
 
         var (l1, l2, l3) = HostTierHelper.PermissionMatrix(tier, pol.CountdownSecs);
-        ApplyPermissionPill(PillL1, TxtL1, l1); ApplyPermissionPill(PillL2, TxtL2, l2); ApplyPermissionPill(PillL3, TxtL3, l3);
-    }
-
-    private static void ApplyPermissionPill(Border pill, TextBlock label, string text)
-    {
-        label.Text = text;
-        (string bg, string fg) = text switch
-        {
-            "自动放行" or "允许范围内自动" => ("BadgeSuccessBgBrush", "BadgeSuccessFgBrush"),
-            "弹窗审批" => ("BadgeWarnBgBrush", "BadgeWarnFgBrush"),
-            "强制移交终端" => ("HandoverSoftBrush", "HandoverBrush"),
-            "拒绝写入" or "拒绝高危" => ("BadgeDangerBgBrush", "BadgeDangerFgBrush"),
-            _ when text.StartsWith("倒计时", StringComparison.Ordinal) => ("LatencyPillBgBrush", "GpuAccentBrush"),
-            _ => ("LatencyPillBgBrush", "LatencyPillFgBrush")
-        };
-        pill.SetResourceReference(Border.BackgroundProperty, bg);
-        label.SetResourceReference(TextBlock.ForegroundProperty, fg);
+        HostSecurityPolicyRowBuilder.ApplyPermissionPill(PillL1, TxtL1, l1);
+        HostSecurityPolicyRowBuilder.ApplyPermissionPill(PillL2, TxtL2, l2);
+        HostSecurityPolicyRowBuilder.ApplyPermissionPill(PillL3, TxtL3, l3);
     }
 
     private void UpdateAdvancedToggleLabel()
@@ -170,51 +164,16 @@ public partial class HostSecurityPolicyControl : UserControl
         var matched = GetMatchingHostRules();
         if (matched.Count == 0)
         {
-            var empty = new TextBlock { Text = "暂无匹配此主机的已记住规则。审批弹窗勾选放行后会自动记录在此，也可在下方手动添加。", FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 2) };
-            empty.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
+            var empty = FleetUiPrimitives.CreateCaptionText(
+                "暂无匹配此主机的已记住规则。审批弹窗勾选放行后会自动记录在此，也可在下方手动添加。",
+                muted: true);
+            empty.TextWrapping = TextWrapping.Wrap;
+            empty.Margin = new Thickness(0, 0, 0, 2);
             RulesListPanel.Children.Add(empty);
             return;
         }
-        foreach (var rule in matched) RulesListPanel.Children.Add(BuildRuleRow(rule));
-    }
-
-    private Border BuildRuleRow(PolicyRuleItem rule)
-    {
-        string eff = string.IsNullOrWhiteSpace(rule.Effect)
-            ? rule.RiskLevel switch { "high_risk" => PolicyEffectHelper.Deny, "read_only" => PolicyEffectHelper.Allow, _ => PolicyEffectHelper.Ask }
-            : PolicyEffectHelper.Normalize(rule.Effect);
-        (string bg, string fg) = eff switch
-        {
-            PolicyEffectHelper.Allow => ("BadgeSuccessBgBrush", "BadgeSuccessFgBrush"),
-            PolicyEffectHelper.CountdownAuto => ("LatencyPillBgBrush", "GpuAccentBrush"),
-            PolicyEffectHelper.HandoverOnly => ("HandoverSoftBrush", "HandoverBrush"),
-            PolicyEffectHelper.Deny => ("BadgeDangerBgBrush", "BadgeDangerFgBrush"),
-            _ => ("BadgeWarnBgBrush", "BadgeWarnFgBrush")
-        };
-
-        var dock = new DockPanel { LastChildFill = true };
-        var delBtn = MakeIconButton(SymbolRegular.Delete20, "删除规则", "TextTertiaryBrush", 26, true, () => _ = DeletePolicyRuleAsync(rule));
-        DockPanel.SetDock(delBtn, Dock.Right); dock.Children.Add(delBtn);
-
-        var badges = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-        badges.Children.Add(MakePill(rule.EffectiveScope.DisplayLabel, "LatencyPillBgBrush", "LatencyPillFgBrush"));
-        badges.Children.Add(MakePill(PolicyEffectHelper.DisplayName(eff), bg, fg));
-        DockPanel.SetDock(badges, Dock.Left); dock.Children.Add(badges);
-
-        var info = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var pat = new TextBlock { Text = rule.Pattern, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-        pat.SetResourceReference(TextBlock.FontFamilyProperty, "MonoFont");
-        pat.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
-        info.Children.Add(pat);
-
-        if (!string.IsNullOrWhiteSpace(rule.Reason))
-        {
-            var reason = new TextBlock { Text = $" · {rule.Reason.Trim()}", FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-            reason.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            info.Children.Add(reason);
-        }
-        dock.Children.Add(info);
-        return MakeRowCard(dock, new Thickness(9, 6, 6, 6), 5);
+        foreach (var rule in matched)
+            RulesListPanel.Children.Add(HostSecurityPolicyRowBuilder.BuildRuleRowCard(rule, () => _ = DeletePolicyRuleAsync(rule)));
     }
 
     private async Task RefreshPolicyRulesAsync(string expectedHostId)
@@ -307,7 +266,11 @@ public partial class HostSecurityPolicyControl : UserControl
     }
 
     private static List<string> ParsePathLines(string raw) =>
-        raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()).Where(s => !string.IsNullOrEmpty(s)).Distinct(StringComparer.Ordinal).ToList();
+        raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+           .Select(s => s.Trim())
+           .Where(s => !string.IsNullOrEmpty(s))
+           .Distinct(StringComparer.Ordinal)
+           .ToList();
 
     // --- Tab C: Controlled Sudo Credentials ---
 
@@ -315,14 +278,20 @@ public partial class HostSecurityPolicyControl : UserControl
     {
         if (_host is null) return;
         bool isRo = _host.EffectiveTier == HostTierHelper.ReadOnly;
-        WithSuppressedEvents(() => { TglSudoEnabled.IsChecked = !isRo && _host.EffectiveSecurityPolicy.TouchIdSudoEnabled; TglSudoEnabled.IsEnabled = !isRo && !_isBusy; });
-        TxtSudoHint.Text = isRo ? "只读 RO 模式下不可启用 sudo 凭据复用。" : "开启后人工审批通过可自动注入本机 Vault 加密保存的 sudo 密码，绝不向 AI 暴露明文。";
+        WithSuppressedEvents(() =>
+        {
+            TglSudoEnabled.IsChecked = !isRo && _host.EffectiveSecurityPolicy.TouchIdSudoEnabled;
+            TglSudoEnabled.IsEnabled = !isRo && !_isBusy;
+        });
+        TxtSudoHint.Text = isRo
+            ? "只读 RO 模式下不可启用 sudo 凭据复用。"
+            : "开启后人工审批通过可自动注入本机 Vault 加密保存的 sudo 密码，绝不向 AI 暴露明文。";
 
         (string dotKey, string textKey, string msg, bool hasPwd) = _sudoStatusLoading
-            ? ("TextTertiaryBrush", "TextSecondaryBrush", "正在查询 Vault 凭据状态…", false)
+            ? ("StatusMutedBrush", "TextFillColorSecondaryBrush", "正在查询 Vault 凭据状态…", false)
             : _sudoStatus?.HasStoredPassword == true
-                ? ("StatusOnlineBrush", "BadgeSuccessFgBrush", "本机 Vault 已加密保存此主机的 sudo 密码", true)
-                : ("TextTertiaryBrush", "TextSecondaryBrush", "本机 Vault 尚未保存 sudo 密码", false);
+                ? ("StatusOnlineBrush", "StatusOnlineBrush", "本机 Vault 已加密保存此主机的 sudo 密码", true)
+                : ("StatusMutedBrush", "TextFillColorSecondaryBrush", "本机 Vault 尚未保存 sudo 密码", false);
 
         DotSudoStatus.SetResourceReference(Shape.FillProperty, dotKey);
         TxtSudoVaultStatus.SetResourceReference(TextBlock.ForegroundProperty, textKey);
@@ -344,7 +313,14 @@ public partial class HostSecurityPolicyControl : UserControl
             _sudoStatus = status;
             _sudoStatusHostId = hostId;
         }
-        catch { if (string.Equals(_host?.Id, hostId, StringComparison.OrdinalIgnoreCase)) { _sudoStatus = null; _sudoStatusHostId = hostId; } }
+        catch
+        {
+            if (string.Equals(_host?.Id, hostId, StringComparison.OrdinalIgnoreCase))
+            {
+                _sudoStatus = null;
+                _sudoStatusHostId = hostId;
+            }
+        }
         finally { _sudoStatusLoading = false; RenderSudoState(); }
     }
 
@@ -441,46 +417,27 @@ public partial class HostSecurityPolicyControl : UserControl
     private void RenderBastionSteps()
     {
         BastionStepsPanel.Children.Clear();
-        for (int i = 0; i < _bastionSteps.Count; i++) BastionStepsPanel.Children.Add(BuildBastionStepRow(i));
+        for (int i = 0; i < _bastionSteps.Count; i++)
+        {
+            BastionStepsPanel.Children.Add(HostSecurityPolicyRowBuilder.BuildBastionStepRow(
+                _bastionSteps[i], i, _bastionSteps.Count, MarkBastionDirty, MoveBastionStep, RemoveBastionStep));
+        }
         TxtBastionStepCount.Text = $"{_bastionSteps.Count} / {HostSecurityValidator.MaxBastionSteps} 步";
         BtnAddBastionStep.IsEnabled = !_isBusy && _bastionSteps.Count < HostSecurityValidator.MaxBastionSteps;
-    }
-
-    private Border BuildBastionStepRow(int index)
-    {
-        var step = _bastionSteps[index];
-        var grid = new Grid();
-        foreach (var w in new GridLength[] { new(28), new(1.2, GridUnitType.Star), new(6), new(1.0, GridUnitType.Star), new(8), GridLength.Auto, new(8), new(76), new(6), GridLength.Auto })
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
-
-        var idxText = new TextBlock { Text = $"#{index + 1}", FontSize = 11, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-        Typography.SetNumeralAlignment(idxText, FontNumeralAlignment.Tabular);
-        idxText.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-        AddAt(grid, idxText, 0);
-        AddAt(grid, MakeCompactTextBox(step.Expect, "Expect（匹配提示，如 Opt>）", true, v => { step.Expect = v; MarkBastionDirty(); }), 1);
-        AddAt(grid, MakeCompactTextBox(step.Send, "Send（发送项，如 1）", true, v => { step.Send = v; MarkBastionDirty(); }), 3);
-
-        var nlCheck = new CheckBox { Content = "换行", IsChecked = step.SendNewline, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
-        nlCheck.Checked += (_, _) => { step.SendNewline = true; MarkBastionDirty(); };
-        nlCheck.Unchecked += (_, _) => { step.SendNewline = false; MarkBastionDirty(); };
-        AddAt(grid, nlCheck, 5);
-
-        var timeoutBox = MakeCompactTextBox(step.TimeoutText, "超时 ms", false, v => { step.TimeoutText = v; MarkBastionDirty(); }, "单步等待超时（500–120000 ms）");
-        Typography.SetNumeralAlignment(timeoutBox, FontNumeralAlignment.Tabular);
-        AddAt(grid, timeoutBox, 7);
-
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        actions.Children.Add(MakeIconButton(SymbolRegular.ArrowUp16, "上移", "TextSecondaryBrush", 24, index > 0, () => MoveBastionStep(index, index - 1)));
-        actions.Children.Add(MakeIconButton(SymbolRegular.ArrowDown16, "下移", "TextSecondaryBrush", 24, index < _bastionSteps.Count - 1, () => MoveBastionStep(index, index + 1)));
-        actions.Children.Add(MakeIconButton(SymbolRegular.Delete20, "删除步骤", "TextSecondaryBrush", 24, true, () => { _bastionSteps.RemoveAt(index); MarkBastionDirty(); RenderBastionSteps(); }));
-        AddAt(grid, actions, 9);
-        return MakeRowCard(grid, new Thickness(8, 6, 6, 6), 6);
     }
 
     private void MoveBastionStep(int from, int to)
     {
         if (from < 0 || to < 0 || from >= _bastionSteps.Count || to >= _bastionSteps.Count) return;
         (_bastionSteps[from], _bastionSteps[to]) = (_bastionSteps[to], _bastionSteps[from]);
+        MarkBastionDirty();
+        RenderBastionSteps();
+    }
+
+    private void RemoveBastionStep(int index)
+    {
+        if (index < 0 || index >= _bastionSteps.Count) return;
+        _bastionSteps.RemoveAt(index);
         MarkBastionDirty();
         RenderBastionSteps();
     }
@@ -510,7 +467,8 @@ public partial class HostSecurityPolicyControl : UserControl
         await RunBusyAsync("保存传输模式中…", "保存传输模式失败", async () =>
         {
             var updated = await _policyService.UpdateHostTransportModeAsync(_host.Id, mode);
-            _bastionDirty = false; TxtTransportDirtyHint.Text = "";
+            _bastionDirty = false;
+            TxtTransportDirtyHint.Text = "";
             LoadBastionEditor(updated);
             ApplyUpdatedHost(updated, mode.IsBastionShell ? "已保存堡垒机交互菜单传输模式" : "已切回标准 SSH Exec 传输模式");
         });
@@ -531,9 +489,14 @@ public partial class HostSecurityPolicyControl : UserControl
 
     private void ApplyUpdatedHost(HostItem updated, string message)
     {
-        _host = updated; _loadedHostId = updated.Id;
-        RenderHeaderAndMatrix(updated); RenderRulesList(); RenderSudoState(); UpdateAdvancedToggleLabel();
-        HostUpdated?.Invoke(updated); StatusMessage?.Invoke(message);
+        _host = updated;
+        _loadedHostId = updated.Id;
+        RenderHeaderAndMatrix(updated);
+        RenderRulesList();
+        RenderSudoState();
+        UpdateAdvancedToggleLabel();
+        HostUpdated?.Invoke(updated);
+        StatusMessage?.Invoke(message);
     }
 
     private void SetBusy(bool busy, string? statusText = null)
@@ -547,42 +510,19 @@ public partial class HostSecurityPolicyControl : UserControl
         RenderSudoState();
     }
 
-    private void ShowError(string message) { TxtError.Text = message; ErrorBanner.Visibility = Visibility.Visible; }
-    private void ClearError() { TxtError.Text = ""; ErrorBanner.Visibility = Visibility.Collapsed; }
+    private void ShowError(string message)
+    {
+        ErrorInfoBar.Message = message;
+        ErrorInfoBar.IsOpen = true;
+        ErrorInfoBar.Visibility = Visibility.Visible;
+    }
+
+    private void ClearError()
+    {
+        ErrorInfoBar.Message = "";
+        ErrorInfoBar.IsOpen = false;
+        ErrorInfoBar.Visibility = Visibility.Collapsed;
+    }
+
     private void OnDismissErrorClick(object sender, RoutedEventArgs e) => ClearError();
-    private static void AddAt(Grid grid, UIElement child, int col) { Grid.SetColumn(child, col); grid.Children.Add(child); }
-
-    private static Border MakePill(string text, string bgKey, string fgKey)
-    {
-        var tb = new TextBlock { Text = text, FontSize = 10.5, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
-        tb.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
-        var b = new Border { CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 1.5, 6, 1.5), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center, Child = tb };
-        b.SetResourceReference(Border.BackgroundProperty, bgKey);
-        return b;
-    }
-
-    private static Border MakeRowCard(UIElement child, Thickness padding, double bottomMargin)
-    {
-        var row = new Border { CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = padding, Margin = new Thickness(0, 0, 0, bottomMargin), Child = child };
-        row.SetResourceReference(Border.BackgroundProperty, "CanvasSurfaceBgBrush");
-        row.SetResourceReference(Border.BorderBrushProperty, "CardDividerBrush");
-        return row;
-    }
-
-    private static UiButton MakeIconButton(SymbolRegular symbol, string tooltip, string fgKey, double size, bool enabled, Action onClick)
-    {
-        var icon = new SymbolIcon(symbol) { FontSize = size >= 26 ? 13 : 12 };
-        icon.SetResourceReference(SymbolIcon.ForegroundProperty, fgKey);
-        var btn = new UiButton { Appearance = ControlAppearance.Transparent, BorderThickness = new Thickness(0), Icon = icon, Width = size, Height = size, Padding = new Thickness(0), ToolTip = tooltip, IsEnabled = enabled, VerticalAlignment = VerticalAlignment.Center };
-        btn.Click += (_, _) => onClick();
-        return btn;
-    }
-
-    private static UiTextBox MakeCompactTextBox(string text, string placeholder, bool mono, Action<string> onChanged, string? tooltip = null)
-    {
-        var box = new UiTextBox { Text = text, PlaceholderText = placeholder, ToolTip = tooltip, Height = 30, FontSize = 11.5, Padding = new Thickness(8, 3, 8, 3), VerticalContentAlignment = VerticalAlignment.Center, ClearButtonEnabled = false };
-        if (mono) box.SetResourceReference(Control.FontFamilyProperty, "MonoFont");
-        box.TextChanged += (_, _) => onChanged(box.Text);
-        return box;
-    }
 }
