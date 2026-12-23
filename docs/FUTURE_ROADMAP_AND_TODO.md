@@ -1,7 +1,7 @@
 # Portico 终极产品定位、边界与未来演进 TODO（Backlog）
 
-> 文档状态：v1.0（基于 2026-12 社区深度调研：GitHub / V2EX / NodeSeek / LINUX DO，对标 Netcatty、Motty、OxideTerm、OmnySSH、OneSSH、Veilway、agent-ssh-cli、classfang/ssh-mcp-server、flotilla-mcp）  
-> 说明：为避免与正在运行的 `epic/headless-policy-macos` 蓝图锁（[BLUEPRINT_CONTROL_PLANE_V2.md](BLUEPRINT_CONTROL_PLANE_V2.md)）及 `docs/PRD.md` 产生并发改动冲突，本文件作为独立路线图与下一阶段 TODO 真源，待本轮 Epic 合并后按需同步回 `PRD.md` 与 `README.md`。
+> 文档状态：v1.1（基于 2026-12 社区深度调研：GitHub / V2EX / NodeSeek / LINUX DO，对标 Netcatty、Motty、OxideTerm、OmnySSH、OneSSH、Veilway、agent-ssh-cli、classfang/ssh-mcp-server、flotilla-mcp；2026-12-23 补充 macOS PRD 完成度审计收口项与 Mac → Windows/Linux 跨端对齐清单）  
+> 说明：本文件作为 Portico 仓库内的演进路线图与 TODO 真源，配合 [PRD.md](PRD.md)（v3.0）持续维护。
 
 ---
 
@@ -37,6 +37,19 @@
 
 ## 三、下一阶段演进 TODO 清单（按优先级）
 
+### P0 · macOS PRD 收口与体验打磨（跨端迁移前收尾）
+- [ ] **开机自启 & 后台常驻可配置开关（独立保存用户偏好，不强制开启）**
+  - **开机自启选项**：在 macOS `SettingsView.swift` 增加「登录时自动启动（`SMAppService` / Login Item）」持久化开关，并支持搭配下方后台常驻模式决定开机是否仅静默启动到菜单栏；CLI 层同步补齐 `portico daemon install / uninstall`（macOS `launchd` LaunchAgent / Linux `systemd --user` / Windows 计划任务）。
+  - **后台常驻选项**：在 macOS `SettingsView.swift` 增加「后台常驻（纯菜单栏无头伴侣 `.accessory` / `--agent-only`）」持久化偏好开关，与现有「关闭主窗口时仅隐藏不退出（`hideWindowOnClose`）」统一收口管理，让用户可自由选择“常驻菜单栏后台守护”或“常规桌面窗口关闭即退出”。
+- [ ] **`⌘K` 全局快搜 + 回车直连主机**
+  - 为 `apps/macos/Sources/PorticoApp/Views/MainView.swift` 的 `⌘K` 侧栏搜索框补充 `.onSubmit` 回车直连首台命中主机（或提供独立 QuickJump 浮层，对齐 Windows 端 `QuickJumpDialog`），打通“全局热键唤出 → 模糊快搜 → 回车秒连终端”的键盘优先闭环。
+- [ ] **菜单栏待处理 2FA/OTP（KBI）条目可点击重新唤起浮窗**
+  - 修复 `apps/macos/Sources/PorticoApp/MenuBarAgentController.swift` 中 `pendingKbiLine` 当前 `action: nil`、`isEnabled = false` 不可点击的问题；当用户临时关闭自动弹出的 2FA 输入浮窗后，可从菜单栏一键点击重新拉起 `KbiChallengeSheet`。
+- [ ] **macOS UI 补齐“本机 → 远端 `-R` 反向端口映射”新建入口**
+  - 底层 `porticod` 与 `portico tunnel add --kind remote` 已支持持久 `-R` 规则且 UI 已可启停已有规则，在 `apps/macos/Sources/PorticoApp/Views/PortForwardSheet.swift` 补齐“本机端口 → 远端暴露（`-R`）”的可视化创建表单入口。
+- [ ] **macOS 发行兼容性与安装渠道收口**
+  - 评估放宽 `apps/macos/scripts/bundle-app.sh` 中写死的 `LSMinimumSystemVersion = 26.0` 最低系统版本门槛；按需补齐 Intel（`x86_64` / Universal）构建与 Homebrew Cask / `curl | sh` 一键安装。
+
 ### P0 · AI 零泄密隐私边界与主机准入控制
 - [ ] **面向 AI 隐藏真实 IP 与输出自动脱敏（Zero-Leak Redaction）**
   - 在 `OutputCompactor` 中增加可选隐私脱敏层（`Prod` 默认开启，`Dev` 可按主机配置）：
@@ -57,6 +70,12 @@
   - 提供 `AI_INSTALL.md`（一句话口令让 Claude Code / Codex 自助完成 CLI + `SKILL.md` 安装）；
   - 补齐 `brew` / `curl | sh` / `winget` 与 `portico daemon install/uninstall`（macOS `launchd` / Linux `systemd --user` / Windows 后台任务开机常驻）。
 
+### P1 · Mac → Windows / Linux 跨端功能对齐
+- [ ] **Windows（WPF）增量对齐 macOS 最新 `main` 体验**
+  - 补齐最新一轮 macOS 已落地能力：AI 权限预设精简（宽松/平衡/严格/只读）、Learn-from-Popup、多 Agent 会话归因与意图说明页、内联 `sudo` 密码与 Windows Hello 受控 `sudo`、远端 `tmux` 断线自愈开关，以及**开机自启与托盘后台常驻可保存选项**。
+- [ ] **Linux（GTK4）全量对齐 PRD v3.0 控制面**
+  - 同步落地主机安全分级与路径边界面板、L2 倒计时 / 15m JIT 悬浮审批、2FA/OTP KBI 动态问答弹窗、`BastionShell` 堡垒机菜单编辑器、托盘无头伴侣与急停全撤、自进化命令词典、多 Agent 归因、Polkit 生物/身份确认 `sudo`，以及**开机自启与后台常驻可保存选项**。
+
 ### P1 · 多机协同与日常运维提效
 - [ ] **一键借本机代理给无网远端机（`local_proxy_start`）**：复用现有 `-R` 反向隧道，将本机 `127.0.0.1` HTTP/SOCKS5 代理安全暴露到远端回环口，返回即用环境变量与清理指令（解决内网 5090 / Jetson / 机器狗拉依赖、下模型痛点）。
 - [ ] **舰队级批量执行与跨机比对（`fleet exec` / `fleet diff`）**：支持 `group:` / `tag:` 目标表达式、并行/滚动执行（命中 `Prod` 默认 rolling + 失败熔断）与多机输出/文件摘要分组比对。
@@ -67,4 +86,3 @@
 ### P2 · 中长期自然延伸（待桌面+无头闭环验证后评估）
 - [ ] **本机计算节点统一纳管**：将本机 Docker 容器、OrbStack / Lima 虚拟机、Windows WSL2 抽象为统一 Target 节点，复用同一套省 Token 压缩、分级策略与审批控制面。
 - [ ] **可选受控 Streamable HTTP MCP 入口**：默认关闭，仅在用户显式启用（配合 `127.0.0.1` / Tailscale + Bearer Token + 强审批策略）时供远程/手机/机器人 Agent 安全回连。
-- [ ] **Windows & Linux 端对齐 macOS v2 体验**：将菜单栏/托盘无头伴侣、L2 倒计时/JIT 悬浮审批窗、Windows Hello / Linux Polkit 生物确认 `sudo` 及策略面板横向同步至 WPF 与 GTK4 端。
