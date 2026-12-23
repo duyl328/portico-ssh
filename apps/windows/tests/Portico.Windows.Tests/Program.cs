@@ -367,9 +367,10 @@ await RunTest("Real Rust daemon JSON schema parity: RemoteFileEntry, TransferJob
     var tun = JsonSerializer.Deserialize<TunnelInfo>(tunnelJson, PorticoJson.Options)!;
     Assert(tun.HostName == "5090", $"TunnelInfo should decode 'host' field, got '{tun.HostName}'");
 
-    const string aiEventJson = """{"id":"e1","timestamp":"2026-12-21T08:00:00Z","source":"mcp","action":"ai.exec","command":"sudo apt update","host":"5090","risk":"high_risk","status":"handed_over","duration_ms":42,"result_summary":"handed over","result_preview":"opened terminal","output_ref":"out-1"}""";
+    const string aiEventJson = """{"id":"e1","timestamp":"2026-12-21T08:00:00Z","session_id":"ai_1122aabb","source":"codex-cli","agent_kind":"codex","session_label":"portico-ssh","task":"更新系统软件包","action":"ai.exec","command":"sudo apt update","host":"5090","risk":"high_risk","status":"handed_over","duration_ms":42,"result_summary":"handed over","result_preview":"opened terminal","output_ref":"out-1"}""";
     var ev = JsonSerializer.Deserialize<AiActivityEvent>(aiEventJson, PorticoJson.Options)!;
     Assert(ev.Status == "handed_over" && ev.ResultPreview == "opened terminal" && ev.OutputRef == "out-1", "AiActivityEvent handed_over + preview decode");
+    Assert(ev.ResolvedAgentKind == "codex" && ev.AgentDisplayName == "Codex" && ev.ResolvedSessionTag == "portico-ssh" && ev.Task == "更新系统软件包", "AiActivityEvent attribution decode");
     return Task.CompletedTask;
 });
 

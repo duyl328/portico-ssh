@@ -450,3 +450,128 @@ async fn full_phase2_ai_overview_service_compaction_and_approval_flow() {
     let _ = rpc(&sock, 14, "daemon.stop", json!({})).await;
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn daemon_ipc_tracks_multi_agent_sessions_attribution_and_task_intent_end_to_end() {
+    let dir = tempdir().unwrap();
+    let sock = dir.path().join("attr.sock").to_string_lossy().to_string();
+    let paths = AppPaths::from_data_dir(dir.path()).with_ipc_override(sock.clone());
+
+    let daemon = DaemonServer::new(paths).unwrap();
+    let task = tokio::spawn(async move { daemon.run().await.unwrap() });
+    for _ in 0..30 {
+        if std::path::Path::new(&sock).exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // Register two distinct concurrent AI sessions (Antigravity + Codex)
+    let reg1 = rpc(
+        &sock,
+        1,
+        "ai.session_register",
+        json!({
+            "client_name": "Antigravity",
+            "client_version": "1.2.0",
+            "agent_kind": "antigravity",
+            "session_label": "portico-ssh",
+            "cwd": "/Users/dev/code/portico-ssh",
+            "transport": "mcp",
+            "pid": std::process::id()
+        }),
+    )
+    .await;
+    assert!(reg1.error.is_none());
+    let sess1: portico_protocol::AiClientSession =
+        serde_json::from_value(reg1.result.unwrap()).unwrap();
+    assert_eq!(sess1.agent_kind.as_deref(), Some("antigravity"));
+    assert_eq!(sess1.session_label.as_deref(), Some("portico-ssh"));
+
+    let reg2 = rpc(
+        &sock,
+        2,
+        "ai.session_register",
+        json!({
+            "client_name": "codex-cli",
+            "agent_kind": "codex",
+            "cwd": "/Users/dev/work/api-gateway",
+            "transport": "mcp",
+            "pid": std::process::id()
+        }),
+    )
+    .await;
+    assert!(reg2.error.is_none());
+    let sess2: portico_protocol::AiClientSession =
+        serde_json::from_value(reg2.result.unwrap()).unwrap();
+    assert_eq!(sess2.agent_kind.as_deref(), Some("codex"));
+    assert_eq!(sess2.session_label.as_deref(), Some("api-gateway"));
+
+    // Session 1 calls fleet.overview with task intent
+    let ov1 = rpc(
+        &sock,
+        3,
+        "fleet.overview",
+        json!({
+            "refresh": false,
+            "_ai_source": "Antigravity",
+            "_ai_agent_kind": "antigravity",
+            "_ai_session_id": sess1.session_id,
+            "_ai_session_label": "portico-ssh",
+            "task": "巡检在线主机状态"
+        }),
+    )
+    .await;
+    assert!(ov1.error.is_none());
+
+    // Session 2 calls fleet.overview without explicit _ai_agent_kind/_ai_session_label ->
+    // daemon must enrich from registered session_id!
+    let ov2 = rpc(
+        &sock,
+        4,
+        "fleet.overview",
+        json!({
+            "refresh": false,
+            "_ai_source": "codex-cli",
+            "_ai_session_id": sess2.session_id,
+            "task": "核对部署目标机"
+        }),
+    )
+    .await;
+    assert!(ov2.error.is_none());
+
+    // Fetch live activity snapshot and verify full attribution separation
+    let act_resp = rpc(&sock, 5, "ai.activity", json!({ "limit": 20 })).await;
+    assert!(act_resp.error.is_none());
+    let snap: portico_protocol::AiActivitySnapshot =
+        serde_json::from_value(act_resp.result.unwrap()).unwrap();
+
+    assert_eq!(snap.active_sessions.len(), 2);
+    assert!(snap.active_sessions.iter().any(|s| {
+        s.session_id == sess1.session_id
+            && s.agent_kind.as_deref() == Some("antigravity")
+            && s.session_label.as_deref() == Some("portico-ssh")
+            && s.call_count == 1
+    }));
+    assert!(snap.active_sessions.iter().any(|s| {
+        s.session_id == sess2.session_id
+            && s.agent_kind.as_deref() == Some("codex")
+            && s.session_label.as_deref() == Some("api-gateway")
+            && s.call_count == 1
+    }));
+
+    assert_eq!(snap.recent_events.len(), 2);
+    // Newest first: sess2 then sess1
+    assert_eq!(snap.recent_events[0].session_id.as_deref(), Some(sess2.session_id.as_str()));
+    assert_eq!(snap.recent_events[0].agent_kind.as_deref(), Some("codex"));
+    assert_eq!(snap.recent_events[0].session_label.as_deref(), Some("api-gateway"));
+    assert_eq!(snap.recent_events[0].task.as_deref(), Some("核对部署目标机"));
+
+    assert_eq!(snap.recent_events[1].session_id.as_deref(), Some(sess1.session_id.as_str()));
+    assert_eq!(snap.recent_events[1].agent_kind.as_deref(), Some("antigravity"));
+    assert_eq!(snap.recent_events[1].session_label.as_deref(), Some("portico-ssh"));
+    assert_eq!(snap.recent_events[1].task.as_deref(), Some("巡检在线主机状态"));
+
+    let _ = rpc(&sock, 6, "daemon.stop", json!({})).await;
+    task.await.unwrap();
+}

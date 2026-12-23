@@ -459,15 +459,15 @@ public static class OffscreenRenderer
             TotalCalls = 142,
             ActiveSessions =
             [
-                new AiClientSession { SessionId = "s1", ClientName = "Antigravity", Transport = "mcp-stdio", CallCount = 96 },
-                new AiClientSession { SessionId = "s2", ClientName = "OpenAI Codex", Transport = "mcp-stdio", CallCount = 46 }
+                new AiClientSession { SessionId = "s1", ClientName = "Antigravity", AgentKind = "antigravity", SessionLabel = "portico-ssh", Transport = "mcp-stdio", CallCount = 96 },
+                new AiClientSession { SessionId = "s2", ClientName = "OpenAI Codex", AgentKind = "codex", SessionLabel = "gpu-lab", Transport = "mcp-stdio", CallCount = 46 }
             ],
             RecentEvents =
             [
-                new AiActivityEvent { Id = "e1", Action = "ai.overview", Status = "ok", DurationMs = 38, ResultSummary = "3/4 online · 1 fingerprint notice" },
-                new AiActivityEvent { Id = "e2", Action = "ai.inspect", Host = "5090-gpu-lab", Status = "ok", DurationMs = 21, ResultSummary = "RTX 5090 42% · 2/3 containers running" },
-                new AiActivityEvent { Id = "e3", Action = "ai.fs_patch", Host = "5090-gpu-lab", Status = "ok", DurationMs = 64, ResultSummary = "Patched docker-compose.yml (+3/-1)" },
-                new AiActivityEvent { Id = "e4", Action = "ai.exec", Host = "5090-gpu-lab", Status = "pending_approval", DurationMs = 4, ResultSummary = "Intercepted sudo systemctl restart docker" }
+                new AiActivityEvent { Id = "e1", SessionId = "s1", Source = "Antigravity", AgentKind = "antigravity", SessionLabel = "portico-ssh", Action = "ai.overview", Status = "ok", DurationMs = 38, ResultSummary = "3/4 online · 1 fingerprint notice" },
+                new AiActivityEvent { Id = "e2", SessionId = "s1", Source = "Antigravity", AgentKind = "antigravity", SessionLabel = "portico-ssh", Task = "巡检 GPU 负载与容器健康", Action = "ai.inspect", Host = "5090-gpu-lab", Status = "ok", DurationMs = 21, ResultSummary = "RTX 5090 42% · 2/3 containers running" },
+                new AiActivityEvent { Id = "e3", SessionId = "s2", Source = "OpenAI Codex", AgentKind = "codex", SessionLabel = "gpu-lab", Task = "调整 compose 内存上限", Action = "ai.fs_patch", Host = "5090-gpu-lab", Status = "ok", DurationMs = 64, ResultSummary = "Patched docker-compose.yml (+3/-1)" },
+                new AiActivityEvent { Id = "e4", SessionId = "s2", Source = "OpenAI Codex", AgentKind = "codex", SessionLabel = "gpu-lab", Task = "重启 Docker 服务应用配置", Action = "ai.exec", Host = "5090-gpu-lab", Status = "pending_approval", DurationMs = 4, ResultSummary = "Intercepted sudo systemctl restart docker" }
             ]
         };
 

@@ -1,6 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use clap::Args;
+use portico_core::ai::{
+    agent_display_name, derive_session_label, detect_caller_attribution_from_env,
+    normalize_agent_kind,
+};
 use portico_core::AppPaths;
 use portico_protocol::AiClientSession;
 use serde::Deserialize;
@@ -33,17 +38,64 @@ struct JsonRpcReq {
     params: Value,
 }
 
+#[derive(Debug, Args, Default, Clone)]
+pub struct McpArgs {
+    /// Explicit calling AI client hint (e.g. codex, claude-code, cursor, antigravity)
+    #[arg(long, env = "PORTICO_AGENT")]
+    pub client: Option<String>,
+    /// Optional human-readable session label (e.g. project or workspace name)
+    #[arg(long, env = "PORTICO_SESSION_LABEL")]
+    pub label: Option<String>,
+}
+
 struct McpSessionState {
     session_id: Option<String>,
     client_label: String,
+    agent_kind: String,
+    session_label: Option<String>,
+    cwd: Option<String>,
+    configured_client: Option<String>,
+    configured_label: Option<String>,
     heartbeat_task: Option<JoinHandle<()>>,
 }
 
-impl Default for McpSessionState {
-    fn default() -> Self {
+impl McpSessionState {
+    fn from_args(args: McpArgs) -> Self {
+        let env_attr = detect_caller_attribution_from_env();
+        let configured_client = args
+            .client
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let configured_label = args
+            .label
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let agent_kind = configured_client
+            .as_deref()
+            .map(normalize_agent_kind)
+            .unwrap_or_else(|| {
+                if env_attr.agent_kind != "cli" {
+                    env_attr.agent_kind.clone()
+                } else {
+                    "mcp".into()
+                }
+            });
+        let client_label = configured_client
+            .clone()
+            .unwrap_or_else(|| agent_display_name(&agent_kind, "mcp"));
+        let session_label = derive_session_label(
+            configured_label.as_deref().or(env_attr.session_label.as_deref()),
+            env_attr.cwd.as_deref(),
+            None,
+        );
         Self {
             session_id: None,
-            client_label: "mcp".into(),
+            client_label,
+            agent_kind,
+            session_label,
+            cwd: env_attr.cwd,
+            configured_client,
+            configured_label,
             heartbeat_task: None,
         }
     }
@@ -51,10 +103,10 @@ impl Default for McpSessionState {
 
 /// Runs a standard stdio MCP server (JSON-RPC 2.0 over newline-delimited stdin/stdout)
 /// backed by the local `porticod` daemon, registering live session telemetry with `porticod`.
-pub async fn run(paths: &AppPaths) -> CliResult<()> {
+pub async fn run(args: McpArgs, paths: &AppPaths) -> CliResult<()> {
     let endpoint = paths.ipc_endpoint();
     let client = IpcClient::new(endpoint.clone());
-    let mut session = McpSessionState::default();
+    let mut session = McpSessionState::from_args(args);
     let stdin = tokio::io::stdin();
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
     let mut reader = BufReader::new(stdin);
@@ -134,14 +186,13 @@ async fn handle_mcp_method(
 ) -> Result<Value, String> {
     match method {
         "initialize" => {
-            let client_name = params
+            let reported_name = params
                 .get("clientInfo")
                 .and_then(|c| c.get("name"))
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("mcp")
-                .to_string();
+                .map(str::to_string);
             let client_version = params
                 .get("clientInfo")
                 .and_then(|c| c.get("version"))
@@ -149,15 +200,32 @@ async fn handle_mcp_method(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            session.client_label = client_name.clone();
+            let init_cwd = extract_initialize_cwd(&params).or_else(|| session.cwd.clone());
+
+            let (resolved_name, resolved_kind) = resolve_mcp_client_identity(
+                session.configured_client.as_deref(),
+                reported_name.as_deref(),
+                &session.agent_kind,
+            );
+            session.client_label = resolved_name.clone();
+            session.agent_kind = resolved_kind.clone();
+            session.cwd = init_cwd.clone();
+            session.session_label = derive_session_label(
+                session.configured_label.as_deref(),
+                init_cwd.as_deref(),
+                session.session_id.as_deref(),
+            );
 
             if session.session_id.is_none() {
                 if let Ok(reg) = client
                     .call::<AiClientSession>(
                         "ai.session_register",
                         json!({
-                            "client_name": client_name,
+                            "client_name": resolved_name,
                             "client_version": client_version,
+                            "agent_kind": resolved_kind,
+                            "session_label": session.session_label,
+                            "cwd": init_cwd,
                             "transport": "mcp",
                             "pid": std::process::id()
                         }),
@@ -166,6 +234,9 @@ async fn handle_mcp_method(
                 {
                     let sid = reg.session_id.clone();
                     session.session_id = Some(sid.clone());
+                    if session.session_label.is_none() {
+                        session.session_label = reg.session_label.clone();
+                    }
                     let hb_client = IpcClient::new(endpoint.to_string());
                     session.heartbeat_task = Some(tokio::spawn(async move {
                         loop {
@@ -263,8 +334,15 @@ async fn handle_tool_call(
     let mut args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     if let Some(obj) = args.as_object_mut() {
         obj.insert("_ai_source".into(), json!(session.client_label));
+        obj.insert("_ai_agent_kind".into(), json!(session.agent_kind));
         if let Some(ref sid) = session.session_id {
             obj.insert("_ai_session_id".into(), json!(sid));
+        }
+        if let Some(ref lbl) = session.session_label {
+            obj.insert("_ai_session_label".into(), json!(lbl));
+        }
+        if let Some(ref cwd) = session.cwd {
+            obj.insert("_ai_cwd".into(), json!(cwd));
         }
     }
 
@@ -860,6 +938,51 @@ fn build_progress_notification(token: &Value, step: u64, tool_name: &str) -> Val
     })
 }
 
+fn resolve_mcp_client_identity(
+    configured_client: Option<&str>,
+    reported_name: Option<&str>,
+    fallback_kind: &str,
+) -> (String, String) {
+    let is_generic = |s: &str| {
+        let lower = s.trim().to_ascii_lowercase();
+        lower.is_empty() || matches!(lower.as_str(), "mcp" | "mcp-client" | "ai client" | "client")
+    };
+
+    let kind = if let Some(cfg) = configured_client.filter(|s| !is_generic(s)) {
+        normalize_agent_kind(cfg)
+    } else if let Some(rep) = reported_name.filter(|s| !is_generic(s)) {
+        normalize_agent_kind(rep)
+    } else {
+        normalize_agent_kind(fallback_kind)
+    };
+
+    let display = if let Some(rep) = reported_name.filter(|s| !is_generic(s)) {
+        rep.to_string()
+    } else if let Some(cfg) = configured_client.filter(|s| !is_generic(s)) {
+        agent_display_name(&kind, cfg)
+    } else {
+        agent_display_name(&kind, "mcp")
+    };
+
+    (display, kind)
+}
+
+fn extract_initialize_cwd(params: &Value) -> Option<String> {
+    if let Some(uri) = params
+        .get("roots")
+        .and_then(|r| r.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|r| r.get("uri"))
+        .and_then(|v| v.as_str())
+    {
+        let trimmed = uri.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.strip_prefix("file://").unwrap_or(trimmed).to_string());
+        }
+    }
+    None
+}
+
 async fn write_line_shared(stdout: &Arc<Mutex<tokio::io::Stdout>>, val: &Value) -> CliResult<()> {
     let mut bytes = serde_json::to_vec(val)?;
     bytes.push(b'\n');
@@ -950,6 +1073,26 @@ mod tests {
         let mut custom = json!({ "host": "prod-1", "wait_approval_secs": 45 });
         inject_approval_wait_defaults(&mut custom, "claude");
         assert_eq!(custom["wait_approval_secs"], json!(45));
+    }
+
+    #[test]
+    fn resolves_mcp_client_identity_with_configured_hint_and_generic_fallback() {
+        let (name, kind) = resolve_mcp_client_identity(Some("antigravity"), Some("mcp-client"), "mcp");
+        assert_eq!(kind, "antigravity");
+        assert_eq!(name, "Antigravity");
+
+        let (name2, kind2) = resolve_mcp_client_identity(Some("codex"), Some("codex-cli"), "mcp");
+        assert_eq!(kind2, "codex");
+        assert_eq!(name2, "codex-cli");
+
+        let (name3, kind3) = resolve_mcp_client_identity(None, Some("claude-code"), "mcp");
+        assert_eq!(kind3, "claude-code");
+        assert_eq!(name3, "claude-code");
+
+        let cwd = extract_initialize_cwd(&json!({
+            "roots": [{ "uri": "file:///Users/dev/code/portico-ssh" }]
+        }));
+        assert_eq!(cwd.as_deref(), Some("/Users/dev/code/portico-ssh"));
     }
 
     #[test]

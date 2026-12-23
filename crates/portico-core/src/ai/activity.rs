@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::ai::attribution::{derive_session_label, normalize_agent_kind};
 use crate::paths::atomic_write_file;
 
 const MAX_ACTIVITY_EVENTS: usize = 120;
@@ -60,6 +61,15 @@ impl AiActivityTracker {
                     let drop_n = events.len() - MAX_ACTIVITY_EVENTS;
                     events.drain(0..drop_n);
                 }
+                for ev in &mut events {
+                    if ev.agent_kind.is_none() {
+                        ev.agent_kind = Some(normalize_agent_kind(&ev.source));
+                    }
+                    if ev.session_label.is_none() {
+                        ev.session_label =
+                            derive_session_label(None, None, ev.session_id.as_deref());
+                    }
+                }
                 inner.events = events.into();
                 inner.command_counts = doc.command_counts;
             }
@@ -70,23 +80,43 @@ impl AiActivityTracker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn register_session(
         &self,
         client_name: String,
         client_version: Option<String>,
+        agent_kind: Option<String>,
+        session_label: Option<String>,
+        cwd: Option<String>,
         transport: String,
         pid: Option<u32>,
     ) -> AiClientSession {
         let now = Utc::now();
         let id = format!("ai_{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let resolved_name = if client_name.trim().is_empty() {
+            "AI Client".to_string()
+        } else {
+            client_name.trim().to_string()
+        };
+        let resolved_kind = agent_kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_agent_kind)
+            .unwrap_or_else(|| normalize_agent_kind(&resolved_name));
+        let cleaned_cwd = cwd.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let resolved_label = derive_session_label(
+            session_label.as_deref(),
+            cleaned_cwd.as_deref(),
+            Some(&id),
+        );
         let session = AiClientSession {
             session_id: id.clone(),
-            client_name: if client_name.trim().is_empty() {
-                "AI Client".into()
-            } else {
-                client_name.trim().to_string()
-            },
+            client_name: resolved_name,
             client_version: client_version.filter(|s| !s.trim().is_empty()),
+            agent_kind: Some(resolved_kind),
+            session_label: resolved_label,
+            cwd: cleaned_cwd,
             transport,
             pid,
             connected_at: now,
@@ -144,7 +174,19 @@ impl AiActivityTracker {
                 if let Some(ref h) = entry.host {
                     sess.last_host = Some(h.clone());
                 }
+                if entry.agent_kind.is_none() {
+                    entry.agent_kind = sess.agent_kind.clone();
+                }
+                if entry.session_label.is_none() {
+                    entry.session_label = sess.session_label.clone();
+                }
             }
+        }
+        if entry.agent_kind.is_none() {
+            entry.agent_kind = Some(normalize_agent_kind(&entry.source));
+        }
+        if entry.session_label.is_none() {
+            entry.session_label = derive_session_label(None, None, entry.session_id.as_deref());
         }
 
         if guard.events.len() >= MAX_ACTIVITY_EVENTS {
@@ -304,6 +346,9 @@ mod tests {
             .register_session(
                 "codex-cli".into(),
                 Some("0.179".into()),
+                Some("codex".into()),
+                Some("portico-ssh".into()),
+                Some("/Users/dev/code/portico-ssh".into()),
                 "mcp".into(),
                 Some(std::process::id()),
             )
@@ -316,6 +361,9 @@ mod tests {
                     timestamp: Utc::now(),
                     session_id: Some(sess.session_id.clone()),
                     source: "codex-cli".into(),
+                    agent_kind: None,
+                    session_label: None,
+                    task: Some(format!("task-{i}")),
                     host: Some("mt6000".into()),
                     action: "exec".into(),
                     command: format!("cmd-{i}"),
@@ -332,9 +380,14 @@ mod tests {
         let snap = tracker.snapshot(50).await;
         assert_eq!(snap.active_sessions.len(), 1);
         assert_eq!(snap.active_sessions[0].call_count, 90);
+        assert_eq!(snap.active_sessions[0].agent_kind.as_deref(), Some("codex"));
+        assert_eq!(snap.active_sessions[0].session_label.as_deref(), Some("portico-ssh"));
         assert_eq!(snap.active_sessions[0].last_host.as_deref(), Some("mt6000"));
         assert_eq!(snap.recent_events.len(), 50);
         assert_eq!(snap.recent_events[0].command, "cmd-89");
+        assert_eq!(snap.recent_events[0].agent_kind.as_deref(), Some("codex"));
+        assert_eq!(snap.recent_events[0].session_label.as_deref(), Some("portico-ssh"));
+        assert_eq!(snap.recent_events[0].task.as_deref(), Some("task-89"));
         assert_eq!(snap.total_calls, 90);
 
         tracker.unregister_session(&sess.session_id).await;
@@ -354,6 +407,9 @@ mod tests {
                 timestamp: Utc::now(),
                 session_id: None,
                 source: "mcp".into(),
+                agent_kind: None,
+                session_label: None,
+                task: None,
                 host: Some("gpu-box".into()),
                 action: "exec".into(),
                 command: "df -h / && free -h".into(),
@@ -374,5 +430,54 @@ mod tests {
         assert_eq!(snap.recent_events.len(), 1);
         assert_eq!(snap.recent_events[0].command, "df -h / && free -h");
         assert_eq!(reloaded.increment_command_count("df -h / && free -h").await, 3);
+    }
+
+    #[tokio::test]
+    async fn backfills_agent_kind_and_session_label_for_legacy_persisted_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ai_activity.json");
+        let legacy_json = r#"{
+          "version": 1,
+          "total_calls": 2,
+          "events": [
+            {
+              "id": "11111111-1111-1111-1111-111111111111",
+              "timestamp": "2026-12-20T08:00:00Z",
+              "session_id": "ai_deadbeef",
+              "source": "Claude Desktop",
+              "host": "5090",
+              "action": "exec",
+              "command": "nvidia-smi",
+              "risk": "read_only",
+              "status": "ok",
+              "duration_ms": 20,
+              "result_summary": "ok"
+            },
+            {
+              "id": "22222222-2222-2222-2222-222222222222",
+              "timestamp": "2026-12-20T08:01:00Z",
+              "session_id": null,
+              "source": "cli-ai",
+              "host": "5090",
+              "action": "overview",
+              "command": "overview",
+              "risk": "read_only",
+              "status": "ok",
+              "duration_ms": 5,
+              "result_summary": "1/1 online"
+            }
+          ],
+          "command_counts": {}
+        }"#;
+        std::fs::write(&file, legacy_json).unwrap();
+
+        let reloaded = AiActivityTracker::load(file);
+        let snap = reloaded.snapshot(10).await;
+        assert_eq!(snap.recent_events.len(), 2);
+        // Newest-first order
+        assert_eq!(snap.recent_events[0].agent_kind.as_deref(), Some("cli"));
+        assert_eq!(snap.recent_events[0].session_label, None);
+        assert_eq!(snap.recent_events[1].agent_kind.as_deref(), Some("claude-code"));
+        assert_eq!(snap.recent_events[1].session_label.as_deref(), Some("#deadbe"));
     }
 }

@@ -241,13 +241,13 @@ pub fn install_agents(
                 mcp_path_str = Some(cfg_path.to_string_lossy().to_string());
                 match spec.mcp_kind {
                     McpConfigKind::CodexToml => {
-                        mcp_updated = upsert_codex_toml(cfg_path, portico_bin)?;
+                        mcp_updated = upsert_codex_toml(cfg_path, portico_bin, spec.id)?;
                         if !mcp_updated {
                             notes.push("mcp already up-to-date".into());
                         }
                     }
                     McpConfigKind::JsonMcpServers => {
-                        mcp_updated = upsert_json_mcp(cfg_path, portico_bin)?;
+                        mcp_updated = upsert_json_mcp(cfg_path, portico_bin, spec.id)?;
                         if !mcp_updated {
                             notes.push("mcp already up-to-date".into());
                         }
@@ -342,7 +342,7 @@ fn has_codex_toml_entry(path: &Path) -> bool {
 }
 
 /// Returns `Ok(true)` if the file was modified, `Ok(false)` if already up-to-date.
-fn upsert_codex_toml(path: &Path, portico_bin: &str) -> CoreResult<bool> {
+fn upsert_codex_toml(path: &Path, portico_bin: &str, agent_id: &str) -> CoreResult<bool> {
     let existing = if path.is_file() {
         std::fs::read_to_string(path)?
     } else {
@@ -350,8 +350,9 @@ fn upsert_codex_toml(path: &Path, portico_bin: &str) -> CoreResult<bool> {
     };
 
     let escaped_bin = portico_bin.replace('\\', "\\\\").replace('"', "\\\"");
+    let escaped_agent = agent_id.replace('\\', "\\\\").replace('"', "\\\"");
     let managed_block = format!(
-        "{TOML_BEGIN_MARKER}\n[mcp_servers.portico]\ncommand = \"{escaped_bin}\"\nargs = [\"mcp\"]\n{TOML_END_MARKER}"
+        "{TOML_BEGIN_MARKER}\n[mcp_servers.portico]\ncommand = \"{escaped_bin}\"\nargs = [\"mcp\", \"--client\", \"{escaped_agent}\"]\n{TOML_END_MARKER}"
     );
 
     let updated = if let (Some(start), Some(end)) =
@@ -408,7 +409,7 @@ fn has_json_mcp_entry(path: &Path) -> bool {
 }
 
 /// Returns `Ok(true)` if the file was modified, `Ok(false)` if already up-to-date.
-fn upsert_json_mcp(path: &Path, portico_bin: &str) -> CoreResult<bool> {
+fn upsert_json_mcp(path: &Path, portico_bin: &str, agent_id: &str) -> CoreResult<bool> {
     let mut root = if path.is_file() {
         let raw = std::fs::read_to_string(path)?;
         if raw.trim().is_empty() {
@@ -422,7 +423,7 @@ fn upsert_json_mcp(path: &Path, portico_bin: &str) -> CoreResult<bool> {
 
     let desired = json!({
         "command": portico_bin,
-        "args": ["mcp"]
+        "args": ["mcp", "--client", agent_id]
     });
 
     if root
@@ -589,7 +590,10 @@ mod tests {
             parsed["mcpServers"]["portico"]["command"],
             "/usr/local/bin/portico"
         );
-        assert_eq!(parsed["mcpServers"]["portico"]["args"], json!(["mcp"]));
+        assert_eq!(
+            parsed["mcpServers"]["portico"]["args"],
+            json!(["mcp", "--client", "antigravity"])
+        );
 
         // Detect reports MCP installed and second install is strictly idempotent.
         let detected_after = detect_agents(home.path());
