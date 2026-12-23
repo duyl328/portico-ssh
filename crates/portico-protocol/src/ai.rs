@@ -658,6 +658,15 @@ pub struct AiClientSession {
     pub client_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_version: Option<String>,
+    /// Canonical normalized agent identifier (e.g. "codex", "claude-code", "cursor", "antigravity").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_kind: Option<String>,
+    /// Human-friendly context tag distinguishing multiple sessions (e.g. project dir name or short id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_label: Option<String>,
+    /// Optional local working directory of the connected agent session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub transport: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -675,6 +684,15 @@ pub struct AiActivityEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub source: String,
+    /// Canonical normalized agent identifier (e.g. "codex", "claude-code", "cursor", "antigravity").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_kind: Option<String>,
+    /// Human-friendly context tag distinguishing concurrent sessions/windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_label: Option<String>,
+    /// Optional brief human-readable task / intent supplied by the calling AI agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     pub action: String,

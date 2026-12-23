@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use chrono::Utc;
+use portico_core::ai::{derive_session_label, normalize_agent_kind};
 use portico_core::CoreError;
 use portico_core::ai::{
     CommandBucket, CommandTrack, FrictionBucketKey, distill_command, normalize_os_family,
@@ -33,6 +34,12 @@ pub async fn dispatch(
                 client_name: String,
                 #[serde(default)]
                 client_version: Option<String>,
+                #[serde(default)]
+                agent_kind: Option<String>,
+                #[serde(default)]
+                session_label: Option<String>,
+                #[serde(default)]
+                cwd: Option<String>,
                 #[serde(default = "default_mcp")]
                 transport: String,
                 #[serde(default)]
@@ -42,7 +49,15 @@ pub async fn dispatch(
                 .map_err(|e| CoreError::InvalidInput(format!("invalid params: {e}")))?;
             let sess = state
                 .ai_activity
-                .register_session(p.client_name, p.client_version, p.transport, p.pid)
+                .register_session(
+                    p.client_name,
+                    p.client_version,
+                    p.agent_kind,
+                    p.session_label,
+                    p.cwd,
+                    p.transport,
+                    p.pid,
+                )
                 .await;
             Ok(serde_json::to_value(sess)?)
         }
@@ -120,13 +135,35 @@ pub async fn record_ai_rpc_call(
     let session_id = params
         .get("_ai_session_id")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_string);
     let source = params
         .get("_ai_source")
         .or_else(|| params.get("source"))
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| "cli-ai".into());
+    let agent_kind = params
+        .get("_ai_agent_kind")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_agent_kind)
+        .or_else(|| Some(normalize_agent_kind(&source)));
+    let session_label = derive_session_label(
+        params.get("_ai_session_label").and_then(|v| v.as_str()),
+        params.get("_ai_cwd").and_then(|v| v.as_str()),
+        None,
+    );
+    let task = params
+        .get("task")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let host = params
         .get("host")
@@ -187,6 +224,9 @@ pub async fn record_ai_rpc_call(
             timestamp: Utc::now(),
             session_id,
             source,
+            agent_kind,
+            session_label,
+            task,
             host,
             action,
             command,

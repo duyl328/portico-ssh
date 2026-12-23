@@ -483,21 +483,90 @@ public sealed class ApprovalRecord
         EffectiveHostTier != HostTierHelper.ReadOnly;
 }
 
+public static class AiAgentIdentityHelper
+{
+    public static string NormalizeKind(string? raw)
+    {
+        var lower = (raw ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(lower)) return "mcp";
+        if (lower.Contains("antigravity") || lower == "agy" || lower.StartsWith("agy-")) return "antigravity";
+        if (lower.Contains("codex")) return "codex";
+        if (lower.Contains("claude")) return "claude-code";
+        if (lower.Contains("cursor")) return "cursor";
+        if (lower.Contains("gemini")) return "gemini-cli";
+        if (lower.Contains("windsurf") || lower.Contains("codeium")) return "windsurf";
+        if (lower.Contains("opencode")) return "opencode";
+        if (lower.Contains("cline") || lower.Contains("roo")) return "cline";
+        if (lower == "zed" || lower.StartsWith("zed-") || lower.Contains("zed-editor")) return "zed";
+        if (lower is "cli" or "cli-ai" or "pssh" or "portico") return "cli";
+        if (lower is "mcp" or "mcp-client" or "ai client") return "mcp";
+        if (lower.Contains("macos") || lower.Contains("windows") || lower.Contains("linux-gtk")) return "portico-app";
+        return lower;
+    }
+
+    public static string DisplayName(string kind, string? fallback)
+    {
+        return kind switch
+        {
+            "antigravity" => "Antigravity",
+            "codex" => "Codex",
+            "claude-code" => "Claude Code",
+            "cursor" => "Cursor",
+            "gemini-cli" => "Gemini CLI",
+            "windsurf" => "Windsurf",
+            "opencode" => "OpenCode",
+            "cline" => "Cline",
+            "zed" => "Zed",
+            "portico-app" => "Portico App",
+            "cli" => "CLI",
+            "mcp" => string.IsNullOrWhiteSpace(fallback) || fallback.Equals("mcp", StringComparison.OrdinalIgnoreCase)
+                ? "MCP"
+                : fallback.Trim(),
+            _ => string.IsNullOrWhiteSpace(fallback) ? kind : fallback.Trim(),
+        };
+    }
+
+    public static string? ShortSessionTag(string? sessionLabel, string? sessionId)
+    {
+        if (!string.IsNullOrWhiteSpace(sessionLabel))
+            return sessionLabel.Trim();
+        if (!string.IsNullOrWhiteSpace(sessionId))
+        {
+            var trimmed = sessionId.Trim();
+            var core = trimmed.StartsWith("ai_", StringComparison.Ordinal) ? trimmed[3..] : trimmed;
+            var shortId = core.Length > 6 ? core[..6] : core;
+            return string.IsNullOrEmpty(shortId) ? null : $"#{shortId}";
+        }
+        return null;
+    }
+}
+
 public sealed class AiClientSession
 {
     [JsonPropertyName("session_id")] public string SessionId { get; set; } = "";
     [JsonPropertyName("client_name")] public string ClientName { get; set; } = "";
     [JsonPropertyName("client_version")] public string? ClientVersion { get; set; }
+    [JsonPropertyName("agent_kind")] public string? AgentKind { get; set; }
+    [JsonPropertyName("session_label")] public string? SessionLabel { get; set; }
+    [JsonPropertyName("cwd")] public string? Cwd { get; set; }
     [JsonPropertyName("transport")] public string Transport { get; set; } = "";
     [JsonPropertyName("last_host")] public string? LastHost { get; set; }
     [JsonPropertyName("call_count")] public ulong CallCount { get; set; }
+
+    [JsonIgnore] public string ResolvedAgentKind => AiAgentIdentityHelper.NormalizeKind(string.IsNullOrWhiteSpace(AgentKind) ? ClientName : AgentKind);
+    [JsonIgnore] public string AgentDisplayName => AiAgentIdentityHelper.DisplayName(ResolvedAgentKind, ClientName);
+    [JsonIgnore] public string? ResolvedSessionTag => AiAgentIdentityHelper.ShortSessionTag(SessionLabel, SessionId);
 }
 
 public sealed class AiActivityEvent
 {
     [JsonPropertyName("id")] public string Id { get; set; } = "";
     [JsonPropertyName("timestamp")] public string Timestamp { get; set; } = "";
+    [JsonPropertyName("session_id")] public string? SessionId { get; set; }
     [JsonPropertyName("source")] public string Source { get; set; } = "";
+    [JsonPropertyName("agent_kind")] public string? AgentKind { get; set; }
+    [JsonPropertyName("session_label")] public string? SessionLabel { get; set; }
+    [JsonPropertyName("task")] public string? Task { get; set; }
     [JsonPropertyName("action")] public string Action { get; set; } = "";
     [JsonPropertyName("command")] public string Command { get; set; } = "";
     [JsonPropertyName("host")] public string? Host { get; set; }
@@ -507,6 +576,15 @@ public sealed class AiActivityEvent
     [JsonPropertyName("result_summary")] public string? ResultSummary { get; set; }
     [JsonPropertyName("result_preview")] public string? ResultPreview { get; set; }
     [JsonPropertyName("output_ref")] public string? OutputRef { get; set; }
+
+    [JsonIgnore] public string ResolvedAgentKind => AiAgentIdentityHelper.NormalizeKind(string.IsNullOrWhiteSpace(AgentKind) ? Source : AgentKind);
+    [JsonIgnore] public string AgentDisplayName => AiAgentIdentityHelper.DisplayName(ResolvedAgentKind, Source);
+    [JsonIgnore] public string? ResolvedSessionTag => AiAgentIdentityHelper.ShortSessionTag(SessionLabel, SessionId);
+    [JsonIgnore] public string SessionGroupKey => !string.IsNullOrWhiteSpace(SessionId)
+        ? $"sess:{SessionId.Trim()}"
+        : !string.IsNullOrWhiteSpace(SessionLabel)
+            ? $"agent:{ResolvedAgentKind}:{SessionLabel.Trim()}"
+            : $"agent:{ResolvedAgentKind}";
 }
 
 public sealed class AiActivitySnapshot

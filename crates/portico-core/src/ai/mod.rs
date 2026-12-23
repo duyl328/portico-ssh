@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod attribution;
 pub mod command_distiller;
 pub mod compactor;
 pub mod friction_radar;
@@ -11,6 +12,10 @@ pub mod sudo_exec;
 pub mod win_shell_compat;
 
 pub use activity::AiActivityTracker;
+pub use attribution::{
+    CallerAttribution, agent_display_name, derive_session_label, detect_caller_attribution,
+    detect_caller_attribution_from_env, normalize_agent_kind,
+};
 pub use command_distiller::{
     CommandBucket, CommandTrack, DistilledCommand, FRICTION_WINDOW_SECS, FrictionBucketKey,
     FrictionMatch, FrictionRadar, classify_distill_track, contains_sensitive_or_ephemeral,
