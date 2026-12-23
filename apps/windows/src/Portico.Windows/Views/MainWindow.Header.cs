@@ -216,10 +216,10 @@ public partial class MainWindow
         BtnDetailServices.Appearance = ControlAppearance.Secondary;
         BtnDetailServices.SetResourceReference(
             Control.BorderBrushProperty,
-            active ? "AccentFillColorDefaultBrush" : "ControlElevationBorderBrush");
+            "ControlElevationBorderBrush");
         BtnDetailServices.SetResourceReference(
             Control.BackgroundProperty,
-            active ? "AccentSubtleBgBrush" : "ControlFillColorDefaultBrush");
+            active ? "SubtleFillColorTertiaryBrush" : "ControlFillColorDefaultBrush");
 
         if (DotDetailServicesAlert is not null)
             DotDetailServicesAlert.Visibility = HostDetailView.HasServiceOrContainerAlert ? Visibility.Visible : Visibility.Collapsed;

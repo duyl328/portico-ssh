@@ -141,6 +141,8 @@ public static partial class OffscreenRenderer
                 Background = bgBrush,
                 Child = root
             };
+            TextOptions.SetTextFormattingMode(hostBorder, TextFormattingMode.Ideal);
+            TextOptions.SetTextRenderingMode(hostBorder, TextRenderingMode.Grayscale);
             TextElement.SetForeground(hostBorder, fgBrush);
             hostBorder.Measure(new Size(1280, 800));
             hostBorder.Arrange(new Rect(0, 0, 1280, 800));
@@ -243,6 +245,8 @@ public static partial class OffscreenRenderer
             ClipToBounds = true,
             Child = root
         };
+        TextOptions.SetTextFormattingMode(wrapper, TextFormattingMode.Ideal);
+        TextOptions.SetTextRenderingMode(wrapper, TextRenderingMode.Grayscale);
         TextElement.SetForeground(wrapper, fgBrush);
         dlg.Content = wrapper;
         wrapper.Measure(new Size(width, resolvedHeight));
@@ -268,6 +272,8 @@ public static partial class OffscreenRenderer
             Height = 460,
             Background = ResolveMicaBackdropBrush(app)
         };
+        TextOptions.SetTextFormattingMode(canvas, TextFormattingMode.Ideal);
+        TextOptions.SetTextRenderingMode(canvas, TextRenderingMode.Grayscale);
         TextElement.SetForeground(canvas, fgBrush);
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(24) };
 

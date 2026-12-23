@@ -11,9 +11,9 @@
     <!-- 1. Low-Saturation Status & Semantic Palette -->
     <Color x:Key="StatusOnlineColor">#0F7B0F</Color>
     <Color x:Key="StatusOnlineBgColor">#170F7B0F</Color>
-    <Color x:Key="StatusWarnColor">#9D5D00</Color>
-    <Color x:Key="StatusWarnBgColor">#24FCB900</Color>
-    <Color x:Key="StatusWarnBorderColor">#409D5D00</Color>
+    <Color x:Key="StatusWarnColor">#B45309</Color>
+    <Color x:Key="StatusWarnBgColor">#1AD97706</Color>
+    <Color x:Key="StatusWarnBorderColor">#38D97706</Color>
     <Color x:Key="StatusDangerColor">#C42B1C</Color>
     <Color x:Key="StatusDangerBgColor">#17C42B1C</Color>
     <Color x:Key="StatusDangerBorderColor">#3DC42B1C</Color>

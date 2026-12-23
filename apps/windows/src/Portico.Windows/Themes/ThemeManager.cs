@@ -160,9 +160,7 @@ public static class ThemeManager
     }
 
     public static TextFormattingMode ResolveTextFormattingMode(double dpiScale)
-        => dpiScale <= LowPpiScaleThreshold + 0.001
-            ? TextFormattingMode.Display
-            : TextFormattingMode.Ideal;
+        => TextFormattingMode.Ideal;
 
     public static void ApplyDpiAwareRendering(Window window, AppThemeMode? themeOverride = null, DpiScale? dpiOverride = null)
     {
@@ -171,9 +169,8 @@ public static class ThemeManager
 
         window.UseLayoutRounding = true;
         window.SnapsToDevicePixels = true;
-        TextOptions.SetTextRenderingMode(window, TextRenderingMode.ClearType);
+        TextOptions.SetTextRenderingMode(window, TextRenderingMode.Grayscale);
         TextOptions.SetTextFormattingMode(window, ResolveTextFormattingMode(scale));
-        RenderOptions.SetClearTypeHint(window, ClearTypeHint.Enabled);
     }
 
     public static void ApplyWindowChrome(Window window, AppThemeMode mode, WindowBackdropType? backdropOverride = null)

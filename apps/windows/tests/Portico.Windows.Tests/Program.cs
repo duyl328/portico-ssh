@@ -272,10 +272,10 @@ await RunTest("Multi-monitor PerMonitorV2 text formatting & device-pixel scroll 
     Assert(ThemeManager.ResolveEffectiveTheme("system", () => AppThemeMode.Dark) == AppThemeMode.Dark, "system resolves dark");
     Assert(ThemeManager.ResolveEffectiveTheme("system", () => AppThemeMode.Light) == AppThemeMode.Light, "system resolves light");
 
-    Assert(ThemeManager.ResolveTextFormattingMode(1.0) == System.Windows.Media.TextFormattingMode.Display, "100% scale uses Display");
-    Assert(ThemeManager.ResolveTextFormattingMode(1.25) == System.Windows.Media.TextFormattingMode.Display, "125% scale uses Display");
-    Assert(ThemeManager.ResolveTextFormattingMode(1.5) == System.Windows.Media.TextFormattingMode.Ideal, "150% scale uses Ideal");
-    Assert(ThemeManager.ResolveTextFormattingMode(1.75) == System.Windows.Media.TextFormattingMode.Ideal, "175% scale uses Ideal");
+    Assert(ThemeManager.ResolveTextFormattingMode(1.0) == System.Windows.Media.TextFormattingMode.Ideal, "100% scale uses Ideal DirectWrite shaping");
+    Assert(ThemeManager.ResolveTextFormattingMode(1.25) == System.Windows.Media.TextFormattingMode.Ideal, "125% scale uses Ideal DirectWrite shaping");
+    Assert(ThemeManager.ResolveTextFormattingMode(1.5) == System.Windows.Media.TextFormattingMode.Ideal, "150% scale uses Ideal DirectWrite shaping");
+    Assert(ThemeManager.ResolveTextFormattingMode(1.75) == System.Windows.Media.TextFormattingMode.Ideal, "175% scale uses Ideal DirectWrite shaping");
 
     double snapped125 = SmoothScrollBehavior.SnapOffsetToDevicePixels(100.37, 1.25);
     Assert(Math.Abs(snapped125 * 1.25 - Math.Round(snapped125 * 1.25)) < 1e-6, $"125% scroll offset not snapped: {snapped125}");

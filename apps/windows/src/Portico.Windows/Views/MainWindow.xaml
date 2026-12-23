@@ -14,7 +14,8 @@
                  Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                  UseLayoutRounding="True"
                  SnapsToDevicePixels="True"
-                 RenderOptions.ClearTypeHint="Enabled"
+                 TextOptions.TextFormattingMode="Ideal"
+                 TextOptions.TextRenderingMode="Grayscale"
                  RenderOptions.BitmapScalingMode="HighQuality"
                  KeyDown="OnWindowKeyDown">
     <Grid x:Name="WindowOuterGrid" Background="Transparent">
@@ -67,14 +68,15 @@
                       HorizontalAlignment="Stretch"
                       VerticalAlignment="Center"
                       MaxWidth="340"
-                      Height="32"
+                      Height="30"
                       Margin="12,0,12,0"
                       SizeChanged="OnTitleSearchContainerSizeChanged"
                       shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <ui:AutoSuggestBox x:Name="TitleSearchBox"
                                        AutomationProperties.AutomationId="TitleSearchBox"
-                                       Height="32"
+                                       Height="30"
                                        FontSize="12"
+                                       Background="{DynamicResource SubtleFillColorSecondaryBrush}"
                                        PlaceholderText="搜索主机、IP、标签…"
                                        ToolTip="搜索主机、IP、标签（回车直连终端，Shift+回车打开详情，Ctrl+K 命令面板）"
                                        Icon="{ui:SymbolIcon Search16}"
@@ -264,11 +266,11 @@
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <!-- Mode A Header: Standard Section Header -->
-                        <Border x:Name="HeaderStandardBar" Grid.Row="0" Height="48"
+                        <!-- Mode A Header: Standard Section Header (seamless on Layer 1 canvas, no heavy horizontal bar) -->
+                        <Border x:Name="HeaderStandardBar" Grid.Row="0" MinHeight="48"
                                 Background="Transparent"
-                                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1"
-                                Padding="20,0,18,0">
+                                BorderThickness="0"
+                                Padding="22,12,20,4">
                             <DockPanel>
                                 <StackPanel x:Name="HeaderStandardActions" DockPanel.Dock="Right"
                                             Orientation="Horizontal" VerticalAlignment="Center">
