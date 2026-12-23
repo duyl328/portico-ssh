@@ -21,53 +21,53 @@ public partial class FilesView
         string batchSuffix = isMulti ? $" ({batch.Count} 项)" : "";
 
         if (!isMulti && entry.IsDir)
-            ctx.Items.Add(MakeMenuItem("进入目录", SymbolRegular.Folder20, "TextSecondaryBrush", () => _ = NavigateToAsync(entry.Path)));
+            ctx.Items.Add(MakeMenuItem("进入目录", SymbolRegular.Folder20, "TextFillColorSecondaryBrush", () => _ = NavigateToAsync(entry.Path)));
         else if (!isMulti)
         {
-            ctx.Items.Add(MakeMenuItem("打开并自动回传", SymbolRegular.Document20, "TextSecondaryBrush", () => _ = DownloadAndOpenAsync(entry)));
-            ctx.Items.Add(MakeMenuItem("使用指定软件打开并回传…", SymbolRegular.Open20, "TextSecondaryBrush", () => _ = DownloadAndOpenWithAsync(entry)));
+            ctx.Items.Add(MakeMenuItem("打开并自动回传", SymbolRegular.Document20, "TextFillColorSecondaryBrush", () => _ = DownloadAndOpenAsync(entry)));
+            ctx.Items.Add(MakeMenuItem("使用指定软件打开并回传…", SymbolRegular.Open20, "TextFillColorSecondaryBrush", () => _ = DownloadAndOpenWithAsync(entry)));
         }
 
         ctx.Items.Add(MakeMenuItem(
             isMulti ? $"下载到本地文件夹{batchSuffix}…" : "下载到本地 / 另存为…",
-            SymbolRegular.ArrowDownload20, "TextSecondaryBrush", () => _ = DownloadToLocalAsync(batch)));
+            SymbolRegular.ArrowDownload20, "TextFillColorSecondaryBrush", () => _ = DownloadToLocalAsync(batch)));
 
         if (!isMulti)
         {
-            ctx.Items.Add(MakeMenuItem("详细属性 (stat)", SymbolRegular.Info20, "TextSecondaryBrush", () => _ = StatEntryAsync(entry)));
+            ctx.Items.Add(MakeMenuItem("详细属性 (stat)", SymbolRegular.Info20, "TextFillColorSecondaryBrush", () => _ = StatEntryAsync(entry)));
             if (entry.IsDir)
-                ctx.Items.Add(MakeMenuItem("计算目录大小", SymbolRegular.DataBarVertical20, "TextSecondaryBrush", () => _ = ComputeDirSizeAsync(entry)));
+                ctx.Items.Add(MakeMenuItem("计算目录大小", SymbolRegular.DataBarVertical20, "TextFillColorSecondaryBrush", () => _ = ComputeDirSizeAsync(entry)));
             if (entry.IsSymlink)
-                ctx.Items.Add(MakeMenuItem("解析符号链接目标", SymbolRegular.Link20, "TextSecondaryBrush", () => _ = ReadSymlinkAsync(entry)));
+                ctx.Items.Add(MakeMenuItem("解析符号链接目标", SymbolRegular.Link20, "TextFillColorSecondaryBrush", () => _ = ReadSymlinkAsync(entry)));
         }
 
         ctx.Items.Add(new Separator());
-        ctx.Items.Add(MakeMenuItem($"复制（同机粘贴）{batchSuffix}", SymbolRegular.Copy16, "TextSecondaryBrush", () => StageRemoteClipboard(batch, isMove: false), "Ctrl+C"));
-        ctx.Items.Add(MakeMenuItem($"剪切（同机移动）{batchSuffix}", SymbolRegular.Cut20, "TextSecondaryBrush", () => StageRemoteClipboard(batch, isMove: true), "Ctrl+X"));
+        ctx.Items.Add(MakeMenuItem($"复制（同机粘贴）{batchSuffix}", SymbolRegular.Copy16, "TextFillColorSecondaryBrush", () => StageRemoteClipboard(batch, isMove: false), "Ctrl+C"));
+        ctx.Items.Add(MakeMenuItem($"剪切（同机移动）{batchSuffix}", SymbolRegular.Cut20, "TextFillColorSecondaryBrush", () => StageRemoteClipboard(batch, isMove: true), "Ctrl+X"));
         if (_remoteClipboardPaths.Count > 0 && _host is not null && string.Equals(_remoteClipboardHostId, _host.Id, StringComparison.Ordinal))
         {
             string destDir = entry.IsDir ? entry.Path : _currentPath;
             ctx.Items.Add(MakeMenuItem(
                 entry.IsDir ? $"粘贴到「{entry.Name}」" : "粘贴到当前目录",
-                SymbolRegular.ClipboardPaste20, "TextSecondaryBrush", () => _ = PasteRemoteClipboardAsync(destDir), "Ctrl+V"));
+                SymbolRegular.ClipboardPaste20, "TextFillColorSecondaryBrush", () => _ = PasteRemoteClipboardAsync(destDir), "Ctrl+V"));
         }
         if (!isMulti)
         {
-            ctx.Items.Add(MakeMenuItem("复制远端路径", SymbolRegular.Link20, "TextSecondaryBrush", () => { Clipboard.SetText(entry.Path); ToastRequested?.Invoke($"已复制路径 {entry.Path}"); }));
-            ctx.Items.Add(MakeMenuItem("复制 scp 下载命令", SymbolRegular.WindowConsole20, "TextSecondaryBrush", () => CopyScpCommand(entry)));
-            ctx.Items.Add(MakeMenuItem("重命名…", SymbolRegular.Edit20, "TextSecondaryBrush", () => _ = RenameEntryAsync(entry), "F2"));
-            ctx.Items.Add(MakeMenuItem("修改权限 (chmod)…", SymbolRegular.LockClosed20, "TextSecondaryBrush", () => _ = ChmodEntryAsync(entry)));
-            ctx.Items.Add(MakeMenuItem("为此项创建符号链接…", SymbolRegular.Link20, "TextSecondaryBrush", () => _ = CreateSymlinkForTargetAsync(entry.Path)));
+            ctx.Items.Add(MakeMenuItem("复制远端路径", SymbolRegular.Link20, "TextFillColorSecondaryBrush", () => { Clipboard.SetText(entry.Path); ToastRequested?.Invoke($"已复制路径 {entry.Path}"); }));
+            ctx.Items.Add(MakeMenuItem("复制 scp 下载命令", SymbolRegular.WindowConsole20, "TextFillColorSecondaryBrush", () => CopyScpCommand(entry)));
+            ctx.Items.Add(MakeMenuItem("重命名…", SymbolRegular.Edit20, "TextFillColorSecondaryBrush", () => _ = RenameEntryAsync(entry), "F2"));
+            ctx.Items.Add(MakeMenuItem("修改权限 (chmod)…", SymbolRegular.LockClosed20, "TextFillColorSecondaryBrush", () => _ = ChmodEntryAsync(entry)));
+            ctx.Items.Add(MakeMenuItem("为此项创建符号链接…", SymbolRegular.Link20, "TextFillColorSecondaryBrush", () => _ = CreateSymlinkForTargetAsync(entry.Path)));
         }
-        ctx.Items.Add(MakeMenuItem($"打包为 .tar.gz{batchSuffix}", SymbolRegular.Archive20, "TextSecondaryBrush", () => _ = CompressEntriesAsync(batch, "tar_gz")));
-        ctx.Items.Add(MakeMenuItem($"打包为 .zip{batchSuffix}", SymbolRegular.Archive20, "TextSecondaryBrush", () => _ = CompressEntriesAsync(batch, "zip")));
+        ctx.Items.Add(MakeMenuItem($"打包为 .tar.gz{batchSuffix}", SymbolRegular.Archive20, "TextFillColorSecondaryBrush", () => _ = CompressEntriesAsync(batch, "tar_gz")));
+        ctx.Items.Add(MakeMenuItem($"打包为 .zip{batchSuffix}", SymbolRegular.Archive20, "TextFillColorSecondaryBrush", () => _ = CompressEntriesAsync(batch, "zip")));
         if (!isMulti && !entry.IsDir && (entry.Name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) || entry.Name.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase) || entry.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
-            ctx.Items.Add(MakeMenuItem("解压到当前目录", SymbolRegular.ArrowDownload20, "TextSecondaryBrush", () => _ = ExtractEntryAsync(entry)));
+            ctx.Items.Add(MakeMenuItem("解压到当前目录", SymbolRegular.ArrowDownload20, "TextFillColorSecondaryBrush", () => _ = ExtractEntryAsync(entry)));
         if (!isMulti && _allHosts.Count > 1)
-            ctx.Items.Add(MakeMenuItem("跨主机流式传输…", SymbolRegular.Globe20, "TextSecondaryBrush", () => _ = CrossHostTransferAsync(entry)));
-        ctx.Items.Add(MakeMenuItem("在此打开终端", SymbolRegular.WindowConsole20, "TextSecondaryBrush", () => OpenTerminalHereRequested?.Invoke(entry.IsDir ? entry.Path : _currentPath)));
+            ctx.Items.Add(MakeMenuItem("跨主机流式传输…", SymbolRegular.Globe20, "TextFillColorSecondaryBrush", () => _ = CrossHostTransferAsync(entry)));
+        ctx.Items.Add(MakeMenuItem("在此打开终端", SymbolRegular.WindowConsole20, "TextFillColorSecondaryBrush", () => OpenTerminalHereRequested?.Invoke(entry.IsDir ? entry.Path : _currentPath)));
         ctx.Items.Add(new Separator());
-        ctx.Items.Add(MakeMenuItem($"删除{batchSuffix}", SymbolRegular.Delete20, "BadgeDangerFgBrush", () => _ = DeleteEntriesAsync(batch), "Del", textBrushKey: "BadgeDangerFgBrush"));
+        ctx.Items.Add(MakeMenuItem($"删除{batchSuffix}", SymbolRegular.Delete20, "StatusDangerBrush", () => _ = DeleteEntriesAsync(batch), "Del", textBrushKey: "StatusDangerBrush"));
         return ctx;
     }
 
