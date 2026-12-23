@@ -375,7 +375,10 @@ public static class UiAutomationTests
                 assert(!banner.IsExpanded, "CommandSuggestionsBanner should collapse on toggle click");
             }
 
-            // 7. Verify Fluent 2 SidebarView context switching, tokens, and ViewTransitionHelper guards
+            // 7. Verify narrow 920px TitleBar layout, Ctrl+K hint clearance, and Compact 48px vs Expanded 216px nav rail
+            TitleBarAndCompactRailLayoutTests.RunOnSta(win, assert);
+
+            // 8. Verify Fluent 2 SidebarView context switching, tokens, and ViewTransitionHelper guards
             SidebarAndTransitionTests.RunOnSta(assert);
         }
         finally
