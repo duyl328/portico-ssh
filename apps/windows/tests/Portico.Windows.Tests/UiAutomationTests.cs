@@ -382,6 +382,9 @@ public static class UiAutomationTests
 
             // 8. Verify Fluent 2 SidebarView context switching, tokens, and ViewTransitionHelper guards
             SidebarAndTransitionTests.RunOnSta(assert);
+
+            // 9. Verify Fluent 2 FleetView card wall & list view (zero MetricRingControl, 3px ProgressBars, InfoBars, Type Ramp)
+            FleetViewTests.RunOnSta(assert);
         }
         finally
         {
