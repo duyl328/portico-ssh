@@ -171,6 +171,7 @@ struct KbiChallengeSheet: View {
                     )
             )
         }
+        .accessibilityIdentifier("portico-sheet-kbi")
         .onAppear {
             if !challenge.prompts.isEmpty {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {

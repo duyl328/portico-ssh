@@ -47,29 +47,58 @@ private struct IpcErrorBody: Decodable {
 }
 
 final class DaemonClient {
+    typealias RpcInterceptor = (String, [String: Any]) async throws -> Data
+
     let dataDir: String
     let socketPath: String
     private var managedProcess: Process?
     private let lock = NSLock()
     private var nextId: UInt64 = 1
+    private var _rpcInterceptor: RpcInterceptor?
 
-    init() {
+    var rpcInterceptor: RpcInterceptor? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _rpcInterceptor
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _rpcInterceptor = newValue
+        }
+    }
+
+    init(
+        dataDir: String? = nil,
+        socketPath: String? = nil,
+        rpcInterceptor: RpcInterceptor? = nil
+    ) {
         let env = ProcessInfo.processInfo.environment
-        if let customDir = env["PORTICO_DATA_DIR"], !customDir.isEmpty {
+        if let dataDir, !dataDir.isEmpty {
+            self.dataDir = dataDir
+        } else if let customDir = env["PORTICO_DATA_DIR"], !customDir.isEmpty {
             self.dataDir = customDir
         } else {
             let home = FileManager.default.homeDirectoryForCurrentUser.path
             self.dataDir = "\(home)/Library/Application Support/io.portico.portico"
         }
 
-        if let customSock = env["PORTICO_SOCKET"], !customSock.isEmpty {
+        if let socketPath, !socketPath.isEmpty {
+            self.socketPath = socketPath
+        } else if dataDir == nil, let customSock = env["PORTICO_SOCKET"], !customSock.isEmpty {
             self.socketPath = customSock
         } else {
             self.socketPath = "\(self.dataDir)/porticod.sock"
         }
+
+        self._rpcInterceptor = rpcInterceptor
     }
 
     func ensureRunning() async throws {
+        if rpcInterceptor != nil {
+            return
+        }
         if let status: DaemonStatus = try? await callInternal(
             "daemon.status",
             params: [String: String](),
@@ -234,6 +263,17 @@ final class DaemonClient {
         params: [String: Any],
         suppressErrorLog: Bool
     ) async throws -> R {
+        if let interceptor = self.rpcInterceptor {
+            if !params.isEmpty && !JSONSerialization.isValidJSONObject(params) {
+                throw DaemonError.rpcError(
+                    code: "invalid_params",
+                    message: "RPC params for '\(method)' are not a valid JSON object"
+                )
+            }
+            let data = try await interceptor(method, params)
+            return try JSONDecoder().decode(R.self, from: data)
+        }
+
         let startNs = DispatchTime.now().uptimeNanoseconds
         let reqId = nextRequestId()
         let payloadDict: [String: Any] = [

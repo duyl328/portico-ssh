@@ -295,13 +295,17 @@ final class AppStore: ObservableObject {
     @Published var showImportBackupSheet = false
     @Published var authGuideContext: AuthGuideContext?
 
-    let client = DaemonClient()
+    let client: DaemonClient
     var mainWindowProvider: (() -> NSWindow?)?
     var systemObserversInstalled = false
     var seenApprovalIds: Set<String> = []
     var approvalPollTask: Task<Void, Never>?
     private var probeAllTask: Task<Void, Never>?
     private var autoRefreshTask: Task<Void, Never>?
+
+    init(client: DaemonClient = DaemonClient()) {
+        self.client = client
+    }
 
     var filteredHosts: [Host] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

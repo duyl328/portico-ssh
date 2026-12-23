@@ -5,10 +5,18 @@ set -euo pipefail
 # Never steals window focus or moves the user's pointer.
 # Writes screenshots and AX snapshots strictly to $TMPDIR (never inside the repo).
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Optional --all-pages flag delegates to the multi-page QA runner while keeping
+# single-window capture behavior 100% backward compatible by default.
+if [[ "${1:-}" == "--all-pages" ]]; then
+  shift
+  exec "$SCRIPT_DIR/ui-qa-all-pages.sh" "$@"
+fi
+
 OUT_DIR="${TMPDIR%/}/portico-ui-qa"
 mkdir -p "$OUT_DIR"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 APP_BIN="$REPO_ROOT/dist/Portico.app/Contents/MacOS/PorticoApp"
 

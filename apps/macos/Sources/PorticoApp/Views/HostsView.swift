@@ -191,6 +191,7 @@ struct VaultView: View {
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity, alignment: .center)
         }
+        .accessibilityIdentifier("portico-page-keys")
         .task {
             await store.refreshHostSecurityMetadata()
         }

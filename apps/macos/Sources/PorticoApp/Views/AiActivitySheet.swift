@@ -67,6 +67,7 @@ struct AiActivitySheet: View {
             maxHeight: isEmbeddedPage ? .infinity : 560
         )
         .background(isEmbeddedPage ? PorticoTheme.workspaceBg : PorticoTheme.modalBg)
+        .accessibilityIdentifier("portico-page-ai")
         .task {
             await store.pollPendingApprovals()
             await store.refreshDetectedAgents()
