@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod attribution;
 pub mod command_distiller;
+pub mod command_intent;
 pub mod compactor;
 pub mod friction_radar;
 pub mod native_prompt;
@@ -19,7 +20,10 @@ pub use attribution::{
 pub use command_distiller::{
     CommandBucket, CommandTrack, DistilledCommand, FRICTION_WINDOW_SECS, FrictionBucketKey,
     FrictionMatch, FrictionRadar, classify_distill_track, contains_sensitive_or_ephemeral,
-    distill_command, normalize_os_family, score_shell_friction,
+    distill_command, distill_command_with_task, normalize_os_family, score_shell_friction,
+};
+pub use command_intent::{
+    describe_skeleton_deterministically, resolve_command_description, sanitize_task_intent,
 };
 pub use compactor::{
     CompactedOutput, OutputBufferStore, compact_output, compact_output_with_options, strip_ansi,

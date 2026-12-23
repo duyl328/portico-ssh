@@ -16,6 +16,7 @@ final class CommandSuggestionsTests: XCTestCase {
           "id": "\(id)",
           "skeleton_hash": "abcd1234ef567890",
           "suggested_name": "cmd-swift-build",
+          "description": "编译 macOS Release 客户端",
           "host_name": "mac-studio",
           "os_family": "macos",
           "skeleton_template": "swift build --configuration {{config}}",
@@ -44,6 +45,11 @@ final class CommandSuggestionsTests: XCTestCase {
         let data = Data(sampleSuggestionJson().utf8)
         let decoded = try JSONDecoder().decode(CommandSuggestionModel.self, from: data)
         XCTAssertEqual(decoded.suggested_name, "cmd-swift-build")
+        XCTAssertEqual(decoded.description, "编译 macOS Release 客户端")
+        XCTAssertEqual(
+            CommandSuggestionsBannerView.initialAcceptDescription(for: decoded),
+            "编译 macOS Release 客户端"
+        )
         XCTAssertEqual(decoded.host_name, "mac-studio")
         XCTAssertNil(decoded.host_id)
         XCTAssertNil(decoded.workspace)

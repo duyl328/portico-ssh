@@ -182,6 +182,8 @@ fn suggestion_store_accept_dismiss_and_export_are_persistent_and_idempotent() {
         .upsert_suggestion(UpsertSuggestionInput {
             skeleton_hash: d_low.skeleton_hash.clone(),
             suggested_name: d_low.suggested_name.clone(),
+            description: d_low.description.clone(),
+            description_from_task: d_low.description_from_task,
             host_id: Some(Uuid::nil()),
             host_name: Some("gpu-5090".into()),
             os_family: "linux".into(),
@@ -201,6 +203,8 @@ fn suggestion_store_accept_dismiss_and_export_are_persistent_and_idempotent() {
         .upsert_suggestion(UpsertSuggestionInput {
             skeleton_hash: d_high.skeleton_hash.clone(),
             suggested_name: d_high.suggested_name.clone(),
+            description: d_high.description.clone(),
+            description_from_task: d_high.description_from_task,
             host_id: Some(Uuid::nil()),
             host_name: Some("主 windows".into()),
             os_family: "windows".into(),
@@ -280,6 +284,8 @@ fn suggestion_store_accept_dismiss_and_export_are_persistent_and_idempotent() {
         .upsert_suggestion(UpsertSuggestionInput {
             skeleton_hash: d_low.skeleton_hash.clone(),
             suggested_name: d_low.suggested_name.clone(),
+            description: d_low.description.clone(),
+            description_from_task: d_low.description_from_task,
             host_id: Some(Uuid::nil()),
             host_name: Some("gpu-5090".into()),
             os_family: "linux".into(),
@@ -303,4 +309,38 @@ fn suggestion_store_accept_dismiss_and_export_are_persistent_and_idempotent() {
         reloaded.list_suggestions(Some(CommandSuggestionStatus::Dismissed), None, None).len(),
         1
     );
+}
+
+#[test]
+fn resolves_semantic_description_preferring_sanitized_task_and_falling_back_deterministically() {
+    let b = linux_bucket();
+    let wb = win_bucket();
+
+    // 1. Explicit AI task wins
+    let with_task = distill_command_with_task(
+        r"dotnet build apps\windows\Portico.sln -c Release",
+        &wb,
+        Some("  构建 Windows Release 客户端并检查零警告  "),
+    )
+    .unwrap();
+    assert!(with_task.description_from_task);
+    assert_eq!(with_task.description, "构建 Windows Release 客户端并检查零警告");
+
+    // 2. Secret-bearing task is rejected and falls back to deterministic semantic describer
+    let secret_task = distill_command_with_task(
+        "systemctl status nginx.service",
+        &b,
+        Some("使用 password=leak123 检查 nginx"),
+    )
+    .unwrap();
+    assert!(!secret_task.description_from_task);
+    assert!(!secret_task.description.contains("leak123"));
+    assert_eq!(secret_task.description, "查看 systemd 服务 {{service}} 运行状态");
+
+    // 3. Compound & common ops commands get readable Chinese descriptions with zero LLM cost
+    let compound = distill_command("df -h / && free -h", &b).unwrap();
+    assert_eq!(compound.description, "检查磁盘空间占用，并查看系统内存使用情况");
+
+    let win_build = distill_command(r"dotnet build apps\windows\Portico.sln -c Release", &wb).unwrap();
+    assert_eq!(win_build.description, "以 {{config}} 配置构建 .NET 项目（{{path}}）");
 }

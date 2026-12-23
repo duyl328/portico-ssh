@@ -349,6 +349,7 @@ public static class UiAutomationTests
                     {
                         Id = "sug-1",
                         SuggestedName = "cmd-dotnet-build",
+                        Description = "构建 Windows Release 客户端",
                         HostName = "主 windows",
                         OsFamily = "windows",
                         SkeletonTemplate = "dotnet build {{path}} -c {{config}}",

@@ -7,6 +7,9 @@ use crate::ai::classify_command;
 use crate::ai::sudo_exec::command_requires_sudo;
 use crate::telemetry::sanitize_detail;
 
+pub use super::command_intent::{
+    describe_skeleton_deterministically, resolve_command_description, sanitize_task_intent,
+};
 pub use super::friction_radar::{
     FRICTION_WINDOW_SECS, FrictionBucketKey, FrictionMatch, FrictionRadar, score_shell_friction,
 };
@@ -56,40 +59,43 @@ pub struct DistilledCommand {
     pub skeleton_hash: String,
     pub skeleton_template: String,
     pub suggested_name: String,
+    pub description: String,
+    pub description_from_task: bool,
     pub inferred_params: Vec<InferredParamSpec>,
     pub sanitized_sample: String,
     pub track: CommandTrack,
     pub os_family: String,
 }
 
-/// Normalizes an OS description into `"windows" | "macos" | "linux" | "posix"`.
 pub fn normalize_os_family(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     if lower.contains("win") {
         "windows".into()
     } else if lower.contains("mac") || lower.contains("darwin") || lower.contains("osx") {
         "macos".into()
-    } else if ["linux", "ubuntu", "debian", "centos", "alpine", "arch", "fedora", "rhel"]
-        .iter()
-        .any(|k| lower.contains(k))
-    {
+    } else if ["linux", "ubuntu", "debian", "centos", "alpine", "arch", "fedora", "rhel"].iter().any(|k| lower.contains(k)) {
         "linux".into()
     } else {
         "posix".into()
     }
 }
 
-/// Distills a concrete executed command into a sanitized, parameterized skeleton and routes it
-/// into Track A (`ReadOnlyAutoPromote`) or Track B (`ControlledSuggestion`).
+/// Distills a concrete command with an optional caller-supplied `task` intent.
 pub fn distill_command(raw_cmd: &str, bucket: &CommandBucket) -> Option<DistilledCommand> {
+    distill_command_with_task(raw_cmd, bucket, None)
+}
+
+pub fn distill_command_with_task(
+    raw_cmd: &str,
+    bucket: &CommandBucket,
+    task: Option<&str>,
+) -> Option<DistilledCommand> {
     if raw_cmd.contains('\n') || raw_cmd.contains('\r') {
         return None;
     }
     let normalized = normalize_whitespace(raw_cmd);
-    if normalized.len() < MIN_COMMAND_LEN
-        || normalized.len() > MAX_COMMAND_LEN
-        || contains_sensitive_or_ephemeral(&normalized)
-        || is_trivial_noise(&normalized)
+    if normalized.len() < MIN_COMMAND_LEN || normalized.len() > MAX_COMMAND_LEN
+        || contains_sensitive_or_ephemeral(&normalized) || is_trivial_noise(&normalized)
     {
         return None;
     }
@@ -111,16 +117,18 @@ pub fn distill_command(raw_cmd: &str, bucket: &CommandBucket) -> Option<Distille
     {
         return None;
     }
-
     let os_family = normalize_os_family(&bucket.os_family);
     let track = classify_distill_track(&normalized);
-    let hash_input = format!("{}\n{}", bucket.bucket_key(), skeleton_template);
-    let skeleton_hash = format!("{:016x}", fnv1a_64(hash_input.as_bytes()));
+    let skeleton_hash = format!("{:016x}", fnv1a_64(format!("{}\n{}", bucket.bucket_key(), skeleton_template).as_bytes()));
     let suggested_name = build_suggested_name(&skeleton_template, track);
+    let (description, description_from_task) =
+        resolve_command_description(task, &skeleton_template, bucket.workspace.as_deref());
     Some(DistilledCommand {
         skeleton_hash,
         skeleton_template,
         suggested_name,
+        description,
+        description_from_task,
         inferred_params,
         sanitized_sample: normalized,
         track,
@@ -128,20 +136,13 @@ pub fn distill_command(raw_cmd: &str, bucket: &CommandBucket) -> Option<Distille
     })
 }
 
-/// Classifies a command into Track A (pure read-only) vs Track B (controlled/high-risk).
 pub fn classify_distill_track(cmd: &str) -> CommandTrack {
     let eval = classify_command(cmd, &[]);
     let lower = cmd.to_ascii_lowercase();
-
-    if eval.risk == RiskLevel::HighRisk || command_requires_sudo(cmd) {
-        return CommandTrack::ControlledSuggestion(RiskLevel::HighRisk);
-    }
-    if [
-        "rm -rf", "mkfs", "dd if=", "reboot", "shutdown", "poweroff", "git reset --hard",
-        "git push --force", "git push -f",
-    ]
-    .iter()
-    .any(|p| lower.contains(p))
+    if eval.risk == RiskLevel::HighRisk || command_requires_sudo(cmd)
+        || ["rm -rf", "mkfs", "dd if=", "reboot", "shutdown", "poweroff", "git reset --hard", "git push --force", "git push -f"]
+            .iter()
+            .any(|p| lower.contains(p))
     {
         return CommandTrack::ControlledSuggestion(RiskLevel::HighRisk);
     }
