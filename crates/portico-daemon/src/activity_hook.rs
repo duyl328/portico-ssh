@@ -3,7 +3,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use portico_core::CoreError;
 use portico_core::ai::{
-    CommandBucket, CommandTrack, FrictionBucketKey, distill_command, normalize_os_family,
+    CommandBucket, CommandTrack, FrictionBucketKey, distill_command_with_task, normalize_os_family,
 };
 use portico_core::store::UpsertSuggestionInput;
 use portico_protocol::{AiActivityEntry, InferredParamSpec, RiskLevel};
@@ -147,6 +147,14 @@ pub async fn record_ai_rpc_call(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let task_intent = params
+        .get("task")
+        .or_else(|| params.get("intent"))
+        .or_else(|| params.get("purpose"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let command = summarize_request_command(&action, params);
 
@@ -206,6 +214,7 @@ pub async fn record_ai_rpc_call(
             host_for_distill.as_deref(),
             workspace.as_deref(),
             &cmd_for_distill,
+            task_intent.as_deref(),
             false,
             exit_code,
             &error_text_for_friction,
@@ -218,6 +227,7 @@ pub async fn record_ai_rpc_call(
             host_for_distill.as_deref(),
             workspace.as_deref(),
             &cmd_for_distill,
+            task_intent.as_deref(),
             true,
             exit_code,
             "",
@@ -235,6 +245,7 @@ pub(crate) async fn record_exec_outcome_for_dictionary(
     host_hint: Option<&str>,
     workspace: Option<&str>,
     raw_cmd: &str,
+    task: Option<&str>,
     succeeded: bool,
     exit_code: Option<i64>,
     error_text: &str,
@@ -254,7 +265,7 @@ pub(crate) async fn record_exec_outcome_for_dictionary(
             Utc::now(),
         );
     } else {
-        maybe_auto_promote_command(state, session_id, host_hint, workspace, raw_cmd).await;
+        maybe_auto_promote_command(state, session_id, host_hint, workspace, raw_cmd, task).await;
     }
 }
 
@@ -268,6 +279,7 @@ async fn maybe_auto_promote_command(
     host_hint: Option<&str>,
     workspace: Option<&str>,
     raw_cmd: &str,
+    task: Option<&str>,
 ) {
     let bucket = resolve_command_bucket(state, host_hint, workspace).await;
     let fkey = FrictionBucketKey::new(
@@ -281,7 +293,7 @@ async fn maybe_auto_promote_command(
         .await
         .correlate_success(&fkey, raw_cmd, Utc::now());
 
-    let Some(distilled) = distill_command(raw_cmd, &bucket) else {
+    let Some(distilled) = distill_command_with_task(raw_cmd, &bucket, task) else {
         return;
     };
 
@@ -309,7 +321,8 @@ async fn maybe_auto_promote_command(
                 &distilled.skeleton_hash,
                 params,
                 tags,
-                format!("自动沉淀（AI 已成功执行 {count} 次）"),
+                distilled.description,
+                distilled.description_from_task,
             );
         }
         CommandTrack::ControlledSuggestion(inferred_risk) => {
@@ -326,6 +339,8 @@ async fn maybe_auto_promote_command(
             let _ = commands.upsert_suggestion(UpsertSuggestionInput {
                 skeleton_hash: distilled.skeleton_hash,
                 suggested_name: distilled.suggested_name,
+                description: distilled.description,
+                description_from_task: distilled.description_from_task,
                 host_id: bucket.host_id,
                 host_name: bucket.host_name,
                 os_family: distilled.os_family,

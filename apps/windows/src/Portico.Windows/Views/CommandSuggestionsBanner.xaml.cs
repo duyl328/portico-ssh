@@ -173,15 +173,29 @@ public partial class CommandSuggestionsBanner : UserControl
         headerRow.Children.Add(metricsText);
         left.Children.Add(headerRow);
 
+        if (!string.IsNullOrWhiteSpace(item.Description))
+        {
+            var purposeText = new System.Windows.Controls.TextBlock
+            {
+                Text = item.Description,
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                Margin = new Thickness(0, 5, 0, 0),
+                TextWrapping = TextWrapping.Wrap
+            };
+            purposeText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            left.Children.Add(purposeText);
+        }
+
         var templateText = new System.Windows.Controls.TextBlock
         {
             Text = item.SkeletonTemplate,
-            FontSize = 12,
-            Margin = new Thickness(0, 5, 0, 0),
+            FontSize = 11.5,
+            Margin = new Thickness(0, 4, 0, 0),
             TextTrimming = TextTrimming.CharacterEllipsis,
             ToolTip = item.SkeletonTemplate
         };
-        templateText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextBodyBrush");
+        templateText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
         left.Children.Add(templateText);
 
         if (item.InferredParams.Count > 0)

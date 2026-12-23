@@ -549,6 +549,7 @@ public sealed class CommandSuggestionItem
     [JsonPropertyName("id")] public string Id { get; set; } = "";
     [JsonPropertyName("skeleton_hash")] public string SkeletonHash { get; set; } = "";
     [JsonPropertyName("suggested_name")] public string SuggestedName { get; set; } = "";
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
     [JsonPropertyName("host_id")] public string? HostId { get; set; }
     [JsonPropertyName("host_name")] public string? HostName { get; set; }
     [JsonPropertyName("os_family")] public string OsFamily { get; set; } = "posix";

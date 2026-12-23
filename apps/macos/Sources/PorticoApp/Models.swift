@@ -75,6 +75,7 @@ struct CommandSuggestionModel: Codable, Equatable, Identifiable {
     let id: String
     let skeleton_hash: String
     let suggested_name: String
+    let description: String?
     let host_id: String?
     let host_name: String?
     let os_family: String

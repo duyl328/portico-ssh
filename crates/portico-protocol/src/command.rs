@@ -110,6 +110,9 @@ pub struct CommandSuggestion {
     pub id: Uuid,
     pub skeleton_hash: String,
     pub suggested_name: String,
+    /// Human-readable purpose of this command (preferring AI-supplied `task`, with deterministic fallback).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -43,11 +43,14 @@ public partial class AtomicCommandDialog : FluentWindow
 
     public static AtomicCommandDialog ForSuggestion(CommandSuggestionItem suggestion)
     {
+        string defaultDesc = !string.IsNullOrWhiteSpace(suggestion.Description)
+            ? suggestion.Description.Trim()
+            : $"固化自 {suggestion.DisplayHost}（成功 {suggestion.SuccessCount} 次{(suggestion.PreventedRetries > 0 ? $" · 曾重试 {suggestion.PreventedRetries} 次" : "")}）";
         var draft = new AtomicCommandItem
         {
             Name = suggestion.SuggestedName,
             CommandTemplate = suggestion.SkeletonTemplate,
-            Description = $"固化自 {suggestion.DisplayHost}（成功 {suggestion.SuccessCount} 次{(suggestion.PreventedRetries > 0 ? $" · 曾重试 {suggestion.PreventedRetries} 次" : "")}）",
+            Description = defaultDesc,
             RiskLevel = string.Equals(suggestion.InferredRisk, "high_risk", StringComparison.OrdinalIgnoreCase)
                 ? "high_risk"
                 : "controlled"
