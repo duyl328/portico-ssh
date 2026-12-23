@@ -54,7 +54,16 @@ internal static class HostSecurityPolicyRowBuilder
             _ => ("StatusWarnBgBrush", "StatusWarnBrush")
         };
 
-        var header = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 8, 0) };
+        var header = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MaxWidth = 120 });
+
         var badges = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -64,22 +73,22 @@ internal static class HostSecurityPolicyRowBuilder
         badges.Children.Add(FleetUiPrimitives.CreateSubtleTag(
             rule.EffectiveScope.DisplayLabel, "SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush"));
         badges.Children.Add(FleetUiPrimitives.CreateSubtleTag(PolicyEffectHelper.DisplayName(eff), bg, fg, bold: true));
-        DockPanel.SetDock(badges, Dock.Left);
+        Grid.SetColumn(badges, 0);
         header.Children.Add(badges);
 
-        var info = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var pat = FleetUiPrimitives.CreateCaptionText(rule.Pattern, mono: true, muted: false);
         pat.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
         pat.TextTrimming = TextTrimming.CharacterEllipsis;
-        info.Children.Add(pat);
+        Grid.SetColumn(pat, 1);
+        header.Children.Add(pat);
 
         if (!string.IsNullOrWhiteSpace(rule.Reason))
         {
             var reason = FleetUiPrimitives.CreateCaptionText($" · {rule.Reason.Trim()}", muted: true);
             reason.TextTrimming = TextTrimming.CharacterEllipsis;
-            info.Children.Add(reason);
+            Grid.SetColumn(reason, 2);
+            header.Children.Add(reason);
         }
-        header.Children.Add(info);
 
         var delBtn = FleetUiPrimitives.CreateSubtleIconButton(SymbolRegular.Delete20, "删除规则");
         delBtn.Click += (_, e) => { e.Handled = true; onDelete(); };

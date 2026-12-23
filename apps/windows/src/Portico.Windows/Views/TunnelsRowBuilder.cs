@@ -112,23 +112,37 @@ internal static class TunnelsRowBuilder
         var headerGrid = new Grid { Margin = new Thickness(0, 0, 12, 0) };
         var leftStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
 
-        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        titleRow.Children.Add(FleetUiPrimitives.CreateStatusDot(
-            item.Active ? "StatusOnlineBrush" : "StatusMutedBrush", new Thickness(0, 0, 8, 0)));
+        var titleRow = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var dot = FleetUiPrimitives.CreateStatusDot(
+            item.Active ? "StatusOnlineBrush" : "StatusMutedBrush", new Thickness(0, 0, 8, 0));
+        Grid.SetColumn(dot, 0);
+        titleRow.Children.Add(dot);
 
         var nameTxt = FleetUiPrimitives.CreateBodyStrongText(string.IsNullOrWhiteSpace(r.Label) ? r.KindLabel : r.Label);
         nameTxt.TextTrimming = TextTrimming.CharacterEllipsis;
+        Grid.SetColumn(nameTxt, 1);
         titleRow.Children.Add(nameTxt);
 
-        titleRow.Children.Add(FleetUiPrimitives.CreateSubtleTag(
+        var trailing = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        trailing.Children.Add(FleetUiPrimitives.CreateSubtleTag(
             r.KindFlag, "SubtleFillColorSecondaryBrush", "GpuAccentBrush", mono: true, bold: true));
 
         if (r.AutoStart)
         {
             var autoTxt = FleetUiPrimitives.CreateCaptionText("自动恢复", muted: true);
             autoTxt.Margin = new Thickness(8, 0, 0, 0);
-            titleRow.Children.Add(autoTxt);
+            trailing.Children.Add(autoTxt);
         }
+        Grid.SetColumn(trailing, 2);
+        titleRow.Children.Add(trailing);
         leftStack.Children.Add(titleRow);
 
         string sub = r.RouteDescription + (item.Active && item.ActiveConnections > 0 ? $" · {item.ActiveConnections} 活跃连接" : "");
@@ -206,6 +220,7 @@ internal static class TunnelsRowBuilder
 
         string metaText = t.TtlSecs is not null ? $"TTL {t.TtlSecs}s · id {t.Id}" : $"id {t.Id}";
         var metaTxt = FleetUiPrimitives.CreateCaptionText(metaText, mono: true, muted: true);
+        metaTxt.TextTrimming = TextTrimming.CharacterEllipsis;
         metaTxt.Margin = new Thickness(0, 2, 0, 0);
         leftStack.Children.Add(metaTxt);
         headerGrid.Children.Add(leftStack);
@@ -245,7 +260,13 @@ internal static class TunnelsRowBuilder
         string? svcName = p.Container ?? p.Process;
 
         var leftStack = new StackPanel { Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
-        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var titleRow = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         string label = $":{p.Port} ({p.Proto})";
         if (!string.IsNullOrWhiteSpace(p.Container)) label += $" · docker:{p.Container}";
@@ -253,15 +274,21 @@ internal static class TunnelsRowBuilder
 
         var portTxt = FleetUiPrimitives.CreateBodyStrongText(label, mono: true);
         portTxt.TextTrimming = TextTrimming.CharacterEllipsis;
+        Grid.SetColumn(portTxt, 0);
         titleRow.Children.Add(portTxt);
 
         if (localBusy)
-            titleRow.Children.Add(FleetUiPrimitives.CreateSubtleTag("本机占用", "StatusWarnBgBrush", "StatusWarnBrush", bold: true));
+        {
+            var busyTag = FleetUiPrimitives.CreateSubtleTag("本机占用", "StatusWarnBgBrush", "StatusWarnBrush", bold: true);
+            Grid.SetColumn(busyTag, 1);
+            titleRow.Children.Add(busyTag);
+        }
 
         leftStack.Children.Add(titleRow);
 
         var bindTxt = FleetUiPrimitives.CreateCaptionText(
             $"监听 {p.BindAddress}" + (p.Pid is not null ? $" · pid {p.Pid}" : ""), mono: true, muted: true);
+        bindTxt.TextTrimming = TextTrimming.CharacterEllipsis;
         bindTxt.Margin = new Thickness(0, 2, 0, 0);
         leftStack.Children.Add(bindTxt);
 

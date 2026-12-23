@@ -777,6 +777,12 @@ await RunTest("CommandSuggestionItem JSON roundtrip & MetricsSummary formatting"
 
 await Portico.Windows.Tests.FluentDialogAndOverlayTests.RunAllAsync(RunTest, Assert);
 
+await RunTest("WPF STA CardRow narrow truncation (Grid Auto/*/Auto) & read-only service single log button", () =>
+{
+    Portico.Windows.Tests.CardRowTruncationAndActionTests.RunAll(Assert);
+    return Task.CompletedTask;
+});
+
 await RunTest("WPF STA UI Automation: NavigationView left tabs hit-test & click, TitleBar toggles, HostDetail, Approval & KBI dialogs", () =>
 {
     Portico.Windows.Tests.UiAutomationTests.RunAll(Assert);
