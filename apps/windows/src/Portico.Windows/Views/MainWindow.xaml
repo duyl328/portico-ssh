@@ -25,13 +25,15 @@
 
         <!-- ROW 0: Native Fluent 2 48px TitleBar directly on Mica Alt backdrop -->
         <ui:TitleBar x:Name="RootTitleBar" Grid.Row="0" Height="48" Padding="9,0,0,0"
+                     HorizontalContentAlignment="Stretch"
                      Background="Transparent"
                      Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                      ButtonsForeground="{DynamicResource TextFillColorPrimaryBrush}"
                      ShowMinimize="True" ShowMaximize="True" ShowClose="True"
                      CloseWindowByDoubleClickOnIcon="False">
             <ui:TitleBar.Header>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                <StackPanel x:Name="TitleHeaderPanel" Orientation="Horizontal" VerticalAlignment="Center"
+                            Margin="8,0,0,0"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <ui:Button x:Name="BtnPaneToggle" Appearance="Transparent" BorderThickness="0"
                                Width="32" Height="32" Padding="0" Margin="0,0,8,0"
@@ -59,8 +61,45 @@
                 </StackPanel>
             </ui:TitleBar.Header>
 
+            <!-- Adaptive Native WPF-UI AutoSuggestBox hosted in TitleBar.CenterContent so narrow widths never overlap Brand or ApprovalPill -->
+            <ui:TitleBar.CenterContent>
+                <Grid x:Name="TitleSearchContainer"
+                      HorizontalAlignment="Stretch"
+                      VerticalAlignment="Center"
+                      MaxWidth="340"
+                      Height="32"
+                      Margin="12,0,12,0"
+                      SizeChanged="OnTitleSearchContainerSizeChanged"
+                      shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                    <ui:AutoSuggestBox x:Name="TitleSearchBox"
+                                       AutomationProperties.AutomationId="TitleSearchBox"
+                                       Height="32"
+                                       FontSize="12"
+                                       PlaceholderText="搜索主机、IP、标签…"
+                                       ToolTip="搜索主机、IP、标签（回车直连终端，Shift+回车打开详情，Ctrl+K 命令面板）"
+                                       Icon="{ui:SymbolIcon Search16}"
+                                       ClearButtonEnabled="True"
+                                       UpdateTextOnSelect="False"
+                                       MaxSuggestionListHeight="260"
+                                       Loaded="OnTitleSearchBoxLoaded"
+                                       TextChanged="OnSearchTextChanged"
+                                       SuggestionChosen="OnSearchSuggestionChosen"
+                                       QuerySubmitted="OnSearchQuerySubmitted"
+                                       PreviewKeyDown="OnSearchPreviewKeyDown"/>
+                    <Border x:Name="SearchShortcutHint"
+                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                            Margin="0,0,34,0" Padding="5,1" CornerRadius="4"
+                            Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                            IsHitTestVisible="False"
+                            IsVisibleChanged="OnSearchShortcutHintVisibleChanged"
+                            SizeChanged="OnSearchShortcutHintSizeChanged">
+                        <TextBlock x:Name="TxtSearchShortcutHint" Text="Ctrl+K" Style="{StaticResource FluentMonoCaptionMutedStyle}"/>
+                    </Border>
+                </Grid>
+            </ui:TitleBar.CenterContent>
+
             <ui:TitleBar.TrailingContent>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0"
+                <StackPanel x:Name="TitleTrailingPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <ui:Badge x:Name="ApprovalPill" Visibility="Collapsed" VerticalAlignment="Center"
                               Appearance="Secondary" Padding="8,3" Margin="0,0,6,0" Cursor="Hand"
@@ -92,33 +131,6 @@
             </ui:TitleBar.TrailingContent>
         </ui:TitleBar>
 
-        <!-- Native WPF-UI AutoSuggestBox in TitleBar (Host/IP/Tag autocomplete, Enter=Terminal, Shift+Enter=Detail, Ctrl+K=Palette) -->
-        <Grid Grid.Row="0" Panel.ZIndex="2"
-              Width="340" Height="32"
-              VerticalAlignment="Center" HorizontalAlignment="Center"
-              shell:WindowChrome.IsHitTestVisibleInChrome="True">
-            <ui:AutoSuggestBox x:Name="TitleSearchBox"
-                               AutomationProperties.AutomationId="TitleSearchBox"
-                               Height="32"
-                               FontSize="12"
-                               PlaceholderText="搜索主机、IP、标签，回车连终端…"
-                               Icon="{ui:SymbolIcon Search16}"
-                               ClearButtonEnabled="True"
-                               UpdateTextOnSelect="False"
-                               MaxSuggestionListHeight="260"
-                               TextChanged="OnSearchTextChanged"
-                               SuggestionChosen="OnSearchSuggestionChosen"
-                               QuerySubmitted="OnSearchQuerySubmitted"
-                               PreviewKeyDown="OnSearchPreviewKeyDown"/>
-            <Border x:Name="SearchShortcutHint"
-                    HorizontalAlignment="Right" VerticalAlignment="Center"
-                    Margin="0,0,36,0" Padding="5,1" CornerRadius="4"
-                    Background="{DynamicResource SubtleFillColorSecondaryBrush}"
-                    IsHitTestVisible="False">
-                <TextBlock Text="Ctrl+K" Style="{StaticResource FluentMonoCaptionMutedStyle}"/>
-            </Border>
-        </Grid>
-
         <!-- ROW 1: Native WPF-UI NavigationView (Transparent Mica Alt Pane + Inset Rounded LayerFillColorDefaultBrush Canvas) -->
         <ui:NavigationView x:Name="RootNavigation" Grid.Row="1"
                            Background="Transparent"
@@ -138,6 +150,18 @@
                 <!-- Let our explicit inset FluentLayerContainer own Layer 1 without double-stacking NavigationView's default backdrop -->
                 <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent"/>
                 <SolidColorBrush x:Key="NavigationViewContentGridBorderBrush" Color="Transparent"/>
+                <!-- Adaptive NavigationViewItem content layout: stretches cleanly in 216px pane and collapses in 48px Compact rail -->
+                <Style x:Key="AdaptiveNavItemContentGridStyle" TargetType="Grid">
+                    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                    <Setter Property="VerticalAlignment" Value="Center"/>
+                    <Setter Property="Margin" Value="0,0,10,0"/>
+                    <Setter Property="ClipToBounds" Value="True"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsPaneOpen, RelativeSource={RelativeSource AncestorType={x:Type ui:NavigationView}}}" Value="False">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
             </ui:NavigationView.Resources>
 
             <ui:NavigationView.MenuItems>
@@ -146,14 +170,17 @@
                                        Icon="{ui:SymbolIcon Grid20}" Click="OnNavigationItemClick"/>
                 <ui:NavigationViewItem x:Name="NavContainers" TargetPageTag="containers"
                                        AutomationProperties.AutomationId="NavContainers"
-                                       Icon="{ui:SymbolIcon Box20}" Click="OnNavigationItemClick">
+                                       Icon="{ui:SymbolIcon Box20}"
+                                       Loaded="OnAdaptiveNavItemLoaded"
+                                       Click="OnNavigationItemClick">
                     <ui:NavigationViewItem.Content>
-                        <Grid Width="156">
+                        <Grid x:Name="NavContainersContentGrid" Style="{StaticResource AdaptiveNavItemContentGridStyle}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="Docker 容器" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="0" Text="Docker 容器" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
                             <Border x:Name="BadgeContainers" Grid.Column="1"
                                     CornerRadius="9" Padding="6,1" VerticalAlignment="Center"
                                     Background="{DynamicResource SubtleFillColorSecondaryBrush}"
@@ -169,14 +196,17 @@
                                        Icon="{ui:SymbolIcon Code20}" Click="OnNavigationItemClick"/>
                 <ui:NavigationViewItem x:Name="NavAi" TargetPageTag="ai"
                                        AutomationProperties.AutomationId="NavAi"
-                                       Icon="{ui:SymbolIcon Sparkle20}" Click="OnNavigationItemClick">
+                                       Icon="{ui:SymbolIcon Sparkle20}"
+                                       Loaded="OnAdaptiveNavItemLoaded"
+                                       Click="OnNavigationItemClick">
                     <ui:NavigationViewItem.Content>
-                        <Grid Width="156">
+                        <Grid x:Name="NavAiContentGrid" Style="{StaticResource AdaptiveNavItemContentGridStyle}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="AI 接入" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="0" Text="AI 接入" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
                             <Border x:Name="BadgeAiPending" Grid.Column="1"
                                     CornerRadius="9" Padding="6,1" VerticalAlignment="Center"
                                     Background="{DynamicResource StatusWarnBgBrush}"
@@ -200,14 +230,17 @@
             <ui:NavigationView.FooterMenuItems>
                 <ui:NavigationViewItem x:Name="NavVault" TargetPageTag="vault"
                                        AutomationProperties.AutomationId="NavVault"
-                                       Icon="{ui:SymbolIcon LockClosed20}" Click="OnNavigationItemClick">
+                                       Icon="{ui:SymbolIcon LockClosed20}"
+                                       Loaded="OnAdaptiveNavItemLoaded"
+                                       Click="OnNavigationItemClick">
                     <ui:NavigationViewItem.Content>
-                        <Grid Width="156">
+                        <Grid x:Name="NavVaultContentGrid" Style="{StaticResource AdaptiveNavItemContentGridStyle}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="密钥库 Vault" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="0" Text="密钥库 Vault" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
                             <Ellipse x:Name="DotVaultStatus" Grid.Column="1" Width="7" Height="7"
                                      Fill="{DynamicResource StatusOnlineBrush}" VerticalAlignment="Center"
                                      Margin="0,0,2,0"/>

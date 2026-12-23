@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Themes;
@@ -10,6 +11,106 @@ namespace Portico.Windows.Views;
 
 public partial class MainWindow
 {
+    private Thickness? _defaultSearchTextBoxPadding;
+
+    private void OnTitleSearchBoxLoaded(object sender, RoutedEventArgs e)
+        => SyncSearchBoxHintClearance();
+
+    private void OnTitleSearchContainerSizeChanged(object sender, SizeChangedEventArgs e)
+        => SyncSearchBoxHintClearance();
+
+    private void OnSearchShortcutHintVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+        => SyncSearchBoxHintClearance();
+
+    private void OnSearchShortcutHintSizeChanged(object sender, SizeChangedEventArgs e)
+        => SyncSearchBoxHintClearance();
+
+    internal void SyncSearchBoxHintClearance()
+    {
+        if (TitleSearchBox is null || SearchShortcutHint is null)
+            return;
+
+        TitleSearchBox.ApplyTemplate();
+        if (TitleSearchBox.Template?.FindName("PART_TextBox", TitleSearchBox) is not System.Windows.Controls.TextBox innerTextBox)
+            return;
+
+        innerTextBox.ApplyTemplate();
+        _defaultSearchTextBoxPadding ??= innerTextBox.Padding;
+        Thickness basePadding = _defaultSearchTextBoxPadding.Value;
+
+        if (innerTextBox.Template?.FindName("PlaceholderTextBox", innerTextBox) is System.Windows.Controls.TextBlock placeholder)
+        {
+            placeholder.TextTrimming = TextTrimming.CharacterEllipsis;
+        }
+
+        if (SearchShortcutHint.Visibility == Visibility.Visible)
+        {
+            double hintWidth = SearchShortcutHint.ActualWidth;
+            if (hintWidth <= 0)
+            {
+                SearchShortcutHint.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                hintWidth = SearchShortcutHint.DesiredSize.Width;
+            }
+            if (hintWidth <= 0)
+                hintWidth = 52.0;
+
+            double rightIconWidth = 26.0;
+            if (innerTextBox.Template?.FindName("ControlIconRight", innerTextBox) is FrameworkElement rightIcon
+                && rightIcon.ActualWidth > 0)
+            {
+                rightIconWidth = rightIcon.ActualWidth + rightIcon.Margin.Left + rightIcon.Margin.Right;
+            }
+
+            double hintRightOffset = SearchShortcutHint.Margin.Right;
+            double desiredRightClearance = Math.Ceiling(
+                Math.Max(basePadding.Right, (hintRightOffset + hintWidth + 10.0) - rightIconWidth));
+
+            if (Math.Abs(innerTextBox.Padding.Right - desiredRightClearance) > 0.5)
+            {
+                innerTextBox.Padding = new Thickness(
+                    basePadding.Left,
+                    basePadding.Top,
+                    desiredRightClearance,
+                    basePadding.Bottom);
+            }
+        }
+        else if (Math.Abs(innerTextBox.Padding.Right - basePadding.Right) > 0.5)
+        {
+            innerTextBox.Padding = basePadding;
+        }
+    }
+
+    private void OnAdaptiveNavItemLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is NavigationViewItem item)
+            ApplyAdaptiveNavItemStretch(item);
+    }
+
+    internal static void ApplyAdaptiveNavItemStretch(NavigationViewItem item)
+    {
+        item.ApplyTemplate();
+        if (item.Template?.FindName("ElementContentPresenter", item) is ContentPresenter presenter)
+        {
+            presenter.HorizontalAlignment = HorizontalAlignment.Stretch;
+            return;
+        }
+
+        var queue = new Queue<DependencyObject>();
+        queue.Enqueue(item);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (cur is ContentPresenter cp && ReferenceEquals(cp.Content, item.Content))
+            {
+                cp.HorizontalAlignment = HorizontalAlignment.Stretch;
+                return;
+            }
+            int count = VisualTreeHelper.GetChildrenCount(cur);
+            for (int i = 0; i < count; i++)
+                queue.Enqueue(VisualTreeHelper.GetChild(cur, i));
+        }
+    }
+
     private void UpdateStandardHeader()
     {
         string statusSubtitle;
