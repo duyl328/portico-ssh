@@ -24,6 +24,10 @@ public sealed class TerminalBridge : IDisposable
     private static Task<CoreWebView2Environment>? _sharedEnvironmentTask;
 
     private WebView2? _webView;
+    private Panel? _hostContainer;
+    private Border? _overlayBackdrop;
+    private Color _backdropColor = Color.FromRgb(0x15, 0x17, 0x1C);
+    private bool _isSuspendedForOverlay;
     private bool _initStarted;
     private bool _ready;
     private bool _failed;
@@ -32,8 +36,10 @@ public sealed class TerminalBridge : IDisposable
     private short _rows = 32;
 
     public WebView2? WebView => _webView;
+    public Border? OverlayBackdrop => _overlayBackdrop;
     public bool IsReady => _ready;
     public bool IsFailed => _failed;
+    public bool IsSuspendedForOverlay => _isSuspendedForOverlay;
     public short Cols => _cols;
     public short Rows => _rows;
 
@@ -43,6 +49,7 @@ public sealed class TerminalBridge : IDisposable
     public event Action<int, int>? SearchResultChanged;
     public event Action? OpenSearchRequested;
     public event Action? InitFailed;
+    public event Action<bool>? OverlaySuspensionChanged;
 
     public async Task EnsureInitializedAsync(Panel hostContainer, TerminalPaletteSpec initialPalette)
     {
@@ -58,8 +65,11 @@ public sealed class TerminalBridge : IDisposable
         }
 
         _initStarted = true;
+        _hostContainer = hostContainer;
+        _backdropColor = initialPalette.Background;
         try
         {
+            var backdrop = CreateBackdropBorder(_backdropColor);
             var wv = new WebView2
             {
                 DefaultBackgroundColor = System.Drawing.Color.FromArgb(
@@ -67,10 +77,16 @@ public sealed class TerminalBridge : IDisposable
                     initialPalette.Background.G,
                     initialPalette.Background.B)
             };
+            Panel.SetZIndex(backdrop, 0);
+            Panel.SetZIndex(wv, 1);
+
+            _overlayBackdrop = backdrop;
             _webView = wv;
             hostContainer.Children.Clear();
+            hostContainer.Children.Add(backdrop);
             hostContainer.Children.Add(wv);
             hostContainer.Visibility = Visibility.Visible;
+            ApplyOverlayVisibility();
 
             var env = await GetOrCreateEnvironmentAsync();
             if (_disposed)
@@ -188,6 +204,15 @@ public sealed class TerminalBridge : IDisposable
 
     public void ApplyTheme(TerminalPaletteSpec palette, double fontSize)
     {
+        _backdropColor = palette.Background;
+        if (_overlayBackdrop is not null)
+        {
+            RunOnUiThread(_overlayBackdrop, () =>
+            {
+                if (_overlayBackdrop is not null)
+                    _overlayBackdrop.Background = CreateFrozenBrush(_backdropColor);
+            });
+        }
         if (_webView is not null)
         {
             _webView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(
@@ -197,6 +222,83 @@ public sealed class TerminalBridge : IDisposable
         }
         if (_ready)
             PostMessage(BuildThemeMessage(palette, fontSize));
+    }
+
+    /// <summary>
+    /// Lightweight Airspace coordination for modal WPF overlays (e.g. Fluent 2 ContentDialog).
+    /// Hides or restores only the native WebView2 HWND while keeping the ConPTY session and xterm.js
+    /// state completely intact behind a flicker-free dark placeholder backdrop.
+    /// </summary>
+    public void SuspendForOverlay(bool suspended)
+    {
+        if (_disposed || _isSuspendedForOverlay == suspended)
+            return;
+
+        _isSuspendedForOverlay = suspended;
+
+        if (_webView is not null)
+        {
+            RunOnUiThread(_webView, ApplyOverlayVisibility);
+        }
+        else if (_overlayBackdrop is not null)
+        {
+            RunOnUiThread(_overlayBackdrop, ApplyOverlayVisibility);
+        }
+
+        OverlaySuspensionChanged?.Invoke(suspended);
+    }
+
+    private void ApplyOverlayVisibility()
+    {
+        if (_disposed)
+            return;
+
+        bool isGridHost = _hostContainer is Grid;
+
+        if (_overlayBackdrop is not null)
+        {
+            _overlayBackdrop.Background = CreateFrozenBrush(_backdropColor);
+            _overlayBackdrop.Visibility = isGridHost || _isSuspendedForOverlay
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+
+        if (_webView is not null)
+        {
+            _webView.Visibility = _isSuspendedForOverlay
+                ? (isGridHost ? Visibility.Hidden : Visibility.Collapsed)
+                : Visibility.Visible;
+        }
+    }
+
+    private static Border CreateBackdropBorder(Color color)
+    {
+        return new Border
+        {
+            Background = CreateFrozenBrush(color),
+            IsHitTestVisible = false,
+            Visibility = Visibility.Visible
+        };
+    }
+
+    private static SolidColorBrush CreateFrozenBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    private static void RunOnUiThread(DependencyObject target, Action action)
+    {
+        var dispatcher = target.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            action();
+        }
+        else
+        {
+            dispatcher.Invoke(action);
+        }
     }
 
     public void Search(string query, bool backward = false, bool caseSensitive = false)
@@ -211,6 +313,7 @@ public sealed class TerminalBridge : IDisposable
             return;
         _disposed = true;
         _ready = false;
+        _isSuspendedForOverlay = false;
         try
         {
             if (_webView?.CoreWebView2 is not null)
@@ -219,6 +322,8 @@ public sealed class TerminalBridge : IDisposable
         }
         catch { }
         _webView = null;
+        _overlayBackdrop = null;
+        _hostContainer = null;
     }
 
     // -------------------------------------------------------------------------
