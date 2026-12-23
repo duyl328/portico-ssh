@@ -76,6 +76,7 @@ final class MenuBarAgentController: NSObject, NSMenuDelegate {
     private var cancellables: Set<AnyCancellable> = []
     private var menuRefreshTask: Task<Void, Never>?
     private var windowObserver: NSObjectProtocol?
+    private var hasAppliedStatusItemOnce = false
     private(set) var currentActivationPolicy: NSApplication.ActivationPolicy = .regular
     private(set) var latestSnapshot: MenuBarMenuSnapshot = .build(
         from: MenuBarStatusSummary(
@@ -125,7 +126,7 @@ final class MenuBarAgentController: NSObject, NSMenuDelegate {
         refreshStatusSnapshot()
     }
 
-    func refreshStatusSnapshot() {
+    func refreshStatusSnapshot(force: Bool = false) {
         let summary = boundStore?.makeMenuBarStatusSummary() ?? MenuBarStatusSummary(
             onlineHostCount: 0,
             totalHostCount: 0,
@@ -136,9 +137,12 @@ final class MenuBarAgentController: NSObject, NSMenuDelegate {
             isAgentOnlyMode: false
         )
         let snapshot = MenuBarMenuSnapshot.build(from: summary)
+        let changed = snapshot != latestSnapshot
         latestSnapshot = snapshot
 
         guard !isRunningTests else { return }
+        guard force || !hasAppliedStatusItemOnce || changed else { return }
+        hasAppliedStatusItemOnce = true
         applyStatusItemButton(snapshot)
         rebuildMenu(snapshot)
     }

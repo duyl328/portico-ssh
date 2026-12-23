@@ -283,7 +283,7 @@ final class DaemonClient {
         }
 
         var response = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
+        var buffer = [UInt8](repeating: 0, count: 16_384)
         while true {
             let n = read(fd, &buffer, buffer.count)
             if n < 0 {
@@ -295,10 +295,12 @@ final class DaemonClient {
             if n == 0 {
                 break
             }
-            response.append(contentsOf: buffer[0..<n])
-            if let nlIdx = response.firstIndex(of: 0x0A) {
-                return response.subdata(in: 0..<nlIdx)
+            let chunk = buffer[0..<n]
+            if let nlIdx = chunk.firstIndex(of: 0x0A) {
+                response.append(contentsOf: buffer[0..<nlIdx])
+                return response
             }
+            response.append(contentsOf: chunk)
         }
         if response.isEmpty {
             throw DaemonError.readFailed

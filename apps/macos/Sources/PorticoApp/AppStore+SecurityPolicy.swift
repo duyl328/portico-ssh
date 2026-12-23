@@ -11,7 +11,7 @@ final class SecurityPolicyStoreState: ObservableObject {
     @Published var activeJitGrants: [JitGrantModel] = []
     @Published var pendingKbiChallenges: [KbiChallengeModel] = []
     @Published var watcherStatus: WatcherStatusResponse?
-    @Published var lastWatcherHeartbeatAt: Date?
+    var lastWatcherHeartbeatAt: Date?
     @Published var sudoCredentialStatuses: [String: SudoCredentialStatusModel] = [:]
     @Published var isAgentOnlyMode: Bool = false
     @Published var watcherId: String = "macos-app-\(ProcessInfo.processInfo.processIdentifier)"
@@ -141,9 +141,19 @@ extension AppStore {
         guard let rules: [ExtendedPolicyRuleModel] = try? await callSecurityRpc("cmd.policy_list") else {
             return
         }
-        securityPolicyState.extendedPolicyRules = rules
-        policyRules = rules.map(\.asLegacyRule)
-        notifySecurityPolicyChanged()
+        let legacyRules = rules.map(\.asLegacyRule)
+        var changed = false
+        if rules != securityPolicyState.extendedPolicyRules {
+            securityPolicyState.extendedPolicyRules = rules
+            changed = true
+        }
+        if legacyRules != policyRules {
+            policyRules = legacyRules
+            changed = true
+        }
+        if changed {
+            notifySecurityPolicyChanged()
+        }
     }
 
     @discardableResult
@@ -196,7 +206,9 @@ extension AppStore {
         ) else {
             return
         }
-        securityPolicyState.activeJitGrants = grants.filter { includeInactive || $0.isActive() }
+        let nextGrants = grants.filter { includeInactive || $0.isActive() }
+        guard nextGrants != securityPolicyState.activeJitGrants else { return }
+        securityPolicyState.activeJitGrants = nextGrants
         notifySecurityPolicyChanged()
     }
 
@@ -382,8 +394,10 @@ extension AppStore {
         ) else {
             return nil
         }
-        securityPolicyState.sudoCredentialStatuses[status.host_id] = status
-        notifySecurityPolicyChanged()
+        if securityPolicyState.sudoCredentialStatuses[status.host_id] != status {
+            securityPolicyState.sudoCredentialStatuses[status.host_id] = status
+            notifySecurityPolicyChanged()
+        }
         return status
     }
 
@@ -480,11 +494,14 @@ extension AppStore {
         }
         state.lastWatcherHeartbeatAt = Date()
         let prevWatchers = state.watcherStatus?.watchers ?? []
-        state.watcherStatus = WatcherStatusResponse(
+        let nextStatus = WatcherStatusResponse(
             active_watchers: res.active_watchers,
             watchers: prevWatchers
         )
-        notifySecurityPolicyChanged()
+        if nextStatus != state.watcherStatus {
+            state.watcherStatus = nextStatus
+            notifySecurityPolicyChanged()
+        }
         return res
     }
 
@@ -499,6 +516,7 @@ extension AppStore {
         guard let status: WatcherStatusResponse = try? await callSecurityRpc("approval.watcher_status") else {
             return
         }
+        guard status != securityPolicyState.watcherStatus else { return }
         securityPolicyState.watcherStatus = status
         notifySecurityPolicyChanged()
     }

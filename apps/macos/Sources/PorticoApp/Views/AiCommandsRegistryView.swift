@@ -187,7 +187,7 @@ struct AiCommandsRegistryView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if !store.atomicCommands.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
+                            LazyVStack(alignment: .leading, spacing: 8) {
                                 Text("已收藏指令（人机共享）")
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(PorticoTheme.textTertiary)
@@ -199,7 +199,7 @@ struct AiCommandsRegistryView: View {
                         }
 
                         if !recentEvents.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
+                            LazyVStack(alignment: .leading, spacing: 8) {
                                 HStack {
                                     Text("最近 AI 执行记录（免手动整理，一键收藏或复制）")
                                         .font(.system(size: 11.5, weight: .semibold))

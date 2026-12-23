@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import PorticoApp
@@ -405,7 +406,8 @@ final class ApprovalWatcherPollingLatencyTests: XCTestCase {
 
     func testApprovalPollingLoopRunsSubSecondWhenWatcherIsActiveEvenWithEmptyQueues() async throws {
         let store = makeStore()
-        var activityTimestamps: [TimeInterval] = []
+        var approvalTimestamps: [TimeInterval] = []
+        var activityCalls = 0
         var approvalCalls = 0
         var kbiCalls = 0
 
@@ -421,12 +423,13 @@ final class ApprovalWatcherPollingLatencyTests: XCTestCase {
                 return try JSONSerialization.data(withJSONObject: payload)
             case "approval.list":
                 approvalCalls += 1
+                approvalTimestamps.append(ProcessInfo.processInfo.systemUptime)
                 return Data("[]".utf8)
             case "kbi.list":
                 kbiCalls += 1
                 return Data("[]".utf8)
             case "ai.activity":
-                activityTimestamps.append(ProcessInfo.processInfo.systemUptime)
+                activityCalls += 1
                 return Data("""
                 {"active_sessions":[],"recent_events":[],"total_calls":0}
                 """.utf8)
@@ -440,10 +443,10 @@ final class ApprovalWatcherPollingLatencyTests: XCTestCase {
         store.startWatcherHeartbeatLoop(kind: "macos-menubar", ttlSecs: 15)
         store.startApprovalPolling()
 
-        // Track `ai.activity` timestamps because only `startApprovalPolling()` calls `ai.activity`,
-        // proving the approval loop itself wakes every ~0.8s (not 5s) when queues are empty.
+        // T=0 heartbeat tick (1 each) + 2 approval poll ticks (2 each) = 3, proving the approval loop
+        // itself wakes every ~0.8s (not 5s) when queues are empty while throttling heavy ai.activity.
         let deadline = ProcessInfo.processInfo.systemUptime + 1.5
-        while (activityTimestamps.count < 2 || approvalCalls < 3 || kbiCalls < 3)
+        while (approvalCalls < 3 || kbiCalls < 3)
                 && ProcessInfo.processInfo.systemUptime < deadline {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
@@ -451,13 +454,93 @@ final class ApprovalWatcherPollingLatencyTests: XCTestCase {
         store.stopApprovalPolling()
         store.stopWatcherHeartbeatLoop()
 
-        XCTAssertGreaterThanOrEqual(activityTimestamps.count, 2, "Active approval poll loop must not sleep 5s")
-        if activityTimestamps.count >= 2 {
-            let delta = activityTimestamps[1] - activityTimestamps[0]
-            XCTAssertLessThanOrEqual(delta, 1.2, "Approval poll loop interval should be ~0.8s (strictly <= 1.2s with jitter)")
-        }
-        // T=0 heartbeat tick (1 each) + 2 approval poll ticks (2 each) = 3, with zero extra sub-tick duplication.
         XCTAssertEqual(approvalCalls, 3, "Watcher sub-ticks must not duplicate approval.list while approvalPollTask runs")
         XCTAssertEqual(kbiCalls, 3, "Watcher sub-ticks must not duplicate kbi.list while approvalPollTask runs")
+        XCTAssertEqual(activityCalls, 1, "Background ai.activity should run on initial tick and throttle on subsequent idle ticks")
+        if approvalTimestamps.count >= 3 {
+            let delta = approvalTimestamps[2] - approvalTimestamps[1]
+            XCTAssertLessThanOrEqual(delta, 1.2, "Approval poll loop interval should be ~0.8s (strictly <= 1.2s with jitter)")
+        }
+    }
+
+    // MARK: - 4. Idle CPU Regression Guards (Zero Redundant objectWillChange & Activity Throttling)
+
+    func testBackgroundActivityPollScheduleThrottlesWithoutSlowingApprovals() {
+        XCTAssertTrue(ApprovalPollingSchedule.shouldIncludeActivity(tick: 0, isAppActive: false, isViewingAi: false, isAgentOnly: true))
+        XCTAssertFalse(ApprovalPollingSchedule.shouldIncludeActivity(tick: 1, isAppActive: false, isViewingAi: false, isAgentOnly: true))
+        XCTAssertTrue(ApprovalPollingSchedule.shouldIncludeActivity(tick: 10, isAppActive: false, isViewingAi: false, isAgentOnly: true))
+
+        XCTAssertFalse(ApprovalPollingSchedule.shouldIncludeActivity(tick: 1, isAppActive: false, isViewingAi: true, isAgentOnly: false))
+        XCTAssertTrue(ApprovalPollingSchedule.shouldIncludeActivity(tick: 6, isAppActive: false, isViewingAi: true, isAgentOnly: false))
+
+        XCTAssertTrue(ApprovalPollingSchedule.shouldIncludeActivity(tick: 1, isAppActive: true, isViewingAi: true, isAgentOnly: false))
+        XCTAssertFalse(ApprovalPollingSchedule.shouldIncludeActivity(tick: 1, isAppActive: true, isViewingAi: false, isAgentOnly: false))
+        XCTAssertTrue(ApprovalPollingSchedule.shouldIncludeActivity(tick: 2, isAppActive: true, isViewingAi: false, isAgentOnly: false))
+    }
+
+    func testIdleApprovalPollAndHeartbeatEmitZeroRedundantObjectWillChangeEvents() async {
+        let store = makeStore()
+        let emptyActivity = Data("""
+        {"active_sessions":[],"recent_events":[],"total_calls":0}
+        """.utf8)
+        let sudoStatusJson = Data("""
+        {"host_id":"h1","host_name":"dev-box","touch_id_sudo_enabled":false,"has_stored_password":false}
+        """.utf8)
+
+        store.securityPolicyState.rpcInterceptor = { method, params in
+            switch method {
+            case "approval.list", "kbi.list", "jit.list", "cmd.policy_list":
+                return Data("[]".utf8)
+            case "ai.activity":
+                return emptyActivity
+            case "approval.watcher_heartbeat":
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "watcher_id": params["watcher_id"] as? String ?? "",
+                    "active_watchers": 1,
+                    "expires_at": "2099-01-01T00:00:15Z"
+                ]
+                return try JSONSerialization.data(withJSONObject: payload)
+            case "approval.watcher_status":
+                return Data("""
+                {"active_watchers":1,"watchers":[]}
+                """.utf8)
+            case "host.sudo_credential.status":
+                return sudoStatusJson
+            default:
+                throw DaemonError.rpcError(code: "unexpected", message: method)
+            }
+        }
+
+        // Prime initial steady state.
+        await store.pollPendingApprovals(includeActivity: true)
+        _ = await store.sendWatcherHeartbeat(kind: "macos-menubar", ttlSecs: 15)
+        await store.refreshJitGrants(includeInactive: false)
+        await store.refreshExtendedPolicyRules()
+        await store.refreshWatcherStatus()
+        _ = await store.refreshSudoCredentialStatus(for: "h1")
+
+        // Subscribe after steady state: repeated unchanged idle polls MUST emit zero notifications.
+        var storeChangeCount = 0
+        var policyStateChangeCount = 0
+        var cancellables: Set<AnyCancellable> = []
+        store.objectWillChange
+            .sink { storeChangeCount += 1 }
+            .store(in: &cancellables)
+        store.securityPolicyState.objectWillChange
+            .sink { policyStateChangeCount += 1 }
+            .store(in: &cancellables)
+
+        for _ in 0..<5 {
+            await store.pollPendingApprovals(includeActivity: true)
+            _ = await store.sendWatcherHeartbeat(kind: "macos-menubar", ttlSecs: 15)
+            await store.refreshJitGrants(includeInactive: false)
+            await store.refreshExtendedPolicyRules()
+            await store.refreshWatcherStatus()
+            _ = await store.refreshSudoCredentialStatus(for: "h1")
+        }
+
+        XCTAssertEqual(storeChangeCount, 0, "Unchanged idle polls must never emit AppStore.objectWillChange")
+        XCTAssertEqual(policyStateChangeCount, 0, "Unchanged idle polls/heartbeats must never emit SecurityPolicyStoreState.objectWillChange")
     }
 }

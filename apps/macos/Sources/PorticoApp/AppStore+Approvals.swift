@@ -16,6 +16,21 @@ enum ApprovalPollingSchedule {
     static func pollIntervalNs(isWatching: Bool) -> UInt64 {
         isWatching ? activeIntervalNs : idleIntervalNs
     }
+
+    /// Throttles heavy `ai.activity` (60-entry JSON) refreshes when the user isn't actively
+    /// looking at the AI/Commands views or when the app is backgrounded / menu-bar-only,
+    /// while keeping `approval.list` + `kbi.list` on the sub-second watcher cadence.
+    static func shouldIncludeActivity(
+        tick: UInt64,
+        isAppActive: Bool,
+        isViewingAi: Bool,
+        isAgentOnly: Bool
+    ) -> Bool {
+        if tick == 0 { return true }
+        if isAgentOnly { return tick % 10 == 0 }
+        if !isAppActive { return tick % 6 == 0 }
+        return isViewingAi ? true : (tick % 2 == 0)
+    }
 }
 
 /// Live AI approval queue polling, 3-mode approval delegation, macOS Touch ID gate, and terminal handover.
@@ -31,13 +46,13 @@ extension AppStore {
     }
 
     func refreshCommandsAndPolicies() async {
-        if let cmds: [AtomicCommandModel] = try? await client.call("cmd.list") {
+        if let cmds: [AtomicCommandModel] = try? await client.call("cmd.list"), cmds != atomicCommands {
             atomicCommands = cmds
         }
-        if let pbs: [PlaybookModel] = try? await client.call("cmd.playbook_list") {
+        if let pbs: [PlaybookModel] = try? await client.call("cmd.playbook_list"), pbs != playbooks {
             playbooks = pbs
         }
-        if let rules: [PolicyRuleModel] = try? await client.call("cmd.policy_list") {
+        if let rules: [PolicyRuleModel] = try? await client.call("cmd.policy_list"), rules != policyRules {
             policyRules = rules
         }
     }
@@ -198,9 +213,19 @@ extension AppStore {
     func startApprovalPolling() {
         approvalPollTask?.cancel()
         approvalPollTask = Task { [weak self] in
+            var tick: UInt64 = 0
             while !Task.isCancelled {
                 guard let self else { break }
-                await self.pollPendingApprovals()
+                let isAppActive = NSApp?.isActive ?? false
+                let isViewingAi = self.activeSection == .ai || self.activeSection == .snippets
+                let includeActivity = ApprovalPollingSchedule.shouldIncludeActivity(
+                    tick: tick,
+                    isAppActive: isAppActive,
+                    isViewingAi: isViewingAi,
+                    isAgentOnly: self.securityPolicyState.isAgentOnlyMode
+                )
+                await self.pollPendingApprovals(includeActivity: includeActivity)
+                tick &+= 1
                 let intervalNs = self.currentApprovalPollIntervalNs()
                 try? await Task.sleep(nanoseconds: intervalNs)
             }
@@ -272,10 +297,15 @@ extension AppStore {
         let fetched = fetchedExtended.map(\.asLegacyRecord)
         let previousIds = Set(pendingApprovals.map(\.id))
         let currentIds = Set(fetched.map(\.id))
-        pendingApprovals = fetched
+        if fetched != pendingApprovals {
+            pendingApprovals = fetched
+        }
 
         // Prune IDs that were resolved externally (e.g. via CLI or expired).
-        seenApprovalIds = seenApprovalIds.intersection(currentIds)
+        let prunedSeenIds = seenApprovalIds.intersection(currentIds)
+        if prunedSeenIds != seenApprovalIds {
+            seenApprovalIds = prunedSeenIds
+        }
 
         if let current = activeApproval, !currentIds.contains(current.id) {
             activeApproval = fetched.first
