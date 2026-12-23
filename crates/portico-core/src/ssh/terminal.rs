@@ -237,6 +237,73 @@ pub fn launch_external_terminal(
     }
 }
 
+/// Launches an external OS terminal for tracked AI handover: as soon as the remote command exits,
+/// reports its exit code (or cancellation if the window is closed early) back to `porticod` via
+/// `portico approval complete-handover`, allowing the waiting MCP/RPC tool call to resume cleanly.
+pub fn launch_external_terminal_for_handover(
+    plan: &ConnectPlan,
+    preferred: TerminalApp,
+    portico_bin: &str,
+    data_dir: &str,
+    socket_path: &str,
+    approval_id: &str,
+) -> CoreResult<String> {
+    let ssh_cmd = compose_shell_invocation(plan, portico_bin, data_dir, socket_path);
+    let wrapped = compose_handover_shell_wrapper(
+        &ssh_cmd,
+        portico_bin,
+        data_dir,
+        socket_path,
+        approval_id,
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        launch_macos_terminal(&wrapped, preferred)
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = wrapped;
+        launch_windows_terminal(plan, preferred, portico_bin, data_dir, socket_path)
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        launch_linux_terminal(&wrapped, preferred)
+    }
+}
+
+/// Composes the POSIX shell wrapper used inside macOS/Linux external terminals for tracked handover.
+/// Reports exit code immediately upon SSH command completion (or `--cancelled` on early window close),
+/// then pauses on `/dev/tty` so the user can inspect terminal output before closing the window.
+pub fn compose_handover_shell_wrapper(
+    ssh_cmd: &str,
+    portico_bin: &str,
+    data_dir: &str,
+    socket_path: &str,
+    approval_id: &str,
+) -> String {
+    let bin_q = shell_quote(portico_bin);
+    let dir_q = shell_quote(data_dir);
+    let sock_q = shell_quote(socket_path);
+    let id_q = shell_quote(approval_id);
+    format!(
+        "_portico_reported=0\n\
+         _portico_report() {{\n\
+           [ \"$_portico_reported\" = \"1\" ] && return\n\
+           _portico_reported=1\n\
+           PORTICO_DATA_DIR={dir_q} PORTICO_SOCKET={sock_q} {bin_q} approval complete-handover {id_q} \"$@\" >/dev/null 2>&1 || true\n\
+         }}\n\
+         trap '_portico_report --cancelled; exit 130' HUP INT TERM\n\
+         {ssh_cmd}\n\
+         _handover_rc=$?\n\
+         _portico_report --exit-code \"$_handover_rc\"\n\
+         printf '\\n✓ 已将执行结果 (exit=%s) 交还给 AI，Agent 已自动继续。\\n  按回车关闭此窗口，或直接切回对话… ' \"$_handover_rc\"\n\
+         read -r _ </dev/tty 2>/dev/null || true"
+    )
+}
+
 fn compose_shell_invocation(
     plan: &ConnectPlan,
     portico_bin: &str,
@@ -837,5 +904,23 @@ mod tests {
         assert!(pw_args.iter().any(|a| a == "IdentityAgent=none"));
         assert!(pw_args.iter().any(|a| a == "PubkeyAuthentication=no"));
         assert!(pw_args.iter().any(|a| a == "PreferredAuthentications=password,keyboard-interactive"));
+    }
+
+    #[test]
+    fn composes_handover_shell_wrapper_with_completion_and_cancel_trap() {
+        let script = compose_handover_shell_wrapper(
+            "ssh root@10.0.0.2 'sudo uptime'",
+            "/usr/local/bin/portico",
+            "/tmp/portico data",
+            "/tmp/portico data/porticod.sock",
+            "11111111-2222-3333-4444-555555555555",
+        );
+        assert!(script.contains("trap '_portico_report --cancelled; exit 130' HUP INT TERM"));
+        assert!(script.contains("ssh root@10.0.0.2 'sudo uptime'"));
+        assert!(script.contains("approval complete-handover"));
+        assert!(script.contains("11111111-2222-3333-4444-555555555555"));
+        assert!(script.contains("--exit-code \"$_handover_rc\""));
+        assert!(script.contains("PORTICO_DATA_DIR='/tmp/portico data'"));
+        assert!(script.contains("PORTICO_SOCKET='/tmp/portico data/porticod.sock'"));
     }
 }

@@ -137,9 +137,11 @@ async fn handle_start(
                 approval_key: None,
                 base_risk: eval.risk,
                 target_paths: &[],
+                cwd: req.cwd.as_deref(),
                 reason_override: Some(eval.reason.clone()),
                 approval_id: req.approval_id,
                 source: req.source.clone(),
+                task: req.task.clone(),
                 wait_approval_secs: req.wait_approval_secs,
             },
         )
@@ -173,6 +175,28 @@ async fn handle_start(
                 Some(record.id),
                 "User took over this command in an interactive terminal.".into(),
                 "Wait for the user to finish in their terminal, then verify read-only; do not re-run.".into(),
+            ));
+        }
+        GateOutcome::HandoverCompleted {
+            record,
+            decision,
+            exit_code,
+        } => {
+            let ok = exit_code.map(|c| c == 0).unwrap_or(true);
+            let code_label = exit_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "unknown".into());
+            return Ok(async_gate_status(
+                host.name,
+                if ok { AiExecStatus::Ok } else { AiExecStatus::Error },
+                decision.effective_risk,
+                Some(record.id),
+                format!("User completed this command in their interactive terminal (exit_code={code_label})."),
+                if ok {
+                    "Command already ran in the user's terminal and succeeded; continue without re-running.".into()
+                } else {
+                    format!("Command exited with {code_label} in the user's terminal; verify read-only before retrying.")
+                },
             ));
         }
         GateOutcome::Rejected { record, decision } => {

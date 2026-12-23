@@ -26,6 +26,8 @@ pub mod sudo_pipe;
 const DEFAULT_WATCHER_TTL_SECS: u64 = 15;
 const MIN_WATCHER_TTL_SECS: u64 = 3;
 const MAX_WATCHER_TTL_SECS: u64 = 120;
+const MAX_WAIT_APPROVAL_SECS: u64 = 900;
+const HANDOVER_COMPLETION_EXTENSION_SECS: u64 = 600;
 
 /// Live connected approval UI or CLI watcher tracked via `approval.watcher_heartbeat`.
 #[derive(Debug, Clone, Serialize)]
@@ -49,12 +51,24 @@ pub struct ApprovalMetaSnapshot {
     pub touch_id_verified: bool,
     pub action: PolicyActionKind,
     pub target_paths: Vec<String>,
+    pub cwd: Option<String>,
+    pub task: Option<String>,
+}
+
+/// Lifecycle of an interactive terminal handover when `approval.handover` keeps the
+/// waiting MCP/RPC call open until the user's terminal command finishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandoverCompletion {
+    InProgress { terminal_used: Option<String> },
+    Completed { exit_code: Option<i32> },
+    Cancelled,
 }
 
 struct ApprovalMetaEntry {
     snapshot: ApprovalMetaSnapshot,
     countdown_cancel: Option<oneshot::Sender<()>>,
     ephemeral_sudo_password: Option<EphemeralSudoSecret>,
+    handover_completion: Option<HandoverCompletion>,
 }
 
 /// One-shot in-memory sudo password supplied explicitly by the user inside an approval prompt.
@@ -84,6 +98,7 @@ impl std::fmt::Debug for EphemeralSudoSecret {
 pub struct GateCallOptions {
     pub approval_id: Option<Uuid>,
     pub source: Option<String>,
+    pub task: Option<String>,
     pub wait_approval_secs: Option<u64>,
 }
 
@@ -99,10 +114,13 @@ pub struct GateRequest<'a> {
     pub base_risk: RiskLevel,
     /// Explicit remote paths affected by write/delete operations (checked against path boundaries).
     pub target_paths: &'a [String],
+    /// Optional remote working directory preserved for interactive terminal handover.
+    pub cwd: Option<&'a str>,
     /// Optional human-readable reason override when creating an approval prompt.
     pub reason_override: Option<String>,
     pub approval_id: Option<Uuid>,
     pub source: Option<String>,
+    pub task: Option<String>,
     pub wait_approval_secs: Option<u64>,
 }
 
@@ -125,6 +143,12 @@ pub enum GateOutcome {
     Denied { decision: PolicyDecision },
     PendingApproval { record: ApprovalRecord, decision: PolicyDecision },
     HandedOver { record: ApprovalRecord, decision: PolicyDecision },
+    /// Tracked interactive terminal handover finished and reported its exit code back to the waiting RPC.
+    HandoverCompleted {
+        record: ApprovalRecord,
+        decision: PolicyDecision,
+        exit_code: Option<i32>,
+    },
     Rejected { record: ApprovalRecord, decision: PolicyDecision },
     Expired { approval_id: Uuid, decision: PolicyDecision },
 }
@@ -350,6 +374,61 @@ impl PolicyGate {
     /// Wakes all RPCs currently waiting in `evaluate_and_gate` for a decision.
     pub fn notify_decision(&self) {
         self.notify.notify_waiters();
+    }
+
+    /// Marks a pending approval as undergoing tracked interactive terminal handover so the
+    /// waiting RPC stays open until `complete_handover` reports the terminal exit code.
+    pub async fn begin_handover_tracking(&self, id: Uuid, terminal_used: Option<String>) {
+        let mut guard = self.meta.lock().await;
+        if let Some(entry) = guard.get_mut(&id) {
+            entry.handover_completion = Some(HandoverCompletion::InProgress { terminal_used });
+            if let Some(cancel) = entry.countdown_cancel.take() {
+                let _ = cancel.send(());
+            }
+        }
+    }
+
+    /// Clears tracked handover wait state if launching the external terminal failed.
+    pub async fn clear_handover_tracking(&self, id: Uuid) {
+        let mut guard = self.meta.lock().await;
+        if let Some(entry) = guard.get_mut(&id) {
+            entry.handover_completion = None;
+        }
+    }
+
+    /// Records completion (or cancellation) of a tracked interactive terminal handover and wakes
+    /// any waiting RPC immediately so the Agent can continue without interruption.
+    pub async fn complete_handover(
+        &self,
+        id: Uuid,
+        exit_code: Option<i32>,
+        cancelled: bool,
+    ) -> bool {
+        let updated = {
+            let mut guard = self.meta.lock().await;
+            if let Some(entry) = guard.get_mut(&id) {
+                entry.handover_completion = Some(if cancelled {
+                    HandoverCompletion::Cancelled
+                } else {
+                    HandoverCompletion::Completed { exit_code }
+                });
+                true
+            } else {
+                false
+            }
+        };
+        if updated {
+            self.notify.notify_waiters();
+        }
+        updated
+    }
+
+    async fn handover_completion_state(&self, id: Uuid) -> Option<HandoverCompletion> {
+        self.meta
+            .lock()
+            .await
+            .get(&id)
+            .and_then(|e| e.handover_completion.clone())
     }
 
     /// Fast pre-check that returns `Some(PolicyDecision)` if an operation is hard-denied by
@@ -615,6 +694,17 @@ impl PolicyGate {
             touch_id_verified: false,
             action: req.action,
             target_paths: req.target_paths.to_vec(),
+            cwd: req
+                .cwd
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            task: req
+                .task
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
         };
         {
             let mut guard = self.meta.lock().await;
@@ -624,11 +714,12 @@ impl PolicyGate {
                     snapshot: snapshot.clone(),
                     countdown_cancel,
                     ephemeral_sudo_password: None,
+                    handover_completion: None,
                 },
             );
         }
 
-        let wait_secs = req.wait_approval_secs.unwrap_or(0).min(300);
+        let wait_secs = req.wait_approval_secs.unwrap_or(0).min(MAX_WAIT_APPROVAL_SECS);
         if wait_secs == 0 {
             let mut enriched = raw_rec;
             apply_meta(&mut enriched, &snapshot);
@@ -638,8 +729,10 @@ impl PolicyGate {
             });
         }
 
-        // 5. Hold RPC open up to `wait_secs` waiting for human decision OR L2 countdown completion.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs);
+        // 5. Hold RPC open up to `wait_secs` waiting for human decision, L2 countdown,
+        //    or tracked interactive terminal handover completion.
+        let mut deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs);
+        let mut handover_deadline_extended = false;
         loop {
             let notified = self.notify.notified();
             if let Some(curr) = state.approvals.get(raw_rec.id).await {
@@ -668,11 +761,34 @@ impl PolicyGate {
                         }));
                     }
                     ApprovalState::HandedOver => {
-                        let enriched = self.enrich_record(curr).await;
-                        return Ok(GateOutcome::HandedOver {
-                            record: enriched,
-                            decision,
-                        });
+                        match self.handover_completion_state(raw_rec.id).await {
+                            Some(HandoverCompletion::InProgress { .. }) => {
+                                if !handover_deadline_extended {
+                                    handover_deadline_extended = true;
+                                    let ext = tokio::time::Instant::now()
+                                        + Duration::from_secs(HANDOVER_COMPLETION_EXTENSION_SECS);
+                                    if ext > deadline {
+                                        deadline = ext;
+                                    }
+                                }
+                            }
+                            Some(HandoverCompletion::Completed { exit_code }) => {
+                                let enriched = self.enrich_record(curr).await;
+                                self.meta.lock().await.remove(&raw_rec.id);
+                                return Ok(GateOutcome::HandoverCompleted {
+                                    record: enriched,
+                                    decision,
+                                    exit_code,
+                                });
+                            }
+                            Some(HandoverCompletion::Cancelled) | None => {
+                                let enriched = self.enrich_record(curr).await;
+                                return Ok(GateOutcome::HandedOver {
+                                    record: enriched,
+                                    decision,
+                                });
+                            }
+                        }
                     }
                     ApprovalState::Rejected => {
                         let enriched = self.enrich_record(curr).await;
@@ -723,10 +839,23 @@ impl PolicyGate {
                             sudo_password_override,
                         }))
                     }
-                    ApprovalState::HandedOver => Ok(GateOutcome::HandedOver {
-                        record: enriched,
-                        decision,
-                    }),
+                    ApprovalState::HandedOver => {
+                        if let Some(HandoverCompletion::Completed { exit_code }) =
+                            self.handover_completion_state(enriched.id).await
+                        {
+                            self.meta.lock().await.remove(&enriched.id);
+                            Ok(GateOutcome::HandoverCompleted {
+                                record: enriched,
+                                decision,
+                                exit_code,
+                            })
+                        } else {
+                            Ok(GateOutcome::HandedOver {
+                                record: enriched,
+                                decision,
+                            })
+                        }
+                    }
                     ApprovalState::Rejected => Ok(GateOutcome::Rejected {
                         record: enriched,
                         decision,
@@ -772,6 +901,12 @@ impl PolicyGate {
                 "handed_over (approval_id={}): user took over this operation in an interactive terminal",
                 record.id
             ))),
+            GateOutcome::HandoverCompleted { record, exit_code, .. } => {
+                Err(CoreError::InvalidInput(format!(
+                    "handover_completed (approval_id={}, exit_code={:?}): user completed this operation in their interactive terminal",
+                    record.id, exit_code
+                )))
+            }
             GateOutcome::Rejected { record, .. } => Err(CoreError::InvalidInput(format!(
                 "approval_rejected (approval_id={}): operation was rejected by the user",
                 record.id
@@ -801,6 +936,7 @@ impl PolicyGate {
             reason: decision.reason.clone(),
             host_cautions: req.host.profile.cautions.clone(),
             source: req.source.clone(),
+            task: req.task.clone(),
             state: fallback_state,
             created_at: Utc::now(),
             host_tier: decision.host_tier,
@@ -826,10 +962,17 @@ pub fn extract_gate_options(params: &Value) -> GateCallOptions {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let task = params
+        .get("task")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let wait_approval_secs = params.get("wait_approval_secs").and_then(Value::as_u64);
     GateCallOptions {
         approval_id,
         source,
+        task,
         wait_approval_secs,
     }
 }
@@ -840,6 +983,9 @@ fn apply_meta(rec: &mut ApprovalRecord, snap: &ApprovalMetaSnapshot) {
     rec.countdown_secs = snap.countdown_secs;
     rec.matched_rule = snap.matched_rule.clone();
     rec.requires_touch_id = snap.requires_touch_id;
+    if rec.task.is_none() {
+        rec.task = snap.task.clone();
+    }
 }
 
 fn spawn_countdown_auto_approve(
@@ -887,4 +1033,167 @@ fn spawn_countdown_auto_approve(
             state.policy_gate.notify_decision();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use portico_core::AppPaths;
+    use portico_protocol::{AuthRef, Endpoint, Host, ProbePolicy};
+    use tempfile::tempdir;
+
+    fn sample_prod_host() -> Host {
+        let now = Utc::now();
+        Host {
+            id: Uuid::new_v4(),
+            name: "prod-handover".into(),
+            alias: None,
+            group: None,
+            tags: Vec::new(),
+            profile: Default::default(),
+            endpoints: vec![Endpoint::new("LAN", "127.0.0.1", 22, 0)],
+            username: "root".into(),
+            auth: AuthRef::AgentOrDefault,
+            proxy_jump: None,
+            fingerprint: None,
+            probe_policy: ProbePolicy::default(),
+            tier: HostTier::Prod,
+            transport_mode: Default::default(),
+            security_policy: Default::default(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn tracked_handover_keeps_gate_open_and_returns_exit_code_on_completion() {
+        let tmp = tempdir().unwrap();
+        let paths = AppPaths::from_data_dir(tmp.path().to_path_buf());
+        let (state, _shutdown_rx) = DaemonState::load(paths).unwrap();
+        let host = sample_prod_host();
+
+        let state_bg = Arc::clone(&state);
+        let host_bg = host.clone();
+        let waiter = tokio::spawn(async move {
+            state_bg
+                .policy_gate
+                .evaluate_and_gate(
+                    &state_bg,
+                    GateRequest {
+                        host: &host_bg,
+                        action: PolicyActionKind::Exec,
+                        command: "sudo systemctl restart nginx",
+                        approval_key: None,
+                        base_risk: RiskLevel::HighRisk,
+                        target_paths: &[],
+                        cwd: Some("/srv/app"),
+                        reason_override: None,
+                        approval_id: None,
+                        source: Some("antigravity".into()),
+                        task: Some("重启 nginx 服务".into()),
+                        wait_approval_secs: Some(15),
+                    },
+                )
+                .await
+                .unwrap()
+        });
+
+        // Wait for the pending approval to appear
+        let pending_id = loop {
+            if let Some(rec) = state.approvals.latest_pending().await {
+                break rec.id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+
+        // Verify cwd was preserved in approval metadata
+        let meta = state.policy_gate.approval_meta(pending_id).await.unwrap();
+        assert_eq!(meta.cwd.as_deref(), Some("/srv/app"));
+
+        // Start tracked handover -> gate MUST stay open!
+        state
+            .policy_gate
+            .begin_handover_tracking(pending_id, Some("Terminal.app".into()))
+            .await;
+        state.approvals.handover(pending_id).await.unwrap();
+        state.policy_gate.notify_decision();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(
+            !waiter.is_finished(),
+            "tracked handover must keep waiting RPC open until terminal reports completion"
+        );
+
+        // Complete handover with exit_code=0 -> gate wakes immediately with HandoverCompleted!
+        let updated = state
+            .policy_gate
+            .complete_handover(pending_id, Some(0), false)
+            .await;
+        assert!(updated);
+
+        match waiter.await.unwrap() {
+            GateOutcome::HandoverCompleted {
+                record, exit_code, ..
+            } => {
+                assert_eq!(record.id, pending_id);
+                assert_eq!(exit_code, Some(0));
+            }
+            other => panic!("expected HandoverCompleted, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn tracked_handover_cancellation_returns_handed_over_without_hanging() {
+        let tmp = tempdir().unwrap();
+        let paths = AppPaths::from_data_dir(tmp.path().to_path_buf());
+        let (state, _shutdown_rx) = DaemonState::load(paths).unwrap();
+        let host = sample_prod_host();
+
+        let state_bg = Arc::clone(&state);
+        let host_bg = host.clone();
+        let waiter = tokio::spawn(async move {
+            state_bg
+                .policy_gate
+                .evaluate_and_gate(
+                    &state_bg,
+                    GateRequest {
+                        host: &host_bg,
+                        action: PolicyActionKind::Exec,
+                        command: "sudo apt upgrade",
+                        approval_key: None,
+                        base_risk: RiskLevel::HighRisk,
+                        target_paths: &[],
+                        cwd: None,
+                        reason_override: None,
+                        approval_id: None,
+                        source: Some("antigravity".into()),
+                        task: Some("重启 nginx 服务".into()),
+                        wait_approval_secs: Some(15),
+                    },
+                )
+                .await
+                .unwrap()
+        });
+
+        let pending_id = loop {
+            if let Some(rec) = state.approvals.latest_pending().await {
+                break rec.id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+
+        state
+            .policy_gate
+            .begin_handover_tracking(pending_id, Some("Ghostty".into()))
+            .await;
+        state.approvals.handover(pending_id).await.unwrap();
+        state.policy_gate.notify_decision();
+
+        // User closes terminal early -> trap reports cancelled=true
+        assert!(state.policy_gate.complete_handover(pending_id, None, true).await);
+
+        match waiter.await.unwrap() {
+            GateOutcome::HandedOver { record, .. } => assert_eq!(record.id, pending_id),
+            other => panic!("expected HandedOver on cancel, got {other:?}"),
+        }
+    }
 }

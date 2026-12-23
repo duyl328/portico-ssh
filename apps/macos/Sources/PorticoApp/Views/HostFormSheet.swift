@@ -40,7 +40,9 @@ struct HostFormSheet: View {
     @State private var caution: String
 
     @State private var showOrganizationSection: Bool
-    @State private var showAdvancedSection = false
+    @State private var showAdvancedSection: Bool
+    @State private var transportDraft: HostSecurityPolicyDraft
+    @State private var transportValidationError: String?
     @State private var testState: HostConnectionTestState = .idle
     @State private var submitting = false
 
@@ -74,6 +76,9 @@ struct HostFormSheet: View {
             _purpose = State(initialValue: h.profile.purpose ?? "")
             _caution = State(initialValue: h.profile.cautions.first ?? "")
             _showOrganizationSection = State(initialValue: !cleanTags.isEmpty)
+            let initialTransport = HostSecurityPolicyDraft(from: store.hostSecurityMetadata(for: h.id))
+            _transportDraft = State(initialValue: initialTransport)
+            _showAdvancedSection = State(initialValue: initialTransport.isBastionMode)
 
             switch h.auth.type {
             case "vault_secret":
@@ -106,6 +111,8 @@ struct HostFormSheet: View {
             _purpose = State(initialValue: "")
             _caution = State(initialValue: "")
             _showOrganizationSection = State(initialValue: false)
+            _transportDraft = State(initialValue: HostSecurityPolicyDraft(from: HostSecurityMetadata(id: "")))
+            _showAdvancedSection = State(initialValue: false)
         }
     }
 
@@ -144,7 +151,9 @@ struct HostFormSheet: View {
         }
         h += CGFloat(max(0, endpoints.count - 1)) * 40
         if showOrganizationSection { h += 148 }
-        if showAdvancedSection { h += 168 }
+        if showAdvancedSection {
+            h += (isEditing && transportDraft.isBastionMode) ? 310 : 196
+        }
         return min(740, h)
     }
 
@@ -172,8 +181,18 @@ struct HostFormSheet: View {
         .animation(.easeOut(duration: 0.18), value: endpoints.count)
         .animation(.easeOut(duration: 0.18), value: showOrganizationSection)
         .animation(.easeOut(duration: 0.18), value: showAdvancedSection)
+        .animation(.easeOut(duration: 0.18), value: transportDraft.isBastionMode)
         .onAppear {
             autoEnrollKey = store.autoEnrollOnPassword
+        }
+        .task(id: editingHost?.id) {
+            guard let h = editingHost else { return }
+            await store.refreshHostSecurityMetadata()
+            let refreshed = store.hostSecurityMetadata(for: h.id)
+            if !transportDraft.hasTransportChanges(comparedTo: refreshed) {
+                transportDraft = HostSecurityPolicyDraft(from: refreshed)
+                if transportDraft.isBastionMode { showAdvancedSection = true }
+            }
         }
     }
 
@@ -539,10 +558,17 @@ struct HostFormSheet: View {
     }
 
     // MARK: - Collapsible Advanced & Device Profile Section
+    private var advancedSummary: String {
+        if isEditing {
+            return transportDraft.isBastionMode ? "工作目录 · 跳板机 · 堡垒机菜单" : "工作目录 · 跳板机 · 连接方式"
+        }
+        return "工作目录 · 跳板机 · AI 上下文"
+    }
+
     private var advancedDisclosure: some View {
         collapsibleCard(
-            title: "高级选项与设备画像",
-            summary: "工作目录 · 跳板机 · AI 上下文",
+            title: isEditing ? "高级连接选项" : "高级选项与设备画像",
+            summary: advancedSummary,
             isExpanded: $showAdvancedSection
         ) {
             VStack(alignment: .leading, spacing: 10) {
@@ -567,7 +593,25 @@ struct HostFormSheet: View {
                     .font(.system(size: 12))
                     .foregroundStyle(PorticoTheme.textPrimary)
 
-                if !isEditing {
+                if isEditing {
+                    Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+                    HostBastionStepsEditor(draft: $transportDraft, validationError: $transportValidationError)
+                    if let err = transportValidationError, !err.isEmpty {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "xmark.octagon.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(PorticoTheme.danger)
+                                .padding(.top, 1)
+                            Text(err)
+                                .font(.system(size: 11))
+                                .foregroundStyle(PorticoTheme.danger)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(PorticoTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                } else {
                     Rectangle().fill(PorticoTheme.divider).frame(height: 1)
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
@@ -755,9 +799,27 @@ struct HostFormSheet: View {
 
         let pw = (authMode == .password && !password.isEmpty) ? password : nil
         let shouldAutoEnroll = (authMode == .password && !password.isEmpty && autoEnrollKey)
+        transportValidationError = nil
+
+        var pendingTransportMode: TransportMode?
+        if let existing = editingHost {
+            let currentMeta = store.hostSecurityMetadata(for: existing.id)
+            if transportDraft.hasTransportChanges(comparedTo: currentMeta) {
+                let nextMode = transportDraft.toTransportMode()
+                if case .bastionShell(let steps, _) = nextMode,
+                   case .failure(let err) = HostSecurityPolicyValidator.validateBastionSteps(steps)
+                {
+                    transportValidationError = err.localizedDescription
+                    showAdvancedSection = true
+                    submitting = false
+                    return
+                }
+                pendingTransportMode = nextMode
+            }
+        }
 
         Task {
-            let ok: Bool
+            var ok: Bool
             if let existing = editingHost {
                 ok = await store.updateHost(
                     host: existing,
@@ -774,6 +836,15 @@ struct HostFormSheet: View {
                     password: pw,
                     autoEnrollKey: shouldAutoEnroll
                 )
+                if ok, let nextMode = pendingTransportMode {
+                    do {
+                        _ = try await store.updateHostTransportMode(host: existing.id, transportMode: nextMode)
+                    } catch {
+                        transportValidationError = error.localizedDescription
+                        showAdvancedSection = true
+                        ok = false
+                    }
+                }
             } else {
                 ok = await store.addHost(
                     name: name,

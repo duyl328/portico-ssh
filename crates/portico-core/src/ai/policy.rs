@@ -555,6 +555,7 @@ impl ApprovalQueue {
             reason,
             host_cautions,
             source,
+            task: None,
             state: ApprovalState::Pending,
             created_at: Utc::now(),
             host_tier: Default::default(),

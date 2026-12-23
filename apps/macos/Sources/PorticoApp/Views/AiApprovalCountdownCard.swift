@@ -346,6 +346,7 @@ enum ApprovalHudResolver {
             reason: legacy.reason,
             host_cautions: legacy.host_cautions,
             source: legacy.source,
+            task: legacy.task,
             state: legacy.state,
             created_at: legacy.created_at,
             host_tier: hostSecurity?.tier ?? .dev,
@@ -369,6 +370,10 @@ struct AiApprovalCountdownCard: View {
     let biometricDescriptor: TouchIdDescriptor
     let isBusy: Bool
     let inlineError: String?
+    var onBackToList: (() -> Void)? = nil
+    var onSwitchTier: ((HostTier) -> Void)? = nil
+    var fatigueCount: Int? = nil
+    var onDismissFatigue: (() -> Void)? = nil
     let onDismiss: () -> Void
     let onReject: () -> Void
     let onApprove: () -> Void
@@ -431,6 +436,9 @@ struct AiApprovalCountdownCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             headerRow
+            if let task = record.displayTask {
+                taskIntentRow(task)
+            }
             commandPreviewBox
             policyMetadataSection
             if !nonEmptyCautions.isEmpty {
@@ -457,6 +465,20 @@ struct AiApprovalCountdownCard: View {
                 errorBanner(inlineError)
             }
             actionFooter
+            if let fatigueCount,
+               record.isBatchApproveEligible,
+               let onDismissFatigue
+            {
+                AiApprovalFatigueBanner(
+                    hostName: record.host_name,
+                    recentCount: fatigueCount,
+                    currentTier: record.host_tier,
+                    isBusy: isBusy,
+                    onGrantJit15m: onApproveWithJit15m,
+                    onSwitchBalanced: { onSwitchTier?(.staging) },
+                    onDismiss: onDismissFatigue
+                )
+            }
         }
         .padding(14)
         .frame(width: 440)
@@ -474,22 +496,22 @@ struct AiApprovalCountdownCard: View {
 
     private var headerRow: some View {
         HStack(spacing: 6) {
-            // Host Security Tier Badge (DEV / STAGING / PROD / HW / RO)
-            HStack(spacing: 3.5) {
-                Image(systemName: tierStyle.icon)
-                    .font(.system(size: 9.5, weight: .semibold))
-                Text(tierStyle.shortLabel)
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+            if let onBackToList {
+                Button(action: onBackToList) {
+                    HStack(spacing: 2.5) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 8.5, weight: .semibold))
+                        Text("列表")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(PorticoTheme.textSecondary)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 3)
+                    .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("返回待审批列表")
             }
-            .foregroundStyle(tierStyle.foreground)
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 2.5)
-            .background(tierStyle.background, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(tierStyle.border, lineWidth: 0.75)
-            )
-            .help(tierStyle.fullLabel)
 
             // Risk Level Pill
             Text(riskBadgeTitle)
@@ -516,16 +538,36 @@ struct AiApprovalCountdownCard: View {
                 .foregroundStyle(PorticoTheme.textPrimary)
                 .lineLimit(1)
 
-            if let hostAddress, !hostAddress.isEmpty {
-                Text(hostAddress)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(PorticoTheme.textTertiary)
-                    .lineLimit(1)
-            }
+            AiApprovalAgentBadge(source: record.source)
 
             Spacer(minLength: 4)
 
-            if let pos = queuePositionText {
+            if let onSwitchTier {
+                AiApprovalHeaderTierMenu(
+                    currentTier: record.host_tier,
+                    hostName: record.host_name,
+                    disabled: isBusy,
+                    onSelectTier: onSwitchTier
+                )
+            } else {
+                HStack(spacing: 3.5) {
+                    Image(systemName: tierStyle.icon)
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(tierStyle.shortLabel)
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                }
+                .foregroundStyle(tierStyle.foreground)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2.5)
+                .background(tierStyle.background, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(tierStyle.border, lineWidth: 0.75)
+                )
+                .help(tierStyle.fullLabel)
+            }
+
+            if let pos = queuePositionText, onBackToList == nil {
                 Text(pos)
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(PorticoTheme.textSecondary)
@@ -533,11 +575,6 @@ struct AiApprovalCountdownCard: View {
                     .padding(.vertical, 2)
                     .background(PorticoTheme.subBg, in: Capsule())
             }
-
-            Text(sourceDisplayName)
-                .font(.system(size: 10.5))
-                .foregroundStyle(PorticoTheme.textTertiary)
-                .lineLimit(1)
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
@@ -548,6 +585,22 @@ struct AiApprovalCountdownCard: View {
             }
             .buttonStyle(.plain)
             .help("暂时收起")
+        }
+    }
+
+    private func taskIntentRow(_ task: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text("任务")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(PorticoTheme.textSecondary)
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 2)
+                .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            Text(task)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(PorticoTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
     }
 

@@ -644,9 +644,11 @@ async fn gate_sftp_op(
                 approval_key: None,
                 base_risk: RiskLevel::Controlled,
                 target_paths,
+                cwd: None,
                 reason_override: Some(command.to_string()),
                 approval_id: gate_opts.approval_id,
                 source: gate_opts.source.clone(),
+                task: gate_opts.task.clone(),
                 wait_approval_secs: gate_opts.wait_approval_secs,
             },
         )

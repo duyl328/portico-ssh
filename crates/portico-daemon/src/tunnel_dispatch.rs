@@ -177,12 +177,14 @@ async fn start_persisted_rule(
                 approval_key: None,
                 base_risk: RiskLevel::Controlled,
                 target_paths: &[],
+                cwd: None,
                 reason_override: Some(format!(
                     "Start port-forward rule '{}' ({:?}) on host '{}'",
                     rule.label, rule.kind, host.name
                 )),
                 approval_id: gate_opts.approval_id,
                 source: gate_opts.source.clone(),
+                task: gate_opts.task.clone(),
                 wait_approval_secs: gate_opts.wait_approval_secs,
             },
         )

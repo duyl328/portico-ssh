@@ -427,6 +427,7 @@ pub async fn run_remote(
                 expected_hash,
                 approval_id,
                 source: source.or_else(|| Some("cli".into())),
+                task: None,
                 wait_approval_secs: Some(120),
             };
             let res: AiFsPatchResponse = client
@@ -449,6 +450,7 @@ pub async fn run_remote(
                 backup_path,
                 approval_id,
                 source: source.or_else(|| Some("cli".into())),
+                task: None,
                 wait_approval_secs: Some(120),
             };
             let res: AiFsPatchResponse = client
@@ -514,6 +516,7 @@ pub async fn run_remote(
                 params: parsed,
                 approval_id,
                 source: source.or_else(|| Some("cli".into())),
+                task: None,
                 wait_approval_secs: Some(120),
             };
             let res: AiExecResponse = client
@@ -550,6 +553,7 @@ pub async fn run_remote(
                 auto_async: if auto_async { Some(true) } else { None },
                 approval_id,
                 source: source.or_else(|| Some("cli".into())),
+                task: None,
                 wait_approval_secs: if prompt || no_wait { Some(0) } else { Some(120) },
             };
             let res: AiExecResponse = client
@@ -624,6 +628,7 @@ pub async fn run_remote(
                 timeout_secs,
                 approval_id,
                 source: source.or_else(|| Some("cli".into())),
+                task: None,
                 wait_approval_secs: Some(120),
             };
             let res: AiAsyncJobStatus = client

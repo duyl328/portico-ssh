@@ -91,12 +91,14 @@ async fn handle_cp(
                         approval_key: None,
                         base_risk: RiskLevel::Controlled,
                         target_paths: &target_paths,
+                        cwd: None,
                         reason_override: Some(format!(
                             "Upload local '{}' to remote '{remote_target}'",
                             req.local_path
                         )),
                         approval_id: gate_opts.approval_id,
                         source: gate_opts.source,
+                        task: gate_opts.task,
                         wait_approval_secs: gate_opts.wait_approval_secs,
                     },
                 )
@@ -221,12 +223,14 @@ async fn handle_sync(
                     approval_key: None,
                     base_risk: RiskLevel::Controlled,
                     target_paths: &target_paths,
+                    cwd: None,
                     reason_override: Some(format!(
                         "Sync local '{}' into remote '{remote_dir}'",
                         req.local_dir
                     )),
                     approval_id: gate_opts.approval_id,
                     source: gate_opts.source,
+                    task: gate_opts.task,
                     wait_approval_secs: gate_opts.wait_approval_secs,
                 },
             )

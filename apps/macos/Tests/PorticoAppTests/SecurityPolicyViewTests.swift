@@ -431,6 +431,125 @@ final class SecurityPolicyViewTests: XCTestCase {
 
         let policySectionLines = try String(contentsOf: viewsDir.appendingPathComponent("HostSecurityPolicySection.swift"), encoding: .utf8)
             .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
-        XCTAssertLessThanOrEqual(policySectionLines, 800, "HostSecurityPolicySection.swift should remain concise")
+        XCTAssertLessThanOrEqual(policySectionLines, 600, "HostSecurityPolicySection.swift should remain concise")
+
+        let policySheetLines = try String(contentsOf: viewsDir.appendingPathComponent("HostSecurityPolicySheet.swift"), encoding: .utf8)
+            .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
+        XCTAssertLessThanOrEqual(policySheetLines, 600, "HostSecurityPolicySheet.swift should remain concise")
+    }
+
+    @MainActor
+    func testPlanASecurityPolicySectionAndSheetRenderCleanly() throws {
+        let store = AppStore()
+        store.securityPolicyState.rpcInterceptor = { method, _ in
+            throw DaemonError.rpcError(code: "test_offline", message: method)
+        }
+        let host = makeHost(id: "host-plan-a", name: "prod-web-01")
+        store.hosts = [host]
+        store.securityPolicyState.hostSecurityById[host.id] = HostSecurityMetadata(
+            id: host.id,
+            tier: .readOnly,
+            transport_mode: .exec,
+            security_policy: HostSecurityPolicy(
+                allowed_write_paths: ["/srv/app"],
+                deny_paths: ["/srv/app/.env"],
+                touch_id_sudo_enabled: false
+            )
+        )
+        store.securityPolicyState.extendedPolicyRules = [
+            ExtendedPolicyRuleModel(
+                id: "rule-1",
+                pattern: "docker compose restart",
+                risk_level: "controlled",
+                reason: "审批自动记住",
+                scope: .host("prod-web-01"),
+                effect: .allow
+            )
+        ]
+
+        let wideCard = HostSecurityPolicySection(store: store, host: host, compact: false)
+        let compactCard = HostSecurityPolicySection(store: store, host: host, compact: true)
+
+        var draft = HostSecurityPolicyDraft(from: store.hostSecurityMetadata(for: host.id))
+        draft.tier = .prod
+        draft.touchIdSudoEnabled = true
+        var validationError: String?
+        var isSaving = false
+        let sheet = HostSecurityPolicySheet(
+            store: store,
+            host: host,
+            draft: Binding(get: { draft }, set: { draft = $0 }),
+            validationError: Binding(get: { validationError }, set: { validationError = $0 }),
+            isSavingPolicy: Binding(get: { isSaving }, set: { isSaving = $0 }),
+            onSavePolicy: { _ in }
+        )
+
+        let widePng = try renderPolicySnapshotPng(wideCard.padding(16).background(PorticoTheme.workspaceBg), size: NSSize(width: 780, height: 118))
+        let compactPng = try renderPolicySnapshotPng(compactCard.padding(12).background(PorticoTheme.workspaceBg), size: NSSize(width: 340, height: 146))
+        let sheetPng = try renderPolicySnapshotPng(sheet, size: NSSize(width: 520, height: 540))
+
+        XCTAssertGreaterThan(widePng.count, 500)
+        XCTAssertGreaterThan(compactPng.count, 500)
+        XCTAssertGreaterThan(sheetPng.count, 1000)
+
+        if let outDir = ProcessInfo.processInfo.environment["PORTICO_POLICY_SNAPSHOT_DIR"], !outDir.isEmpty {
+            let dirUrl = URL(fileURLWithPath: outDir, isDirectory: true)
+            try FileManager.default.createDirectory(at: dirUrl, withIntermediateDirectories: true)
+            try widePng.write(to: dirUrl.appendingPathComponent("plan_a_wide.png"))
+            try compactPng.write(to: dirUrl.appendingPathComponent("plan_a_compact.png"))
+            try sheetPng.write(to: dirUrl.appendingPathComponent("plan_a_sheet.png"))
+        }
+    }
+
+    @MainActor
+    private func renderPolicySnapshotPng<V: View>(_ view: V, size: NSSize) throws -> Data {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        let root = view
+            .environment(\.colorScheme, .light)
+            .frame(width: size.width, height: size.height)
+        let hosting = NSHostingView(rootView: root)
+        hosting.appearance = NSAppearance(named: .aqua)
+        hosting.frame = NSRect(origin: .zero, size: size)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .aqua)
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.contentView = hosting
+        window.displayIfNeeded()
+
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        hosting.layoutSubtreeIfNeeded()
+
+        let scale: CGFloat = 2.0
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(size.width * scale),
+            pixelsHigh: Int(size.height * scale),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            throw NSError(domain: "SecurityPolicyViewTests", code: 1)
+        }
+        rep.size = size
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            throw NSError(domain: "SecurityPolicyViewTests", code: 2)
+        }
+        window.orderOut(nil)
+        return png
     }
 }

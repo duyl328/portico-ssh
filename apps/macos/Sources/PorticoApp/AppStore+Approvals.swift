@@ -408,7 +408,7 @@ extension AppStore {
                 name: "approval.handover",
                 detail: "host=\(res.host_name) terminal=\(res.terminal_used)"
             )
-            showToast("已在 \(res.terminal_used) 中接管执行「\(res.host_name)」（密码仅在终端内输入，不经过 AI）")
+            showToast("已在 \(res.terminal_used) 中接管「\(res.host_name)」，跑完后将自动把结果交还 AI（不打断对话）")
             return
         }
 

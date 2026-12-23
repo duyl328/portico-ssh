@@ -15,6 +15,7 @@ final class SecurityPolicyStoreState: ObservableObject {
     @Published var sudoCredentialStatuses: [String: SudoCredentialStatusModel] = [:]
     @Published var isAgentOnlyMode: Bool = false
     @Published var watcherId: String = "macos-app-\(ProcessInfo.processInfo.processIdentifier)"
+    @Published var approvalFatigueTracker = ApprovalFatigueTracker()
 
     /// Injectable Touch ID verifier (defaults to live `LocalAuthentication`).
     var touchIdAuthenticator: any TouchIdAuthenticating = LocalTouchIdAuthenticator()
@@ -274,8 +275,32 @@ extension AppStore {
         if let reason, !reason.isEmpty { params["reason"] = reason }
         let response: DecideWithJitResponse = try await callSecurityRpc("approval.decide_with_jit", params: params)
         removeResolvedApproval(id: record.id)
+        for autoId in response.auto_approved_ids ?? [] {
+            removeResolvedApproval(id: autoId)
+        }
         if let grant = response.jit_grant {
             securityPolicyState.activeJitGrants.append(grant)
+        }
+        securityPolicyState.approvalFatigueTracker.dismissBanner(for: record.host_name)
+        notifySecurityPolicyChanged()
+        return response
+    }
+
+    /// Batch approves eligible L2 approvals or batch rejects any set of pending approvals in one RPC.
+    @discardableResult
+    func decideApprovalsBatch(ids: [String], approve: Bool) async throws -> DecideBatchResponse {
+        guard !ids.isEmpty else {
+            return DecideBatchResponse(approved_ids: [], rejected_ids: [], skipped: [])
+        }
+        let response: DecideBatchResponse = try await callSecurityRpc(
+            "approval.decide_batch",
+            params: [
+                "ids": ids,
+                "approve": approve
+            ]
+        )
+        for id in response.approved_ids + response.rejected_ids {
+            removeResolvedApproval(id: id)
         }
         notifySecurityPolicyChanged()
         return response

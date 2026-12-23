@@ -131,6 +131,17 @@ pub enum ApprovalAction {
         #[arg(long)]
         inline: bool,
     },
+    /// Report completion (or cancellation) of a tracked interactive terminal handover back to porticod
+    CompleteHandover {
+        /// Approval ID being handed back
+        id: Uuid,
+        /// Process exit code from the remote command
+        #[arg(long)]
+        exit_code: Option<i32>,
+        /// Mark the terminal handover as cancelled/aborted before completion
+        #[arg(long)]
+        cancelled: bool,
+    },
     /// Show a lightweight native OS popup (macOS/Linux) or TTY prompt — works CLI-only without Portico Desktop
     Prompt {
         /// Approval ID (defaults to the latest pending request)
@@ -405,6 +416,33 @@ pub async fn run_approval(args: ApprovalArgs, paths: &AppPaths, json_out: bool) 
         ApprovalAction::Handover { id, inline } => {
             let rec: ApprovalRecord = client.call("approval.get", json!({ "id": id })).await?;
             execute_handover(&client, paths, &rec, inline, json_out).await
+        }
+        ApprovalAction::CompleteHandover {
+            id,
+            exit_code,
+            cancelled,
+        } => {
+            let res: serde_json::Value = client
+                .call(
+                    "approval.handover_complete",
+                    json!({
+                        "id": id,
+                        "exit_code": exit_code,
+                        "cancelled": cancelled
+                    }),
+                )
+                .await?;
+            if json_out {
+                print_json(&res)?;
+            } else if cancelled {
+                println!("Marked handover {} as cancelled.", id);
+            } else {
+                println!(
+                    "Reported handover {} complete (exit_code={:?}).",
+                    id, exit_code
+                );
+            }
+            Ok(())
         }
         ApprovalAction::Prompt { id, tty, inline } => {
             let rec: ApprovalRecord = client.call("approval.get", json!({ "id": id })).await?;

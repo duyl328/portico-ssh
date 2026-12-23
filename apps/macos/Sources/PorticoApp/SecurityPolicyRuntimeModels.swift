@@ -219,6 +219,70 @@ struct SudoPasswordApprovalResponse: Codable, Equatable, Sendable {
 struct DecideWithJitResponse: Codable, Equatable, Sendable {
     let approval: ExtendedApprovalRecord
     let jit_grant: JitGrantModel?
+    let auto_approved_ids: [String]?
+
+    init(
+        approval: ExtendedApprovalRecord,
+        jit_grant: JitGrantModel?,
+        auto_approved_ids: [String]? = nil
+    ) {
+        self.approval = approval
+        self.jit_grant = jit_grant
+        self.auto_approved_ids = auto_approved_ids
+    }
+}
+
+struct DecideBatchSkippedItem: Codable, Equatable, Sendable {
+    let id: String
+    let reason: String
+}
+
+struct DecideBatchResponse: Codable, Equatable, Sendable {
+    let approved_ids: [String]
+    let rejected_ids: [String]
+    let skipped: [DecideBatchSkippedItem]
+}
+
+/// Pure, unit-testable rolling-window tracker detecting repeated L2 approval popups on the same host.
+/// Never recommends tier downgrades for L3 high-risk, sudo, physical hardware, or read-only hosts.
+struct ApprovalFatigueTracker: Equatable, Sendable {
+    var windowSecs: TimeInterval = 120
+    var threshold: Int = 3
+    private(set) var recordedIds: Set<String> = []
+    private(set) var timestampsByHost: [String: [Date]] = [:]
+    private(set) var dismissedHosts: Set<String> = []
+
+    mutating func recordIfEligible(_ record: ExtendedApprovalRecord, now: Date = Date()) {
+        guard record.isBatchApproveEligible else { return }
+        guard !recordedIds.contains(record.id) else { return }
+        recordedIds.insert(record.id)
+        let key = record.host_name.lowercased()
+        var stamps = (timestampsByHost[key] ?? []).filter { now.timeIntervalSince($0) <= windowSecs }
+        stamps.append(now)
+        timestampsByHost[key] = stamps
+    }
+
+    func recentL2Count(for hostName: String, now: Date = Date()) -> Int {
+        let key = hostName.lowercased()
+        return (timestampsByHost[key] ?? []).filter { now.timeIntervalSince($0) <= windowSecs }.count
+    }
+
+    func shouldShowFatigueBanner(
+        for hostName: String,
+        hostTier: HostTier,
+        hasBatchEligibleL2: Bool,
+        now: Date = Date()
+    ) -> Bool {
+        guard hasBatchEligibleL2 else { return false }
+        guard hostTier == .prod || hostTier == .staging else { return false }
+        let key = hostName.lowercased()
+        guard !dismissedHosts.contains(key) else { return false }
+        return recentL2Count(for: hostName, now: now) >= threshold
+    }
+
+    mutating func dismissBanner(for hostName: String) {
+        dismissedHosts.insert(hostName.lowercased())
+    }
 }
 
 struct JitRevokeResponse: Codable, Equatable, Sendable {

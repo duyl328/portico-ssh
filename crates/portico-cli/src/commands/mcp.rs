@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use portico_core::AppPaths;
@@ -5,11 +6,14 @@ use portico_protocol::AiClientSession;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
 use crate::client::{CliResult, IpcClient};
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+const DEFAULT_MCP_WAIT_APPROVAL_SECS: u64 = 300;
+const MCP_PROGRESS_KEEPALIVE_INTERVAL_SECS: u64 = 10;
 
 const MCP_INSTRUCTIONS: &str = "\
 Portico SSH & Remote Dev Bridge (`pssh`): Start with portico_overview. Call portico_inspect before mutations and strictly obey profile.cautions & workspaces. \
@@ -18,7 +22,7 @@ For remote code prefer portico_repo_status, portico_fs_search, portico_fs_read, 
 portico_exec supports cross-platform `env` maps and auto-promotes long commands to background `status=running` + `job_id` (poll with portico_exec_poll). \
 Use portico_save_command to bookmark genuinely reusable ops/diagnostic commands (Portico also auto-promotes repeated safe commands). \
 Self-review every mutating/high-risk command before calling (ask the user in chat when uncertain or destructive); Portico delegates routine approvals to your host Agent and acts as an optional L3 safety fuse. \
-For sudo/password commands on Portico hosts, still call portico_exec directly (do not fall back to raw ssh or interactive-ssh/tmux, and avoid extra sudo -n probes): Portico's approval popup offers a one-click 'Run in Terminal' handover button. \
+For sudo/password commands on Portico hosts, still call portico_exec directly (do not fall back to raw ssh or interactive-ssh/tmux, and avoid extra sudo -n probes): Portico's approval popup offers one-click 'Run in Terminal' handover (waits for completion and returns exit_code). Pass a short `task` string on mutating/sudo calls so the approval popup shows your intent. \
 If status=pending_approval, wait for user confirmation; if status=handed_over, wait for the user to finish in their terminal and verify read-only without re-running; if status=rejected, never retry or bypass.";
 
 #[derive(Debug, Deserialize)]
@@ -53,7 +57,7 @@ pub async fn run(paths: &AppPaths) -> CliResult<()> {
     let client = IpcClient::new(endpoint.clone());
     let mut session = McpSessionState::default();
     let stdin = tokio::io::stdin();
-    let mut stdout = tokio::io::stdout();
+    let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
     let mut reader = BufReader::new(stdin);
     let mut line = String::new();
 
@@ -75,7 +79,7 @@ pub async fn run(paths: &AppPaths) -> CliResult<()> {
                     "id": Value::Null,
                     "error": { "code": -32700, "message": format!("parse error: {err}") }
                 });
-                write_line(&mut stdout, &err_resp).await?;
+                write_line_shared(&stdout, &err_resp).await?;
                 continue;
             }
         };
@@ -85,8 +89,15 @@ pub async fn run(paths: &AppPaths) -> CliResult<()> {
             continue;
         };
 
-        let resp = match handle_mcp_method(&client, &endpoint, &mut session, &req.method, req.params)
-            .await
+        let resp = match handle_mcp_method(
+            &client,
+            &endpoint,
+            &stdout,
+            &mut session,
+            &req.method,
+            req.params,
+        )
+        .await
         {
             Ok(result) => json!({
                 "jsonrpc": "2.0",
@@ -99,7 +110,7 @@ pub async fn run(paths: &AppPaths) -> CliResult<()> {
                 "error": { "code": -32000, "message": msg }
             }),
         };
-        write_line(&mut stdout, &resp).await?;
+        write_line_shared(&stdout, &resp).await?;
     }
 
     if let Some(task) = session.heartbeat_task.take() {
@@ -117,6 +128,7 @@ pub async fn run(paths: &AppPaths) -> CliResult<()> {
 async fn handle_mcp_method(
     client: &IpcClient,
     endpoint: &str,
+    stdout: &Arc<Mutex<tokio::io::Stdout>>,
     session: &mut McpSessionState,
     method: &str,
     params: Value,
@@ -182,7 +194,7 @@ async fn handle_mcp_method(
         }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
-        "tools/call" => handle_tool_call(client, session, params).await,
+        "tools/call" => handle_tool_call(client, stdout, session, params).await,
         "resources/list" => Ok(json!({
             "resources": [
                 {
@@ -236,6 +248,7 @@ async fn handle_mcp_method(
 
 async fn handle_tool_call(
     client: &IpcClient,
+    stdout: &Arc<Mutex<tokio::io::Stdout>>,
     session: &McpSessionState,
     params: Value,
 ) -> Result<Value, String> {
@@ -243,6 +256,7 @@ async fn handle_tool_call(
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "missing tool name".to_string())?;
+    let progress_token = extract_progress_token(&params);
     let mut args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     if let Some(obj) = args.as_object_mut() {
         obj.insert("_ai_source".into(), json!(session.client_label));
@@ -250,6 +264,29 @@ async fn handle_tool_call(
             obj.insert("_ai_session_id".into(), json!(sid));
         }
     }
+
+    // Emit periodic MCP `notifications/progress` keepalives while a tool call waits on
+    // user approval, sudo/2FA input, or tracked terminal handover so host clients don't
+    // prematurely time out long interactive waits.
+    let keepalive_task = progress_token.map(|token| {
+        let out = Arc::clone(stdout);
+        let tool_name = name.to_string();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(
+                MCP_PROGRESS_KEEPALIVE_INTERVAL_SECS,
+            ));
+            ticker.tick().await; // skip immediate tick at t=0
+            let mut step: u64 = 0;
+            loop {
+                ticker.tick().await;
+                step += 1;
+                let notif = build_progress_notification(&token, step, &tool_name);
+                if write_line_shared(&out, &notif).await.is_err() {
+                    break;
+                }
+            }
+        })
+    });
 
     let rpc_res: Result<Value, String> = match name {
         "portico_overview" => client
@@ -281,20 +318,14 @@ async fn handle_tool_call(
             .await
             .map_err(|e| e.to_string()),
         "portico_fs_patch" => {
-            if let Some(obj) = args.as_object_mut() {
-                obj.entry("source").or_insert_with(|| json!(session.client_label));
-                obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
-            }
+            inject_approval_wait_defaults(&mut args, &session.client_label);
             client
                 .call("remote.fs_patch", args)
                 .await
                 .map_err(|e| e.to_string())
         }
         "portico_fs_undo" => {
-            if let Some(obj) = args.as_object_mut() {
-                obj.entry("source").or_insert_with(|| json!(session.client_label));
-                obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
-            }
+            inject_approval_wait_defaults(&mut args, &session.client_label);
             client
                 .call("remote.fs_undo", args)
                 .await
@@ -304,10 +335,13 @@ async fn handle_tool_call(
             .call("remote.repo_status", args)
             .await
             .map_err(|e| e.to_string()),
-        "portico_tunnel_open" => client
-            .call("tunnel.open", args)
-            .await
-            .map_err(|e| e.to_string()),
+        "portico_tunnel_open" => {
+            inject_approval_wait_defaults(&mut args, &session.client_label);
+            client
+                .call("tunnel.open", args)
+                .await
+                .map_err(|e| e.to_string())
+        }
         "portico_tunnel_list" => client
             .call("tunnel.list", args)
             .await
@@ -317,10 +351,7 @@ async fn handle_tool_call(
             .await
             .map_err(|e| e.to_string()),
         "portico_run_atomic" => {
-            if let Some(obj) = args.as_object_mut() {
-                obj.entry("source").or_insert_with(|| json!(session.client_label));
-                obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
-            }
+            inject_approval_wait_defaults(&mut args, &session.client_label);
             client
                 .call("cmd.run", args)
                 .await
@@ -338,9 +369,8 @@ async fn handle_tool_call(
                 .map_err(|e| e.to_string())
         }
         "portico_exec" => {
+            inject_approval_wait_defaults(&mut args, &session.client_label);
             if let Some(obj) = args.as_object_mut() {
-                obj.entry("source").or_insert_with(|| json!(session.client_label));
-                obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
                 obj.entry("auto_async").or_insert_with(|| json!(true));
             }
             client
@@ -349,10 +379,7 @@ async fn handle_tool_call(
                 .map_err(|e| e.to_string())
         }
         "portico_exec_start" => {
-            if let Some(obj) = args.as_object_mut() {
-                obj.entry("source").or_insert_with(|| json!(session.client_label));
-                obj.entry("wait_approval_secs").or_insert_with(|| json!(120));
-            }
+            inject_approval_wait_defaults(&mut args, &session.client_label);
             client
                 .call("exec.start", args)
                 .await
@@ -370,20 +397,30 @@ async fn handle_tool_call(
             .call("exec.read_output", args)
             .await
             .map_err(|e| e.to_string()),
-        "portico_cp" => client
-            .call("remote.cp", args)
-            .await
-            .map_err(|e| e.to_string()),
-        "portico_sync" => client
-            .call("remote.sync", args)
-            .await
-            .map_err(|e| e.to_string()),
+        "portico_cp" => {
+            inject_approval_wait_defaults(&mut args, &session.client_label);
+            client
+                .call("remote.cp", args)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "portico_sync" => {
+            inject_approval_wait_defaults(&mut args, &session.client_label);
+            client
+                .call("remote.sync", args)
+                .await
+                .map_err(|e| e.to_string())
+        }
         "portico_open_terminal" => client
             .call("host.launch_terminal", args)
             .await
             .map_err(|e| e.to_string()),
         _ => Err(format!("unknown tool '{name}'")),
     };
+
+    if let Some(task) = keepalive_task {
+        task.abort();
+    }
 
     match rpc_res {
         Ok(val) => Ok(json!({
@@ -411,7 +448,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "portico_overview",
-            "description": "Fleet status (online, RTT, CPU/Mem/Disk/GPU/Docker).",
+            "description": "Fleet status (online/RTT/CPU/Mem/GPU/Docker).",
             "annotations": ro,
             "inputSchema": {
                 "type": "object",
@@ -420,7 +457,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_inspect",
-            "description": "Host metrics, profile cautions, workspaces, containers, commands.",
+            "description": "Host metrics, cautions, workspaces, containers.",
             "annotations": ro,
             "inputSchema": {
                 "type": "object",
@@ -434,7 +471,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_service",
-            "description": "Check single service (Docker/systemd/brew/launchd/proc) + logs.",
+            "description": "Check service (Docker/systemd/launchd) + logs.",
             "annotations": ro,
             "inputSchema": {
                 "type": "object",
@@ -447,7 +484,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_services",
-            "description": "List running/starting/failed & boot auto-start services.",
+            "description": "List running, failed & autostart services.",
             "annotations": ro,
             "inputSchema": {
                 "type": "object",
@@ -463,7 +500,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_fs_list",
-            "description": "List remote directory (supports workspace paths).",
+            "description": "List remote directory.",
             "annotations": ro,
             "inputSchema": {
                 "type": "object",
@@ -477,7 +514,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_fs_read",
-            "description": "Read remote file lines with `content_hash`.",
+            "description": "Read remote file lines + content_hash.",
             "annotations": ro,
             "inputSchema": {
                 "type": "object",
@@ -493,7 +530,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_fs_search",
-            "description": "Search remote code (rg/grep, skips VCS/build dirs).",
+            "description": "Search remote code (rg/grep).",
             "annotations": ro,
             "inputSchema": {
                 "type": "object",
@@ -510,7 +547,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_fs_patch",
-            "description": "Search-replace remote file with hash lock + .bak backup.",
+            "description": "Patch remote file with hash lock + .bak.",
             "annotations": mutating,
             "inputSchema": {
                 "type": "object",
@@ -523,6 +560,7 @@ fn tool_definitions() -> Value {
                     "new_text": { "type": "string" },
                     "replace_all": { "type": "boolean" },
                     "expected_hash": { "type": "string" },
+                    "task": { "type": "string" },
                     "approval_id": { "type": "string" }
                 }
             }
@@ -539,6 +577,7 @@ fn tool_definitions() -> Value {
                     "path": { "type": "string" },
                     "workspace": { "type": "string" },
                     "backup_path": { "type": "string" },
+                    "task": { "type": "string" },
                     "approval_id": { "type": "string" }
                 }
             }
@@ -559,7 +598,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_tunnel_open",
-            "description": "Open loopback (127.0.0.1) SSH port forward with TTL.",
+            "description": "Open 127.0.0.1 SSH port forward with TTL.",
             "annotations": local_ux,
             "inputSchema": {
                 "type": "object",
@@ -601,6 +640,7 @@ fn tool_definitions() -> Value {
                     "host": { "type": "string" },
                     "command": { "type": "string" },
                     "params": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "task": { "type": "string" },
                     "approval_id": { "type": "string" }
                 }
             }
@@ -623,7 +663,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_exec",
-            "description": "Run remote command (auto-promotes long runs to job_id).",
+            "description": "Run remote command (auto-async to job_id).",
             "annotations": mutating,
             "inputSchema": {
                 "type": "object",
@@ -638,6 +678,7 @@ fn tool_definitions() -> Value {
                     "max_lines": { "type": "integer" },
                     "raw": { "type": "boolean" },
                     "auto_async": { "type": "boolean" },
+                    "task": { "type": "string" },
                     "approval_id": { "type": "string" }
                 }
             }
@@ -656,6 +697,7 @@ fn tool_definitions() -> Value {
                     "workspace": { "type": "string" },
                     "env": { "type": "object" },
                     "timeout_secs": { "type": "integer" },
+                    "task": { "type": "string" },
                     "approval_id": { "type": "string" }
                 }
             }
@@ -749,11 +791,40 @@ fn tool_definitions() -> Value {
     ])
 }
 
-async fn write_line(stdout: &mut tokio::io::Stdout, val: &Value) -> CliResult<()> {
+fn inject_approval_wait_defaults(args: &mut Value, client_label: &str) {
+    if let Some(obj) = args.as_object_mut() {
+        obj.entry("source").or_insert_with(|| json!(client_label));
+        obj.entry("wait_approval_secs")
+            .or_insert_with(|| json!(DEFAULT_MCP_WAIT_APPROVAL_SECS));
+    }
+}
+
+fn extract_progress_token(params: &Value) -> Option<Value> {
+    params
+        .get("_meta")
+        .and_then(|m| m.get("progressToken"))
+        .filter(|v| v.is_string() || v.is_number())
+        .cloned()
+}
+
+fn build_progress_notification(token: &Value, step: u64, tool_name: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": {
+            "progressToken": token,
+            "progress": step,
+            "message": format!("Portico `{tool_name}` is running or waiting for user confirmation ({}s)...", step * MCP_PROGRESS_KEEPALIVE_INTERVAL_SECS)
+        }
+    })
+}
+
+async fn write_line_shared(stdout: &Arc<Mutex<tokio::io::Stdout>>, val: &Value) -> CliResult<()> {
     let mut bytes = serde_json::to_vec(val)?;
     bytes.push(b'\n');
-    stdout.write_all(&bytes).await?;
-    stdout.flush().await?;
+    let mut guard = stdout.lock().await;
+    guard.write_all(&bytes).await?;
+    guard.flush().await?;
     Ok(())
 }
 
@@ -806,5 +877,36 @@ mod tests {
             compact_bytes < 9216,
             "MCP tool schema bloated to {compact_bytes} bytes"
         );
+    }
+
+    #[test]
+    fn mcp_progress_keepalive_and_wait_defaults_work() {
+        let params_str = json!({
+            "name": "portico_exec",
+            "_meta": { "progressToken": "tok-42" }
+        });
+        let tok = extract_progress_token(&params_str).expect("string token");
+        assert_eq!(tok, json!("tok-42"));
+
+        let notif = build_progress_notification(&tok, 3, "portico_exec");
+        assert_eq!(notif["jsonrpc"], json!("2.0"));
+        assert_eq!(notif["method"], json!("notifications/progress"));
+        assert_eq!(notif["params"]["progressToken"], json!("tok-42"));
+        assert_eq!(notif["params"]["progress"], json!(3));
+        assert!(notif["params"]["message"].as_str().unwrap().contains("30s"));
+
+        let params_num = json!({ "_meta": { "progressToken": 7 } });
+        assert_eq!(extract_progress_token(&params_num), Some(json!(7)));
+        assert_eq!(extract_progress_token(&json!({})), None);
+
+        let mut args = json!({ "host": "prod-1", "command": "sudo ls" });
+        inject_approval_wait_defaults(&mut args, "antigravity");
+        assert_eq!(args["source"], json!("antigravity"));
+        assert_eq!(args["wait_approval_secs"], json!(300));
+
+        // Caller-supplied wait_approval_secs must be respected
+        let mut custom = json!({ "host": "prod-1", "wait_approval_secs": 45 });
+        inject_approval_wait_defaults(&mut custom, "claude");
+        assert_eq!(custom["wait_approval_secs"], json!(45));
     }
 }

@@ -138,12 +138,14 @@ async fn handle_tunnel_open(
                 approval_key: None,
                 base_risk: RiskLevel::Controlled,
                 target_paths: &[],
+                cwd: None,
                 reason_override: Some(format!(
                     "Open local SSH tunnel to {}:{}",
                     req.remote_host, req.remote_port
                 )),
                 approval_id: gate_opts.approval_id,
                 source: gate_opts.source,
+                task: gate_opts.task,
                 wait_approval_secs: gate_opts.wait_approval_secs,
             },
         )
@@ -394,11 +396,13 @@ async fn handle_fs_patch(
                 approval_key: Some(&approval_key),
                 base_risk: RiskLevel::Controlled,
                 target_paths: &target_paths,
+                cwd: None,
                 reason_override: Some(format!(
                     "Patch remote file '{target_path}' ({replacements} replacement(s))"
                 )),
                 approval_id: req.approval_id,
                 source: req.source.clone(),
+                task: req.task.clone(),
                 wait_approval_secs: req.wait_approval_secs,
             },
         )
@@ -424,7 +428,8 @@ async fn handle_fs_patch(
                 action_hint: Some("Patch blocked by Portico security policy; do not retry.".into()),
             });
         }
-        GateOutcome::HandedOver { record, .. } => {
+        GateOutcome::HandedOver { record, .. }
+        | GateOutcome::HandoverCompleted { record, .. } => {
             return Ok(AiFsPatchResponse {
                 status: AiExecStatus::HandedOver,
                 host: host.name,
@@ -572,11 +577,13 @@ async fn handle_fs_undo(
                 approval_key: Some(&approval_key),
                 base_risk: RiskLevel::Controlled,
                 target_paths: &target_paths,
+                cwd: None,
                 reason_override: Some(format!(
                     "Restore '{target_path}' from backup '{backup_path}'"
                 )),
                 approval_id: req.approval_id,
                 source: req.source.clone(),
+                task: req.task.clone(),
                 wait_approval_secs: req.wait_approval_secs,
             },
         )
@@ -602,7 +609,8 @@ async fn handle_fs_undo(
                 action_hint: Some("Undo blocked by Portico security policy.".into()),
             });
         }
-        GateOutcome::HandedOver { record, .. } => {
+        GateOutcome::HandedOver { record, .. }
+        | GateOutcome::HandoverCompleted { record, .. } => {
             return Ok(AiFsPatchResponse {
                 status: AiExecStatus::HandedOver,
                 host: host.name,

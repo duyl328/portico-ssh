@@ -427,6 +427,7 @@ struct ExtendedApprovalRecord: Codable, Identifiable, Equatable, Sendable {
     let reason: String
     let host_cautions: [String]
     let source: String?
+    let task: String?
     let state: String
     let created_at: String
     let host_tier: HostTier
@@ -443,6 +444,7 @@ struct ExtendedApprovalRecord: Codable, Identifiable, Equatable, Sendable {
         reason: String,
         host_cautions: [String] = [],
         source: String? = nil,
+        task: String? = nil,
         state: String,
         created_at: String,
         host_tier: HostTier = .dev,
@@ -458,6 +460,7 @@ struct ExtendedApprovalRecord: Codable, Identifiable, Equatable, Sendable {
         self.reason = reason
         self.host_cautions = host_cautions
         self.source = source
+        self.task = task
         self.state = state
         self.created_at = created_at
         self.host_tier = host_tier
@@ -476,6 +479,7 @@ struct ExtendedApprovalRecord: Codable, Identifiable, Equatable, Sendable {
         reason = try c.decode(String.self, forKey: .reason)
         host_cautions = try c.decodeIfPresent([String].self, forKey: .host_cautions) ?? []
         source = try c.decodeIfPresent(String.self, forKey: .source)
+        task = try c.decodeIfPresent(String.self, forKey: .task)
         state = try c.decode(String.self, forKey: .state)
         created_at = try c.decode(String.self, forKey: .created_at)
         host_tier = try c.decodeIfPresent(HostTier.self, forKey: .host_tier) ?? .dev
@@ -495,6 +499,24 @@ struct ExtendedApprovalRecord: Codable, Identifiable, Equatable, Sendable {
 
     var isHighRiskOrSudo: Bool {
         isHighRisk || isSudo
+    }
+
+    /// Safety invariant: only L2 Controlled non-sudo operations on non-ReadOnly hosts without
+    /// HandoverOnly/Deny overrides may participate in batch approval.
+    var isBatchApproveEligible: Bool {
+        !isHighRiskOrSudo
+            && risk == "controlled"
+            && host_tier != .readOnly
+            && effect != .handoverOnly
+            && effect != .deny
+    }
+
+    /// Trimmed non-empty task intent supplied by the calling AI agent, if any.
+    var displayTask: String? {
+        guard let trimmed = task?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     /// Safety invariant: L3 HighRisk and sudo NEVER allow countdown auto-approval.

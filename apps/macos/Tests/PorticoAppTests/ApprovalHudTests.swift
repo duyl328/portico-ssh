@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 @testable import PorticoApp
 
@@ -964,5 +965,219 @@ final class ApprovalHudTests: XCTestCase {
             globalBiometricRequired: false
         )
         XCTAssertFalse(l3Spec.showRememberAllowButton)
+    }
+
+    @MainActor
+    func testBatchApprovalEligibilityFatigueTrackerAndOffscreenSnapshots() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        let l2One = ExtendedApprovalRecord(
+            id: "b1",
+            host_name: "prod-web-01",
+            command: "patch /srv/app/nginx.conf (+3 -1)",
+            risk: "controlled",
+            reason: "修改反向代理配置",
+            source: "antigravity",
+            task: "修复 502 超时参数并重载 nginx",
+            state: "pending",
+            created_at: "2026-12-23T08:00:00Z",
+            host_tier: .prod,
+            effect: .ask
+        )
+        let l2Two = ExtendedApprovalRecord(
+            id: "b2",
+            host_name: "prod-web-01",
+            command: "docker compose restart api-gateway",
+            risk: "controlled",
+            reason: "重启受控容器服务",
+            source: "antigravity",
+            task: "重启 API 网关使配置生效",
+            state: "pending",
+            created_at: "2026-12-23T08:00:02Z",
+            host_tier: .prod,
+            effect: .ask
+        )
+        let l2Three = ExtendedApprovalRecord(
+            id: "b3",
+            host_name: "prod-web-01",
+            command: "systemctl reload nginx",
+            risk: "controlled",
+            reason: "平滑重载服务",
+            source: "antigravity",
+            task: "平滑重载 nginx 配置",
+            state: "pending",
+            created_at: "2026-12-23T08:00:04Z",
+            host_tier: .prod,
+            effect: .ask
+        )
+        let sudoItem = ExtendedApprovalRecord(
+            id: "b4",
+            host_name: "prod-web-01",
+            command: "sudo apt-get install -y nginx-extras",
+            risk: "high_risk",
+            reason: "提权安装系统软件包",
+            source: "antigravity",
+            task: "安装 nginx-extras 扩展模块",
+            state: "pending",
+            created_at: "2026-12-23T08:00:06Z",
+            host_tier: .prod,
+            effect: .ask
+        )
+
+        XCTAssertTrue(l2One.isBatchApproveEligible)
+        XCTAssertFalse(sudoItem.isBatchApproveEligible)
+        XCTAssertEqual(l2One.displayTask, "修复 502 超时参数并重载 nginx")
+        XCTAssertEqual(AiApprovalAgentPresentation.displayName(for: "antigravity"), "Antigravity")
+        XCTAssertEqual(AiApprovalAgentPresentation.displayName(for: "claude-code"), "Claude Code")
+
+        // Fatigue tracker: triggers only at >=3 L2s within 2 min, ignores sudo/L3/hardware/dev, respects dismiss.
+        var tracker = ApprovalFatigueTracker()
+        tracker.recordIfEligible(l2One, now: now)
+        tracker.recordIfEligible(l2Two, now: now.addingTimeInterval(15))
+        tracker.recordIfEligible(sudoItem, now: now.addingTimeInterval(20)) // ignored!
+        XCTAssertFalse(tracker.shouldShowFatigueBanner(for: "prod-web-01", hostTier: .prod, hasBatchEligibleL2: true, now: now.addingTimeInterval(25)))
+
+        tracker.recordIfEligible(l2Three, now: now.addingTimeInterval(30))
+        XCTAssertTrue(tracker.shouldShowFatigueBanner(for: "prod-web-01", hostTier: .prod, hasBatchEligibleL2: true, now: now.addingTimeInterval(35)))
+        XCTAssertFalse(tracker.shouldShowFatigueBanner(for: "prod-web-01", hostTier: .hardware, hasBatchEligibleL2: true, now: now.addingTimeInterval(35)))
+        XCTAssertFalse(tracker.shouldShowFatigueBanner(for: "prod-web-01", hostTier: .readOnly, hasBatchEligibleL2: true, now: now.addingTimeInterval(35)))
+        XCTAssertFalse(tracker.shouldShowFatigueBanner(for: "prod-web-01", hostTier: .dev, hasBatchEligibleL2: true, now: now.addingTimeInterval(35)))
+        XCTAssertFalse(tracker.shouldShowFatigueBanner(for: "prod-web-01", hostTier: .prod, hasBatchEligibleL2: false, now: now.addingTimeInterval(35)))
+
+        tracker.dismissBanner(for: "prod-web-01")
+        XCTAssertFalse(tracker.shouldShowFatigueBanner(for: "prod-web-01", hostTier: .prod, hasBatchEligibleL2: true, now: now.addingTimeInterval(40)))
+
+        // Batch RPC via AppStore removes approved IDs cleanly.
+        let store = AppStore()
+        store.securityPolicyState.rpcInterceptor = { method, params in
+            XCTAssertEqual(method, "approval.decide_batch")
+            XCTAssertEqual(params["approve"] as? Bool, true)
+            return try JSONSerialization.data(withJSONObject: [
+                "approved_ids": ["b1", "b2", "b3"],
+                "rejected_ids": [],
+                "skipped": [["id": "b4", "reason": "sudo_requires_individual_confirmation"]]
+            ])
+        }
+        store.pendingApprovals = [l2One, l2Two, l2Three, sudoItem].map {
+            AiApprovalRecord(id: $0.id, host_name: $0.host_name, command: $0.command, risk: $0.risk, reason: $0.reason, source: $0.source, task: $0.task, state: $0.state, created_at: $0.created_at)
+        }
+        let batchRes = try await store.decideApprovalsBatch(ids: ["b1", "b2", "b3", "b4"], approve: true)
+        XCTAssertEqual(batchRes.approved_ids, ["b1", "b2", "b3"])
+        XCTAssertEqual(batchRes.skipped.count, 1)
+        XCTAssertEqual(store.pendingApprovals.map(\.id), ["b4"])
+
+        // Offscreen visual render of Batch Card & Single Card with Agent + Task + Tier Menu + Fatigue Banner
+        var selected: Set<String> = ["b1", "b2", "b3"]
+        let batchView = AiApprovalBatchCard(
+            records: [l2One, l2Two, l2Three, sudoItem],
+            primaryHostName: "prod-web-01",
+            primaryHostTier: .prod,
+            fatigueCount: 3,
+            isBusy: false,
+            inlineError: nil,
+            selectedIds: Binding(get: { selected }, set: { selected = $0 }),
+            onDismiss: {},
+            onSwitchTier: { _ in },
+            onInspectSingle: { _ in },
+            onDecideSingle: { _, _ in },
+            onApproveBatchSelected: { _ in },
+            onRejectAll: { _ in },
+            onApproveWithJit15m: { _ in },
+            onDismissFatigue: {}
+        )
+        var sudoPwd = ""
+        var saveTouch = true
+        let singleView = AiApprovalCountdownCard(
+            record: l2One,
+            hostAddress: "10.0.4.18",
+            queuePositionText: nil,
+            actionSpec: ApprovalHudActionSpec.resolve(
+                record: l2One,
+                hostTouchIdSudoEnabled: false,
+                hasMatchedHost: true,
+                globalBiometricRequired: false
+            ),
+            biometricDescriptor: TouchIdDescriptor(icon: "touchid", shortLabel: "Touch ID 批准", methodLabel: "Touch ID", isBiometricAvailable: true),
+            isBusy: false,
+            inlineError: nil,
+            onBackToList: nil,
+            onSwitchTier: { _ in },
+            fatigueCount: 3,
+            onDismissFatigue: {},
+            onDismiss: {},
+            onReject: {},
+            onApprove: {},
+            onApproveWithJit15m: {},
+            onApproveAndRemember: { _ in },
+            onApproveSudoWithTouchId: {},
+            onApproveSudoWithPassword: {},
+            onHandoverTerminal: {},
+            sudoPassword: Binding(get: { sudoPwd }, set: { sudoPwd = $0 }),
+            saveSudoForTouchId: Binding(get: { saveTouch }, set: { saveTouch = $0 })
+        )
+
+        let batchPng = try renderHudSnapshotPng(batchView.padding(12).background(PorticoTheme.workspaceBg), size: NSSize(width: 484, height: 472))
+        let singlePng = try renderHudSnapshotPng(singleView.padding(12).background(PorticoTheme.workspaceBg), size: NSSize(width: 464, height: 340))
+        XCTAssertGreaterThan(batchPng.count, 1000)
+        XCTAssertGreaterThan(singlePng.count, 1000)
+
+        if let outDir = ProcessInfo.processInfo.environment["PORTICO_HUD_SNAPSHOT_DIR"], !outDir.isEmpty {
+            let dirUrl = URL(fileURLWithPath: outDir, isDirectory: true)
+            try FileManager.default.createDirectory(at: dirUrl, withIntermediateDirectories: true)
+            try batchPng.write(to: dirUrl.appendingPathComponent("batch_hud.png"))
+            try singlePng.write(to: dirUrl.appendingPathComponent("single_hud_with_task.png"))
+        }
+    }
+
+    @MainActor
+    private func renderHudSnapshotPng<V: View>(_ view: V, size: NSSize) throws -> Data {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        let hosting = NSHostingView(
+            rootView: view
+                .environment(\.colorScheme, .light)
+                .frame(width: size.width, height: size.height)
+        )
+        hosting.appearance = NSAppearance(named: .aqua)
+        hosting.frame = NSRect(origin: .zero, size: size)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .aqua)
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.contentView = hosting
+        window.displayIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        hosting.layoutSubtreeIfNeeded()
+
+        let scale: CGFloat = 2.0
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(size.width * scale),
+            pixelsHigh: Int(size.height * scale),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            throw NSError(domain: "ApprovalHudTests", code: 1)
+        }
+        rep.size = size
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            throw NSError(domain: "ApprovalHudTests", code: 2)
+        }
+        window.orderOut(nil)
+        return png
     }
 }

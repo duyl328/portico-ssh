@@ -1104,6 +1104,133 @@ async fn controlled_sudo_touchid_pipe_and_vault_sudo_namespace_isolation() {
     assert!(!err_joined.contains("wrong-password-999"));
     assert!(!err_joined.contains("__PORTICO_SUDO_PROMPT_"));
 
+    // 8. approval.handover_complete RPC is wired and returns structured JSON cleanly.
+    let hc = rpc(
+        &sock,
+        34,
+        "approval.handover_complete",
+        json!({ "id": p2_id, "exit_code": 0, "cancelled": false }),
+    )
+    .await;
+    assert!(hc.error.is_none(), "handover_complete RPC failed: {:?}", hc.error);
+    assert_eq!(hc.result.unwrap()["exit_code"], json!(0));
+
+    // 9. approval.decide_batch approves L2 items, preserves `task`, and skips L3/sudo items!
+    let l2_a: AiExecResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            40,
+            "ai.exec",
+            json!({
+                "host": "prod-sudo",
+                "command": "systemctl reload nginx",
+                "task": "重载 nginx 反向代理配置",
+                "source": "antigravity"
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    let l2_b: AiExecResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            41,
+            "ai.exec",
+            json!({
+                "host": "prod-sudo",
+                "command": "docker compose restart api",
+                "task": "重启 api 容器",
+                "source": "antigravity"
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    let sudo_c: AiExecResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            42,
+            "ai.exec",
+            json!({
+                "host": "prod-sudo",
+                "command": "sudo apt-get install -y htop",
+                "task": "安装系统监控工具",
+                "source": "antigravity"
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+
+    let id_a = l2_a.approval_id.unwrap();
+    let id_b = l2_b.approval_id.unwrap();
+    let id_c = sudo_c.approval_id.unwrap();
+
+    let rec_a: ApprovalRecord = serde_json::from_value(
+        rpc(&sock, 43, "approval.get", json!({ "id": id_a }))
+            .await
+            .result
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rec_a.task.as_deref(), Some("重载 nginx 反向代理配置"));
+    assert_eq!(rec_a.source.as_deref(), Some("antigravity"));
+
+    let batch_res = rpc(
+        &sock,
+        44,
+        "approval.decide_batch",
+        json!({ "ids": [id_a, id_b, id_c], "approve": true }),
+    )
+    .await;
+    assert!(batch_res.error.is_none(), "decide_batch failed: {:?}", batch_res.error);
+    let batch_val = batch_res.result.unwrap();
+    let approved_ids = batch_val["approved_ids"].as_array().unwrap();
+    let skipped = batch_val["skipped"].as_array().unwrap();
+    assert_eq!(approved_ids.len(), 2, "only the 2 L2 commands may be batch-approved");
+    assert_eq!(skipped.len(), 1, "sudo command must be skipped in batch approve");
+    assert_eq!(skipped[0]["id"], json!(id_c));
+
+    // 10. approval.decide_with_jit drains other queued same-host L2 items while keeping sudo pending!
+    let jit_a: AiExecResponse = serde_json::from_value(
+        rpc(&sock, 45, "ai.exec", json!({ "host": "prod-sudo", "command": "systemctl reload worker-1" }))
+            .await
+            .result
+            .unwrap(),
+    )
+    .unwrap();
+    let jit_b: AiExecResponse = serde_json::from_value(
+        rpc(&sock, 46, "ai.exec", json!({ "host": "prod-sudo", "command": "systemctl reload worker-2" }))
+            .await
+            .result
+            .unwrap(),
+    )
+    .unwrap();
+    let jit_res = rpc(
+        &sock,
+        47,
+        "approval.decide_with_jit",
+        json!({ "id": jit_a.approval_id.unwrap(), "approve": true }),
+    )
+    .await;
+    assert!(jit_res.error.is_none());
+    let jit_val = jit_res.result.unwrap();
+    let drained = jit_val["auto_approved_ids"].as_array().unwrap();
+    assert!(
+        drained.contains(&json!(jit_b.approval_id.unwrap())),
+        "JIT grant should drain other queued same-host L2 items: {jit_val}"
+    );
+    assert!(
+        !drained.contains(&json!(id_c)),
+        "JIT grant must NEVER drain queued sudo items"
+    );
+
     let _ = rpc(&sock, 99, "daemon.stop", json!({})).await;
     task.await.unwrap();
 }

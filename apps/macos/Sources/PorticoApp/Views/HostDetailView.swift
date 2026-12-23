@@ -4,7 +4,7 @@ import SwiftUI
 /// Full-width Host Detail pane with:
 /// - Clean integrated draggable/double-click-zoom header, compact HostTier badge & IP copy button
 /// - Collapsible click-to-copy Server Specs (`HostSystemSpecsCard`) + horizontal semantic telemetry (`HostTelemetrySection`)
-/// - Embedded per-host Security Policy & BastionShell editor (`HostSecurityPolicySection`)
+/// - Embedded per-host AI permission bar (`HostSecurityPolicySection` + `HostSecurityPolicySheet`)
 /// - Bottom-docked resizable embedded SwiftTerm drawer (with expand-to-fullscreen button)
 /// - Styled destructive Delete button with native confirmation dialog
 struct HostDetailPaneView: View {

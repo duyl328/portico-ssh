@@ -194,6 +194,9 @@ pub struct AiExecRequest {
     /// Optional caller identifier (e.g. "codex", "claude-code", "antigravity", "mcp").
     #[serde(default)]
     pub source: Option<String>,
+    /// Optional brief human-readable task / intent shown in Portico approval popups.
+    #[serde(default)]
+    pub task: Option<String>,
     /// If > 0 and Portico approval is required, hold the RPC open waiting up to this many seconds
     /// for the user to approve/reject, then automatically execute and return the result in one call.
     #[serde(default)]
@@ -266,6 +269,8 @@ pub struct AiRunAtomicRequest {
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
     pub wait_approval_secs: Option<u64>,
 }
 
@@ -317,6 +322,9 @@ pub struct ApprovalRecord {
     pub host_cautions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Optional brief human-readable task / intent supplied by the calling AI agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     pub state: ApprovalState,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
@@ -477,6 +485,8 @@ pub struct AiFsPatchRequest {
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
     pub wait_approval_secs: Option<u64>,
 }
 
@@ -514,6 +524,8 @@ pub struct AiFsUndoRequest {
     pub approval_id: Option<Uuid>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub task: Option<String>,
     #[serde(default)]
     pub wait_approval_secs: Option<u64>,
 }
@@ -597,6 +609,8 @@ pub struct AiAsyncJobStartRequest {
     pub approval_id: Option<Uuid>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub task: Option<String>,
     #[serde(default)]
     pub wait_approval_secs: Option<u64>,
 }

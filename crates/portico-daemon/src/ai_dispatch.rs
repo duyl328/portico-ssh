@@ -363,6 +363,7 @@ async fn handle_run_atomic(
             auto_async: None,
             approval_id: req.approval_id,
             source: req.source.or_else(|| Some(format!("atomic:{}", req.command))),
+            task: req.task,
             wait_approval_secs: req.wait_approval_secs,
         },
         Some(declared_risk),
@@ -384,6 +385,13 @@ async fn execute_controlled(
         _ => eval.risk,
     };
 
+    let effective_cwd = req
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| host.profile.work_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+
     let gate = state
         .policy_gate
         .evaluate_and_gate(
@@ -395,9 +403,11 @@ async fn execute_controlled(
                 approval_key: None,
                 base_risk,
                 target_paths: &[],
+                cwd: effective_cwd,
                 reason_override: Some(eval.reason.clone()),
                 approval_id: req.approval_id,
                 source: req.source.clone(),
+                task: req.task.clone(),
                 wait_approval_secs: req.wait_approval_secs,
             },
         )
@@ -429,6 +439,41 @@ async fn execute_controlled(
                 decision.reason,
                 "User is running this command interactively in their terminal (e.g. for sudo/password). Wait for them to finish, then verify with a read-only check; do not re-run the mutating command.".into(),
             ));
+        }
+        GateOutcome::HandoverCompleted {
+            record,
+            decision,
+            exit_code,
+        } => {
+            let ok = exit_code.map(|c| c == 0).unwrap_or(true);
+            let status = if ok {
+                AiExecStatus::Ok
+            } else {
+                AiExecStatus::Error
+            };
+            let code_u32 = exit_code.and_then(|c| u32::try_from(c).ok());
+            let code_label = exit_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "unknown".into());
+            let mut resp = exec_gate_response(
+                status,
+                host.name,
+                decision.effective_risk,
+                format!(
+                    "User completed this command in their interactive terminal (exit_code={code_label}). Output stayed private in the user's terminal."
+                ),
+                record.id,
+                decision.reason,
+                if ok {
+                    "Command already ran in the user's terminal and succeeded; continue with your next step or run a read-only check if needed (do not re-run the mutating command).".into()
+                } else {
+                    format!(
+                        "Command finished in the user's terminal with non-zero exit code {code_label}. Inspect state read-only or ask the user before retrying."
+                    )
+                },
+            );
+            resp.exit_code = code_u32;
+            return Ok(resp);
         }
         GateOutcome::Rejected { record, decision } => {
             return Ok(exec_gate_response(

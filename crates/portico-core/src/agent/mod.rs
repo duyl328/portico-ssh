@@ -39,8 +39,8 @@ Prefer registered `portico` MCP tools; otherwise run `{portico_bin} <subcmd>` (o
    - Safe patch & sync: `portico_fs_patch` (`expected_hash`, `.bak`), `portico_fs_undo`, `portico_cp`, `portico_sync` (tar+SFTP, auto-excludes build dirs)
    - Loopback tunnel: `portico_tunnel_open` (`127.0.0.1` + TTL), `portico_tunnel_list`, `portico_tunnel_close`
 5. **Safety Fuse & `sudo` Handover**:
-   - Check `profile.cautions` and confirm risky/destructive actions.
-   - **Keep `sudo`/password tasks in Portico**: never fall back to raw `ssh` or `interactive-ssh`/`issh`, skip `sudo -n`. Send directly to `portico_exec` — popup offers one-click **"Run in Terminal"** (`approval.handover`).
+   - Check `profile.cautions` and confirm risky/destructive actions; pass a short `task` intent on mutating/`sudo` calls so the user's approval popup clearly shows what you are doing.
+   - **Keep `sudo`/password tasks in Portico**: never fall back to raw `ssh` or `interactive-ssh`/`issh`, skip `sudo -n`. Send directly to `portico_exec` — popup offers one-click **"Run in Terminal"** (`approval.handover`, waits for completion and returns exit code automatically).
    - Statuses: `pending_approval` -> wait; `handed_over` -> user took over, verify read-only (don't re-run); `rejected` -> stop.
    - If `truncated: true`, paginate via `portico_read_output(output_ref)` / `pssh out <ref>`.
 "#

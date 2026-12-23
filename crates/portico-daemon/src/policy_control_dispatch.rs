@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use portico_core::ai::build_handover_remote_command;
+use portico_core::ai::{build_handover_remote_command, build_tracked_handover_remote_command};
 use portico_core::ai::sudo_exec::{command_requires_sudo, prepare_sudo_command};
-use portico_core::ssh::terminal::launch_external_terminal;
+use portico_core::ssh::terminal::{launch_external_terminal, launch_external_terminal_for_handover};
 use portico_core::vault::{HostSudoVault, is_sudo_secret_name};
 use portico_core::{CoreError, SecretPayload};
 use portico_protocol::{
@@ -19,8 +19,8 @@ use crate::dispatch::build_connect_plan;
 use crate::state::DaemonState;
 
 /// Handles policy control plane RPCs:
-/// - `approval.list`, `approval.get`, `approval.decide`, `approval.handover`
-/// - `approval.decide_with_jit`, `approval.approve_sudo_touchid`
+/// - `approval.list`, `approval.get`, `approval.decide`, `approval.decide_batch`, `approval.handover`, `approval.handover_complete`
+/// - `approval.decide_with_jit`, `approval.approve_sudo_touchid`, `approval.approve_sudo_password`
 /// - `approval.watcher_heartbeat`, `approval.watcher_unregister`, `approval.watcher_status`
 /// - `jit.list`, `jit.grant`, `jit.revoke`, `jit.revoke_all`
 /// - `host.security_policy.set`
@@ -138,6 +138,60 @@ pub async fn dispatch(
             let enriched = state.policy_gate.enrich_record(rec).await;
             Ok(serde_json::to_value(enriched)?)
         }
+        "approval.decide_batch" => {
+            #[derive(Deserialize)]
+            struct Params {
+                ids: Vec<Uuid>,
+                approve: bool,
+            }
+            let p: Params = parse_params(params)?;
+            let mut approved_ids: Vec<Uuid> = Vec::new();
+            let mut rejected_ids: Vec<Uuid> = Vec::new();
+            let mut skipped: Vec<Value> = Vec::new();
+
+            for id in p.ids {
+                let Some(pending) = state.approvals.get(id).await else {
+                    skipped.push(json!({ "id": id, "reason": "not_found" }));
+                    continue;
+                };
+                if pending.state != ApprovalState::Pending {
+                    skipped.push(json!({ "id": id, "reason": "not_pending" }));
+                    continue;
+                }
+                if p.approve {
+                    let meta = state.policy_gate.approval_meta(id).await;
+                    if let Some(reason) = batch_approve_ineligible_reason(&pending, meta.as_ref()) {
+                        skipped.push(json!({ "id": id, "reason": reason }));
+                        continue;
+                    }
+                }
+                state.policy_gate.cancel_countdown(id).await;
+                match state.approvals.decide(id, p.approve).await {
+                    Ok(_) => {
+                        if p.approve {
+                            approved_ids.push(id);
+                            state.telemetry.record_approval_outcome("approved");
+                        } else {
+                            rejected_ids.push(id);
+                            state.telemetry.record_approval_outcome("rejected");
+                        }
+                    }
+                    Err(err) => {
+                        skipped.push(json!({ "id": id, "reason": err.to_string() }));
+                    }
+                }
+            }
+
+            if !approved_ids.is_empty() || !rejected_ids.is_empty() {
+                state.policy_gate.notify_decision();
+            }
+
+            Ok(json!({
+                "approved_ids": approved_ids,
+                "rejected_ids": rejected_ids,
+                "skipped": skipped,
+            }))
+        }
         "approval.decide_with_jit" => {
             #[derive(Deserialize)]
             struct Params {
@@ -214,12 +268,36 @@ pub async fn dispatch(
                 )
                 .await;
             let rec = state.approvals.decide(p.id, true).await?;
-            state.policy_gate.notify_decision();
             state.telemetry.record_approval_outcome("approved");
+
+            // Drain any other currently queued eligible L2 approvals on the same host so the
+            // user never has to click through remaining 2/5..5/5 items after granting 15m JIT.
+            let mut auto_approved_ids: Vec<Uuid> = Vec::new();
+            let remaining_pending = state.approvals.list(true).await;
+            for other in remaining_pending {
+                if other.id == p.id {
+                    continue;
+                }
+                if !other.host_name.eq_ignore_ascii_case(&pending.host_name) {
+                    continue;
+                }
+                let other_meta = state.policy_gate.approval_meta(other.id).await;
+                if batch_approve_ineligible_reason(&other, other_meta.as_ref()).is_some() {
+                    continue;
+                }
+                state.policy_gate.cancel_countdown(other.id).await;
+                if state.approvals.decide(other.id, true).await.is_ok() {
+                    auto_approved_ids.push(other.id);
+                    state.telemetry.record_approval_outcome("approved");
+                }
+            }
+
+            state.policy_gate.notify_decision();
             let enriched = state.policy_gate.enrich_record(rec).await;
             Ok(json!({
                 "approval": enriched,
                 "jit_grant": grant,
+                "auto_approved_ids": auto_approved_ids,
             }))
         }
         "approval.approve_sudo_touchid" => {
@@ -369,6 +447,10 @@ pub async fn dispatch(
                 id: Option<Uuid>,
                 #[serde(default)]
                 terminal: TerminalApp,
+                /// When true (default on Unix), holds the waiting MCP/RPC call open until the
+                /// handed-over terminal reports completion via `approval.handover_complete`.
+                #[serde(default)]
+                wait_completion: Option<bool>,
             }
             let p: Params = parse_params_or_default(params)?;
             let rec = match p.id {
@@ -384,6 +466,58 @@ pub async fn dispatch(
                     .ok_or_else(|| CoreError::NotFound("no pending approvals".into()))?,
             };
             state.policy_gate.cancel_countdown(rec.id).await;
+            let meta = state.policy_gate.approval_meta(rec.id).await;
+            let cwd = meta.as_ref().and_then(|m| m.cwd.as_deref());
+            let track_completion = p.wait_completion.unwrap_or(cfg!(unix));
+
+            let remote_cmd = if track_completion {
+                build_tracked_handover_remote_command(&rec.command, cwd)
+            } else {
+                build_handover_remote_command(&rec.command)
+            };
+            let plan = build_connect_plan(
+                state,
+                &rec.host_name,
+                None,
+                Some(&remote_cmd),
+            )
+            .await?;
+
+            if track_completion {
+                state
+                    .policy_gate
+                    .begin_handover_tracking(rec.id, None)
+                    .await;
+            }
+
+            let launch_res = if track_completion {
+                launch_external_terminal_for_handover(
+                    &plan,
+                    p.terminal,
+                    &state.portico_bin,
+                    &state.paths.data_dir().to_string_lossy(),
+                    &state.paths.ipc_endpoint(),
+                    &rec.id.to_string(),
+                )
+            } else {
+                launch_external_terminal(
+                    &plan,
+                    p.terminal,
+                    &state.portico_bin,
+                    &state.paths.data_dir().to_string_lossy(),
+                    &state.paths.ipc_endpoint(),
+                )
+            };
+            let terminal_used = match launch_res {
+                Ok(t) => t,
+                Err(err) => {
+                    if track_completion {
+                        state.policy_gate.clear_handover_tracking(rec.id).await;
+                    }
+                    return Err(err);
+                }
+            };
+
             let final_rec = if rec.state == ApprovalState::Pending {
                 let updated = state.approvals.handover(rec.id).await?;
                 state.policy_gate.notify_decision();
@@ -394,21 +528,6 @@ pub async fn dispatch(
             state.telemetry.record_approval_outcome("handover");
             let enriched = state.policy_gate.enrich_record(final_rec).await;
 
-            let remote_cmd = build_handover_remote_command(&enriched.command);
-            let plan = build_connect_plan(
-                state,
-                &enriched.host_name,
-                None,
-                Some(&remote_cmd),
-            )
-            .await?;
-            let terminal_used = launch_external_terminal(
-                &plan,
-                p.terminal,
-                &state.portico_bin,
-                &state.paths.data_dir().to_string_lossy(),
-                &state.paths.ipc_endpoint(),
-            )?;
             let res = ApprovalHandoverResult {
                 approval: enriched,
                 launched: true,
@@ -418,6 +537,27 @@ pub async fn dispatch(
                 endpoint_address: plan.endpoint.address,
             };
             Ok(serde_json::to_value(res)?)
+        }
+        "approval.handover_complete" => {
+            #[derive(Deserialize)]
+            struct Params {
+                id: Uuid,
+                #[serde(default)]
+                exit_code: Option<i32>,
+                #[serde(default)]
+                cancelled: bool,
+            }
+            let p: Params = parse_params(params)?;
+            let updated = state
+                .policy_gate
+                .complete_handover(p.id, p.exit_code, p.cancelled)
+                .await;
+            Ok(json!({
+                "id": p.id,
+                "updated": updated,
+                "exit_code": p.exit_code,
+                "cancelled": p.cancelled
+            }))
         }
 
         // --- JIT Grant Management ---
@@ -673,6 +813,29 @@ pub async fn cleanup_host_sudo_credential(state: &Arc<DaemonState>, host_id: por
 
 #[allow(dead_code)]
 fn _assert_approval_record_type(_: &ApprovalRecord) {}
+
+/// Enforces hard safety redlines for batch/JIT auto-approval: only L2 Controlled non-sudo
+/// operations on non-ReadOnly hosts without HandoverOnly/Deny overrides may be bulk-approved.
+fn batch_approve_ineligible_reason(
+    rec: &ApprovalRecord,
+    meta: Option<&crate::state::policy_gate::ApprovalMetaSnapshot>,
+) -> Option<&'static str> {
+    if rec.risk >= RiskLevel::HighRisk {
+        return Some("high_risk_requires_individual_confirmation");
+    }
+    if command_requires_sudo(&rec.command) {
+        return Some("sudo_requires_individual_confirmation");
+    }
+    if let Some(m) = meta {
+        if m.host_tier == HostTier::ReadOnly {
+            return Some("readonly_host_forbidden");
+        }
+        if matches!(m.effect, PolicyEffect::HandoverOnly | PolicyEffect::Deny) {
+            return Some("effect_forbids_batch_approve");
+        }
+    }
+    None
+}
 
 fn parse_params<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T, CoreError> {
     serde_json::from_value(params)

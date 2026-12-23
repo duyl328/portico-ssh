@@ -591,11 +591,12 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
     let reason: String
     let host_cautions: [String]
     let source: String?
+    let task: String?
     let state: String
     let created_at: String
 
     enum CodingKeys: String, CodingKey {
-        case id, host_name, command, risk, reason, host_cautions, source, state, created_at
+        case id, host_name, command, risk, reason, host_cautions, source, task, state, created_at
     }
 
     init(
@@ -606,6 +607,7 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
         reason: String,
         host_cautions: [String] = [],
         source: String? = nil,
+        task: String? = nil,
         state: String,
         created_at: String
     ) {
@@ -616,6 +618,7 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
         self.reason = reason
         self.host_cautions = host_cautions
         self.source = source
+        self.task = task
         self.state = state
         self.created_at = created_at
     }
@@ -630,6 +633,7 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
         // Rust omits `host_cautions` via `skip_serializing_if = "Vec::is_empty"` when empty!
         host_cautions = try c.decodeIfPresent([String].self, forKey: .host_cautions) ?? []
         source = try c.decodeIfPresent(String.self, forKey: .source)
+        task = try c.decodeIfPresent(String.self, forKey: .task)
         state = try c.decode(String.self, forKey: .state)
         created_at = try c.decode(String.self, forKey: .created_at)
     }

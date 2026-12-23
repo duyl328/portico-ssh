@@ -49,6 +49,30 @@ pub fn build_handover_remote_command(command: &str) -> String {
     )
 }
 
+/// Wraps a pending command for tracked interactive terminal handover where the remote command
+/// preserves `cwd` (if any) and exits cleanly with `$_rc` so Portico's local terminal wrapper
+/// can report completion immediately back to the waiting AI agent without interrupting its turn.
+pub fn build_tracked_handover_remote_command(command: &str, cwd: Option<&str>) -> String {
+    let preview = command.replace('\n', " ");
+    let quoted_preview = single_quote(&preview);
+    let clean_cwd = cwd.map(str::trim).filter(|s| !s.is_empty());
+    let cwd_banner = match clean_cwd {
+        Some(dir) => format!("Dir:     {}\\n", dir.replace('\n', " ").replace('%', "%%")),
+        None => String::new(),
+    };
+    let exec_body = match clean_cwd {
+        Some(dir) => format!("cd {} && {command}", single_quote(dir)),
+        None => command.to_string(),
+    };
+    format!(
+        "printf '\\n=== [Portico 终端接管 / Terminal Handover] ===\\n{cwd_banner}Command: %s\\n(密码仅在你的 SSH 终端内输入，不会经过 AI 或日志；跑完后自动交还 AI 继续)\\n==============================================\\n\\n' {quoted_preview}; \
+         {exec_body}; \
+         _rc=$?; \
+         printf '\\n--- [Portico Handover 完成 | exit=%s] ---\\n' \"$_rc\"; \
+         exit \"$_rc\""
+    )
+}
+
 /// Formats a concise human-readable prompt body for native dialogs.
 pub fn format_prompt_message(record: &ApprovalRecord) -> String {
     let source = record.source.as_deref().unwrap_or("AI Agent");
@@ -366,6 +390,23 @@ mod tests {
     }
 
     #[test]
+    fn builds_tracked_handover_command_preserving_cwd_and_exit_code() {
+        let with_cwd = build_tracked_handover_remote_command(
+            "sudo systemctl restart nginx",
+            Some("/srv/my app"),
+        );
+        assert!(with_cwd.contains("Dir:     /srv/my app"));
+        assert!(with_cwd.contains("cd '/srv/my app' && sudo systemctl restart nginx"));
+        assert!(with_cwd.contains("exit \"$_rc\""));
+        assert!(!with_cwd.contains("exec \"${SHELL:-/bin/sh}\" -l"));
+
+        let no_cwd = build_tracked_handover_remote_command("sudo reboot", None);
+        assert!(!no_cwd.contains("cd '"));
+        assert!(no_cwd.contains("sudo reboot"));
+        assert!(no_cwd.contains("exit \"$_rc\""));
+    }
+
+    #[test]
     fn formats_prompt_message_with_sudo_guidance() {
         let rec = ApprovalRecord {
             id: Uuid::new_v4(),
@@ -375,6 +416,7 @@ mod tests {
             reason: "privilege escalation".into(),
             host_cautions: vec!["GPU training host".into()],
             source: Some("antigravity".into()),
+            task: None,
             state: ApprovalState::Pending,
             created_at: Utc::now(),
             host_tier: Default::default(),
@@ -399,6 +441,7 @@ mod tests {
             reason: "privilege escalation".into(),
             host_cautions: vec![],
             source: Some("mcp".into()),
+            task: None,
             state: ApprovalState::Pending,
             created_at: Utc::now(),
             host_tier: Default::default(),

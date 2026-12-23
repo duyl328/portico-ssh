@@ -117,6 +117,7 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
     private var hostingController: NSHostingController<AnyView>?
     private var renderedApprovalId: String?
     private var renderedApprovalHadInput: Bool = false
+    private var renderedPendingCount: Int = 0
 
     private var kbiPanel: FloatingHudPanel?
     private var kbiHostingController: NSHostingController<AnyView>?
@@ -161,9 +162,10 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
             }
             .store(in: &cancellables)
 
-        Publishers.Merge(
+        Publishers.Merge3(
             store.securityPolicyState.$extendedApprovals.map { _ in () },
-            store.securityPolicyState.$hostSecurityById.map { _ in () }
+            store.securityPolicyState.$hostSecurityById.map { _ in () },
+            store.$pendingApprovals.map { _ in () }
         )
         .receive(on: RunLoop.main)
         .sink { [weak self, weak store] in
@@ -196,11 +198,13 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
         guard let record else {
             renderedApprovalId = nil
             renderedApprovalHadInput = false
+            renderedPendingCount = 0
             panel?.orderOut(nil)
             repositionKbiPanelIfVisible()
             return
         }
 
+        let pendingCount = max(1, store.pendingApprovals.count)
         let matchedHost = store.hostMatchingApproval(record)
         let hostSec = matchedHost.flatMap { store.securityPolicyState.hostSecurityById[$0.id] }
         let ext = ApprovalHudResolver.resolveExtendedRecord(
@@ -214,18 +218,18 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
             hasMatchedHost: matchedHost != nil,
             globalBiometricRequired: store.aiApprovalBiometricPolicy.requiresBiometric(forRisk: record.risk)
         )
-        let needsInput = actionSpec.showInlineSudoPasswordBox
+        let needsInput = pendingCount == 1 && actionSpec.showInlineSudoPasswordBox
         let desiredPolicy: FloatingHudPanelPolicy = needsInput ? .approvalCardWithInput : .approvalCard
 
         let wasVisible = panel?.isVisible == true
-        let isSameInputCard = wasVisible
+        let isSameRenderedCard = wasVisible
             && renderedApprovalId == record.id
-            && renderedApprovalHadInput
-            && needsInput
+            && renderedPendingCount == pendingCount
+            && renderedApprovalHadInput == needsInput
 
         let targetPanel: FloatingHudPanel
-        if isSameInputCard, let existing = panel {
-            // Preserve in-progress SecureField password input across background metadata refreshes.
+        if isSameRenderedCard, let existing = panel {
+            // Preserve in-progress SecureField password input and batch selection state across refreshes.
             targetPanel = existing
         } else {
             let contentView = AnyView(
@@ -236,7 +240,8 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
             hostingController?.rootView = contentView
             renderedApprovalId = record.id
             renderedApprovalHadInput = needsInput
-            resizePanel(targetPanel, hostingController: hostingController, minWidth: 440, minHeight: 184)
+            renderedPendingCount = pendingCount
+            resizePanel(targetPanel, hostingController: hostingController, minWidth: pendingCount >= 2 ? 460 : 440, minHeight: 184)
         }
         targetPanel.hudPolicy = desiredPolicy
         targetPanel.becomesKeyOnlyIfNeeded = desiredPolicy.becomesKeyOnlyIfNeeded
@@ -451,9 +456,27 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
         var frame = targetPanel.frame
         if abs(frame.width - width) > 2 || abs(frame.height - height) > 2 {
             let topY = frame.maxY
+            let rightX = frame.maxX
             frame.size = NSSize(width: width, height: height)
             frame.origin.y = topY - height
+            frame.origin.x = rightX - width
             targetPanel.setFrame(frame, display: true)
+        }
+    }
+
+    /// Re-measures the floating approval HUD smoothly when switching between batch list,
+    /// focused single sudo card, or toggling the fatigue banner.
+    func refreshApprovalPanelLayout(needsKeyInput: Bool? = nil) {
+        guard !isRunningTests, let targetPanel = panel, targetPanel.isVisible else { return }
+        if let needsKeyInput {
+            let policy: FloatingHudPanelPolicy = needsKeyInput ? .approvalCardWithInput : .approvalCard
+            targetPanel.hudPolicy = policy
+            targetPanel.becomesKeyOnlyIfNeeded = policy.becomesKeyOnlyIfNeeded
+        }
+        DispatchQueue.main.async { [weak self, weak targetPanel] in
+            guard let self, let targetPanel, targetPanel.isVisible else { return }
+            self.resizePanel(targetPanel, hostingController: self.hostingController, minWidth: 440, minHeight: 184)
+            self.repositionKbiPanelIfVisible()
         }
     }
 
