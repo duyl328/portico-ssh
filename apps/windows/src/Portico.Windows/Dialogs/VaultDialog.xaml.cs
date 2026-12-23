@@ -7,10 +7,11 @@ using System.Windows.Media;
 using Microsoft.Win32;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
+using WpfUi = Wpf.Ui.Controls;
 
 namespace Portico.Windows.Dialogs;
 
-public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
+public partial class VaultDialog : WpfUi.FluentWindow
 {
     private readonly DaemonClient _client;
     private readonly WindowsKeyStore _keyStore;
@@ -49,22 +50,79 @@ public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
         };
         foreach (var (name, kindLabel) in samples)
         {
-            var rowBorder = new Border
-            {
-                BorderBrush = (Brush)FindResource("BorderSubtleBrush"),
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(2, 7, 2, 7)
-            };
-            var dp = new DockPanel();
-            var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            btns.Children.Add(new Button { Content = "查看", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(9, 2.5, 9, 2.5), FontSize = 11.5, Margin = new Thickness(0, 0, 6, 0) });
-            btns.Children.Add(new Button { Content = "删除", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(9, 2.5, 9, 2.5), FontSize = 11.5 });
-            DockPanel.SetDock(btns, Dock.Right);
-            dp.Children.Add(btns);
-            dp.Children.Add(new TextBlock { Text = $"{name}  ({kindLabel})", FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Foreground = (Brush)FindResource("TextPrimaryBrush") });
-            rowBorder.Child = dp;
-            SecretsPanel.Children.Add(rowBorder);
+            SecretsPanel.Children.Add(BuildSecretRow(name, kindLabel, null, null));
         }
+    }
+
+    private static Border BuildSecretRow(string name, string kindLabel, RoutedEventHandler? onReveal, RoutedEventHandler? onDelete)
+    {
+        var rowBorder = new Border
+        {
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(2, 8, 2, 8)
+        };
+        rowBorder.SetResourceReference(Border.BorderBrushProperty, "CardDividerBrush");
+
+        var dp = new DockPanel();
+        var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        var btnReveal = new WpfUi.Button
+        {
+            Content = "查看",
+            Appearance = WpfUi.ControlAppearance.Secondary,
+            Padding = new Thickness(9, 3, 9, 3),
+            FontSize = 11.5,
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        if (onReveal is not null) btnReveal.Click += onReveal;
+        btns.Children.Add(btnReveal);
+
+        var btnDel = new WpfUi.Button
+        {
+            Content = "删除",
+            Appearance = WpfUi.ControlAppearance.Danger,
+            Foreground = Brushes.White,
+            Padding = new Thickness(9, 3, 9, 3),
+            FontSize = 11.5
+        };
+        if (onDelete is not null) btnDel.Click += onDelete;
+        btns.Children.Add(btnDel);
+
+        DockPanel.SetDock(btns, Dock.Right);
+        dp.Children.Add(btns);
+
+        var infoPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var nameText = new TextBlock
+        {
+            Text = name,
+            FontSize = 12.5,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        nameText.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+        infoPanel.Children.Add(nameText);
+
+        var kindText = new TextBlock
+        {
+            Text = kindLabel,
+            FontSize = 11
+        };
+        kindText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+
+        var kindBadge = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 1.5, 6, 1.5),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = kindText
+        };
+        kindBadge.SetResourceReference(Border.BackgroundProperty, "SegmentedTrackBgBrush");
+        infoPanel.Children.Add(kindBadge);
+
+        dp.Children.Add(infoPanel);
+        rowBorder.Child = dp;
+        return rowBorder;
     }
 
     private void OnHeaderDragMouseDown(object sender, MouseButtonEventArgs e)
@@ -106,12 +164,13 @@ public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
         SecretsPanel.Children.Clear();
         if (!unlocked)
         {
-            SecretsPanel.Children.Add(new TextBlock
+            var lockedMsg = new TextBlock
             {
                 Text = "密钥库当前处于锁定状态。",
-                Foreground = (Brush)FindResource("TextMutedBrush"),
                 FontSize = 12
-            });
+            };
+            lockedMsg.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            SecretsPanel.Children.Add(lockedMsg);
             return;
         }
         try
@@ -120,12 +179,13 @@ public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
             var items = arr?.AsArray();
             if (items is null || items.Count == 0)
             {
-                SecretsPanel.Children.Add(new TextBlock
+                var emptyMsg = new TextBlock
                 {
-                    Text = "尚未保存任何密钥或凭据。点击右上角「+ 新增 / 导入凭据」添加。",
-                    Foreground = (Brush)FindResource("TextMutedBrush"),
+                    Text = "尚未保存任何密钥或凭据。点击右上角「新增 / 导入凭据」添加。",
                     FontSize = 12
-                });
+                };
+                emptyMsg.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+                SecretsPanel.Children.Add(emptyMsg);
                 return;
             }
 
@@ -136,60 +196,24 @@ public partial class VaultDialog : Wpf.Ui.Controls.FluentWindow
                 string kind = item?["kind"]?.GetValue<string>() ?? "ssh_private_key";
                 string kindLabel = kind == "password" ? "密码" : "SSH 私钥";
 
-                var rowBorder = new Border
-                {
-                    BorderBrush = (Brush)FindResource("BorderSubtleBrush"),
-                    BorderThickness = new Thickness(0, 0, 0, 1),
-                    Padding = new Thickness(2, 7, 2, 7)
-                };
-                var dp = new DockPanel();
-                var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-                var btnReveal = new Button
-                {
-                    Content = "查看",
-                    Style = (Style)FindResource("SecondaryButton"),
-                    Padding = new Thickness(9, 2.5, 9, 2.5),
-                    FontSize = 11.5,
-                    Margin = new Thickness(0, 0, 6, 0)
-                };
-                btnReveal.Click += async (_, _) => await RevealSecretAsync(id, name);
-                btns.Children.Add(btnReveal);
-
-                var btnDel = new Button
-                {
-                    Content = "删除",
-                    Style = (Style)FindResource("DangerButton"),
-                    Padding = new Thickness(9, 2.5, 9, 2.5),
-                    FontSize = 11.5
-                };
-                btnDel.Click += async (_, _) =>
-                {
-                    if (!ConfirmDialog.ShowConfirm(this, "删除凭据",
-                            $"确定从加密密钥库永久删除「{name}」？",
-                            confirmLabel: "确认删除", isDestructive: true))
-                        return;
-                    try
+                var rowBorder = BuildSecretRow(
+                    name,
+                    kindLabel,
+                    async (_, _) => await RevealSecretAsync(id, name),
+                    async (_, _) =>
                     {
-                        await _client.CallRawAsync("vault.delete_secret", new Dictionary<string, object?> { ["query"] = id });
-                        ClearRevealState();
-                        await RefreshAsync();
-                    }
-                    catch (Exception ex) { ConfirmDialog.ShowInfo(this, "删除失败", ex.Message); }
-                };
-                btns.Children.Add(btnDel);
-
-                DockPanel.SetDock(btns, Dock.Right);
-                dp.Children.Add(btns);
-
-                dp.Children.Add(new TextBlock
-                {
-                    Text = $"{name}  ({kindLabel})",
-                    FontSize = 12.5,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Foreground = (Brush)FindResource("TextPrimaryBrush")
-                });
-                rowBorder.Child = dp;
+                        if (!ConfirmDialog.ShowConfirm(this, "删除凭据",
+                                $"确定从加密密钥库永久删除「{name}」？",
+                                confirmLabel: "确认删除", isDestructive: true))
+                            return;
+                        try
+                        {
+                            await _client.CallRawAsync("vault.delete_secret", new Dictionary<string, object?> { ["query"] = id });
+                            ClearRevealState();
+                            await RefreshAsync();
+                        }
+                        catch (Exception ex) { ConfirmDialog.ShowInfo(this, "删除失败", ex.Message); }
+                    });
                 SecretsPanel.Children.Add(rowBorder);
             }
         }

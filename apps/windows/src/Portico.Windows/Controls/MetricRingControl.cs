@@ -6,9 +6,11 @@ using Portico.Windows.Themes;
 namespace Portico.Windows.Controls;
 
 /// <summary>
-/// Portico signature single or dual concentric telemetry ring matching macOS MetricRingView.
-/// Caches DrawingGroup / Pen / Geometry between layout passes so scrolling stays locked at 120fps,
-/// and invalidates automatically on Per-Monitor DPI changes with pixel-snapped center typography.
+/// Modern luminous single or dual concentric telemetry ring:
+/// - 3.5px crisp strokes on ultra-light #EEF2F6 (Light) / #2A3446 (Dark) track
+/// - Modern emerald (#10B981), amber (#F59E0B >=80%), dual teal (#14B8A6) + sky blue (#0EA5E9)
+/// - Center percentage color-matched to the primary ring's deeper hue
+/// - Clean light-gray dashed empty ring (#CBD5E1) when unauthenticated / no data
 /// </summary>
 public sealed class MetricRingControl : FrameworkElement
 {
@@ -17,6 +19,7 @@ public sealed class MetricRingControl : FrameworkElement
         UseLayoutRounding = true;
         SnapsToDevicePixels = true;
     }
+
     public static readonly DependencyProperty PrimaryProgressProperty =
         DependencyProperty.Register(nameof(PrimaryProgress), typeof(double?), typeof(MetricRingControl),
             new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, OnVisualPropChanged));
@@ -31,7 +34,7 @@ public sealed class MetricRingControl : FrameworkElement
 
     public static readonly DependencyProperty RingSizeProperty =
         DependencyProperty.Register(nameof(RingSize), typeof(double), typeof(MetricRingControl),
-            new FrameworkPropertyMetadata(52.0, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnVisualPropChanged));
+            new FrameworkPropertyMetadata(50.0, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnVisualPropChanged));
 
     private DrawingGroup? _cachedDrawing;
     private double _cachedDpi;
@@ -76,16 +79,28 @@ public sealed class MetricRingControl : FrameworkElement
         InvalidateVisual();
     }
 
-    public Brush ResolveUsageBrush(double ratio, bool isSecondary)
+    public Brush ResolveUsageBrush(double ratio, bool isSecondary, bool isDual)
     {
         double clamped = Math.Clamp(ratio, 0, 1);
-        double warnAt = IsDisk ? 0.80 : 0.70;
-        double dangerAt = IsDisk ? 0.90 : 0.88;
-        if (clamped >= dangerAt) return TryBrush("DangerBrush", Brushes.Crimson);
-        if (clamped >= warnAt) return TryBrush("WarningBrush", Brushes.DarkOrange);
-        return isSecondary
-            ? TryBrush("GpuAccentBrush", Brushes.Teal)
-            : TryBrush("SuccessBrush", Brushes.MediumSeaGreen);
+        double warnAt = 0.80;
+        double dangerAt = 0.92;
+        if (clamped >= dangerAt) return TryBrush("RingDangerBrush", Brushes.Crimson);
+        if (clamped >= warnAt) return TryBrush("RingWarnBrush", Brushes.DarkOrange);
+        if (isDual)
+        {
+            return isSecondary
+                ? TryBrush("RingDualOuterBrush", Brushes.DeepSkyBlue)
+                : TryBrush("RingDualInnerBrush", Brushes.LightSeaGreen);
+        }
+        return TryBrush("RingNormalBrush", Brushes.MediumSeaGreen);
+    }
+
+    private Brush ResolveCenterTextBrush(double ratio, bool isDual)
+    {
+        double clamped = Math.Clamp(ratio, 0, 1);
+        if (clamped >= 0.92) return TryBrush("RingDangerTextBrush", Brushes.Crimson);
+        if (clamped >= 0.80) return TryBrush("RingWarnTextBrush", Brushes.DarkOrange);
+        return TryBrush("TextPrimaryBrush", Brushes.Black);
     }
 
     private Brush TryBrush(string key, Brush fallback)
@@ -114,41 +129,60 @@ public sealed class MetricRingControl : FrameworkElement
         {
             double size = RingSize;
             var center = new Point(size / 2.0, size / 2.0);
-            Brush trackBrush = TryBrush("RingTrackBrush", new SolidColorBrush(Color.FromArgb(24, 128, 128, 128)));
-            Brush textPrimary = TryBrush("TextPrimaryBrush", Brushes.Black);
-            Brush textMuted = TryBrush("TextMutedBrush", Brushes.Gray);
+            Brush trackBrush = TryBrush("RingTrackBrush", new SolidColorBrush(Color.FromRgb(0xEE, 0xF2, 0xF6)));
+            Brush emptyDashBrush = TryBrush("RingEmptyDashBrush", new SolidColorBrush(Color.FromRgb(0xCB, 0xD5, 0xE1)));
+            Brush textTertiary = TryBrush("TextTertiaryBrush", Brushes.Gray);
 
+            bool hasPrimary = PrimaryProgress.HasValue;
             bool hasDual = SecondaryProgress.HasValue;
 
-            if (hasDual)
+            if (!hasPrimary && !hasDual)
             {
-                double outerStroke = 4.6;
-                double outerRadius = (size - outerStroke) / 2.0 - 1.0;
+                // Clean dashed empty ring for unauthenticated / offline hosts
+                double stroke = 2.0;
+                double radius = (size - 3.5) / 2.0 - 0.8;
+                var dashPen = new Pen(emptyDashBrush, stroke)
+                {
+                    DashStyle = new DashStyle([2.8, 2.4], 0),
+                    StartLineCap = PenLineCap.Round,
+                    EndLineCap = PenLineCap.Round
+                };
+                dashPen.Freeze();
+                dc.DrawEllipse(null, dashPen, center, radius, radius);
+            }
+            else if (hasDual)
+            {
+                double outerStroke = 3.5;
+                double outerRadius = (size - outerStroke) / 2.0 - 0.8;
                 dc.DrawEllipse(null, FrozenPen(trackBrush, outerStroke), center, outerRadius, outerRadius);
-                DrawArc(dc, center, outerRadius, outerStroke, SecondaryProgress!.Value, ResolveUsageBrush(SecondaryProgress.Value, isSecondary: true));
+                DrawArc(dc, center, outerRadius, outerStroke, SecondaryProgress!.Value,
+                    ResolveUsageBrush(SecondaryProgress.Value, isSecondary: true, isDual: true));
 
-                double innerStroke = 4.2;
-                double innerRadius = outerRadius - 6.8;
+                double innerStroke = 3.2;
+                double innerRadius = outerRadius - 5.4;
                 dc.DrawEllipse(null, FrozenPen(trackBrush, innerStroke), center, innerRadius, innerRadius);
-                if (PrimaryProgress.HasValue)
-                    DrawArc(dc, center, innerRadius, innerStroke, PrimaryProgress.Value, ResolveUsageBrush(PrimaryProgress.Value, isSecondary: false));
+                if (hasPrimary)
+                {
+                    DrawArc(dc, center, innerRadius, innerStroke, PrimaryProgress!.Value,
+                        ResolveUsageBrush(PrimaryProgress.Value, isSecondary: false, isDual: true));
+                }
             }
             else
             {
-                double stroke = 5.0;
-                double radius = (size - stroke) / 2.0 - 1.0;
+                double stroke = 3.5;
+                double radius = (size - stroke) / 2.0 - 0.8;
                 dc.DrawEllipse(null, FrozenPen(trackBrush, stroke), center, radius, radius);
-                if (PrimaryProgress.HasValue)
-                    DrawArc(dc, center, radius, stroke, PrimaryProgress.Value, ResolveUsageBrush(PrimaryProgress.Value, isSecondary: false));
+                DrawArc(dc, center, radius, stroke, PrimaryProgress!.Value,
+                    ResolveUsageBrush(PrimaryProgress.Value, isSecondary: false, isDual: false));
             }
 
-            string label = PrimaryProgress.HasValue
-                ? $"{Math.Round(Math.Clamp(PrimaryProgress.Value, 0, 1) * 100):F0}%"
-                : "-";
-            Brush labelBrush = PrimaryProgress.HasValue ? CenterLabelBrush(PrimaryProgress.Value, textPrimary) : textMuted;
-            double fontSize = hasDual ? 10.5 : 12.0;
+            string label = hasPrimary
+                ? $"{Math.Round(Math.Clamp(PrimaryProgress!.Value, 0, 1) * 100):F0}%"
+                : "—";
+            Brush labelBrush = hasPrimary ? ResolveCenterTextBrush(PrimaryProgress!.Value, hasDual) : textTertiary;
+            double fontSize = hasDual ? 10.5 : 11.5;
             var typeface = new Typeface(
-                TryFindResource("UiFont") as FontFamily ?? new FontFamily("Segoe UI"),
+                TryFindResource("DisplayFont") as FontFamily ?? new FontFamily("Segoe UI Variable Display, Segoe UI"),
                 FontStyles.Normal,
                 FontWeights.SemiBold,
                 FontStretches.Normal);
@@ -163,15 +197,6 @@ public sealed class MetricRingControl : FrameworkElement
         if (group.CanFreeze)
             group.Freeze();
         return group;
-    }
-
-    private Brush CenterLabelBrush(double ratio, Brush normal)
-    {
-        double warnAt = IsDisk ? 0.80 : 0.70;
-        double dangerAt = IsDisk ? 0.90 : 0.88;
-        if (ratio >= dangerAt) return TryBrush("DangerBrush", normal);
-        if (ratio >= warnAt) return TryBrush("WarningBrush", normal);
-        return normal;
     }
 
     private static Pen FrozenPen(Brush brush, double thickness)

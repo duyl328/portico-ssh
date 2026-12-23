@@ -2,10 +2,10 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
-using Portico.Windows.Controls;
 using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
+using SymbolIcon = Wpf.Ui.Controls.SymbolIcon;
+using SymbolRegular = Wpf.Ui.Controls.SymbolRegular;
 
 namespace Portico.Windows.Views;
 
@@ -14,9 +14,6 @@ public partial class FilesView
     private ContextMenu BuildEntryContextMenu(RemoteFileEntry entry)
     {
         var ctx = new ContextMenu();
-        Brush iconBrush = (Brush)FindResource("TextSecondaryBrush");
-        Brush dangerBrush = (Brush)FindResource("DangerBrush");
-
         var batch = _selectedPaths.Contains(entry.Path) && _selectedPaths.Count > 1
             ? GetSelectedEntries(entry)
             : new List<RemoteFileEntry> { entry };
@@ -24,56 +21,73 @@ public partial class FilesView
         string batchSuffix = isMulti ? $" ({batch.Count} 项)" : "";
 
         if (!isMulti && entry.IsDir)
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("进入目录", "Folder", iconBrush, () => _ = NavigateToAsync(entry.Path)));
+            ctx.Items.Add(MakeMenuItem("进入目录", SymbolRegular.Folder20, "TextSecondaryBrush", () => _ = NavigateToAsync(entry.Path)));
         else if (!isMulti)
         {
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("打开并自动回传", "FileText", iconBrush, () => _ = DownloadAndOpenAsync(entry)));
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("使用指定软件打开并回传…", "Window", iconBrush, () => _ = DownloadAndOpenWithAsync(entry)));
+            ctx.Items.Add(MakeMenuItem("打开并自动回传", SymbolRegular.Document20, "TextSecondaryBrush", () => _ = DownloadAndOpenAsync(entry)));
+            ctx.Items.Add(MakeMenuItem("使用指定软件打开并回传…", SymbolRegular.Open20, "TextSecondaryBrush", () => _ = DownloadAndOpenWithAsync(entry)));
         }
 
-        ctx.Items.Add(HostContextMenuFactory.MakeItem(
+        ctx.Items.Add(MakeMenuItem(
             isMulti ? $"下载到本地文件夹{batchSuffix}…" : "下载到本地 / 另存为…",
-            "Download", iconBrush, () => _ = DownloadToLocalAsync(batch)));
+            SymbolRegular.ArrowDownload20, "TextSecondaryBrush", () => _ = DownloadToLocalAsync(batch)));
 
         if (!isMulti)
         {
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("详细属性 (stat)", "Eye", iconBrush, () => _ = StatEntryAsync(entry)));
+            ctx.Items.Add(MakeMenuItem("详细属性 (stat)", SymbolRegular.Info20, "TextSecondaryBrush", () => _ = StatEntryAsync(entry)));
             if (entry.IsDir)
-                ctx.Items.Add(HostContextMenuFactory.MakeItem("计算目录大小", "HardDrive", iconBrush, () => _ = ComputeDirSizeAsync(entry)));
+                ctx.Items.Add(MakeMenuItem("计算目录大小", SymbolRegular.DataBarVertical20, "TextSecondaryBrush", () => _ = ComputeDirSizeAsync(entry)));
             if (entry.IsSymlink)
-                ctx.Items.Add(HostContextMenuFactory.MakeItem("解析符号链接目标", "Link", iconBrush, () => _ = ReadSymlinkAsync(entry)));
+                ctx.Items.Add(MakeMenuItem("解析符号链接目标", SymbolRegular.Link20, "TextSecondaryBrush", () => _ = ReadSymlinkAsync(entry)));
         }
 
         ctx.Items.Add(new Separator());
-        ctx.Items.Add(HostContextMenuFactory.MakeItem($"复制（同机粘贴）{batchSuffix}", "Copy", iconBrush, () => StageRemoteClipboard(batch, isMove: false), "Ctrl+C"));
-        ctx.Items.Add(HostContextMenuFactory.MakeItem($"剪切（同机移动）{batchSuffix}", "Move", iconBrush, () => StageRemoteClipboard(batch, isMove: true), "Ctrl+X"));
+        ctx.Items.Add(MakeMenuItem($"复制（同机粘贴）{batchSuffix}", SymbolRegular.Copy16, "TextSecondaryBrush", () => StageRemoteClipboard(batch, isMove: false), "Ctrl+C"));
+        ctx.Items.Add(MakeMenuItem($"剪切（同机移动）{batchSuffix}", SymbolRegular.Cut20, "TextSecondaryBrush", () => StageRemoteClipboard(batch, isMove: true), "Ctrl+X"));
         if (_remoteClipboardPaths.Count > 0 && _host is not null && string.Equals(_remoteClipboardHostId, _host.Id, StringComparison.Ordinal))
         {
             string destDir = entry.IsDir ? entry.Path : _currentPath;
-            ctx.Items.Add(HostContextMenuFactory.MakeItem(
+            ctx.Items.Add(MakeMenuItem(
                 entry.IsDir ? $"粘贴到「{entry.Name}」" : "粘贴到当前目录",
-                "Plus", iconBrush, () => _ = PasteRemoteClipboardAsync(destDir), "Ctrl+V"));
+                SymbolRegular.ClipboardPaste20, "TextSecondaryBrush", () => _ = PasteRemoteClipboardAsync(destDir), "Ctrl+V"));
         }
         if (!isMulti)
         {
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("复制远端路径", "Link", iconBrush, () => { Clipboard.SetText(entry.Path); ToastRequested?.Invoke($"已复制路径 {entry.Path}"); }));
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("复制 scp 下载命令", "Terminal", iconBrush, () => CopyScpCommand(entry)));
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("重命名…", "Pencil", iconBrush, () => _ = RenameEntryAsync(entry), "F2"));
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("修改权限 (chmod)…", "Lock", iconBrush, () => _ = ChmodEntryAsync(entry)));
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("为此项创建符号链接…", "Link", iconBrush, () => _ = CreateSymlinkForTargetAsync(entry.Path)));
+            ctx.Items.Add(MakeMenuItem("复制远端路径", SymbolRegular.Link20, "TextSecondaryBrush", () => { Clipboard.SetText(entry.Path); ToastRequested?.Invoke($"已复制路径 {entry.Path}"); }));
+            ctx.Items.Add(MakeMenuItem("复制 scp 下载命令", SymbolRegular.WindowConsole20, "TextSecondaryBrush", () => CopyScpCommand(entry)));
+            ctx.Items.Add(MakeMenuItem("重命名…", SymbolRegular.Edit20, "TextSecondaryBrush", () => _ = RenameEntryAsync(entry), "F2"));
+            ctx.Items.Add(MakeMenuItem("修改权限 (chmod)…", SymbolRegular.LockClosed20, "TextSecondaryBrush", () => _ = ChmodEntryAsync(entry)));
+            ctx.Items.Add(MakeMenuItem("为此项创建符号链接…", SymbolRegular.Link20, "TextSecondaryBrush", () => _ = CreateSymlinkForTargetAsync(entry.Path)));
         }
-        ctx.Items.Add(HostContextMenuFactory.MakeItem($"打包为 .tar.gz{batchSuffix}", "Archive", iconBrush, () => _ = CompressEntriesAsync(batch, "tar_gz")));
-        ctx.Items.Add(HostContextMenuFactory.MakeItem($"打包为 .zip{batchSuffix}", "Archive", iconBrush, () => _ = CompressEntriesAsync(batch, "zip")));
+        ctx.Items.Add(MakeMenuItem($"打包为 .tar.gz{batchSuffix}", SymbolRegular.Archive20, "TextSecondaryBrush", () => _ = CompressEntriesAsync(batch, "tar_gz")));
+        ctx.Items.Add(MakeMenuItem($"打包为 .zip{batchSuffix}", SymbolRegular.Archive20, "TextSecondaryBrush", () => _ = CompressEntriesAsync(batch, "zip")));
         if (!isMulti && !entry.IsDir && (entry.Name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) || entry.Name.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase) || entry.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("解压到当前目录", "Download", iconBrush, () => _ = ExtractEntryAsync(entry)));
+            ctx.Items.Add(MakeMenuItem("解压到当前目录", SymbolRegular.ArrowDownload20, "TextSecondaryBrush", () => _ = ExtractEntryAsync(entry)));
         if (!isMulti && _allHosts.Count > 1)
-            ctx.Items.Add(HostContextMenuFactory.MakeItem("跨主机流式传输…", "Network", iconBrush, () => _ = CrossHostTransferAsync(entry)));
-        ctx.Items.Add(HostContextMenuFactory.MakeItem("在此打开终端", "Terminal", iconBrush, () => OpenTerminalHereRequested?.Invoke(entry.IsDir ? entry.Path : _currentPath)));
+            ctx.Items.Add(MakeMenuItem("跨主机流式传输…", SymbolRegular.Globe20, "TextSecondaryBrush", () => _ = CrossHostTransferAsync(entry)));
+        ctx.Items.Add(MakeMenuItem("在此打开终端", SymbolRegular.WindowConsole20, "TextSecondaryBrush", () => OpenTerminalHereRequested?.Invoke(entry.IsDir ? entry.Path : _currentPath)));
         ctx.Items.Add(new Separator());
-        var delItem = HostContextMenuFactory.MakeItem($"删除{batchSuffix}", "Close", dangerBrush, () => _ = DeleteEntriesAsync(batch), "Del");
-        delItem.Foreground = dangerBrush;
-        ctx.Items.Add(delItem);
+        ctx.Items.Add(MakeMenuItem($"删除{batchSuffix}", SymbolRegular.Delete20, "BadgeDangerFgBrush", () => _ = DeleteEntriesAsync(batch), "Del", textBrushKey: "BadgeDangerFgBrush"));
         return ctx;
+    }
+
+    private static MenuItem MakeMenuItem(
+        string header,
+        SymbolRegular symbol,
+        string iconBrushKey,
+        Action onClick,
+        string? shortcut = null,
+        string? textBrushKey = null)
+    {
+        var icon = new SymbolIcon(symbol) { FontSize = 14 };
+        icon.SetResourceReference(SymbolIcon.ForegroundProperty, iconBrushKey);
+        var mi = new MenuItem { Header = header, Icon = icon };
+        if (textBrushKey is not null)
+            mi.SetResourceReference(MenuItem.ForegroundProperty, textBrushKey);
+        if (!string.IsNullOrWhiteSpace(shortcut))
+            mi.InputGestureText = shortcut;
+        mi.Click += (_, _) => onClick();
+        return mi;
     }
 
     private void CopyScpCommand(RemoteFileEntry entry)

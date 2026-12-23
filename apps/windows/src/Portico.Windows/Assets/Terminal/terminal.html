@@ -119,12 +119,106 @@
         fitTimer = setTimeout(() => doFit(false), 35);
       }
 
+      // Buffer-based in-terminal search across term.buffer.active (works fully offline)
+      let searchState = {
+        query: '',
+        caseSensitive: false,
+        matches: [],
+        currentIndex: -1
+      };
+
+      function scanBufferMatches(query, caseSensitive) {
+        if (!query) return [];
+        const buf = term.buffer && term.buffer.active;
+        if (!buf) return [];
+        const needle = caseSensitive ? query : query.toLowerCase();
+        const matches = [];
+        const totalLines = buf.length || 0;
+        const step = Math.max(1, needle.length);
+
+        for (let row = 0; row < totalLines; row++) {
+          const line = buf.getLine(row);
+          if (!line) continue;
+          const text = line.translateToString(true);
+          if (!text) continue;
+          const hay = caseSensitive ? text : text.toLowerCase();
+          let pos = 0;
+          while (pos <= hay.length - needle.length) {
+            const col = hay.indexOf(needle, pos);
+            if (col === -1) break;
+            matches.push({ row, col, length: query.length });
+            pos = col + step;
+          }
+        }
+        return matches;
+      }
+
+      function performSearch(query, direction, caseSensitive) {
+        const q = typeof query === 'string' ? query : '';
+        const cs = Boolean(caseSensitive);
+        const dir = direction === 'prev' ? 'prev' : 'next';
+
+        if (!q) {
+          clearSearch();
+          return;
+        }
+
+        const matches = scanBufferMatches(q, cs);
+        if (matches.length === 0) {
+          searchState = { query: q, caseSensitive: cs, matches: [], currentIndex: -1 };
+          try { term.clearSelection(); } catch (_) {}
+          postToHost({ type: 'search_result', matchIndex: 0, totalMatches: 0 });
+          return;
+        }
+
+        const sameQuery =
+          searchState.query === q &&
+          searchState.caseSensitive === cs &&
+          searchState.currentIndex >= 0;
+
+        let idx;
+        if (!sameQuery) {
+          idx = dir === 'prev' ? matches.length - 1 : 0;
+        } else {
+          const baseIdx = Math.min(searchState.currentIndex, matches.length - 1);
+          idx = dir === 'prev'
+            ? (baseIdx - 1 + matches.length) % matches.length
+            : (baseIdx + 1) % matches.length;
+        }
+
+        searchState = { query: q, caseSensitive: cs, matches, currentIndex: idx };
+        const hit = matches[idx];
+        try {
+          const viewportOffset = Math.floor((term.rows || 24) / 3);
+          term.scrollToLine(Math.max(0, hit.row - viewportOffset));
+          term.select(hit.col, hit.row, hit.length);
+        } catch (_) {}
+
+        postToHost({
+          type: 'search_result',
+          matchIndex: idx + 1,
+          totalMatches: matches.length
+        });
+      }
+
+      function clearSearch() {
+        searchState = { query: '', caseSensitive: false, matches: [], currentIndex: -1 };
+        try { term.clearSelection(); } catch (_) {}
+        postToHost({ type: 'search_result', matchIndex: 0, totalMatches: 0 });
+      }
+
       term.onData(data => {
         postToHost({ type: 'input', data });
       });
 
       term.attachCustomKeyEventHandler(ev => {
         if (ev.type !== 'keydown') return true;
+        // Ctrl+F opens in-terminal search bar in host WPF chrome
+        if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && (ev.key === 'f' || ev.key === 'F')) {
+          ev.preventDefault();
+          postToHost({ type: 'open_search' });
+          return false;
+        }
         // Ctrl+Shift+C or Ctrl+C with active selection copies instead of sending SIGINT
         if (ev.ctrlKey && (ev.key === 'C' || (ev.key === 'c' && term.hasSelection()))) {
           const sel = term.getSelection();
@@ -198,6 +292,12 @@
               break;
             case 'fit':
               doFit(true);
+              break;
+            case 'search':
+              performSearch(msg.query, msg.direction, msg.caseSensitive);
+              break;
+            case 'search_clear':
+              clearSearch();
               break;
           }
         });

@@ -19,19 +19,19 @@ public partial class ConfirmDialog : FluentWindow
         if (isDestructive)
         {
             HeaderIcon.Symbol = SymbolRegular.Warning20;
-            HeaderIcon.Foreground = (Brush)FindResource("DangerBrush");
+            HeaderIcon.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, "BadgeDangerFgBrush");
             BtnConfirm.Appearance = ControlAppearance.Danger;
             BtnConfirm.Foreground = Brushes.White;
         }
         else if (!isConfirm)
         {
             HeaderIcon.Symbol = SymbolRegular.Info20;
-            HeaderIcon.Foreground = (Brush)FindResource("AccentBrush");
+            HeaderIcon.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, "NavAccentBarBrush");
         }
         else
         {
             HeaderIcon.Symbol = SymbolRegular.QuestionCircle20;
-            HeaderIcon.Foreground = (Brush)FindResource("AccentBrush");
+            HeaderIcon.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, "NavAccentBarBrush");
         }
 
         Loaded += (_, _) => ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);

@@ -4,6 +4,7 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -50,7 +51,8 @@ public partial class SettingsView : UserControl
             : ok
                 ? $"已注册全局快捷键（{_prefs.GlobalHotkeyPreset}），可在任意应用前一键呼出"
                 : $"快捷键 {_prefs.GlobalHotkeyPreset} 被其它程序占用，请切换其它组合";
-        TxtHotkeyStatus.Foreground = (Brush)FindResource(ok || !_prefs.GlobalHotkeyEnabled ? "TextMutedBrush" : "DangerBrush");
+        TxtHotkeyStatus.SetResourceReference(TextBlock.ForegroundProperty,
+            ok || !_prefs.GlobalHotkeyEnabled ? "TextSecondaryBrush" : "BadgeDangerFgBrush");
     }
 
     public void LoadQaFixture(UiPreferences prefs, List<TelemetryLogEntryModel> sampleLogs)
@@ -137,6 +139,7 @@ public partial class SettingsView : UserControl
                 Padding = new Thickness(9, 4, 9, 4),
                 FontSize = 11.5
             };
+            Typography.SetNumeralAlignment(rb, FontNumeralAlignment.Tabular);
             rb.Checked += (_, _) =>
             {
                 if (_suppress) return;
@@ -155,28 +158,51 @@ public partial class SettingsView : UserControl
             bool selected = string.Equals(_prefs.TerminalTheme, pal.Id, StringComparison.OrdinalIgnoreCase);
             var card = new Border
             {
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(10, 7, 10, 7),
                 Margin = new Thickness(0, 0, 8, 8),
                 Cursor = Cursors.Hand,
-                Background = (Brush)FindResource(selected ? "SurfaceSelectedBrush" : "SurfaceAltBgBrush"),
-                BorderBrush = (Brush)FindResource(selected ? "TextPrimaryBrush" : "BorderSubtleBrush"),
                 BorderThickness = new Thickness(selected ? 1.5 : 1)
             };
+            card.SetResourceReference(Border.BackgroundProperty, selected ? "NavSelectedBgBrush" : "CanvasSurfaceBgBrush");
+            card.SetResourceReference(Border.BorderBrushProperty, selected ? "NavAccentBarBrush" : "CardOutlineBrush");
+            if (!selected)
+            {
+                card.MouseEnter += (_, _) =>
+                {
+                    card.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
+                    card.SetResourceReference(Border.BorderBrushProperty, "CardOutlineHoverBrush");
+                };
+                card.MouseLeave += (_, _) =>
+                {
+                    card.SetResourceReference(Border.BackgroundProperty, "CanvasSurfaceBgBrush");
+                    card.SetResourceReference(Border.BorderBrushProperty, "CardOutlineBrush");
+                };
+            }
+
             var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             sp.Children.Add(new Border
             {
-                Width = 18, Height = 18, CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 0, 8, 0),
+                Width = 18,
+                Height = 18,
+                CornerRadius = new CornerRadius(4),
+                Margin = new Thickness(0, 0, 8, 0),
                 Background = new SolidColorBrush(pal.Background),
                 BorderBrush = new SolidColorBrush(pal.Accent),
                 BorderThickness = new Thickness(1.5),
                 Child = new Ellipse { Width = 6, Height = 6, Fill = new SolidColorBrush(pal.Accent) }
             });
-            sp.Children.Add(new TextBlock
+
+            var titleBlock = new TextBlock
             {
-                Text = pal.Title, FontSize = 12, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = (Brush)FindResource("TextPrimaryBrush"), VerticalAlignment = VerticalAlignment.Center
-            });
+                Text = pal.Title,
+                FontSize = 12,
+                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            titleBlock.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            sp.Children.Add(titleBlock);
+
             card.Child = sp;
             card.MouseLeftButtonDown += (_, _) =>
             {
@@ -291,12 +317,9 @@ public partial class SettingsView : UserControl
                 "warn_error" => "今日暂无告警或错误记录。",
                 _ => "暂无运行日志。"
             };
-            LogsPanel.Children.Add(new TextBlock
-            {
-                Text = emptyMsg,
-                FontSize = 12,
-                Foreground = (Brush)FindResource("TextMutedBrush")
-            });
+            var empty = new TextBlock { Text = emptyMsg, FontSize = 12 };
+            empty.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
+            LogsPanel.Children.Add(empty);
             return;
         }
 
@@ -311,12 +334,12 @@ public partial class SettingsView : UserControl
                 var d = new TextBlock
                 {
                     Text = $"{l.DurationMs}ms",
-                    FontFamily = monoFont,
-                    FontSize = 10,
+                    FontSize = 10.5,
                     Margin = new Thickness(8, 0, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Foreground = (Brush)FindResource("TextMutedBrush")
+                    VerticalAlignment = VerticalAlignment.Center
                 };
+                Typography.SetNumeralAlignment(d, FontNumeralAlignment.Tabular);
+                d.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
                 DockPanel.SetDock(d, Dock.Right);
                 dp.Children.Add(d);
             }
@@ -327,43 +350,44 @@ public partial class SettingsView : UserControl
                 Width = 56,
                 FontFamily = monoFont,
                 FontSize = 10,
-                VerticalAlignment = VerticalAlignment.Center,
-                Foreground = (Brush)FindResource("TextMutedBrush")
+                VerticalAlignment = VerticalAlignment.Center
             };
+            timeBlock.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
             DockPanel.SetDock(timeBlock, Dock.Left);
             dp.Children.Add(timeBlock);
 
-            string lvlKey = l.Level.Equals("error", StringComparison.OrdinalIgnoreCase) ? "DangerBrush"
-                : l.Level.Equals("warn", StringComparison.OrdinalIgnoreCase) ? "WarningBrush" : "TextMutedBrush";
+            string lvlKey = l.Level.Equals("error", StringComparison.OrdinalIgnoreCase) ? "BadgeDangerFgBrush"
+                : l.Level.Equals("warn", StringComparison.OrdinalIgnoreCase) ? "BadgeWarnFgBrush" : "TextTertiaryBrush";
             var lvl = new TextBlock
             {
                 Text = l.Level.ToUpperInvariant(),
-                Width = 42,
+                Width = 44,
                 FontFamily = monoFont,
                 FontSize = 10,
-                FontWeight = FontWeights.Bold,
-                VerticalAlignment = VerticalAlignment.Center,
-                Foreground = (Brush)FindResource(lvlKey)
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
             };
+            lvl.SetResourceReference(TextBlock.ForegroundProperty, lvlKey);
             DockPanel.SetDock(lvl, Dock.Left);
             dp.Children.Add(lvl);
 
+            var sourceBadgeText = new TextBlock
+            {
+                Text = isGui ? "GUI" : "Daemon",
+                FontFamily = monoFont,
+                FontSize = 9.5,
+                FontWeight = FontWeights.SemiBold
+            };
+            sourceBadgeText.SetResourceReference(TextBlock.ForegroundProperty, isGui ? "GpuAccentBrush" : "TextSecondaryBrush");
             var sourceBadge = new Border
             {
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(5, 1, 5, 1),
                 Margin = new Thickness(0, 0, 7, 0),
                 VerticalAlignment = VerticalAlignment.Center,
-                Background = (Brush)FindResource(isGui ? "AccentSoftBrush" : "SurfaceSelectedBrush"),
-                Child = new TextBlock
-                {
-                    Text = isGui ? "GUI" : "Daemon",
-                    FontFamily = monoFont,
-                    FontSize = 9.5,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = (Brush)FindResource(isGui ? "AccentBrush" : "TextSecondaryBrush")
-                }
+                Child = sourceBadgeText
             };
+            sourceBadge.SetResourceReference(Border.BackgroundProperty, isGui ? "LatencyPillBgBrush" : "SegmentedTrackBgBrush");
             DockPanel.SetDock(sourceBadge, Dock.Left);
             dp.Children.Add(sourceBadge);
 
@@ -376,9 +400,9 @@ public partial class SettingsView : UserControl
                 FontFamily = monoFont,
                 FontSize = 10.5,
                 VerticalAlignment = VerticalAlignment.Center,
-                Foreground = (Brush)FindResource("TextSecondaryBrush"),
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
+            msgBlock.SetResourceReference(TextBlock.ForegroundProperty, "TextBodyBrush");
             dp.Children.Add(msgBlock);
 
             string fullTip =
@@ -389,7 +413,6 @@ public partial class SettingsView : UserControl
                 + (l.DurationMs is null ? "" : $"\nDuration: {l.DurationMs}ms")
                 + (string.IsNullOrWhiteSpace(l.Detail) ? "" : $"\nDetail: {l.Detail}");
             dp.ToolTip = fullTip;
-
             LogsPanel.Children.Add(dp);
         }
     }

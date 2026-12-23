@@ -1,0 +1,116 @@
+<ui:FluentWindow x:Class="Portico.Windows.Dialogs.KbiChallengeDialog"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 Title="SSH 二次验证 (2FA / KBI)" Width="460" MaxHeight="640" SizeToContent="Height"
+                 WindowStartupLocation="CenterOwner" Topmost="True" ResizeMode="NoResize"
+                 ExtendsContentIntoTitleBar="True" WindowBackdropType="Mica" WindowCornerPreference="Round"
+                 Background="{DynamicResource CanvasSurfaceBgBrush}"
+                 Foreground="{DynamicResource TextPrimaryBrush}"
+                 UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled">
+    <Grid Background="{DynamicResource CanvasSurfaceBgBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- TitleBar -->
+        <ui:TitleBar Grid.Row="0" Height="40" Title="SSH 二次验证 (2FA / KBI)"
+                     Foreground="{DynamicResource TextPrimaryBrush}"
+                     ButtonsForeground="{DynamicResource TextPrimaryBrush}"
+                     ShowMinimize="False" ShowMaximize="False" ShowClose="True"
+                     CloseWindowByDoubleClickOnIcon="False">
+            <ui:TitleBar.Icon>
+                <ui:SymbolIcon Symbol="Shield20" Foreground="{DynamicResource NavAccentBarBrush}" FontSize="16"/>
+            </ui:TitleBar.Icon>
+            <ui:TitleBar.TrailingContent>
+                <Border x:Name="ExpiryBadge" CornerRadius="4" Padding="7,2"
+                        Background="{DynamicResource LatencyPillBgBrush}"
+                        VerticalAlignment="Center" Margin="0,0,4,0">
+                    <TextBlock x:Name="TxtExpiry" Text="剩余 --:--" FontFamily="{StaticResource UiFont}"
+                               FontSize="11" FontWeight="SemiBold"
+                               Foreground="{DynamicResource LatencyPillFgBrush}"
+                               Typography.NumeralAlignment="Tabular"/>
+                </Border>
+            </ui:TitleBar.TrailingContent>
+        </ui:TitleBar>
+
+        <!-- Body -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" MaxHeight="480">
+            <StackPanel Margin="18,8,18,16">
+                <!-- Host & Username Badge Header -->
+                <DockPanel Margin="0,0,0,12">
+                    <Border x:Name="UsernameBadge" DockPanel.Dock="Right" CornerRadius="4" Padding="7,2.5"
+                            Background="{DynamicResource LatencyPillBgBrush}"
+                            VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed">
+                        <TextBlock x:Name="TxtUsername" Text="" FontFamily="{StaticResource UiFont}"
+                                   FontSize="11.5" FontWeight="Medium"
+                                   Foreground="{DynamicResource LatencyPillFgBrush}"/>
+                    </Border>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border CornerRadius="6" Width="28" Height="28"
+                                Background="{DynamicResource LatencyPillBgBrush}" Margin="0,0,9,0">
+                            <ui:SymbolIcon Symbol="Key20" FontSize="15"
+                                           Foreground="{DynamicResource NavAccentBarBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtHostName" Text="" FontFamily="{StaticResource UiFont}"
+                                       FontSize="13.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       TextTrimming="CharacterEllipsis" MaxWidth="260"/>
+                            <TextBlock Text="远端服务器请求键盘交互式身份验证" FontFamily="{StaticResource UiFont}"
+                                       FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- Optional Challenge Name & Instructions -->
+                <Border x:Name="InstructionsCard" Visibility="Collapsed" CornerRadius="6" Padding="11,9"
+                        Margin="0,0,0,12"
+                        Background="{DynamicResource CardSurfaceBgBrush}"
+                        BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1">
+                    <StackPanel>
+                        <TextBlock x:Name="TxtChallengeName" Text="" FontFamily="{StaticResource UiFont}"
+                                   FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                   TextWrapping="Wrap" Margin="0,0,0,3" Visibility="Collapsed"/>
+                        <TextBlock x:Name="TxtChallengeInstructions" Text="" FontFamily="{StaticResource UiFont}"
+                                   FontSize="11.5" LineHeight="18"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap" Visibility="Collapsed"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Dynamic Prompts List -->
+                <StackPanel x:Name="PromptsPanel"/>
+
+                <!-- Error Banner -->
+                <Border x:Name="ErrorBanner" Visibility="Collapsed" CornerRadius="6" Padding="10,7" Margin="0,10,0,0"
+                        Background="{DynamicResource BadgeDangerBgBrush}">
+                    <DockPanel>
+                        <ui:SymbolIcon DockPanel.Dock="Left" Symbol="Warning20" FontSize="14"
+                                       Foreground="{DynamicResource BadgeDangerFgBrush}"
+                                       VerticalAlignment="Top" Margin="0,1,7,0"/>
+                        <TextBlock x:Name="TxtError" Text="" FontFamily="{StaticResource UiFont}"
+                                   FontSize="11.5" Foreground="{DynamicResource BadgeDangerFgBrush}"
+                                   TextWrapping="Wrap"/>
+                    </DockPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Footer -->
+        <Border Grid.Row="2" Background="{DynamicResource AppSurfaceBgBrush}"
+                BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,1,0,0"
+                Padding="18,12">
+            <DockPanel>
+                <ui:Button x:Name="BtnCancel" DockPanel.Dock="Left" Content="取消验证"
+                           Appearance="Secondary" Padding="12,6" Click="OnCancelClick"/>
+                <ui:Button x:Name="BtnSubmit" DockPanel.Dock="Right" Content="提交验证"
+                           Appearance="Primary" Padding="14,6" HorizontalAlignment="Right" Click="OnSubmitClick"/>
+            </DockPanel>
+        </Border>
+    </Grid>
+</ui:FluentWindow>

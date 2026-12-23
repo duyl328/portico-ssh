@@ -1,0 +1,335 @@
+<UserControl x:Class="Portico.Windows.Views.HostSecurityPolicyControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             Background="Transparent">
+    <ui:Card Background="{DynamicResource CardSurfaceBgBrush}"
+             BorderBrush="{DynamicResource CardOutlineBrush}"
+             BorderThickness="1"
+             Padding="16"
+             HorizontalContentAlignment="Stretch"
+             VerticalContentAlignment="Stretch">
+        <StackPanel>
+            <!-- Header Row -->
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="TxtStatus" Text="" FontSize="11.5"
+                               Typography.NumeralAlignment="Tabular"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               VerticalAlignment="Center" Margin="0,0,10,0" Visibility="Collapsed"/>
+                    <ui:Button x:Name="BtnToggleAdvanced" Appearance="Transparent" BorderThickness="0"
+                               Height="28" Padding="8,4" Click="OnToggleAdvancedClick">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtAdvancedToggle" Text="高级策略配置" FontSize="11.5"
+                                       Typography.NumeralAlignment="Tabular"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                            <ui:SymbolIcon x:Name="IconAdvancedChevron" Symbol="ChevronDown20" FontSize="12"
+                                           Foreground="{DynamicResource TextTertiaryBrush}" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </ui:Button>
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <ui:SymbolIcon x:Name="IconHeaderShield" Symbol="Shield24" FontSize="17"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="AI 安全策略与执行边界" FontFamily="{StaticResource DisplayFont}"
+                               FontSize="13.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                    <ContentPresenter x:Name="TierBadgeHost" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                    <StackPanel x:Name="HeaderFlagsPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                </StackPanel>
+            </DockPanel>
+
+            <!-- Inline Validation / Error Banner -->
+            <Border x:Name="ErrorBanner" Visibility="Collapsed"
+                    Background="{DynamicResource BadgeDangerBgBrush}"
+                    CornerRadius="6" Padding="10,7" Margin="0,10,0,0">
+                <DockPanel>
+                    <ui:Button DockPanel.Dock="Right" Appearance="Transparent" BorderThickness="0"
+                               Icon="{ui:SymbolIcon Dismiss16}" Width="24" Height="24" Padding="0"
+                               Margin="8,0,0,0" VerticalAlignment="Center" Click="OnDismissErrorClick"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <ui:SymbolIcon Symbol="ErrorCircle24" FontSize="14"
+                                       Foreground="{DynamicResource BadgeDangerFgBrush}"
+                                       Margin="0,0,7,0" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TxtError" Text="" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource BadgeDangerFgBrush}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- 5-Tier Preset Selector Row -->
+            <Border Style="{StaticResource SegmentedPillBorder}" Margin="0,12,0,0">
+                <UniformGrid Columns="5">
+                    <RadioButton x:Name="RadTierDev" Content="宽松 DEV" Tag="dev"
+                                 Style="{StaticResource SegmentedButton}" Click="OnTierRadioClick"/>
+                    <RadioButton x:Name="RadTierStaging" Content="平衡 STG" Tag="staging"
+                                 Style="{StaticResource SegmentedButton}" Click="OnTierRadioClick"/>
+                    <RadioButton x:Name="RadTierProd" Content="严格 PROD" Tag="prod"
+                                 Style="{StaticResource SegmentedButton}" Click="OnTierRadioClick"/>
+                    <RadioButton x:Name="RadTierHardware" Content="硬件 HW" Tag="hardware"
+                                 Style="{StaticResource SegmentedButton}" Click="OnTierRadioClick"/>
+                    <RadioButton x:Name="RadTierReadOnly" Content="只读 RO" Tag="read_only"
+                                 Style="{StaticResource SegmentedButton}" Click="OnTierRadioClick"/>
+                </UniformGrid>
+            </Border>
+
+            <!-- 3-Column Live Permission Matrix Strip -->
+            <Grid Margin="0,10,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Background="{DynamicResource CanvasSurfaceBgBrush}"
+                        BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="1"
+                        CornerRadius="6" Padding="10,8">
+                    <DockPanel>
+                        <Border x:Name="PillL1" DockPanel.Dock="Right" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtL1" Text="自动放行" FontSize="11.5" FontWeight="SemiBold"
+                                       Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                        </Border>
+                        <TextBlock Text="L1 只读查询" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center" Margin="0,0,6,0" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                </Border>
+
+                <Border Grid.Column="2" Background="{DynamicResource CanvasSurfaceBgBrush}"
+                        BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="1"
+                        CornerRadius="6" Padding="10,8">
+                    <DockPanel>
+                        <Border x:Name="PillL2" DockPanel.Dock="Right" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtL2" Text="允许范围内自动" FontSize="11.5" FontWeight="SemiBold"
+                                       Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                        </Border>
+                        <TextBlock Text="L2 写入变更" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center" Margin="0,0,6,0" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                </Border>
+
+                <Border Grid.Column="4" Background="{DynamicResource CanvasSurfaceBgBrush}"
+                        BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="1"
+                        CornerRadius="6" Padding="10,8">
+                    <DockPanel>
+                        <Border x:Name="PillL3" DockPanel.Dock="Right" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtL3" Text="弹窗审批" FontSize="11.5" FontWeight="SemiBold"
+                                       Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                        </Border>
+                        <TextBlock Text="L3 高危与提权" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center" Margin="0,0,6,0" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <!-- Collapsible Advanced Policy Configuration -->
+            <StackPanel x:Name="AdvancedDrawer" Visibility="Collapsed">
+                <Border Height="1" Background="{DynamicResource CardDividerBrush}" Margin="0,14,0,12"/>
+
+                <!-- 4-Tab Switcher -->
+                <Border Style="{StaticResource SegmentedPillBorder}" HorizontalAlignment="Left" Margin="0,0,0,12">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="TabRules" Content="已记住规则" Tag="rules" IsChecked="True"
+                                     Style="{StaticResource SegmentedButton}" Click="OnAdvancedTabClick"/>
+                        <RadioButton x:Name="TabPaths" Content="目录边界与倒计时" Tag="paths"
+                                     Style="{StaticResource SegmentedButton}" Click="OnAdvancedTabClick"/>
+                        <RadioButton x:Name="TabSudo" Content="受控 sudo" Tag="sudo"
+                                     Style="{StaticResource SegmentedButton}" Click="OnAdvancedTabClick"/>
+                        <RadioButton x:Name="TabBastion" Content="堡垒机模式" Tag="bastion"
+                                     Style="{StaticResource SegmentedButton}" Click="OnAdvancedTabClick"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Tab A: Learned / Scoped Policy Rules -->
+                <StackPanel x:Name="RulesPanel">
+                    <StackPanel x:Name="RulesListPanel" Margin="0,0,0,10"/>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="134"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <ui:TextBox x:Name="TxtRulePattern" Grid.Column="0"
+                                    FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                    Height="32" Padding="10,4" VerticalContentAlignment="Center"
+                                    ClearButtonEnabled="False"
+                                    PlaceholderText="添加主机规则前缀（如 docker compose restart）"
+                                    KeyDown="OnRulePatternKeyDown"/>
+
+                        <ComboBox x:Name="CmbRuleEffect" Grid.Column="2" Height="32" Padding="10,4"
+                                  FontSize="12" VerticalContentAlignment="Center" SelectedIndex="0">
+                            <ComboBoxItem Content="自动放行" Tag="allow"/>
+                            <ComboBoxItem Content="倒计时放行" Tag="countdown_auto"/>
+                            <ComboBoxItem Content="弹窗审批" Tag="ask"/>
+                            <ComboBoxItem Content="强制移交终端" Tag="handover_only"/>
+                            <ComboBoxItem Content="拒绝执行" Tag="deny"/>
+                        </ComboBox>
+
+                        <ui:Button x:Name="BtnAddRule" Grid.Column="4" Content="添加规则"
+                                   Icon="{ui:SymbolIcon Add20}" Appearance="Secondary"
+                                   Height="32" Padding="12,4" FontSize="12" Click="OnAddRuleClick"/>
+                    </Grid>
+                </StackPanel>
+
+                <!-- Tab B: Directory Boundaries & STG Countdown -->
+                <StackPanel x:Name="PathsPanel" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="允许写入路径 (每行一条)" FontSize="11.5" FontWeight="Medium"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                            <ui:TextBox x:Name="TxtAllowedPaths" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                        Height="88" Padding="10,7" AcceptsReturn="True" TextWrapping="NoWrap"
+                                        VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
+                                        ClearButtonEnabled="False" PlaceholderText="例如 /srv/app（留空不限工作目录）"
+                                        TextChanged="OnPathsInputChanged"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="禁止修改路径 (每行一条)" FontSize="11.5" FontWeight="Medium"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                            <ui:TextBox x:Name="TxtDenyPaths" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                        Height="88" Padding="10,7" AcceptsReturn="True" TextWrapping="NoWrap"
+                                        VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
+                                        ClearButtonEnabled="False" PlaceholderText="例如 /srv/app/.env（高优先级拦截）"
+                                        TextChanged="OnPathsInputChanged"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <DockPanel Margin="0,10,0,0">
+                        <ui:Button x:Name="BtnSavePaths" DockPanel.Dock="Right" Content="保存目录与倒计时"
+                                   Appearance="Primary" Height="32" Padding="14,4" FontSize="12"
+                                   Click="OnSavePathsClick"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <TextBlock Text="STG L2 倒计时秒数" FontSize="12"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <ui:TextBox x:Name="TxtCountdownSecs" Width="136" Height="32" Padding="10,4"
+                                        FontSize="12" Typography.NumeralAlignment="Tabular"
+                                        VerticalContentAlignment="Center" ClearButtonEnabled="False"
+                                        PlaceholderText="1–60s，留空默认" TextChanged="OnPathsInputChanged"/>
+                            <TextBlock Text="仅平衡 STG 生效，留空恢复默认" FontSize="11.5"
+                                       Foreground="{DynamicResource TextTertiaryBrush}"
+                                       VerticalAlignment="Center" Margin="10,0,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+                </StackPanel>
+
+                <!-- Tab C: Controlled Sudo Credentials -->
+                <StackPanel x:Name="SudoPanel" Visibility="Collapsed">
+                    <DockPanel Margin="0,0,0,10">
+                        <ui:ToggleSwitch x:Name="TglSudoEnabled" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                         Checked="OnSudoToggleChanged" Unchecked="OnSudoToggleChanged"/>
+                        <StackPanel Margin="0,0,14,0" VerticalAlignment="Center">
+                            <TextBlock Text="启用受控 sudo 凭据复用" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock x:Name="TxtSudoHint" FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       Text="开启后人工审批通过可自动注入本机 Vault 加密保存的 sudo 密码，绝不向 AI 暴露明文。"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <Border Background="{DynamicResource CanvasSurfaceBgBrush}"
+                            BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="1"
+                            CornerRadius="6" Padding="10,8" Margin="0,0,0,10">
+                        <DockPanel>
+                            <ui:Button x:Name="BtnDeleteSudoPwd" DockPanel.Dock="Right" Content="删除已存密码"
+                                       Appearance="Secondary" Height="28" Padding="10,3" FontSize="11.5"
+                                       Visibility="Collapsed" Click="OnDeleteSudoPasswordClick"/>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="DotSudoStatus" Width="7" Height="7"
+                                         Fill="{DynamicResource TextTertiaryBrush}"
+                                         Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="TxtSudoVaultStatus" Text="正在查询 Vault 凭据状态…"
+                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <DockPanel>
+                        <ui:Button x:Name="BtnSaveSudoPwd" DockPanel.Dock="Right" Content="保存 sudo 密码"
+                                   Appearance="Secondary" Height="32" Padding="12,4" FontSize="12"
+                                   Margin="8,0,0,0" Click="OnSaveSudoPasswordClick"/>
+                        <ui:PasswordBox x:Name="SudoPasswordBox" Height="32" RevealButtonEnabled="True"
+                                        PlaceholderText="输入 sudo 密码（仅加密存入本地 Vault）"
+                                        KeyDown="OnSudoPasswordKeyDown"/>
+                    </DockPanel>
+                </StackPanel>
+
+                <!-- Tab D: Bastion Interactive Shell Mode -->
+                <StackPanel x:Name="BastionPanel" Visibility="Collapsed">
+                    <DockPanel Margin="0,0,0,10">
+                        <Border DockPanel.Dock="Right" Style="{StaticResource SegmentedPillBorder}" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="RadTransportExec" Content="标准 SSH Exec" Tag="exec" IsChecked="True"
+                                             Style="{StaticResource SegmentedButton}" Click="OnTransportModeClick"/>
+                                <RadioButton x:Name="RadTransportBastion" Content="堡垒机交互菜单 (BastionShell)" Tag="bastion_shell"
+                                             Style="{StaticResource SegmentedButton}" Click="OnTransportModeClick"/>
+                            </StackPanel>
+                        </Border>
+                        <TextBlock Text="SSH 传输模式" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                    </DockPanel>
+
+                    <TextBlock x:Name="TxtBastionExecHint" FontSize="11.5" TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"
+                               Text="当前使用标准 SSH Exec 通道直连执行。若目标主机需通过堡垒机交互菜单跳转，请切换为「堡垒机交互菜单 (BastionShell)」。"/>
+
+                    <StackPanel x:Name="BastionConfigBody" Visibility="Collapsed">
+                        <Border Background="{DynamicResource BadgeWarnBgBrush}" CornerRadius="6" Padding="10,7" Margin="0,0,0,10">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:SymbolIcon Symbol="Warning20" FontSize="14"
+                                               Foreground="{DynamicResource BadgeWarnFgBrush}"
+                                               Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                <TextBlock FontSize="11.5" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource BadgeWarnFgBrush}"
+                                           Text="安全红线：严禁在菜单步骤中填写密码、私钥口令或 OTP/2FA 验证码；认证请通过 Vault 或实时 2FA 弹窗完成。"/>
+                            </StackPanel>
+                        </Border>
+
+                        <DockPanel Margin="0,0,0,10">
+                            <TextBlock DockPanel.Dock="Left" Text="就绪提示符 (可选)" Width="116" FontSize="12"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                            <ui:TextBox x:Name="TxtBastionReadyPrompt" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                        Height="30" Padding="9,3" VerticalContentAlignment="Center"
+                                        ClearButtonEnabled="False"
+                                        PlaceholderText="例如 $ 或 #（留空按最后一步完成判定）"
+                                        TextChanged="OnBastionInputChanged"/>
+                        </DockPanel>
+
+                        <StackPanel x:Name="BastionStepsPanel" Margin="0,0,0,8"/>
+
+                        <DockPanel Margin="0,0,0,4">
+                            <TextBlock x:Name="TxtBastionStepCount" DockPanel.Dock="Right" Text="0 / 20 步"
+                                       FontSize="11.5" Typography.NumeralAlignment="Tabular"
+                                       Foreground="{DynamicResource TextTertiaryBrush}" VerticalAlignment="Center"/>
+                            <ui:Button x:Name="BtnAddBastionStep" Content="添加步骤" Icon="{ui:SymbolIcon Add20}"
+                                       Appearance="Secondary" Height="30" Padding="10,3" FontSize="11.5"
+                                       HorizontalAlignment="Left" Click="OnAddBastionStepClick"/>
+                        </DockPanel>
+                    </StackPanel>
+
+                    <DockPanel Margin="0,8,0,0">
+                        <ui:Button x:Name="BtnSaveTransport" DockPanel.Dock="Right" Content="保存传输模式"
+                                   Appearance="Primary" Height="32" Padding="14,4" FontSize="12"
+                                   Click="OnSaveTransportModeClick"/>
+                        <TextBlock x:Name="TxtTransportDirtyHint" Text="" FontSize="11.5"
+                                   Foreground="{DynamicResource TextTertiaryBrush}" VerticalAlignment="Center"/>
+                    </DockPanel>
+                </StackPanel>
+            </StackPanel>
+        </StackPanel>
+    </ui:Card>
+</UserControl>

@@ -1,7 +1,5 @@
 using System.Diagnostics;
 using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
 using System.Windows.Threading;
 using Portico.Windows.Controls;
 using Portico.Windows.Models;
@@ -14,6 +12,7 @@ namespace Portico.Windows.Views;
 public partial class MainWindow : FluentWindow
 {
     private readonly DaemonClient _client;
+    private readonly SecurityPolicyService _policyService;
     private readonly WindowsKeyStore _keyStore;
     private readonly TelemetryTracker _telemetry;
     private readonly LocalEditWatcher _editWatcher;
@@ -23,22 +22,32 @@ public partial class MainWindow : FluentWindow
     private readonly UiPreferences _prefs;
     private readonly Stopwatch _bootWatch = Stopwatch.StartNew();
     private readonly DispatcherTimer _approvalTimer;
+    private readonly DispatcherTimer _watcherHeartbeatTimer;
     private readonly DispatcherTimer _refreshTimer;
     private readonly DispatcherTimer _editTimer;
     private readonly Wpf.Ui.SnackbarService _snackbarService = new();
     private readonly TerminalView _terminalView = new();
+    private readonly FilesView _terminalSftpDrawerView = new();
+    private readonly string _watcherId = $"win-app-{Environment.ProcessId}-{Guid.NewGuid():N}"[..32];
 
     private List<HostItem> _hosts = new();
     private Dictionary<string, HostSnapshot> _snapshots = new();
+    private readonly Dictionary<string, HostItem> _searchSuggestionMap = new(StringComparer.OrdinalIgnoreCase);
     private string _activeSection = "status"; // status | containers | snippets | ai | vault | settings
     private string? _inspectingHostId;
     private string _hostDetailTab = "overview"; // overview | files | tunnels
     private bool _dockedTerminalOpen;
+    private bool _servicesSplitOpen = true;
     private string? _fullScreenTerminalId;
+    private string _lastAnimatedViewKey = "";
     private bool _vaultUnlocked = true;
     private int _pendingApprovalCount;
+    private int _pendingKbiCount;
     private readonly bool _offlineDemoMode;
+    private readonly bool _startMinimizedToTray;
     private bool _approvalPopupOpen;
+    private Dialogs.KbiChallengeDialog? _activeKbiDialog;
+    private readonly HashSet<string> _dismissedKbiIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _suppressDetailTabEvent;
     private bool _suppressModeEvent;
     private bool _forceQuit;
@@ -49,12 +58,17 @@ public partial class MainWindow : FluentWindow
     private DateTime _lastOfflineRefreshUtc = DateTime.MinValue;
     private DateTime _lastContainerRefreshUtc = DateTime.MinValue;
 
-    public MainWindow(DaemonClient client, UiPreferences? prefs = null, bool offlineDemoMode = false, TelemetryTracker? telemetry = null)
+    public MainWindow(DaemonClient client, UiPreferences? prefs = null, bool offlineDemoMode = false, TelemetryTracker? telemetry = null, bool startMinimizedToTray = false)
     {
         InitializeComponent();
         _client = client;
+        _policyService = new SecurityPolicyService(client);
         _prefs = prefs ?? UiPreferencesStore.Load(client.DataDir);
         _offlineDemoMode = offlineDemoMode;
+        _startMinimizedToTray = startMinimizedToTray;
+        _servicesSplitOpen = _prefs.DetailServicesSplitOpen;
+        if (offlineDemoMode)
+            ViewTransitionHelper.SuppressAnimations = true;
         _keyStore = new WindowsKeyStore(client.DataDir);
         _telemetry = telemetry ?? new TelemetryTracker(client);
         if (_client.Logger is null)
@@ -75,6 +89,9 @@ public partial class MainWindow : FluentWindow
 
         _terminalView.Attach(client, _telemetry.Logger);
         _terminalView.SetHeadlessFallbackMode(_offlineDemoMode);
+        _terminalSftpDrawerView.Attach(client, _editWatcher);
+        _terminalSftpDrawerView.ToastRequested += ShowToast;
+        _terminalView.SetSftpDrawerContent(_terminalSftpDrawerView);
         ContainersView.Attach(client);
         FilesView.Attach(client, _editWatcher, _telemetry.Logger);
         HostDetailView.Attach(client);
@@ -90,6 +107,9 @@ public partial class MainWindow : FluentWindow
         _approvalTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _approvalTimer.Tick += async (_, _) => await AdaptiveApprovalPollAsync();
 
+        _watcherHeartbeatTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+        _watcherHeartbeatTimer.Tick += async (_, _) => await SendWatcherHeartbeatAsync();
+
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _refreshTimer.Tick += async (_, _) => await FocusAwareAutoRefreshTickAsync();
 
@@ -102,13 +122,13 @@ public partial class MainWindow : FluentWindow
             Dispatcher.Invoke(() =>
             {
                 _terminalView.ApplyTerminalAppearance(_prefs.TerminalTheme, _prefs.TerminalFontSize);
-                IconThemeToggle.Kind = mode == AppThemeMode.Dark ? "Sun" : "Moon";
+                SyncThemeToggleIcon(mode);
             });
 
         Loaded += async (_, _) =>
         {
             ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
-            IconThemeToggle.Kind = ThemeManager.Current == AppThemeMode.Dark ? "Sun" : "Moon";
+            SyncThemeToggleIcon(ThemeManager.Current);
             if (!_offlineDemoMode)
             {
                 _hotkeyService.Attach(this, () => GlobalHotkeyService.ToggleWindow(this), _telemetry.Logger);
@@ -120,8 +140,12 @@ public partial class MainWindow : FluentWindow
                     onQuickJumpRequested: () => Dispatcher.Invoke(() => { RestoreFromTray(); OpenQuickJump(); }),
                     onExitRequested: () => Dispatcher.Invoke(RequestExplicitExit),
                     logger: _telemetry.Logger);
+                _trayService.OpenAiCenterRequested += () => Dispatcher.Invoke(() => { RestoreFromTray(); SelectSection("ai"); });
+                _trayService.RevokeAllJitRequested += () => Dispatcher.Invoke(() => _ = RevokeAllJitAsync());
 
                 await BootstrapAsync();
+                _ = SendWatcherHeartbeatAsync();
+                _watcherHeartbeatTimer.Start();
                 _approvalTimer.Start();
                 _refreshTimer.Start();
                 _editTimer.Start();
@@ -132,9 +156,15 @@ public partial class MainWindow : FluentWindow
 
         Closed += (_, _) =>
         {
+            _watcherHeartbeatTimer.Stop();
             _approvalTimer.Stop();
             _refreshTimer.Stop();
             _editTimer.Stop();
+            try { _activeKbiDialog?.Close(); } catch { }
+            if (!_offlineDemoMode)
+            {
+                try { Task.Run(() => _policyService.UnregisterWatcherAsync(_watcherId)).Wait(TimeSpan.FromMilliseconds(600)); } catch { }
+            }
             _editWatcher.Dispose();
             _hotkeyService.Dispose();
             _powerService.Dispose();
@@ -143,9 +173,13 @@ public partial class MainWindow : FluentWindow
         };
     }
 
+    private void SyncThemeToggleIcon(AppThemeMode mode)
+    {
+        BtnThemeToggle.Icon = new SymbolIcon(mode == AppThemeMode.Dark ? SymbolRegular.WeatherSunny20 : SymbolRegular.WeatherMoon20);
+    }
+
     private void WireEvents()
     {
-        Sidebar.SectionSelected += SelectSection;
         Sidebar.HostSelected += id => OpenHostDetail(id, "overview");
         Sidebar.HostActivated += async h => await OpenDockedTerminalForHostAsync(h);
         Sidebar.TerminalSelected += OpenFullScreenTerminal;
@@ -156,10 +190,7 @@ public partial class MainWindow : FluentWindow
             if (_terminalView.GetSidebarEntries().Count == 0) _dockedTerminalOpen = false;
             UpdateShellState();
         };
-        Sidebar.ToggleSidebarRequested += () => SetSidebarOpen(!_prefs.SidebarOpen);
         Sidebar.BackToOverviewRequested += CloseHostDetail;
-        Sidebar.AiActivityRequested += () => SelectSection("ai");
-        Sidebar.DragWindowRequested += HandleTitlebarDrag;
 
         var hostMenuCallbacks = new HostMenuCallbacks
         {
@@ -185,7 +216,9 @@ public partial class MainWindow : FluentWindow
             EditHost = OpenHostForm,
             GetAllHosts = () => _hosts,
             MergeIntoHost = async (target, source) => await MergeHostsAsync(target, source),
-            DeleteHost = async h => await ConfirmDeleteHostAsync(h)
+            DeleteHost = async h => await ConfirmDeleteHostAsync(h),
+            EnrollKey = h => OpenEnrollKeyForHost(h.Id),
+            ChangeTier = (h, tier) => _ = QuickChangeHostTierAsync(h.Id, tier)
         };
         Sidebar.SetHostMenuCallbacks(hostMenuCallbacks);
         FleetView.SetHostMenuCallbacks(hostMenuCallbacks);
@@ -196,10 +229,21 @@ public partial class MainWindow : FluentWindow
         FleetView.HostSelected += id => OpenHostDetail(id, "overview");
         FleetView.FilesRequested += h => OpenHostDetail(h.Id, "files");
         FleetView.TerminalRequested += async h => await OpenDockedTerminalForHostAsync(h);
+        FleetView.AuthRequested += OpenAuthAssistant;
         FleetView.AddHostRequested += () => OpenHostForm(null);
         FleetView.ImportSshRequested += async () => await ImportSshConfigAsync();
         FleetView.ManageVaultRequested += () => SelectSection("vault");
         FleetView.MergeHostsRequested += async (primary, secondary) => await MergeHostsAsync(primary, secondary);
+        FleetView.MergeAllCandidatesRequested += () => _ = MergeAllCandidatesAsync();
+        FleetView.HostContainersRequested += hostId =>
+        {
+            var host = _hosts.FirstOrDefault(h => h.Id == hostId);
+            SelectSection("containers");
+            if (host is not null)
+                ContainersView.FilterByHost(host.Name, exitedOnly: true);
+        };
+        FleetView.HostEnrollKeyRequested += OpenEnrollKeyForHost;
+        FleetView.HostTierChangeRequested += (hostId, tier) => _ = QuickChangeHostTierAsync(hostId, tier);
 
         HostDetailView.AuthRequested += OpenAuthAssistant;
         HostDetailView.AuthResolvedRequested += async h => { await ReloadHostsAsync(); await ProbeSingleHostAsync(h.Id); };
@@ -213,11 +257,54 @@ public partial class MainWindow : FluentWindow
         HostDetailView.RemoveWorkspaceRequested += async (h, name) => await RemoveWorkspaceAsync(h, name);
         HostDetailView.ToastRequested += ShowToast;
         HostDetailView.LaunchWorkspaceTerminalRequested += async (h, dir) => await OpenDockedTerminalForHostAsync(h, dir);
+        HostDetailView.HostUpdated += updated =>
+        {
+            int idx = _hosts.FindIndex(h => h.Id == updated.Id);
+            if (idx >= 0) _hosts[idx] = updated;
+            SyncAllViews();
+            UpdateShellState();
+        };
+        HostDetailView.PolicyRulesChanged += () => _ = CommandsView.RefreshAsync();
+        HostDetailView.OpenTerminalCommandRequested += async (hostId, shellCmd) =>
+        {
+            var host = _hosts.FirstOrDefault(h => h.Id == hostId);
+            if (host is not null)
+                await OpenDockedTerminalForHostAsync(host, null, shellCmd, $"服务 · {host.Name}");
+        };
+        HostDetailView.LeftWidthChanged += w => { _prefs.DetailLeftWidth = w; SavePrefs(); };
+        HostDetailView.CloseServicesInspectorRequested += () =>
+        {
+            _servicesSplitOpen = false;
+            _prefs.DetailServicesSplitOpen = false;
+            SavePrefs();
+            UpdateShellState();
+        };
+        HostDetailView.AlertStateChanged += SyncDetailServicesButtonVisual;
+        SizeChanged += (_, _) => { if (_inspectingHostId is not null && _dockedTerminalOpen) UpdateShellState(); };
 
         _terminalView.ToastRequested += ShowToast;
         _terminalView.SessionsListChanged += UpdateShellState;
         _terminalView.ExpandFullScreenRequested += OpenFullScreenTerminal;
         _terminalView.CollapseDrawerRequested += () => { _dockedTerminalOpen = false; UpdateShellState(); };
+        _terminalView.QuickTierChangeRequested += (hostId, tier) => _ = QuickChangeHostTierAsync(hostId, tier);
+        _terminalView.OpenFilesRequested += hostId => OpenHostDetail(hostId, "files");
+        _terminalView.OpenDetailRequested += hostId => OpenHostDetail(hostId, "overview");
+        _terminalView.OpenContainerShellRequested += async (hostId, containerName) =>
+        {
+            var host = _hosts.FirstOrDefault(h => h.Id == hostId);
+            if (host is not null)
+                await OpenDockedTerminalForHostAsync(host, null, ContainersView.BuildDockerExecCommand(containerName), $"Docker · {containerName}");
+        };
+        _terminalView.SftpDrawerToggled += (hostId, isOpen) =>
+        {
+            if (!isOpen) return;
+            var host = _hosts.FirstOrDefault(h => h.Id == hostId) ?? CurrentInspectedHost ?? _hosts.FirstOrDefault();
+            if (host is not null)
+            {
+                _terminalSftpDrawerView.SetHost(host, _hosts);
+                if (!_offlineDemoMode) _ = _terminalSftpDrawerView.RefreshAsync();
+            }
+        };
 
         ContainersView.RefreshHostRequested += async () => await ProbeAllAsync();
         ContainersView.RefreshSingleHostRequested += async hostId => await ProbeSingleHostAsync(hostId);
@@ -234,15 +321,18 @@ public partial class MainWindow : FluentWindow
         AiCenterView.PendingCountChanged += count =>
         {
             _pendingApprovalCount = count;
-            _trayService.UpdateTooltip(count > 0 ? $"Portico — {count} 条待审批 AI 请求" : "Portico — SSH Control Plane");
+            SyncTrayCompanionStatus();
             UpdateShellState();
         };
         AiCenterView.NewPendingApprovalArrived += OnNewPendingApproval;
+        AiCenterView.OpenApprovalPopupRequested += rec => OpenApprovalPopupForRecord(rec, userInitiated: true);
+        AiCenterView.JitChanged += () => SyncTrayCompanionStatus();
         AiCenterView.TotalCallsChanged += _total => { _ = CommandsView.RefreshAsync(); };
 
         VaultView.ToastRequested += ShowToast;
         VaultView.OpenVaultDialogRequested += OpenVaultDialog;
         VaultView.VaultLockStateChanged += unlocked => { _vaultUnlocked = unlocked; UpdateShellState(); };
+        VaultView.HostsChanged += () => _ = ReloadHostsAsync();
 
         SettingsView.ToastRequested += ShowToast;
         SettingsView.OpenVaultRequested += OpenVaultDialog;
@@ -262,12 +352,7 @@ public partial class MainWindow : FluentWindow
     private void ApplyUiPreferencesToLayout()
     {
         SetSidebarOpen(_prefs.SidebarOpen, save: false);
-        SidebarCol.Width = new GridLength(Math.Clamp(_prefs.SidebarWidth, 176, 340));
-        bool listMode = string.Equals(_prefs.FleetLayout, "list", StringComparison.OrdinalIgnoreCase);
-        _suppressModeEvent = true;
-        BtnModeList.IsChecked = listMode;
-        BtnModeCard.IsChecked = !listMode;
-        _suppressModeEvent = false;
+        SyncDisplayModeButtons();
         FleetView.SetLayoutMode(_prefs.FleetLayout);
         _terminalView.ApplyTerminalAppearance(_prefs.TerminalTheme, _prefs.TerminalFontSize);
         _terminalView.ExternalTerminalPreference = _prefs.ExternalTerminal;
@@ -277,12 +362,8 @@ public partial class MainWindow : FluentWindow
     private void SetSidebarOpen(bool open, bool save = true)
     {
         _prefs.SidebarOpen = open;
-        SidebarCard.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        SidebarSplitter.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        SidebarCol.MinWidth = open ? 176 : 0;
-        SidebarCol.Width = open ? new GridLength(Math.Clamp(_prefs.SidebarWidth, 176, 340)) : new GridLength(0);
-        SplitterCol.Width = open ? new GridLength(7) : new GridLength(0);
-        WorkspaceCard.Margin = open ? new Thickness(0, 0, 8, 8) : new Thickness(8, 0, 8, 8);
+        RootNavigation.IsPaneOpen = open;
+        Sidebar.SetPaneExpanded(open);
         if (save) SavePrefs();
     }
 
@@ -317,7 +398,9 @@ public partial class MainWindow : FluentWindow
         string? dockerInspectText = null,
         List<PortForwardRuleStatusModel>? sampleTunnelRules = null,
         List<TunnelInfo>? sampleTunnels = null,
-        List<ListeningPort>? samplePorts = null)
+        List<ListeningPort>? samplePorts = null,
+        List<JitGrantModel>? sampleJitGrants = null,
+        HostServicesReport? sampleServices = null)
     {
         _hosts = hosts;
         _snapshots = snapshots;
@@ -332,16 +415,24 @@ public partial class MainWindow : FluentWindow
         if (active is not null)
         {
             FilesView.LoadFixture(active, "/srv/portico-prod", sampleFiles, sampleTransfers);
+            _terminalSftpDrawerView.LoadFixture(active, "/srv/portico-prod", sampleFiles, sampleTransfers);
             _terminalView.LoadQaFixture(active, _prefs.TerminalTheme);
+            _terminalView.UpdateHostTelemetry(hosts.ToDictionary(h => h.Id, h => h), snapshots, sampleTunnelRules);
             TunnelsView.SetHost(active);
             if (sampleTunnelRules is not null && sampleTunnels is not null && samplePorts is not null)
                 TunnelsView.LoadFixture(sampleTunnelRules, sampleTunnels, samplePorts);
+            if (sampleServices is not null)
+                HostDetailView.LoadQaServicesReport(active, sampleServices);
         }
+        HostDetailView.SetPolicyRules(samplePolicies);
         _fullScreenTerminalId = fullScreenTerminal ? _terminalView.ActiveSessionId : null;
         if (!string.IsNullOrWhiteSpace(dockerInspectText))
             ContainersView.LoadQaInspect("容器详情 · vllm-inference", dockerInspectText);
         CommandsView.LoadFixture(sampleCommands, samplePlaybooks, samplePolicies);
         AiCenterView.LoadFixture("guard_high_risk", sampleApprovals, sampleActivity);
+        if (sampleJitGrants is not null)
+            AiCenterView.SetJitGrants(sampleJitGrants);
+        VaultView.SetHosts(hosts);
         VaultView.LoadQaFixture();
         SettingsView.LoadQaFixture(_prefs, sampleLogs);
 

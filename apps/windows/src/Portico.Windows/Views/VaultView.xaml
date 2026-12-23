@@ -1,56 +1,69 @@
 <UserControl x:Class="Portico.Windows.Views.VaultView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:controls="clr-namespace:Portico.Windows.Controls"
-             Background="{DynamicResource WorkspaceBgBrush}">
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             Background="Transparent">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel MaxWidth="940" Margin="24,18,24,28">
-            <!-- Vault Status Hero Card (matches macOS VaultView) -->
-            <Border Style="{StaticResource CardBorder}" Padding="20,18" Margin="0,0,0,16">
+            <!-- Vault Status Hero Card -->
+            <ui:Card Padding="20,18" Margin="0,0,0,18"
+                     Background="{DynamicResource CardSurfaceBgBrush}"
+                     BorderBrush="{DynamicResource CardOutlineBrush}"
+                     BorderThickness="1"
+                     HorizontalContentAlignment="Stretch"
+                     VerticalContentAlignment="Stretch">
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Content="导出备份" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Click="OnExportBackupClick"/>
-                        <Button Content="恢复备份" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Click="OnImportBackupClick"/>
-                        <Button x:Name="BtnToggleLock" Content="手动锁定" Style="{StaticResource PrimaryButton}" Click="OnToggleLockClick"/>
+                        <ui:Button Content="导出备份" Appearance="Secondary" Padding="11,5.5" Margin="0,0,8,0" Click="OnExportBackupClick"/>
+                        <ui:Button Content="恢复备份" Appearance="Secondary" Padding="11,5.5" Margin="0,0,8,0" Click="OnImportBackupClick"/>
+                        <ui:Button x:Name="BtnToggleLock" Content="手动锁定" Appearance="Primary" Padding="12,5.5" Click="OnToggleLockClick"/>
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="42" Height="42" CornerRadius="11" Background="{DynamicResource SurfaceAltBgBrush}" Margin="0,0,14,0">
-                            <controls:CrispIcon x:Name="IconVaultState" Kind="LockOpen" IconSize="20"
-                                                Foreground="{DynamicResource SuccessBrush}"/>
+                        <Border x:Name="VaultStateBadge" Width="42" Height="42" CornerRadius="10"
+                                Background="{DynamicResource LatencyPillBgBrush}" Margin="0,0,14,0">
+                            <ui:SymbolIcon x:Name="IconVaultState" Symbol="LockOpen20" FontSize="20"
+                                           Foreground="{DynamicResource StatusOnlineBrush}"/>
                         </Border>
                         <StackPanel VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtVaultTitle" Text="本地加密密钥库已就绪" FontSize="14.5" FontWeight="SemiBold"
+                            <TextBlock x:Name="TxtVaultTitle" Text="本地加密密钥库已就绪"
+                                       FontFamily="{StaticResource DisplayFont}" FontSize="15" FontWeight="SemiBold"
+                                       Typography.NumeralAlignment="Tabular"
                                        Foreground="{DynamicResource TextPrimaryBrush}"/>
                             <TextBlock Text="Argon2id + XChaCha20-Poly1305 · Windows DPAPI (CurrentUser) · 私钥仅驻留内存"
-                                       FontSize="11" FontFamily="{StaticResource MonoFont}"
-                                       Foreground="{DynamicResource TextMutedBrush}" Margin="0,3,0,0"/>
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0"/>
                         </StackPanel>
                     </StackPanel>
                 </DockPanel>
-            </Border>
+            </ui:Card>
 
-            <!-- Managed Secrets List Card -->
-            <Border Style="{StaticResource CardBorder}" Padding="0">
-                <StackPanel>
-                    <DockPanel Margin="20,14,20,14">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                            <Button Content="+ 新增凭据" Style="{StaticResource PrimaryButton}" Padding="10,5" FontSize="11.5"
-                                    Margin="0,0,8,0" Click="OnAddSecretClick"/>
-                            <Button Content="高级管理弹窗" Style="{StaticResource SecondaryButton}" Padding="10,5" FontSize="11.5"
-                                    Margin="0,0,8,0" Click="OnOpenVaultDialogClick"/>
-                            <Button Content="刷新列表" Style="{StaticResource SecondaryButton}" Padding="10,5" FontSize="11.5"
-                                    Click="OnRefreshClick"/>
-                        </StackPanel>
-                        <TextBlock Text="已托管密钥（Named Pipe 按主机隔离 SSH Agent 注入）" FontSize="12.5" FontWeight="Medium"
-                                   Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
-                    </DockPanel>
-
-                    <Border Height="1" Background="{DynamicResource BorderSubtleBrush}"/>
-
-                    <StackPanel x:Name="SecretsPanel"/>
+            <!-- Managed Secrets Header Toolbar (directly on canvas) -->
+            <DockPanel Margin="2,0,2,10">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ui:Button Content="从 1Password 导入" Appearance="Secondary" Icon="{ui:SymbolIcon KeyMultiple20}"
+                               Padding="10,4.5" FontSize="12" Margin="0,0,8,0" Click="OnImportOnePasswordClick"/>
+                    <ui:Button Content="新增凭据" Appearance="Primary" Icon="{ui:SymbolIcon Add20}"
+                               Padding="11,4.5" FontSize="12" Margin="0,0,8,0" Click="OnAddSecretClick"/>
+                    <ui:Button Content="高级管理弹窗" Appearance="Secondary"
+                               Padding="10,4.5" FontSize="12" Margin="0,0,8,0" Click="OnOpenVaultDialogClick"/>
+                    <ui:Button Content="刷新列表" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowClockwise20}"
+                               Padding="10,4.5" FontSize="12" Click="OnRefreshClick"/>
                 </StackPanel>
-            </Border>
+                <TextBlock Text="已托管密钥（Named Pipe 按主机隔离 SSH Agent 注入）"
+                           FontFamily="{StaticResource DisplayFont}" FontSize="13.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+            </DockPanel>
+
+            <!-- Unified Secrets List Card (flat hairline rows, zero nested boxes) -->
+            <ui:Card Padding="0"
+                     Background="{DynamicResource CardSurfaceBgBrush}"
+                     BorderBrush="{DynamicResource CardOutlineBrush}"
+                     BorderThickness="1"
+                     HorizontalContentAlignment="Stretch"
+                     VerticalContentAlignment="Stretch">
+                <StackPanel x:Name="SecretsPanel"/>
+            </ui:Card>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

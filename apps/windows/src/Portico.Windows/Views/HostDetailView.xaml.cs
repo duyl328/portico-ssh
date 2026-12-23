@@ -1,26 +1,42 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
-using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
+using UiButton = Wpf.Ui.Controls.Button;
+using ControlAppearance = Wpf.Ui.Controls.ControlAppearance;
+using SymbolRegular = Wpf.Ui.Controls.SymbolRegular;
 
 namespace Portico.Windows.Views;
 
 public partial class HostDetailView : UserControl
 {
     private DaemonClient? _client;
+    private SecurityPolicyService? _policyService;
     private HostItem? _host;
+    private HostSnapshot? _lastSnap;
     private string? _lastHostId;
     private List<HostItem> _allHosts = new();
+    private IReadOnlyList<PolicyRuleItem>? _policyRules;
     private FingerprintMismatchInfo? _mismatch;
     private HostItem? _matchedSibling;
     private bool _specsExpanded;
+    private bool _servicesSplitRequested = true;
+    private bool _forceSingleColumn;
+    private bool _servicesSplitActive;
+    private double _preferredLeftWidth = 390.0;
     private readonly Dictionary<string, HostServicesReport> _servicesCache = new();
     private readonly HashSet<string> _servicesLoading = new();
     private readonly Dictionary<string, string> _servicesErrors = new();
+
+    public bool IsServicesSplitEffective => _servicesSplitActive;
+    public bool HasServiceOrContainerAlert =>
+        (_host is not null && _servicesCache.TryGetValue(_host.Id, out var r) &&
+         (r.Summary.Failed > 0 || r.Summary.Starting > 0 || r.Summary.AutoStartInactive > 0)) ||
+        (_lastSnap?.Containers.Any(c => !string.Equals(c.State, "running", StringComparison.OrdinalIgnoreCase)) ?? false);
 
     public event Action<HostItem>? AuthRequested;
     public event Action<HostItem>? AuthResolvedRequested;
@@ -33,19 +49,168 @@ public partial class HostDetailView : UserControl
     public event Action<HostItem, string, string>? AddWorkspaceRequested;
     public event Action<HostItem, string>? RemoveWorkspaceRequested;
     public event Action<HostItem, string>? LaunchWorkspaceTerminalRequested;
+    public event Action<HostItem>? HostUpdated;
+    public event Action? PolicyRulesChanged;
+    public event Action<string, string>? OpenTerminalCommandRequested;
+    public event Action<double>? LeftWidthChanged;
+    public event Action? CloseServicesInspectorRequested;
+    public event Action? AlertStateChanged;
     public event Action<string>? ToastRequested;
 
     public HostDetailView()
     {
         InitializeComponent();
+
+        SecurityPolicySection.HostUpdated += updated => HostUpdated?.Invoke(updated);
+        SecurityPolicySection.PolicyRulesChanged += () => PolicyRulesChanged?.Invoke();
+        SecurityPolicySection.StatusMessage += msg => ToastRequested?.Invoke(msg);
+
+        ServicesSection.RefreshRequested += () => { if (_host is not null) _ = FetchHostServicesAsync(_host, silent: false); };
+        ServicesSection.OpenTerminalCommandRequested += (hostId, cmd) => OpenTerminalCommandRequested?.Invoke(hostId, cmd);
+        ServicesSection.StatusMessage += msg => ToastRequested?.Invoke(msg);
+
+        SizeChanged += (_, _) => ApplyResponsiveSplitLayout(animate: false);
     }
 
-    public void Attach(DaemonClient client) => _client = client;
+    public void SetSplitInspectorState(bool open, double leftWidth, bool forceSingleColumn = false, bool animate = true)
+    {
+        _servicesSplitRequested = open;
+        _preferredLeftWidth = Math.Clamp(leftWidth, 300.0, 540.0);
+        _forceSingleColumn = forceSingleColumn;
+        ApplyResponsiveSplitLayout(animate);
+    }
+
+    private void ApplyResponsiveSplitLayout(bool animate)
+    {
+        double width = ActualWidth > 0 ? ActualWidth : 1040;
+        bool shouldSplit = _servicesSplitRequested && !_forceSingleColumn && width >= 680;
+        bool compactLeft = shouldSplit || _forceSingleColumn || width < 720;
+
+        bool changed = shouldSplit != _servicesSplitActive;
+        _servicesSplitActive = shouldSplit;
+
+        if (shouldSplit)
+        {
+            double maxLeft = Math.Clamp(width - 360, 280, 480);
+            double targetLeft = Math.Clamp(_preferredLeftWidth, 280, maxLeft);
+            LeftDetailColumn.Width = new GridLength(targetLeft, GridUnitType.Pixel);
+            LeftDetailColumn.MinWidth = 280;
+            LeftDetailColumn.MaxWidth = maxLeft;
+            DetailSplitterColumn.Width = new GridLength(9, GridUnitType.Pixel);
+            RightInspectorColumn.Width = new GridLength(1, GridUnitType.Star);
+            DetailSplitGrip.Visibility = Visibility.Visible;
+            RightInspectorPane.Visibility = Visibility.Visible;
+            RootPanel.MaxWidth = double.PositiveInfinity;
+            RootPanel.Margin = new Thickness(14, 14, 12, 24);
+
+            if (InlineServicesHost.Content == ServicesSection)
+            {
+                InlineServicesHost.Content = null;
+                RightServicesHost.Content = ServicesSection;
+            }
+            InlineServicesHost.Visibility = Visibility.Collapsed;
+
+            if (changed && animate)
+                Controls.ViewTransitionHelper.AnimateDrawerSlideIn(RightInspectorPane, 16, 185);
+        }
+        else
+        {
+            LeftDetailColumn.MinWidth = 0;
+            LeftDetailColumn.MaxWidth = double.PositiveInfinity;
+            LeftDetailColumn.Width = new GridLength(1, GridUnitType.Star);
+            DetailSplitterColumn.Width = new GridLength(0, GridUnitType.Pixel);
+            RightInspectorColumn.Width = new GridLength(0, GridUnitType.Pixel);
+            DetailSplitGrip.Visibility = Visibility.Collapsed;
+            RightInspectorPane.Visibility = Visibility.Collapsed;
+            RootPanel.MaxWidth = _forceSingleColumn ? double.PositiveInfinity : 960;
+            RootPanel.Margin = _forceSingleColumn ? new Thickness(14, 14, 12, 24) : new Thickness(20, 16, 20, 28);
+
+            if (RightServicesHost.Content == ServicesSection)
+            {
+                RightServicesHost.Content = null;
+                InlineServicesHost.Content = ServicesSection;
+            }
+            InlineServicesHost.Visibility = Visibility.Visible;
+        }
+
+        // Adapt telemetry rings & lower cards to column width (no cramping in left split column!)
+        TelemetryRingsGrid.Columns = compactLeft ? 1 : 3;
+        CardComputeRing.Margin = compactLeft ? new Thickness(0, 0, 0, 10) : new Thickness(0, 0, 12, 0);
+        CardMemoryRing.Margin = compactLeft ? new Thickness(0, 0, 0, 10) : new Thickness(0, 0, 12, 0);
+
+        if (compactLeft)
+        {
+            LowerGapCol.Width = new GridLength(0);
+            LowerRightCol.Width = new GridLength(0);
+            Grid.SetRow(EndpointsCard, 1);
+            Grid.SetColumn(EndpointsCard, 0);
+            EndpointsCard.Margin = new Thickness(0, 12, 0, 0);
+        }
+        else
+        {
+            LowerGapCol.Width = new GridLength(14);
+            LowerRightCol.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(EndpointsCard, 0);
+            Grid.SetColumn(EndpointsCard, 2);
+            EndpointsCard.Margin = new Thickness(0);
+        }
+    }
+
+    private void OnDetailSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (!_servicesSplitActive) return;
+        _preferredLeftWidth = Math.Clamp(LeftDetailColumn.ActualWidth, 300.0, 540.0);
+        LeftWidthChanged?.Invoke(_preferredLeftWidth);
+    }
+
+    private void OnDetailSplitterDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (!_servicesSplitActive) return;
+        _preferredLeftWidth = 390.0;
+        ApplyResponsiveSplitLayout(animate: false);
+        LeftWidthChanged?.Invoke(_preferredLeftWidth);
+        ToastRequested?.Invoke("已恢复详情页默认左右栏宽度");
+    }
+
+    private void OnCloseRightInspectorClick(object sender, RoutedEventArgs e)
+        => CloseServicesInspectorRequested?.Invoke();
+
+    private void OnRightInspectorTabChanged(object sender, RoutedEventArgs e)
+    {
+        if (RightServicesHost is null || RightContainersHost is null) return;
+        bool showContainers = RightTabContainers.IsChecked == true;
+        RightServicesHost.Visibility = showContainers ? Visibility.Collapsed : Visibility.Visible;
+        RightContainersHost.Visibility = showContainers ? Visibility.Visible : Visibility.Collapsed;
+        Controls.ViewTransitionHelper.AnimatePageEnter(showContainers ? RightContainersHost : RightServicesHost, 5, 140);
+    }
+
+    public void Attach(DaemonClient client)
+    {
+        _client = client;
+        _policyService = new SecurityPolicyService(client);
+        SecurityPolicySection.Initialize(_policyService);
+        ServicesSection.Initialize(_policyService);
+    }
+
+    public void SetPolicyRules(IReadOnlyList<PolicyRuleItem> rules)
+    {
+        _policyRules = rules;
+        if (_host is not null)
+            SecurityPolicySection.SetHost(_host, _policyRules);
+    }
+
+    public void LoadQaServicesReport(HostItem host, HostServicesReport report)
+    {
+        _servicesCache[host.Id] = report;
+        ServicesSection.SetHost(host);
+        ServicesSection.SetReport(report, null, false);
+    }
 
     public void UpdateHost(HostItem? host, HostSnapshot? snap, List<HostItem>? allHosts = null)
     {
         bool switchedHost = host is not null && !string.Equals(_lastHostId, host.Id, StringComparison.OrdinalIgnoreCase);
         _host = host;
+        _lastSnap = snap;
         _lastHostId = host?.Id;
         if (allHosts is not null) _allHosts = allHosts;
         if (host is null) return;
@@ -63,10 +228,82 @@ public partial class HostDetailView : UserControl
         RenderDisks(snap);
         RenderProfileAndWorkspaces(host);
         RenderEndpoints(host, snap);
-        RenderServices(host, snap);
+        RenderRightContainers(host, snap);
+        SecurityPolicySection.SetHost(host, _policyRules);
+        ServicesSection.SetHost(host);
+        SyncServicesSection(host);
+        ApplyResponsiveSplitLayout(animate: false);
+        AlertStateChanged?.Invoke();
         if (snap?.Reachable == true && !_servicesCache.ContainsKey(host.Id) && !_servicesLoading.Contains(host.Id))
-        {
             _ = FetchHostServicesAsync(host, silent: true);
+    }
+
+    private void RenderRightContainers(HostItem host, HostSnapshot? snap)
+    {
+        if (RightContainersPanel is null) return;
+        RightContainersPanel.Children.Clear();
+
+        var containers = snap?.Containers ?? [];
+        int running = containers.Count(c => string.Equals(c.State, "running", StringComparison.OrdinalIgnoreCase));
+        int exited = containers.Count - running;
+        TxtRightTabContainers.Text = containers.Count > 0 ? $"Docker 容器 ({containers.Count})" : "Docker 容器";
+        TxtRightContainersSummary.Text = containers.Count > 0
+            ? $"共 {containers.Count} 个容器 · 运行中 {running}{(exited > 0 ? $" · 已停止 {exited}" : "")}"
+            : (!string.IsNullOrWhiteSpace(snap?.DockerError) ? $"Docker 提示：{snap!.DockerError}" : "此主机当前未检测到 Docker 容器");
+
+        if (containers.Count == 0)
+            return;
+
+        foreach (var c in containers)
+        {
+            bool isRunning = string.Equals(c.State, "running", StringComparison.OrdinalIgnoreCase);
+            var card = new Wpf.Ui.Controls.Card
+            {
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 8),
+                BorderThickness = new Thickness(1),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch
+            };
+            card.SetResourceReference(Control.BackgroundProperty, "CardSurfaceBgBrush");
+            card.SetResourceReference(Control.BorderBrushProperty, "CardOutlineBrush");
+
+            var dock = new DockPanel();
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (isRunning)
+            {
+                var btnShell = MakeActionBtn("Shell", ControlAppearance.Secondary, new Thickness(0, 0, 6, 0));
+                btnShell.Click += (_, _) => OpenTerminalCommandRequested?.Invoke(host.Id, ContainersView.BuildDockerExecCommand(c.Name));
+                actions.Children.Add(btnShell);
+            }
+            var btnLogs = MakeActionBtn("日志", ControlAppearance.Secondary);
+            btnLogs.Click += (_, _) => OpenTerminalCommandRequested?.Invoke(host.Id, ContainersView.BuildDockerLogsCommand(c.Name));
+            actions.Children.Add(btnLogs);
+            DockPanel.SetDock(actions, Dock.Right);
+            dock.Children.Add(actions);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var dot = new Ellipse { Width = 6.5, Height = 6.5, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
+            dot.SetResourceReference(Shape.FillProperty, isRunning ? "StatusOnlineBrush" : "ActionAmberBrush");
+            titleRow.Children.Add(dot);
+
+            var nameTxt = MakeText(c.Name, 12.5, "TextPrimaryBrush", FontWeights.SemiBold);
+            nameTxt.TextTrimming = TextTrimming.CharacterEllipsis;
+            titleRow.Children.Add(nameTxt);
+            info.Children.Add(titleRow);
+
+            var subParts = new List<string> { c.Image };
+            if (!string.IsNullOrWhiteSpace(c.Status)) subParts.Add(c.Status);
+            if (c.CpuPercent is not null) subParts.Add($"CPU {c.CpuPercent:F1}%");
+            if (!string.IsNullOrWhiteSpace(c.EffectiveMemoryDisplay)) subParts.Add(c.EffectiveMemoryDisplay!);
+            var subTxt = MakeText(string.Join(" · ", subParts), 11, "TextSecondaryBrush", tabular: true);
+            subTxt.TextTrimming = TextTrimming.CharacterEllipsis;
+            subTxt.Margin = new Thickness(13.5, 2, 0, 0);
+            info.Children.Add(subTxt);
+
+            dock.Children.Add(info);
+            card.Content = dock;
+            RightContainersPanel.Children.Add(card);
         }
     }
 
@@ -81,7 +318,7 @@ public partial class HostDetailView : UserControl
             AuthGuidanceCard.Visibility = Visibility.Visible;
 
             string target = $"{host.Username}@{DisplayFormatters.PrimaryEndpointLabel(host)}";
-            IconGuidance.Kind = g.VaultLocked ? "Lock" : "Key";
+            IconGuidance.Symbol = g.VaultLocked ? SymbolRegular.LockClosed20 : SymbolRegular.Key20;
             TxtGuidanceTitle.Text = g.VaultLocked ? "密钥库已锁定，解锁后可自动连接" : $"需要验证身份 · {target}";
             TxtGuidanceSummary.Text = DisplayFormatters.FormatAuthGuidanceSummary(g);
             BtnGuidanceUnlockVault.Visibility = g.VaultLocked ? Visibility.Visible : Visibility.Collapsed;
@@ -124,15 +361,8 @@ public partial class HostDetailView : UserControl
         else
         {
             FingerprintCard.Visibility = Visibility.Collapsed;
-            if (!string.IsNullOrWhiteSpace(snap?.Error))
-            {
-                ErrorBanner.Visibility = Visibility.Visible;
-                TxtError.Text = snap.Error;
-            }
-            else
-            {
-                ErrorBanner.Visibility = Visibility.Collapsed;
-            }
+            ErrorBanner.Visibility = !string.IsNullOrWhiteSpace(snap?.Error) ? Visibility.Visible : Visibility.Collapsed;
+            TxtError.Text = snap?.Error ?? "";
         }
     }
 
@@ -153,7 +383,7 @@ public partial class HostDetailView : UserControl
         TxtSpecSummary.Text = _specsExpanded ? "" : string.Join(" · ", chips);
         TxtSpecUptime.Text = sys?.UptimeSecs is not null ? $"已运行 {DisplayFormatters.FormatUptime(sys.UptimeSecs)}" : "";
         SpecsExpandedBody.Visibility = _specsExpanded ? Visibility.Visible : Visibility.Collapsed;
-        IconSpecChevron.Kind = _specsExpanded ? "ChevronDown" : "ChevronRight";
+        IconSpecChevron.Symbol = _specsExpanded ? SymbolRegular.ChevronDown20 : SymbolRegular.ChevronRight20;
         TxtSpecToggleLabel.Text = _specsExpanded ? "收起" : "展开";
 
         SpecsRowsPanel.Children.Clear();
@@ -176,26 +406,23 @@ public partial class HostDetailView : UserControl
             AddCopyableSpecRow("显卡", gpuDesc);
         }
         if (memTotal is > 0)
-            AddCopyableSpecRow("物理内存", DisplayFormatters.FormatBytes(memTotal.Value), mono: true);
+            AddCopyableSpecRow("物理内存", DisplayFormatters.FormatBytes(memTotal.Value), tabular: true);
     }
 
-    private void AddCopyableSpecRow(string label, string value, bool mono = false)
+    private void AddCopyableSpecRow(string label, string value, bool tabular = false)
     {
         var row = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(6, 5, 6, 5), Cursor = Cursors.Hand, Background = Brushes.Transparent };
         var dp = new DockPanel();
-        var lbl = new System.Windows.Controls.TextBlock { Text = label, Width = 68, FontSize = 12, Foreground = (Brush)FindResource("TextMutedBrush") };
+        var lbl = MakeText(label, 12, "TextSecondaryBrush");
+        lbl.Width = 68;
         DockPanel.SetDock(lbl, Dock.Left);
         dp.Children.Add(lbl);
-        dp.Children.Add(new System.Windows.Controls.TextBlock
-        {
-            Text = value,
-            FontSize = 12,
-            FontFamily = (FontFamily)FindResource(mono ? "MonoFont" : "UiFont"),
-            Foreground = (Brush)FindResource("TextPrimaryBrush"),
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
+
+        var val = MakeText(value, 12, "TextPrimaryBrush", tabular: tabular);
+        val.TextTrimming = TextTrimming.CharacterEllipsis;
+        dp.Children.Add(val);
         row.Child = dp;
-        row.MouseEnter += (_, _) => row.Background = (Brush)FindResource("NavHoverBrush");
+        row.MouseEnter += (_, _) => row.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
         row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
         row.MouseLeftButtonDown += (_, _) =>
         {
@@ -215,16 +442,16 @@ public partial class HostDetailView : UserControl
         TxtComputeTitle.Text = gpu is not null ? "CPU / GPU" : "CPU 负载";
         ComputeLegendPanel.Children.Clear();
         ComputeLegendPanel.Children.Add(BuildLegendLine(
-            cpuR.HasValue ? UsageBrush(cpuR.Value, false) : (Brush)FindResource("RingTrackBrush"),
+            cpuR.HasValue ? UsageBrushKey(cpuR.Value, false) : "RingTrackBrush",
             snap?.CpuPercent is not null
                 ? $"CPU {snap.CpuPercent:F1}%{(snap.System?.CpuCores is not null ? $" · {snap.System.CpuCores}核" : "")}"
-                : "CPU -"));
+                : "CPU —"));
         if (gpu is not null)
         {
-            string util = gpu.UtilizationPercent is not null ? $"{gpu.UtilizationPercent:F0}%" : "-";
+            string util = gpu.UtilizationPercent is not null ? $"{gpu.UtilizationPercent:F0}%" : "—";
             string temp = gpu.TemperatureC is not null ? $" · {gpu.TemperatureC:F0}°C" : "";
             ComputeLegendPanel.Children.Add(BuildLegendLine(
-                UsageBrush(gpuR ?? 0, isSecondary: true), $"GPU {util}{temp}"));
+                UsageBrushKey(gpuR ?? 0, isSecondary: true), $"GPU {util}{temp}"));
         }
 
         double? ramR = snap?.Memory is { TotalBytes: > 0 } m ? (double)m.UsedBytes / m.TotalBytes : null;
@@ -236,14 +463,14 @@ public partial class HostDetailView : UserControl
         TxtMemoryTitle.Text = vramR.HasValue ? "内存 / 显存" : "内存";
         MemoryLegendPanel.Children.Clear();
         MemoryLegendPanel.Children.Add(BuildLegendLine(
-            ramR.HasValue ? UsageBrush(ramR.Value, false) : (Brush)FindResource("RingTrackBrush"),
+            ramR.HasValue ? UsageBrushKey(ramR.Value, false) : "RingTrackBrush",
             snap?.Memory is not null
                 ? $"内存 {DisplayFormatters.FormatBytes(snap.Memory.UsedBytes)} / {DisplayFormatters.FormatBytes(snap.Memory.TotalBytes)}"
-                : "内存 -"));
+                : "内存 —"));
         if (gpu is { MemoryUsedMb: not null, MemoryTotalMb: > 0 } && vramR.HasValue)
         {
             MemoryLegendPanel.Children.Add(BuildLegendLine(
-                UsageBrush(vramR.Value, isSecondary: true),
+                UsageBrushKey(vramR.Value, isSecondary: true),
                 $"显存 {gpu.MemoryUsedMb.Value / 1024.0:F1}G / {gpu.MemoryTotalMb.Value / 1024.0:F1}G"));
         }
 
@@ -257,15 +484,14 @@ public partial class HostDetailView : UserControl
         StorageLegendPanel.Children.Clear();
         if (totalDisk > 0 && diskR.HasValue)
         {
-            StorageLegendPanel.Children.Add(BuildLegendLine(DiskBrush(diskR.Value), $"已用 {DisplayFormatters.FormatBytes(usedDisk)} / {DisplayFormatters.FormatBytes(totalDisk)}"));
-            StorageLegendPanel.Children.Add(BuildLegendLine((Brush)FindResource("RingTrackBrush"), $"可用 {DisplayFormatters.FormatBytes(freeDisk)}"));
+            StorageLegendPanel.Children.Add(BuildLegendLine(DiskBrushKey(diskR.Value), $"已用 {DisplayFormatters.FormatBytes(usedDisk)} / {DisplayFormatters.FormatBytes(totalDisk)}"));
+            StorageLegendPanel.Children.Add(BuildLegendLine("RingTrackBrush", $"可用 {DisplayFormatters.FormatBytes(freeDisk)}"));
         }
         else
         {
-            StorageLegendPanel.Children.Add(BuildLegendLine((Brush)FindResource("RingTrackBrush"), "磁盘 -"));
+            StorageLegendPanel.Children.Add(BuildLegendLine("RingTrackBrush", "磁盘 —"));
         }
 
-        // Multi-GPU breakdown when >= 2 GPUs are present
         MultiGpuPanel.Children.Clear();
         if (snap?.Gpus is { Count: >= 2 } multiGpus)
         {
@@ -273,30 +499,23 @@ public partial class HostDetailView : UserControl
             TxtMultiGpuHeader.Text = $"多卡 GPU 明细（{multiGpus.Count} 张）";
             for (int gi = 0; gi < multiGpus.Count; gi++)
             {
+                if (gi > 0) MultiGpuPanel.Children.Add(MakeDivider());
                 var g = multiGpus[gi];
                 double? gVram = (g.MemoryUsedMb is not null && g.MemoryTotalMb is > 0)
                     ? (double)g.MemoryUsedMb.Value / g.MemoryTotalMb.Value
                     : null;
-                var row = new DockPanel { Margin = new Thickness(0, 0, 0, gi == multiGpus.Count - 1 ? 0 : 8) };
-                var metrics = new TextBlock
-                {
-                    Text = $"利用 {(g.UtilizationPercent is not null ? $"{g.UtilizationPercent:F0}%" : "-")} · 显存 {(gVram.HasValue ? $"{g.MemoryUsedMb / 1024.0:F1}/{g.MemoryTotalMb / 1024.0:F1}G" : "-")} · 温度 {(g.TemperatureC is not null ? $"{g.TemperatureC:F0}°C" : "-")}",
-                    FontFamily = (FontFamily)FindResource("MonoFont"),
-                    FontSize = 11.5,
-                    Foreground = (Brush)FindResource("TextSecondaryBrush"),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
+                var row = new DockPanel { Margin = new Thickness(0, 7, 0, 7) };
+                var metrics = MakeText(
+                    $"利用 {(g.UtilizationPercent is not null ? $"{g.UtilizationPercent:F0}%" : "—")} · 显存 {(gVram.HasValue ? $"{g.MemoryUsedMb / 1024.0:F1}/{g.MemoryTotalMb / 1024.0:F1}G" : "—")} · 温度 {(g.TemperatureC is not null ? $"{g.TemperatureC:F0}°C" : "—")}",
+                    12, "TextSecondaryBrush", tabular: true);
+                metrics.VerticalAlignment = VerticalAlignment.Center;
                 DockPanel.SetDock(metrics, Dock.Right);
                 row.Children.Add(metrics);
-                row.Children.Add(new TextBlock
-                {
-                    Text = $"GPU #{gi} · {g.Name}",
-                    FontSize = 12,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = (Brush)FindResource("TextPrimaryBrush"),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
+
+                var name = MakeText($"GPU #{gi} · {g.Name}", 12.5, "TextPrimaryBrush", FontWeights.SemiBold);
+                name.VerticalAlignment = VerticalAlignment.Center;
+                name.TextTrimming = TextTrimming.CharacterEllipsis;
+                row.Children.Add(name);
                 MultiGpuPanel.Children.Add(row);
             }
         }
@@ -305,7 +524,6 @@ public partial class HostDetailView : UserControl
             MultiGpuSection.Visibility = Visibility.Collapsed;
         }
 
-        // Live Network Bandwidth Strip (matches macOS HostTelemetrySection)
         if (snap?.Network is not null)
         {
             TelemetryNetStrip.Visibility = Visibility.Visible;
@@ -319,18 +537,16 @@ public partial class HostDetailView : UserControl
         }
     }
 
-    private StackPanel BuildLegendLine(Brush dotBrush, string text)
+    private StackPanel BuildLegendLine(string dotBrushKey, string text)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 3) };
-        sp.Children.Add(new Ellipse { Width = 6, Height = 6, Fill = dotBrush, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
-        sp.Children.Add(new System.Windows.Controls.TextBlock
-        {
-            Text = text,
-            FontSize = 12,
-            FontFamily = (FontFamily)FindResource("MonoFont"),
-            Foreground = (Brush)FindResource("TextSecondaryBrush"),
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
+        var dot = new Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+        dot.SetResourceReference(Shape.FillProperty, dotBrushKey);
+        sp.Children.Add(dot);
+
+        var tb = MakeText(text, 12, "TextBodyBrush", tabular: true);
+        tb.TextTrimming = TextTrimming.CharacterEllipsis;
+        sp.Children.Add(tb);
         return sp;
     }
 
@@ -346,37 +562,32 @@ public partial class HostDetailView : UserControl
         DisksSection.Visibility = Visibility.Visible;
         TxtDisksHeader.Text = $"磁盘与外置存储（{disks.Count}）";
 
-        foreach (var d in disks)
+        for (int i = 0; i < disks.Count; i++)
         {
+            var d = disks[i];
             ulong free = d.TotalBytes > d.UsedBytes ? d.TotalBytes - d.UsedBytes : 0UL;
             double ratio = d.Percent / 100.0;
-            var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
-            var top = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-            var right = new System.Windows.Controls.TextBlock
-            {
-                Text = $"{DisplayFormatters.FormatBytes(d.UsedBytes)} / {DisplayFormatters.FormatBytes(d.TotalBytes)} · 可用 {DisplayFormatters.FormatBytes(free)} ({d.Percent:F0}%)",
-                FontSize = 11.5,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                Foreground = (Brush)FindResource("TextSecondaryBrush")
-            };
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 0, i == disks.Count - 1 ? 0 : 12) };
+            var top = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+            var right = MakeText(
+                $"{DisplayFormatters.FormatBytes(d.UsedBytes)} / {DisplayFormatters.FormatBytes(d.TotalBytes)} · 可用 {DisplayFormatters.FormatBytes(free)} ({d.Percent:F0}%)",
+                11.5, d.Percent >= 90 ? "BadgeWarnFgBrush" : "TextSecondaryBrush", tabular: true);
             DockPanel.SetDock(right, Dock.Right);
             top.Children.Add(right);
-            top.Children.Add(new System.Windows.Controls.TextBlock
-            {
-                Text = d.Mount,
-                FontSize = 12,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                FontWeight = FontWeights.Medium,
-                Foreground = (Brush)FindResource("TextPrimaryBrush")
-            });
+
+            var mount = MakeText(d.Mount, 12, "TextPrimaryBrush", FontWeights.Medium, mono: true);
+            top.Children.Add(mount);
             sp.Children.Add(top);
-            sp.Children.Add(new ProgressBar
+
+            var bar = new ProgressBar
             {
                 Style = (Style)FindResource("ModernProgressBar"),
-                Foreground = DiskBrush(ratio),
                 Maximum = 100,
                 Value = Math.Clamp(d.Percent, 0, 100)
-            });
+            };
+            bar.SetResourceReference(ProgressBar.BackgroundProperty, "RingTrackBrush");
+            bar.SetResourceReference(ProgressBar.ForegroundProperty, DiskBrushKey(ratio));
+            sp.Children.Add(bar);
             DisksPanel.Children.Add(sp);
         }
     }
@@ -384,57 +595,49 @@ public partial class HostDetailView : UserControl
     private void RenderProfileAndWorkspaces(HostItem host)
     {
         ProfilePanel.Children.Clear();
-        if (!string.IsNullOrWhiteSpace(host.ProxyJump))
-            AddKeyValue(ProfilePanel, "跳板机", host.ProxyJump, mono: true);
+        if (!string.IsNullOrWhiteSpace(host.ProxyJump)) AddKeyValue(ProfilePanel, "跳板机", host.ProxyJump, mono: true);
         if (!string.IsNullOrWhiteSpace(host.Profile.Hardware)) AddKeyValue(ProfilePanel, "硬件", host.Profile.Hardware);
         if (!string.IsNullOrWhiteSpace(host.Profile.Purpose)) AddKeyValue(ProfilePanel, "用途", host.Profile.Purpose);
         if (!string.IsNullOrWhiteSpace(host.Profile.WorkDir)) AddKeyValue(ProfilePanel, "工作目录", host.Profile.WorkDir, mono: true);
         if (!string.IsNullOrWhiteSpace(host.Profile.Notes)) AddKeyValue(ProfilePanel, "备注", host.Profile.Notes);
         if (ProfilePanel.Children.Count == 0)
         {
-            ProfilePanel.Children.Add(new System.Windows.Controls.TextBlock
-            {
-                Text = "点击顶部「编辑」可补充硬件型号、工作目录与安全禁忌，AI 接入时会自动读取这些上下文。",
-                FontSize = 12,
-                Foreground = (Brush)FindResource("TextMutedBrush"),
-                TextWrapping = TextWrapping.Wrap
-            });
+            var hint = MakeText("点击顶部「编辑」可补充硬件型号、工作目录与安全禁忌，AI 接入时会自动读取这些上下文。", 12, "TextTertiaryBrush");
+            hint.TextWrapping = TextWrapping.Wrap;
+            ProfilePanel.Children.Add(hint);
         }
 
         WorkspacesPanel.Children.Clear();
         foreach (var c in host.Profile.Cautions)
         {
-            WorkspacesPanel.Children.Add(new Border
-            {
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 7, 10, 7),
-                Margin = new Thickness(0, 4, 0, 6),
-                Background = (Brush)FindResource("WarningSoftBrush"),
-                Child = new System.Windows.Controls.TextBlock
-                {
-                    Text = $"⚠ {c}",
-                    FontSize = 11.5,
-                    Foreground = (Brush)FindResource("WarningBrush"),
-                    TextWrapping = TextWrapping.Wrap
-                }
-            });
+            var warn = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, 4, 0, 6) };
+            warn.SetResourceReference(Border.BackgroundProperty, "BadgeWarnBgBrush");
+            var txt = MakeText($"⚠ {c}", 11.5, "BadgeWarnFgBrush", FontWeights.Medium);
+            txt.TextWrapping = TextWrapping.Wrap;
+            warn.Child = txt;
+            WorkspacesPanel.Children.Add(warn);
         }
-        foreach (var ws in host.Profile.Workspaces)
+
+        for (int i = 0; i < host.Profile.Workspaces.Count; i++)
         {
-            var dp = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
+            if (i > 0 || ProfilePanel.Children.Count > 0) WorkspacesPanel.Children.Add(MakeDivider());
+            var ws = host.Profile.Workspaces[i];
+            var dp = new DockPanel { Margin = new Thickness(0, 7, 0, 7) };
             var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var btnTerm = new System.Windows.Controls.Button { Content = "终端", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(8, 2.5, 8, 2.5), FontSize = 11, Margin = new Thickness(0, 0, 5, 0) };
+            var btnTerm = MakeActionBtn("终端", ControlAppearance.Secondary, new Thickness(0, 0, 5, 0));
             btnTerm.Click += (_, _) => LaunchWorkspaceTerminalRequested?.Invoke(host, ws.Root);
-            var btnRem = new System.Windows.Controls.Button { Content = "移除", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(7, 2.5, 7, 2.5), FontSize = 10.5 };
+            var btnRem = MakeActionBtn("移除", ControlAppearance.Secondary);
             btnRem.Click += (_, _) => RemoveWorkspaceRequested?.Invoke(host, ws.Name);
             btns.Children.Add(btnTerm);
             btns.Children.Add(btnRem);
             DockPanel.SetDock(btns, Dock.Right);
             dp.Children.Add(btns);
 
-            var sp = new StackPanel();
-            sp.Children.Add(new System.Windows.Controls.TextBlock { Text = ws.Name, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("TextPrimaryBrush") });
-            sp.Children.Add(new System.Windows.Controls.TextBlock { Text = ws.Root, FontSize = 11, FontFamily = (FontFamily)FindResource("MonoFont"), Foreground = (Brush)FindResource("TextMutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
+            var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(MakeText(ws.Name, 12.5, "TextPrimaryBrush", FontWeights.SemiBold));
+            var rootTxt = MakeText(ws.Root, 11, "TextSecondaryBrush", mono: true);
+            rootTxt.TextTrimming = TextTrimming.CharacterEllipsis;
+            sp.Children.Add(rootTxt);
             dp.Children.Add(sp);
             WorkspacesPanel.Children.Add(dp);
         }
@@ -446,41 +649,24 @@ public partial class HostDetailView : UserControl
         TxtHostFingerprint.Visibility = string.IsNullOrWhiteSpace(host.Fingerprint) ? Visibility.Collapsed : Visibility.Visible;
         EndpointsPanel.Children.Clear();
 
-        foreach (var ep in host.Endpoints.OrderBy(e => e.Priority))
+        var ordered = host.Endpoints.OrderBy(e => e.Priority).ToList();
+        for (int i = 0; i < ordered.Count; i++)
         {
+            if (i > 0) EndpointsPanel.Children.Add(MakeDivider());
+            var ep = ordered[i];
             bool active = snap?.ActiveEndpoint?.Label == ep.Label && snap?.ActiveEndpoint?.Address == ep.Address;
-            var rowBorder = new Border
-            {
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(12, 9, 12, 9),
-                Margin = new Thickness(0, 0, 0, 7),
-                Background = (Brush)FindResource("SurfaceAltBgBrush")
-            };
+
+            var row = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(6, 8, 6, 8), Background = Brushes.Transparent };
+            row.MouseEnter += (_, _) => row.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
+            row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
 
             var dock = new DockPanel();
             var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             if (active && snap?.ActiveEndpoint is not null)
-            {
-                right.Children.Add(new System.Windows.Controls.TextBlock
-                {
-                    Text = $"已命中 · {snap.ActiveEndpoint.RttMs}ms",
-                    FontSize = 10.5,
-                    FontWeight = FontWeights.Medium,
-                    FontFamily = (FontFamily)FindResource("MonoFont"),
-                    Foreground = LatencyBrush(snap.ActiveEndpoint.RttMs),
-                    Margin = new Thickness(0, 0, 8, 0),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-            }
-            var btnCopySsh = new System.Windows.Controls.Button
-            {
-                Content = "SSH",
-                ToolTip = "复制该入口的 SSH 命令（多入口/同 IP 自动隔离 known_hosts）",
-                Style = (Style)FindResource("SecondaryButton"),
-                Padding = new Thickness(7, 2.5, 7, 2.5),
-                FontSize = 10.5,
-                Margin = new Thickness(0, 0, 5, 0)
-            };
+                right.Children.Add(BuildEndpointHitPill(snap.ActiveEndpoint.RttMs));
+
+            var btnCopySsh = MakeActionBtn("SSH", ControlAppearance.Secondary, new Thickness(0, 0, 5, 0));
+            btnCopySsh.ToolTip = "复制该入口的 SSH 命令（多入口/同 IP 自动隔离 known_hosts）";
             btnCopySsh.Click += (_, _) =>
             {
                 string cmd = DisplayFormatters.FormatSshCommand(host, snap, _allHosts, ep);
@@ -489,65 +675,113 @@ public partial class HostDetailView : UserControl
             };
             right.Children.Add(btnCopySsh);
 
-            var btnLock = new System.Windows.Controls.Button
-            {
-                Content = ep.Locked ? "解锁" : "锁定",
-                Style = (Style)FindResource("SecondaryButton"),
-                Padding = new Thickness(8, 2.5, 8, 2.5),
-                FontSize = 11
-            };
+            var btnLock = MakeActionBtn(ep.Locked ? "解锁" : "锁定", ControlAppearance.Secondary);
             btnLock.Click += (_, _) => LockEndpointRequested?.Invoke(host, ep.Label);
             right.Children.Add(btnLock);
             DockPanel.SetDock(right, Dock.Right);
             dock.Children.Add(right);
 
             var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            left.Children.Add(new Ellipse
-            {
-                Width = 6.5, Height = 6.5, Margin = new Thickness(0, 0, 8, 0),
-                Fill = active ? (Brush)FindResource("SuccessBrush") : (Brush)FindResource("TextMutedBrush")
-            });
-            left.Children.Add(new System.Windows.Controls.TextBlock
-            {
-                Text = ep.Label, FontWeight = FontWeights.Medium, FontSize = 12,
-                Foreground = (Brush)FindResource("TextPrimaryBrush"), Margin = new Thickness(0, 0, 8, 0)
-            });
-            left.Children.Add(new System.Windows.Controls.TextBlock
-            {
-                Text = $"{ep.Address}:{ep.Port}", FontSize = 11.5, FontFamily = (FontFamily)FindResource("MonoFont"),
-                Foreground = (Brush)FindResource("TextSecondaryBrush")
-            });
+            var dot = new Ellipse { Width = 6, Height = 6, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+            dot.SetResourceReference(Shape.FillProperty, active ? "StatusOnlineBrush" : "TextTertiaryBrush");
+            left.Children.Add(dot);
+
+            var lbl = MakeText(ep.Label, 12.5, "TextPrimaryBrush", FontWeights.SemiBold);
+            lbl.Margin = new Thickness(0, 0, 8, 0);
+            lbl.VerticalAlignment = VerticalAlignment.Center;
+            left.Children.Add(lbl);
+
+            var addr = MakeText($"{ep.Address}:{ep.Port}", 12, "TextSecondaryBrush", tabular: true);
+            addr.VerticalAlignment = VerticalAlignment.Center;
+            left.Children.Add(addr);
             dock.Children.Add(left);
-            rowBorder.Child = dock;
-            EndpointsPanel.Children.Add(rowBorder);
+
+            row.Child = dock;
+            EndpointsPanel.Children.Add(row);
         }
+    }
+
+    private Border BuildEndpointHitPill(int rttMs)
+    {
+        string bgKey = rttMs >= 300 ? "BadgeDangerBgBrush" : rttMs >= 80 ? "BadgeWarnBgBrush" : "LatencyPillBgBrush";
+        string dotKey = rttMs >= 300 ? "RingDangerBrush" : rttMs >= 80 ? "RingWarnBrush" : "StatusOnlineBrush";
+        string fgKey = rttMs >= 300 ? "BadgeDangerFgBrush" : rttMs >= 80 ? "BadgeWarnFgBrush" : "LatencyPillFgBrush";
+        return BuildStatusPill($"已命中 · {rttMs}ms", bgKey, fgKey, dotKey, new Thickness(0, 0, 8, 0));
+    }
+
+    private Border BuildStatusPill(string text, string bgKey, string fgKey, string? dotKey = null, Thickness? margin = null)
+    {
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 2, 6, 2),
+            Margin = margin ?? new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        pill.SetResourceReference(Border.BackgroundProperty, bgKey);
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (dotKey is not null)
+        {
+            var dot = new Ellipse { Width = 5, Height = 5, Margin = new Thickness(0, 0, 4.5, 0), VerticalAlignment = VerticalAlignment.Center };
+            dot.SetResourceReference(Shape.FillProperty, dotKey);
+            row.Children.Add(dot);
+        }
+        var tb = MakeText(text, 11, fgKey, FontWeights.Medium, tabular: true);
+        tb.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(tb);
+        pill.Child = row;
+        return pill;
     }
 
     private void AddKeyValue(Panel panel, string key, string value, bool mono = false)
     {
         var dp = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-        var k = new System.Windows.Controls.TextBlock { Text = key, Width = 64, FontSize = 12, Foreground = (Brush)FindResource("TextMutedBrush") };
+        var k = MakeText(key, 12, "TextSecondaryBrush");
+        k.Width = 64;
         DockPanel.SetDock(k, Dock.Left);
         dp.Children.Add(k);
-        dp.Children.Add(new System.Windows.Controls.TextBlock
-        {
-            Text = value,
-            FontSize = 12,
-            FontFamily = (FontFamily)FindResource(mono ? "MonoFont" : "UiFont"),
-            Foreground = (Brush)FindResource("TextPrimaryBrush"),
-            TextWrapping = TextWrapping.Wrap
-        });
+        var v = MakeText(value, 12, "TextPrimaryBrush", mono: mono);
+        v.TextWrapping = TextWrapping.Wrap;
+        dp.Children.Add(v);
         panel.Children.Add(dp);
     }
 
-    private Brush UsageBrush(double ratio, bool isSecondary)
-        => (Brush)FindResource(ratio >= 0.88 ? "DangerBrush" : ratio >= 0.70 ? "WarningBrush" : (isSecondary ? "GpuAccentBrush" : "SuccessBrush"));
+    private TextBlock MakeText(string text, double size, string fgKey, FontWeight? weight = null, bool mono = false, bool tabular = false)
+    {
+        var tb = new TextBlock
+        {
+            Text = text,
+            FontSize = size,
+            FontWeight = weight ?? FontWeights.Normal
+        };
+        if (mono) tb.FontFamily = (FontFamily)FindResource("MonoFont");
+        if (tabular) Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
+        tb.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+        return tb;
+    }
 
-    private Brush DiskBrush(double ratio)
-        => (Brush)FindResource(ratio >= 0.90 ? "DangerBrush" : ratio >= 0.80 ? "WarningBrush" : "SuccessBrush");
+    private static UiButton MakeActionBtn(string label, ControlAppearance appearance, Thickness? margin = null) => new()
+    {
+        Content = label,
+        Appearance = appearance,
+        Padding = new Thickness(9, 3, 9, 3),
+        FontSize = 11,
+        Margin = margin ?? new Thickness(0)
+    };
 
-    private Brush LatencyBrush(int rttMs)
-        => (Brush)FindResource(rttMs >= 300 ? "DangerBrush" : rttMs >= 100 ? "WarningBrush" : "SuccessBrush");
+    private static Border MakeDivider()
+    {
+        var sep = new Border { Height = 1 };
+        sep.SetResourceReference(Border.BackgroundProperty, "CardDividerBrush");
+        return sep;
+    }
+
+    private static string UsageBrushKey(double ratio, bool isSecondary)
+        => ratio >= 0.88 ? "RingDangerBrush" : ratio >= 0.70 ? "RingWarnBrush" : (isSecondary ? "GpuAccentBrush" : "RingNormalBrush");
+
+    private static string DiskBrushKey(double ratio)
+        => ratio >= 0.90 ? "RingDangerBrush" : ratio >= 0.80 ? "RingWarnBrush" : "RingNormalBrush";
 
     private void OnToggleSpecsClick(object sender, MouseButtonEventArgs e)
     {
@@ -555,7 +789,7 @@ public partial class HostDetailView : UserControl
         if (_host is not null)
         {
             SpecsExpandedBody.Visibility = _specsExpanded ? Visibility.Visible : Visibility.Collapsed;
-            IconSpecChevron.Kind = _specsExpanded ? "ChevronDown" : "ChevronRight";
+            IconSpecChevron.Symbol = _specsExpanded ? SymbolRegular.ChevronDown20 : SymbolRegular.ChevronRight20;
             TxtSpecToggleLabel.Text = _specsExpanded ? "收起" : "展开";
         }
     }
@@ -573,8 +807,7 @@ public partial class HostDetailView : UserControl
 
     private void OnGuidancePasswordKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter)
-            OnGuidancePasswordConnectClick(sender, e);
+        if (e.Key == Key.Enter) OnGuidancePasswordConnectClick(sender, e);
     }
 
     private async void OnGuidancePasswordConnectClick(object sender, RoutedEventArgs e)
@@ -639,10 +872,9 @@ public partial class HostDetailView : UserControl
             }
             else
             {
-                string err = res?["error"]?.GetValue<string>()
+                TxtGuidanceInlineError.Text = res?["error"]?.GetValue<string>()
                     ?? res?["guidance"]?["summary"]?.GetValue<string>()
                     ?? "1Password 授权未匹配或已取消";
-                TxtGuidanceInlineError.Text = err;
                 TxtGuidanceInlineError.Visibility = Visibility.Visible;
             }
         }
@@ -665,50 +897,23 @@ public partial class HostDetailView : UserControl
     {
         if (_host is null || _mismatch is null) return;
         string name = FpNewNameBox.Text.Trim();
-        if (!string.IsNullOrEmpty(name))
-            CloneForFingerprintRequested?.Invoke(_host, name, _mismatch.Actual);
+        if (!string.IsNullOrEmpty(name)) CloneForFingerprintRequested?.Invoke(_host, name, _mismatch.Actual);
     }
 
     private void OnTrustFingerprintClick(object sender, RoutedEventArgs e)
     {
-        if (_host is not null && _mismatch is not null)
-            TrustFingerprintRequested?.Invoke(_host, _mismatch.Actual);
+        if (_host is not null && _mismatch is not null) TrustFingerprintRequested?.Invoke(_host, _mismatch.Actual);
     }
 
     private void OnAddWorkspaceClick(object sender, RoutedEventArgs e)
     {
         if (_host is null) return;
-        var nameDlg = new Dialogs.TextPromptDialog("登记工作区", "工作区名称（例如 portico-linux）:");
-        if (nameDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(nameDlg.Value)) return;
-        var rootDlg = new Dialogs.TextPromptDialog("工作区路径", "远端项目根目录路径:", "/home/dev/app");
-        if (rootDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(rootDlg.Value)) return;
-        AddWorkspaceRequested?.Invoke(_host, nameDlg.Value.Trim(), rootDlg.Value.Trim());
-    }
-
-    private string CurrentServicesFilterMode()
-    {
-        if (SvcTabAutostart?.IsChecked == true) return "autostart";
-        if (SvcTabStarting?.IsChecked == true) return "starting";
-        if (SvcTabAll?.IsChecked == true) return "all";
-        return "active";
-    }
-
-    private async void OnRefreshServicesClick(object sender, RoutedEventArgs e)
-    {
-        if (_host is not null)
-            await FetchHostServicesAsync(_host, silent: false);
-    }
-
-    private void OnServicesFilterChanged(object sender, RoutedEventArgs e)
-    {
-        if (_host is not null)
-            RenderServices(_host, null);
-    }
-
-    private void OnServicesSearchChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_host is not null)
-            RenderServices(_host, null);
+        var dlg = new Dialogs.WorkspaceFormDialog(_host.Name, defaultRoot: _host.Profile.WorkDir ?? "/home/dev/app")
+        {
+            Owner = Window.GetWindow(this)
+        };
+        if (dlg.ShowDialog() == true)
+            AddWorkspaceRequested?.Invoke(_host, dlg.WorkspaceName, dlg.WorkspaceRoot);
     }
 
     private async Task FetchHostServicesAsync(HostItem host, bool silent)
@@ -716,7 +921,7 @@ public partial class HostDetailView : UserControl
         if (_client is null || _servicesLoading.Contains(host.Id)) return;
         _servicesLoading.Add(host.Id);
         _servicesErrors.Remove(host.Id);
-        if (_host?.Id == host.Id) RenderServices(host, null);
+        if (_host?.Id == host.Id) SyncServicesSection(host);
 
         try
         {
@@ -731,142 +936,27 @@ public partial class HostDetailView : UserControl
         catch (Exception ex)
         {
             _servicesErrors[host.Id] = ex.Message;
-            if (!silent)
-                ToastRequested?.Invoke($"服务检测失败：{ex.Message}");
+            if (!silent) ToastRequested?.Invoke($"服务检测失败：{ex.Message}");
         }
         finally
         {
             _servicesLoading.Remove(host.Id);
-            if (_host?.Id == host.Id) RenderServices(host, null);
+            if (_host?.Id == host.Id) SyncServicesSection(host);
         }
     }
 
-    private void RenderServices(HostItem host, HostSnapshot? snap)
+    private void SyncServicesSection(HostItem host)
     {
-        if (ServicesListPanel is null) return;
-        ServicesListPanel.Children.Clear();
-
-        bool isLoading = _servicesLoading.Contains(host.Id);
         _servicesCache.TryGetValue(host.Id, out var report);
         _servicesErrors.TryGetValue(host.Id, out var err);
-
-        BtnRefreshServices.IsEnabled = !isLoading && (snap is null || snap.Reachable);
-        BtnRefreshServices.Content = isLoading ? "检测中…" : (report is null ? "检测服务" : "刷新");
-
-        if (report is null)
+        bool isLoading = _servicesLoading.Contains(host.Id);
+        ServicesSection.SetReport(report, err, isLoading);
+        if (TxtRightTabServices is not null)
         {
-            TxtServicesSummary.Text = "";
-            TxtServicesAlert.Visibility = Visibility.Collapsed;
-            ServicesListPanel.Children.Add(new TextBlock
-            {
-                Text = isLoading
-                    ? "正在检测主机运行服务与开机自启动列表…"
-                    : (!string.IsNullOrEmpty(err)
-                        ? $"服务检测失败：{err}"
-                        : "点击右上角「检测服务」拉取正在启动/运行的服务及自启动列表。"),
-                FontSize = 12,
-                Foreground = (Brush)FindResource("TextMutedBrush"),
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 4, 0, 4)
-            });
-            return;
+            TxtRightTabServices.Text = report is not null
+                ? $"系统服务 ({report.Summary.Running}/{report.Summary.Total})"
+                : "系统服务";
         }
-
-        var s = report.Summary;
-        TxtServicesSummary.Text = $"运行 {s.Running} · 启动中 {s.Starting} · 异常 {s.Failed} · 自启动 {s.AutoStartEnabled}";
-        if (s.Starting > 0 || s.Failed > 0 || s.AutoStartInactive > 0)
-        {
-            var parts = new List<string>();
-            if (s.Starting > 0) parts.Add($"{s.Starting} 个服务正在启动");
-            if (s.Failed > 0) parts.Add($"{s.Failed} 个服务启动失败");
-            if (s.AutoStartInactive > 0) parts.Add($"{s.AutoStartInactive} 个自启动服务当前未运行");
-            TxtServicesAlert.Text = string.Join(" · ", parts);
-            TxtServicesAlert.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            TxtServicesAlert.Visibility = Visibility.Collapsed;
-        }
-
-        string mode = CurrentServicesFilterMode();
-        bool includeSystem = ChkServicesIncludeSystem?.IsChecked == true;
-        var filtered = report.Filter(mode, includeSystem, ServicesSearchBox?.Text);
-        if (filtered.Count == 0)
-        {
-            ServicesListPanel.Children.Add(new TextBlock
-            {
-                Text = mode == "starting"
-                    ? $"当前没有正在启动或失败的服务（共检测 {s.Total} 项）"
-                    : "无匹配服务，可切换筛选页签或勾选「含系统服务」。",
-                FontSize = 12,
-                Foreground = (Brush)FindResource("TextMutedBrush"),
-                Margin = new Thickness(0, 6, 0, 6)
-            });
-            return;
-        }
-
-        foreach (var svc in filtered.Take(35))
-        {
-            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
-            var rightBadges = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(rightBadges, Dock.Right);
-
-            string stateBrushKey = svc.State switch
-            {
-                "running" => "SuccessBrush",
-                "starting" or "stopping" => "WarningBrush",
-                "failed" => "DangerBrush",
-                _ => "TextMutedBrush"
-            };
-            rightBadges.Children.Add(new TextBlock
-            {
-                Text = svc.StateLabel,
-                FontSize = 11,
-                FontWeight = FontWeights.Medium,
-                Foreground = (Brush)FindResource(stateBrushKey),
-                Margin = new Thickness(0, 0, 8, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            rightBadges.Children.Add(new TextBlock
-            {
-                Text = svc.IsAutoStartInactive ? "自启未运行" : svc.AutoStartLabel,
-                FontSize = 11,
-                Foreground = (Brush)FindResource(svc.IsAutoStartInactive ? "WarningBrush" : "TextSecondaryBrush"),
-                Margin = new Thickness(0, 0, 8, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            rightBadges.Children.Add(new TextBlock
-            {
-                Text = svc.Scope == "user" ? $"{svc.Manager}(u)" : svc.Manager,
-                FontSize = 10.5,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                Foreground = (Brush)FindResource("TextMutedBrush"),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            row.Children.Add(rightBadges);
-
-            var leftCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            leftCol.Children.Add(new TextBlock
-            {
-                Text = svc.Pid is not null ? $"{svc.Name}  (PID {svc.Pid})" : svc.Name,
-                FontSize = 12,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                Foreground = (Brush)FindResource("TextPrimaryBrush"),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            string? sub = svc.Description ?? svc.CommandOrPath;
-            if (!string.IsNullOrWhiteSpace(sub))
-            {
-                leftCol.Children.Add(new TextBlock
-                {
-                    Text = sub,
-                    FontSize = 11,
-                    Foreground = (Brush)FindResource("TextMutedBrush"),
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
-            }
-            row.Children.Add(leftCol);
-            ServicesListPanel.Children.Add(row);
-        }
+        AlertStateChanged?.Invoke();
     }
 }

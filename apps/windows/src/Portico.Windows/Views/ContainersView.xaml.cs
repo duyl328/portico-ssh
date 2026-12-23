@@ -2,11 +2,14 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
+using Wpf.Ui.Controls;
 
 namespace Portico.Windows.Views;
 
@@ -81,6 +84,23 @@ public partial class ContainersView : UserControl
         InspectDrawer.Visibility = Visibility.Visible;
     }
 
+    public void FilterByHost(string hostName, bool exitedOnly = false)
+    {
+        if (exitedOnly)
+        {
+            _stateFilter = "stopped";
+            if (RadExited is not null) RadExited.IsChecked = true;
+        }
+        else
+        {
+            _stateFilter = "all";
+            if (RadAll is not null) RadAll.IsChecked = true;
+        }
+        if (FilterBox is not null)
+            FilterBox.Text = hostName ?? "";
+        RenderList();
+    }
+
     private void OnFilterChanged(object sender, TextChangedEventArgs e)
     {
         RenderList();
@@ -137,16 +157,16 @@ public partial class ContainersView : UserControl
 
         if (groups.Count == 0)
         {
-            ContainersPanel.Children.Add(new Border
+            var emptyCard = CreateSurfaceCard(new Thickness(20, 24, 20, 24), new Thickness(0));
+            var emptyText = new System.Windows.Controls.TextBlock
             {
-                Style = (Style)FindResource("CardBorder"),
-                Child = new TextBlock
-                {
-                    Text = rawTotal == 0 ? "当前在线主机未检测到 Docker 容器。" : "没有匹配筛选条件的容器。",
-                    Foreground = (Brush)FindResource("TextMutedBrush"),
-                    FontSize = 12.5
-                }
-            });
+                Text = rawTotal == 0 ? "当前在线主机未检测到 Docker 容器。" : "没有匹配筛选条件的容器。",
+                FontSize = 12.5,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            emptyText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
+            emptyCard.Content = emptyText;
+            ContainersPanel.Children.Add(emptyCard);
             return;
         }
 
@@ -154,129 +174,133 @@ public partial class ContainersView : UserControl
             ContainersPanel.Children.Add(BuildHostGroupCard(grp));
     }
 
-    private Border BuildHostGroupCard(HostContainerGroup grp)
+    private Card BuildHostGroupCard(HostContainerGroup grp)
     {
         bool collapsed = _collapsedHostIds.Contains(grp.Host.Id);
         int running = grp.Containers.Count(c => c.State.Equals("running", StringComparison.OrdinalIgnoreCase));
         int exited = grp.Containers.Count - running;
 
-        var outer = new Border
+        var outer = CreateSurfaceCard(new Thickness(0), new Thickness(0, 0, 0, 12));
+        var root = new StackPanel();
+
+        var headerBorder = new Border
         {
-            Style = (Style)FindResource("CardBorder"),
-            Padding = new Thickness(12, 10, 12, 10),
-            Margin = new Thickness(0, 0, 0, 10)
+            Padding = new Thickness(16, 12, 16, 12),
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand
         };
 
-        var root = new StackPanel();
-        var header = new DockPanel { Cursor = Cursors.Hand };
-
+        var header = new DockPanel();
         var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var btnDetail = new Button
+
+        var btnDetail = new Wpf.Ui.Controls.Button
         {
             Content = "主机详情",
-            Style = (Style)FindResource("SecondaryButton"),
-            Padding = new Thickness(8, 2.5, 8, 2.5),
-            FontSize = 11,
+            Appearance = ControlAppearance.Secondary,
+            Padding = new Thickness(9, 4, 9, 4),
+            FontSize = 11.5,
             Margin = new Thickness(0, 0, 6, 0)
         };
-        btnDetail.Click += (s, e) => { e.Handled = true; OpenHostDetailRequested?.Invoke(grp.Host); };
+        btnDetail.Click += (_, e) => { e.Handled = true; OpenHostDetailRequested?.Invoke(grp.Host); };
         rightBtns.Children.Add(btnDetail);
 
-        var btnRefreshHost = new Button
+        var btnRefreshHost = new Wpf.Ui.Controls.Button
         {
-            Content = "刷新",
-            Style = (Style)FindResource("SecondaryButton"),
-            Padding = new Thickness(8, 2.5, 8, 2.5),
-            FontSize = 11
+            Appearance = ControlAppearance.Transparent,
+            BorderThickness = new Thickness(0),
+            Width = 28,
+            Height = 28,
+            Padding = new Thickness(0),
+            Icon = new SymbolIcon(SymbolRegular.ArrowClockwise20) { FontSize = 14 },
+            ToolTip = $"刷新 {grp.Host.Name} 容器列表"
         };
-        btnRefreshHost.Click += (s, e) => { e.Handled = true; RefreshSingleHostRequested?.Invoke(grp.Host.Id); };
+        btnRefreshHost.SetResourceReference(Control.ForegroundProperty, "TextSecondaryBrush");
+        btnRefreshHost.Click += (_, e) => { e.Handled = true; RefreshSingleHostRequested?.Invoke(grp.Host.Id); };
         rightBtns.Children.Add(btnRefreshHost);
+
         DockPanel.SetDock(rightBtns, Dock.Right);
         header.Children.Add(rightBtns);
 
         var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        left.Children.Add(new TextBlock
+        var chevron = new System.Windows.Controls.TextBlock
         {
             Text = collapsed ? "▸" : "▾",
             FontSize = 12,
-            Foreground = (Brush)FindResource("TextMutedBrush"),
-            Margin = new Thickness(0, 0, 7, 0),
+            Margin = new Thickness(0, 0, 8, 0),
             VerticalAlignment = VerticalAlignment.Center
-        });
+        };
+        chevron.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
+        left.Children.Add(chevron);
+
         left.Children.Add(OsBadgeFactory.Create(grp.Snapshot?.System?.OsName ?? grp.Host.Profile.OsHint, 16));
-        left.Children.Add(new TextBlock
+
+        var hostName = new System.Windows.Controls.TextBlock
         {
             Text = grp.Host.Name,
+            FontFamily = (FontFamily)FindResource("DisplayFont"),
             FontWeight = FontWeights.SemiBold,
-            FontSize = 13.5,
-            Foreground = (Brush)FindResource("TextPrimaryBrush"),
+            FontSize = 14,
             Margin = new Thickness(7, 0, 8, 0),
             VerticalAlignment = VerticalAlignment.Center
-        });
-        left.Children.Add(BuildInspectPill($"{running}/{grp.Containers.Count} 运行", "SuccessSoftBrush", "SuccessBrush"));
+        };
+        hostName.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
+        left.Children.Add(hostName);
+
+        left.Children.Add(BuildStatusDotPill($"{running}/{grp.Containers.Count} 运行", "LatencyPillBgBrush", "StatusOnlineBrush", "LatencyPillFgBrush"));
         if (exited > 0)
-            left.Children.Add(BuildInspectPill($"{exited} 停止", "WarningSoftBrush", "WarningBrush"));
+            left.Children.Add(BuildTintedPill($"{exited} 停止", "BadgeWarnBgBrush", "BadgeWarnFgBrush"));
+
         string ep = grp.Snapshot?.ActiveEndpoint?.Address ?? grp.Host.Endpoints.FirstOrDefault()?.Address ?? "";
         if (!string.IsNullOrWhiteSpace(ep))
         {
-            left.Children.Add(new TextBlock
+            var epBlock = new System.Windows.Controls.TextBlock
             {
                 Text = ep,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                FontSize = 11,
-                Foreground = (Brush)FindResource("TextMutedBrush"),
-                Margin = new Thickness(4, 0, 0, 0),
+                FontSize = 11.5,
+                Margin = new Thickness(6, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            Typography.SetNumeralAlignment(epBlock, FontNumeralAlignment.Tabular);
+            epBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
+            left.Children.Add(epBlock);
         }
+
         header.Children.Add(left);
-        header.MouseLeftButtonUp += (_, _) =>
+        headerBorder.Child = header;
+        headerBorder.MouseLeftButtonUp += (_, _) =>
         {
             if (_collapsedHostIds.Contains(grp.Host.Id)) _collapsedHostIds.Remove(grp.Host.Id);
             else _collapsedHostIds.Add(grp.Host.Id);
             RenderList();
         };
-        root.Children.Add(header);
+        root.Children.Add(headerBorder);
 
         if (!collapsed)
         {
-            root.Children.Add(new Border
+            for (int i = 0; i < grp.Containers.Count; i++)
             {
-                Height = 1,
-                Background = (Brush)FindResource("BorderSubtleBrush"),
-                Margin = new Thickness(0, 9, 0, 8)
-            });
-            foreach (var c in grp.Containers)
-                root.Children.Add(BuildRow(grp.Host, c));
+                var sep = new Border { Height = 1 };
+                sep.SetResourceReference(Border.BackgroundProperty, "CardDividerBrush");
+                root.Children.Add(sep);
+                root.Children.Add(BuildRow(grp.Host, grp.Containers[i]));
+            }
         }
 
-        outer.Child = root;
+        outer.Content = root;
         return outer;
     }
 
     private Border BuildRow(HostItem host, ContainerSummary c)
     {
         bool running = c.State.Equals("running", StringComparison.OrdinalIgnoreCase);
-        var card = new Border
+        var row = new Border
         {
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
-            BorderBrush = (Brush)FindResource("BorderSubtleBrush"),
-            Background = (Brush)FindResource("SurfaceAltBgBrush"),
-            Margin = new Thickness(0, 0, 0, 6),
-            Padding = new Thickness(12, 8.5, 12, 8.5),
+            Background = Brushes.Transparent,
+            Padding = new Thickness(16, 10, 16, 10),
             ContextMenu = BuildContainerContextMenu(host, c, running)
         };
-        card.MouseEnter += (_, _) =>
-        {
-            card.Background = (Brush)FindResource("SurfaceHoverBrush");
-            card.BorderBrush = (Brush)FindResource("BorderStrongBrush");
-        };
-        card.MouseLeave += (_, _) =>
-        {
-            card.Background = (Brush)FindResource("SurfaceAltBgBrush");
-            card.BorderBrush = (Brush)FindResource("BorderSubtleBrush");
-        };
+        row.MouseEnter += (_, _) => row.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
+        row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
 
         var dock = new DockPanel();
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -287,48 +311,56 @@ public partial class ContainersView : UserControl
         if (running)
         {
             AddActionBtn(actions, "重启", () => RunContainerActionAsync(host, c, "restart"));
-            AddActionBtn(actions, "停止", () => RunContainerActionAsync(host, c, "stop"));
+            var stopBtn = AddActionBtn(actions, "停止", () => RunContainerActionAsync(host, c, "stop"), ControlAppearance.Secondary);
+            stopBtn.SetResourceReference(Control.ForegroundProperty, "BadgeDangerFgBrush");
         }
         else
         {
-            AddActionBtn(actions, "启动", () => RunContainerActionAsync(host, c, "start"));
+            AddActionBtn(actions, "启动", () => RunContainerActionAsync(host, c, "start"), ControlAppearance.Primary);
         }
         DockPanel.SetDock(actions, Dock.Right);
         dock.Children.Add(actions);
 
-        var info = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+        var info = new StackPanel { Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        titleRow.Children.Add(new TextBlock
+
+        var nameText = new System.Windows.Controls.TextBlock
         {
-            Text = c.Name, FontWeight = FontWeights.SemiBold, FontSize = 13,
-            Foreground = (Brush)FindResource("TextPrimaryBrush")
-        });
-        titleRow.Children.Add(new Border
-        {
-            CornerRadius = new CornerRadius(10), Padding = new Thickness(7, 1, 7, 1), Margin = new Thickness(8, 0, 0, 0),
-            Background = (Brush)FindResource(running ? "SuccessSoftBrush" : "WarningSoftBrush"),
-            Child = new TextBlock
-            {
-                Text = running ? "运行中" : "已停止", FontSize = 10, FontWeight = FontWeights.Bold,
-                Foreground = (Brush)FindResource(running ? "SuccessBrush" : "WarningBrush")
-            }
-        });
+            Text = c.Name,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        nameText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
+        titleRow.Children.Add(nameText);
+
+        var statusPill = running
+            ? BuildStatusDotPill("运行中", "LatencyPillBgBrush", "StatusOnlineBrush", "LatencyPillFgBrush")
+            : BuildTintedPill("已停止", "BadgeWarnBgBrush", "BadgeWarnFgBrush");
+        statusPill.Margin = new Thickness(8, 0, 0, 0);
+        titleRow.Children.Add(statusPill);
         info.Children.Add(titleRow);
 
         string details = $"{c.Image} · {c.Status}";
         string? mem = c.EffectiveMemoryDisplay;
         if (c.CpuPercent is not null || !string.IsNullOrWhiteSpace(mem))
             details += $" · CPU {c.CpuPercent ?? 0:F1}%" + (string.IsNullOrWhiteSpace(mem) ? "" : $" · {mem}");
-        info.Children.Add(new TextBlock
-        {
-            Text = details, FontSize = 11.5, FontFamily = (FontFamily)FindResource("MonoFont"),
-            Foreground = (Brush)FindResource("TextMutedBrush"), Margin = new Thickness(0, 3, 0, 0),
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
-        dock.Children.Add(info);
 
-        card.Child = dock;
-        return card;
+        var detailBlock = new System.Windows.Controls.TextBlock
+        {
+            Text = details,
+            FontSize = 11.5,
+            Margin = new Thickness(0, 3, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = details
+        };
+        Typography.SetNumeralAlignment(detailBlock, FontNumeralAlignment.Tabular);
+        detailBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        info.Children.Add(detailBlock);
+
+        dock.Children.Add(info);
+        row.Child = dock;
+        return row;
     }
 
     private void RenderStructuredInspect(string rawJson)
@@ -340,49 +372,56 @@ public partial class ContainersView : UserControl
 
         if (info is null || (string.IsNullOrWhiteSpace(info.Image) && info.Mounts.Count == 0 && info.PortBindings.Count == 0 && info.NetworkEndpoints.Count == 0 && info.GpuMemoryMb is null))
         {
-            InspectContentPanel.Children.Add(new TextBox
+            var rawBox = new System.Windows.Controls.TextBox
             {
-                Text = rawJson, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, BorderThickness = new Thickness(0),
-                Background = Brushes.Transparent, Foreground = (Brush)FindResource("TextSecondaryBrush"),
-                FontFamily = (FontFamily)FindResource("MonoFont"), FontSize = 11.5
-            });
+                Text = rawJson,
+                IsReadOnly = true,
+                TextWrapping = TextWrapping.Wrap,
+                BorderThickness = new Thickness(0),
+                Background = Brushes.Transparent,
+                FontFamily = (FontFamily)FindResource("MonoFont"),
+                FontSize = 11.5
+            };
+            rawBox.SetResourceReference(Control.ForegroundProperty, "TextBodyBrush");
+            InspectContentPanel.Children.Add(rawBox);
             return;
         }
 
         var badges = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
         if (!string.IsNullOrWhiteSpace(info.RestartPolicy))
-            badges.Children.Add(BuildInspectPill($"重启策略: {info.RestartPolicy}", "SurfaceAltBgBrush", "TextSecondaryBrush"));
+            badges.Children.Add(BuildTintedPill($"重启策略: {info.RestartPolicy}", "LatencyPillBgBrush", "LatencyPillFgBrush"));
         if (!string.IsNullOrWhiteSpace(info.SizeDisplay))
-            badges.Children.Add(BuildInspectPill($"磁盘: {info.SizeDisplay}", "SurfaceAltBgBrush", "TextSecondaryBrush"));
+            badges.Children.Add(BuildTintedPill($"磁盘: {info.SizeDisplay}", "LatencyPillBgBrush", "LatencyPillFgBrush"));
         if (info.GpuMemoryMb is > 0)
-            badges.Children.Add(BuildInspectPill($"GPU 显存: {info.GpuMemoryMb} MiB", "SuccessSoftBrush", "GpuAccentBrush"));
+            badges.Children.Add(BuildStatusDotPill($"GPU 显存: {info.GpuMemoryMb} MiB", "LatencyPillBgBrush", "GpuAccentBrush", "LatencyPillFgBrush"));
         if (badges.Children.Count > 0)
             InspectContentPanel.Children.Add(badges);
 
         AddInspectSectionHeader("基础配置");
-        if (!string.IsNullOrWhiteSpace(info.Image)) AddInspectKv("镜像", info.Image);
-        if (!string.IsNullOrWhiteSpace(info.FullId)) AddInspectKv("容器 ID", info.FullId.Length > 20 ? info.FullId[..20] : info.FullId);
-        if (!string.IsNullOrWhiteSpace(info.Command)) AddInspectKv("启动命令", info.Command);
-        if (!string.IsNullOrWhiteSpace(info.WorkingDir)) AddInspectKv("工作目录", info.WorkingDir);
+        if (!string.IsNullOrWhiteSpace(info.Image)) AddInspectKv("镜像", info.Image, mono: false);
+        if (!string.IsNullOrWhiteSpace(info.FullId)) AddInspectKv("容器 ID", info.FullId.Length > 20 ? info.FullId[..20] : info.FullId, mono: true);
+        if (!string.IsNullOrWhiteSpace(info.Command)) AddInspectKv("启动命令", info.Command, mono: true);
+        if (!string.IsNullOrWhiteSpace(info.WorkingDir)) AddInspectKv("工作目录", info.WorkingDir, mono: true);
         if (!string.IsNullOrWhiteSpace(info.ComposeProject))
-            AddInspectKv("Compose", string.IsNullOrWhiteSpace(info.ComposeDir) ? info.ComposeProject : $"{info.ComposeProject} ({info.ComposeDir})");
+            AddInspectKv("Compose", string.IsNullOrWhiteSpace(info.ComposeDir) ? info.ComposeProject : $"{info.ComposeProject} ({info.ComposeDir})", mono: false);
         if (!string.IsNullOrWhiteSpace(info.ComposeDir) && _inspectHost is not null)
         {
             var hostRef = _inspectHost;
             string dir = info.ComposeDir;
-            var btnComposeDir = new Button
+            var btnComposeDir = new Wpf.Ui.Controls.Button
             {
                 Content = "在编排目录打开终端",
-                Style = (Style)FindResource("SecondaryButton"),
-                Padding = new Thickness(9, 3, 9, 3),
-                FontSize = 11,
+                Appearance = ControlAppearance.Secondary,
+                Icon = new SymbolIcon(SymbolRegular.WindowConsole20) { FontSize = 13 },
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 11.5,
                 HorizontalAlignment = HorizontalAlignment.Left,
-                Margin = new Thickness(0, 0, 0, 8)
+                Margin = new Thickness(0, 2, 0, 8)
             };
             btnComposeDir.Click += (_, _) => OpenContainerTerminalRequested?.Invoke(hostRef, $"cd '{dir.Replace("'", "'\\''")}' && exec \"${{SHELL:-/bin/sh}}\" -l", $"{hostRef.Name} · compose");
             InspectContentPanel.Children.Add(btnComposeDir);
         }
-        if (!string.IsNullOrWhiteSpace(info.StartedAt)) AddInspectKv("启动时间", info.StartedAt);
+        if (!string.IsNullOrWhiteSpace(info.StartedAt)) AddInspectKv("启动时间", info.StartedAt, mono: false);
 
         if (info.PortBindings.Count > 0)
         {
@@ -392,20 +431,20 @@ public partial class ContainersView : UserControl
             {
                 string hostPart = string.IsNullOrWhiteSpace(p.HostIp) ? $"{p.HostPort}" : $"{p.HostIp}:{p.HostPort}";
                 string text = $"{hostPart} → {p.ContainerPort}";
-                wrap.Children.Add(BuildInspectPill(text, "SurfaceAltBgBrush", "TextPrimaryBrush", clickableCopy: text));
+                wrap.Children.Add(BuildTintedPill(text, "LatencyPillBgBrush", "TextPrimaryBrush", clickableCopy: text));
             }
             InspectContentPanel.Children.Add(wrap);
             if (_inspectHost is not null)
             {
                 var hostRef = _inspectHost;
-                var btnFwd = new Button
+                var btnFwd = new Wpf.Ui.Controls.Button
                 {
                     Content = "配置端口转发…",
-                    Style = (Style)FindResource("SecondaryButton"),
-                    Padding = new Thickness(9, 3, 9, 3),
-                    FontSize = 11,
+                    Appearance = ControlAppearance.Secondary,
+                    Padding = new Thickness(9, 4, 9, 4),
+                    FontSize = 11.5,
                     HorizontalAlignment = HorizontalAlignment.Left,
-                    Margin = new Thickness(0, 0, 0, 8)
+                    Margin = new Thickness(0, 2, 0, 8)
                 };
                 btnFwd.Click += (_, _) => OpenPortForwardRequested?.Invoke(hostRef);
                 InspectContentPanel.Children.Add(btnFwd);
@@ -419,26 +458,38 @@ public partial class ContainersView : UserControl
             {
                 var box = new Border
                 {
-                    CornerRadius = new CornerRadius(7),
-                    Padding = new Thickness(9, 7, 9, 7),
-                    Margin = new Thickness(0, 0, 0, 6),
-                    Background = (Brush)FindResource("SurfaceAltBgBrush")
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(10, 8, 10, 8),
+                    Margin = new Thickness(0, 0, 0, 6)
                 };
+                box.SetResourceReference(Border.BackgroundProperty, "CanvasSurfaceBgBrush");
+
                 var sp = new StackPanel();
-                var top = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 3) };
-                top.Children.Add(BuildInspectPill(m.ReadWrite ? "RW" : "RO", m.ReadWrite ? "SuccessSoftBrush" : "WarningSoftBrush", m.ReadWrite ? "SuccessBrush" : "WarningBrush"));
-                top.Children.Add(new TextBlock
+                var top = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+                top.Children.Add(m.ReadWrite
+                    ? BuildTintedPill("RW", "LatencyPillBgBrush", "LatencyPillFgBrush")
+                    : BuildTintedPill("RO", "BadgeWarnBgBrush", "BadgeWarnFgBrush"));
+
+                var typeBlock = new System.Windows.Controls.TextBlock
                 {
-                    Text = m.MountType, FontSize = 10.5, FontFamily = (FontFamily)FindResource("MonoFont"),
-                    Foreground = (Brush)FindResource("TextMutedBrush"), VerticalAlignment = VerticalAlignment.Center
-                });
+                    Text = m.MountType,
+                    FontSize = 11,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                typeBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
+                top.Children.Add(typeBlock);
                 sp.Children.Add(top);
-                sp.Children.Add(new TextBlock
+
+                var pathBlock = new System.Windows.Controls.TextBlock
                 {
                     Text = $"{m.Source}\n→ {m.Destination}",
-                    FontFamily = (FontFamily)FindResource("MonoFont"), FontSize = 11,
-                    Foreground = (Brush)FindResource("TextPrimaryBrush"), TextWrapping = TextWrapping.Wrap
-                });
+                    FontFamily = (FontFamily)FindResource("MonoFont"),
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap
+                };
+                pathBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextBodyBrush");
+                sp.Children.Add(pathBlock);
+
                 box.Child = sp;
                 InspectContentPanel.Children.Add(box);
             }
@@ -452,91 +503,200 @@ public partial class ContainersView : UserControl
                 foreach (var n in info.NetworkEndpoints)
                 {
                     string gw = string.IsNullOrWhiteSpace(n.Gateway) ? "" : $" · 网关 {n.Gateway}";
-                    AddInspectKv(n.Network, $"{n.IpAddress}{gw}");
+                    AddInspectKv(n.Network, $"{n.IpAddress}{gw}", mono: false);
                 }
             }
             else
             {
-                AddInspectKv("所属网络", string.Join(", ", info.Networks));
+                AddInspectKv("所属网络", string.Join(", ", info.Networks), mono: false);
             }
         }
     }
 
     private void AddInspectSectionHeader(string title)
     {
-        InspectContentPanel.Children.Add(new TextBlock
+        var header = new System.Windows.Controls.TextBlock
         {
-            Text = title, FontSize = 11.5, FontWeight = FontWeights.SemiBold,
-            Foreground = (Brush)FindResource("TextSecondaryBrush"), Margin = new Thickness(0, 8, 0, 6)
-        });
+            Text = title,
+            FontFamily = (FontFamily)FindResource("DisplayFont"),
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 10, 0, 6)
+        };
+        Typography.SetNumeralAlignment(header, FontNumeralAlignment.Tabular);
+        header.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        InspectContentPanel.Children.Add(header);
     }
 
-    private void AddInspectKv(string label, string value)
+    private void AddInspectKv(string label, string value, bool mono)
     {
-        var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
-        sp.Children.Add(new TextBlock { Text = label, FontSize = 10.5, Foreground = (Brush)FindResource("TextMutedBrush") });
-        var valBlock = new TextBlock
+        var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 7) };
+        var lblBlock = new System.Windows.Controls.TextBlock
         {
-            Text = value, FontSize = 11.5, FontFamily = (FontFamily)FindResource("MonoFont"),
-            Foreground = (Brush)FindResource("TextPrimaryBrush"), TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 1.5, 0, 0), Cursor = Cursors.Hand, ToolTip = "点击复制"
+            Text = label,
+            FontSize = 11
         };
+        lblBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
+        sp.Children.Add(lblBlock);
+
+        var valBlock = new System.Windows.Controls.TextBlock
+        {
+            Text = value,
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 1.5, 0, 0),
+            Cursor = Cursors.Hand,
+            ToolTip = "点击复制"
+        };
+        if (mono)
+            valBlock.FontFamily = (FontFamily)FindResource("MonoFont");
+        else
+            Typography.SetNumeralAlignment(valBlock, FontNumeralAlignment.Tabular);
+        valBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
         valBlock.MouseLeftButtonDown += (_, _) => { Clipboard.SetText(value); ToastRequested?.Invoke($"已复制 {label}"); };
         sp.Children.Add(valBlock);
         InspectContentPanel.Children.Add(sp);
     }
 
-    private Border BuildInspectPill(string text, string bgKey, string fgKey, string? clickableCopy = null)
+    private Border BuildStatusDotPill(string text, string bgKey, string dotKey, string fgKey)
+    {
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 2, 6, 2),
+            Margin = new Thickness(0, 0, 6, 2),
+            BorderThickness = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        pill.SetResourceReference(Border.BackgroundProperty, bgKey);
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var dot = new Ellipse
+        {
+            Width = 5,
+            Height = 5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 4.5, 0)
+        };
+        dot.SetResourceReference(Shape.FillProperty, dotKey);
+        row.Children.Add(dot);
+
+        var lbl = new System.Windows.Controls.TextBlock
+        {
+            Text = text,
+            FontSize = 11,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Typography.SetNumeralAlignment(lbl, FontNumeralAlignment.Tabular);
+        lbl.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, fgKey);
+        row.Children.Add(lbl);
+
+        pill.Child = row;
+        return pill;
+    }
+
+    private Border BuildTintedPill(string text, string bgKey, string fgKey, string? clickableCopy = null)
     {
         var b = new Border
         {
-            CornerRadius = new CornerRadius(7), Padding = new Thickness(7, 2.5, 7, 2.5),
-            Margin = new Thickness(0, 0, 5, 0), Background = (Brush)FindResource(bgKey),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 2, 6, 2),
+            Margin = new Thickness(0, 0, 6, 2),
+            BorderThickness = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
             Cursor = clickableCopy is not null ? Cursors.Hand : Cursors.Arrow,
-            ToolTip = clickableCopy is not null ? "点击复制" : null,
-            Child = new TextBlock
-            {
-                Text = text, FontSize = 10.5, FontWeight = FontWeights.Medium,
-                FontFamily = (FontFamily)FindResource("MonoFont"), Foreground = (Brush)FindResource(fgKey)
-            }
+            ToolTip = clickableCopy is not null ? "点击复制" : null
         };
+        b.SetResourceReference(Border.BackgroundProperty, bgKey);
+
+        var lbl = new System.Windows.Controls.TextBlock
+        {
+            Text = text,
+            FontSize = 11,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Typography.SetNumeralAlignment(lbl, FontNumeralAlignment.Tabular);
+        lbl.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, fgKey);
+        b.Child = lbl;
+
         if (clickableCopy is not null)
             b.MouseLeftButtonDown += (_, _) => { Clipboard.SetText(clickableCopy); ToastRequested?.Invoke($"已复制 {clickableCopy}"); };
         return b;
     }
 
+    private static Card CreateSurfaceCard(Thickness padding, Thickness margin)
+    {
+        var card = new Card
+        {
+            Padding = padding,
+            Margin = margin,
+            BorderThickness = new Thickness(1),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            UseLayoutRounding = true,
+            SnapsToDevicePixels = true
+        };
+        card.SetResourceReference(Control.BackgroundProperty, "CardSurfaceBgBrush");
+        card.SetResourceReference(Control.BorderBrushProperty, "CardOutlineBrush");
+        return card;
+    }
+
+    private static System.Windows.Controls.MenuItem MakeMenuItem(
+        string header,
+        SymbolRegular symbol,
+        Action onClick,
+        string iconBrushKey = "TextSecondaryBrush",
+        string? textBrushKey = null)
+    {
+        var icon = new SymbolIcon(symbol) { FontSize = 14 };
+        icon.SetResourceReference(Control.ForegroundProperty, iconBrushKey);
+        var mi = new System.Windows.Controls.MenuItem
+        {
+            Header = header,
+            Icon = icon
+        };
+        if (textBrushKey is not null)
+            mi.SetResourceReference(Control.ForegroundProperty, textBrushKey);
+        mi.Click += (_, _) => onClick();
+        return mi;
+    }
+
     private ContextMenu BuildContainerContextMenu(HostItem host, ContainerSummary c, bool running)
     {
         var menu = new ContextMenu();
-        Brush iconBrush = (Brush)FindResource("TextSecondaryBrush");
         if (running)
-            menu.Items.Add(HostContextMenuFactory.MakeItem("进入容器交互 Shell (docker exec)", "Terminal", iconBrush, () => _ = OpenContainerShellAsync(host, c)));
-        menu.Items.Add(HostContextMenuFactory.MakeItem("内嵌终端查看实时日志", "Terminal", iconBrush, () => _ = OpenEmbeddedLogsAsync(host, c)));
-        menu.Items.Add(HostContextMenuFactory.MakeItem("外部终端查看日志", "External", iconBrush, () => _ = OpenExternalLogsAsync(host, c)));
-        menu.Items.Add(HostContextMenuFactory.MakeItem("查看容器详情 (Inspect)", "Eye", iconBrush, () => _ = InspectContainerAsync(host, c)));
-        menu.Items.Add(HostContextMenuFactory.MakeItem("配置宿主机端口转发", "Link", iconBrush, () => OpenPortForwardRequested?.Invoke(host)));
+            menu.Items.Add(MakeMenuItem("进入容器交互 Shell (docker exec)", SymbolRegular.WindowConsole20, () => _ = OpenContainerShellAsync(host, c)));
+        menu.Items.Add(MakeMenuItem("内嵌终端查看实时日志", SymbolRegular.Document20, () => _ = OpenEmbeddedLogsAsync(host, c)));
+        menu.Items.Add(MakeMenuItem("外部终端查看日志", SymbolRegular.WindowConsole20, () => _ = OpenExternalLogsAsync(host, c)));
+        menu.Items.Add(MakeMenuItem("查看容器详情 (Inspect)", SymbolRegular.Info20, () => _ = InspectContainerAsync(host, c)));
+        menu.Items.Add(MakeMenuItem("配置宿主机端口转发", SymbolRegular.Server20, () => OpenPortForwardRequested?.Invoke(host)));
         menu.Items.Add(new Separator());
         if (running)
         {
-            menu.Items.Add(HostContextMenuFactory.MakeItem("重启容器", "Refresh", iconBrush, () => _ = RunContainerActionAsync(host, c, "restart")));
-            menu.Items.Add(HostContextMenuFactory.MakeItem("停止容器", "Close", (Brush)FindResource("DangerBrush"), () => _ = RunContainerActionAsync(host, c, "stop")));
+            menu.Items.Add(MakeMenuItem("重启容器", SymbolRegular.ArrowClockwise20, () => _ = RunContainerActionAsync(host, c, "restart")));
+            menu.Items.Add(MakeMenuItem("停止容器", SymbolRegular.Dismiss16, () => _ = RunContainerActionAsync(host, c, "stop"), "BadgeDangerFgBrush", "BadgeDangerFgBrush"));
         }
         else
         {
-            menu.Items.Add(HostContextMenuFactory.MakeItem("启动容器", "Plus", (Brush)FindResource("SuccessBrush"), () => _ = RunContainerActionAsync(host, c, "start")));
+            menu.Items.Add(MakeMenuItem("启动容器", SymbolRegular.Add20, () => _ = RunContainerActionAsync(host, c, "start"), "StatusOnlineBrush"));
         }
         menu.Items.Add(new Separator());
-        menu.Items.Add(HostContextMenuFactory.MakeItem("复制容器名称", "Copy", iconBrush, () => { Clipboard.SetText(c.Name); ToastRequested?.Invoke($"已复制容器名 {c.Name}"); }));
-        menu.Items.Add(HostContextMenuFactory.MakeItem("复制容器 ID", "Link", iconBrush, () => { Clipboard.SetText(c.Id); ToastRequested?.Invoke($"已复制 ID {c.Id}"); }));
+        menu.Items.Add(MakeMenuItem("复制容器名称", SymbolRegular.Copy16, () => { Clipboard.SetText(c.Name); ToastRequested?.Invoke($"已复制容器名 {c.Name}"); }));
+        menu.Items.Add(MakeMenuItem("复制容器 ID", SymbolRegular.Copy16, () => { Clipboard.SetText(c.Id); ToastRequested?.Invoke($"已复制 ID {c.Id}"); }));
         return menu;
     }
 
-    private void AddActionBtn(Panel panel, string label, Func<Task> handler)
+    private Wpf.Ui.Controls.Button AddActionBtn(Panel panel, string label, Func<Task> handler, ControlAppearance appearance = ControlAppearance.Secondary)
     {
-        var btn = new Button
+        var btn = new Wpf.Ui.Controls.Button
         {
-            Content = label, Style = (Style)FindResource("SecondaryButton"),
-            Padding = new Thickness(8, 3.5, 8, 3.5), FontSize = 11, Margin = new Thickness(5, 0, 0, 0)
+            Content = label,
+            Appearance = appearance,
+            Padding = new Thickness(9, 4, 9, 4),
+            FontSize = 11.5,
+            Margin = new Thickness(6, 0, 0, 0)
         };
         btn.Click += async (_, _) =>
         {
@@ -545,6 +705,7 @@ public partial class ContainersView : UserControl
             finally { btn.IsEnabled = true; }
         };
         panel.Children.Add(btn);
+        return btn;
     }
 
     private static string ShellSingleQuote(string value) => "'" + value.Replace("'", "'\\''") + "'";

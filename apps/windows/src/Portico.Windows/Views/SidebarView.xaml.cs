@@ -1,10 +1,12 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using Portico.Windows.Controls;
 using Portico.Windows.Models;
+using Wpf.Ui.Controls;
 
 namespace Portico.Windows.Views;
 
@@ -18,19 +20,14 @@ public partial class SidebarView : UserControl
     private string? _inspectingHostId;
     private string? _activeFullScreenTermId;
     private bool _showQuickDevices;
-    private bool _suppressNavEvent;
     private HostMenuCallbacks? _menuCallbacks;
 
-    public event Action<string>? SectionSelected;
     public event Action<string>? HostSelected;
     public event Action<HostItem>? HostActivated;
     public event Action<HostItem, string[]>? FilesDroppedOnHost;
     public event Action<string>? TerminalSelected;
     public event Action<string>? TerminalCloseRequested;
-    public event Action? ToggleSidebarRequested;
     public event Action? BackToOverviewRequested;
-    public event Action? AiActivityRequested;
-    public event Action<MouseButtonEventArgs>? DragWindowRequested;
 
     public void SetHostMenuCallbacks(HostMenuCallbacks callbacks)
     {
@@ -43,42 +40,9 @@ public partial class SidebarView : UserControl
         InitializeComponent();
     }
 
-    public void SetActiveSection(string section, bool fullScreenTerminal)
+    public void SetPaneExpanded(bool expanded)
     {
-        _suppressNavEvent = true;
-        try
-        {
-            NavStatus.IsChecked = !fullScreenTerminal && section == "status";
-            NavContainers.IsChecked = !fullScreenTerminal && section == "containers";
-            NavSnippets.IsChecked = !fullScreenTerminal && section == "snippets";
-            NavAi.IsChecked = !fullScreenTerminal && section == "ai";
-            NavVault.IsChecked = !fullScreenTerminal && section == "vault";
-            NavSettings.IsChecked = !fullScreenTerminal && section == "settings";
-        }
-        finally
-        {
-            _suppressNavEvent = false;
-        }
-    }
-
-    public void UpdateBadges(int totalContainers, int pendingApprovals, bool vaultUnlocked)
-    {
-        BadgeContainers.Visibility = totalContainers > 0 ? Visibility.Visible : Visibility.Collapsed;
-        TxtContainersBadge.Text = totalContainers.ToString();
-
-        if (pendingApprovals > 0)
-        {
-            BadgeAiPending.Visibility = Visibility.Visible;
-            TxtAiPending.Text = pendingApprovals.ToString();
-            DotAiOnline.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            BadgeAiPending.Visibility = Visibility.Collapsed;
-            DotAiOnline.Visibility = Visibility.Visible;
-        }
-
-        DotVaultStatus.Fill = (Brush)FindResource(vaultUnlocked ? "SuccessBrush" : "WarningBrush");
+        Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public void UpdateData(
@@ -110,71 +74,100 @@ public partial class SidebarView : UserControl
         }
 
         TerminalsSection.Visibility = Visibility.Visible;
-        TxtTerminalsHeader.Text = $"活跃终端（{_terminals.Count}）";
+        TxtTerminalsHeader.Text = $"活跃会话（{_terminals.Count}）";
 
         foreach (var term in _terminals)
         {
             bool selected = term.Id == _activeFullScreenTermId;
             var row = new Border
             {
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 6.5, 8, 6.5),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(10, 6, 8, 6),
                 Margin = new Thickness(0, 1, 0, 1),
-                Cursor = Cursors.Hand,
-                Background = selected ? (Brush)FindResource("NavActiveBrush") : Brushes.Transparent
+                Cursor = Cursors.Hand
             };
+            ApplyRowBackground(row, selected, hovered: false);
 
             var dock = new DockPanel();
-            var closeBtn = new TextBlock
-            {
-                Text = "×",
-                FontSize = 13,
-                Foreground = (Brush)FindResource("TextMutedBrush"),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(6, 0, 2, 0),
-                Cursor = Cursors.Hand,
-                ToolTip = "关闭终端"
-            };
-            closeBtn.MouseLeftButtonDown += (_, ev) =>
-            {
-                ev.Handled = true;
-                TerminalCloseRequested?.Invoke(term.Id);
-            };
-            DockPanel.SetDock(closeBtn, Dock.Right);
-            dock.Children.Add(closeBtn);
 
+            // Right side: online green dot (#10B981) at rest; close × button appears cleanly on hover
             var dot = new Ellipse
             {
                 Width = 6.5,
                 Height = 6.5,
-                Fill = (Brush)FindResource("SuccessBrush"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 2, 0)
+            };
+            dot.SetResourceReference(Shape.FillProperty, "StatusOnlineBrush");
+
+            var closeBtn = new Wpf.Ui.Controls.Button
+            {
+                Appearance = ControlAppearance.Transparent,
+                BorderThickness = new Thickness(0),
+                Width = 20,
+                Height = 20,
+                Padding = new Thickness(0),
+                Icon = new SymbolIcon(SymbolRegular.Dismiss12),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0, 0, 0),
+                Visibility = Visibility.Collapsed,
+                ToolTip = "关闭会话"
+            };
+            closeBtn.Click += (_, ev) =>
+            {
+                ev.Handled = true;
+                TerminalCloseRequested?.Invoke(term.Id);
+            };
+
+            var rightHost = new Grid { VerticalAlignment = VerticalAlignment.Center };
+            rightHost.Children.Add(dot);
+            rightHost.Children.Add(closeBtn);
+            DockPanel.SetDock(rightHost, Dock.Right);
+            dock.Children.Add(rightHost);
+
+            var termIcon = new SymbolIcon(SymbolRegular.WindowConsole20)
+            {
+                FontSize = 14,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 8, 0)
             };
-            DockPanel.SetDock(dot, Dock.Left);
-            dock.Children.Add(dot);
+            termIcon.SetResourceReference(Control.ForegroundProperty, selected ? "TextPrimaryBrush" : "TextSecondaryBrush");
+            DockPanel.SetDock(termIcon, Dock.Left);
+            dock.Children.Add(termIcon);
 
-            dock.Children.Add(new TextBlock
+            var title = new System.Windows.Controls.TextBlock
             {
                 Text = term.Title,
                 FontSize = 12.5,
                 FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = (Brush)FindResource(selected ? "TextPrimaryBrush" : "TextSecondaryBrush"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            title.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, selected ? "TextPrimaryBrush" : "TextBodyBrush");
+            dock.Children.Add(title);
 
             row.Child = dock;
             var termCtx = new ContextMenu();
-            Brush iconBrush = (Brush)FindResource("TextSecondaryBrush");
-            Brush dangerBrush = (Brush)FindResource("DangerBrush");
+            var iconBrush = TryFindResource("TextSecondaryBrush") as Brush ?? Brushes.Gray;
+            var dangerBrush = TryFindResource("BadgeDangerFgBrush") as Brush ?? Brushes.Red;
             termCtx.Items.Add(HostContextMenuFactory.MakeItem("切换到此终端", "Terminal", iconBrush, () => TerminalSelected?.Invoke(term.Id)));
             var closeMi = HostContextMenuFactory.MakeItem("关闭终端", "Close", dangerBrush, () => TerminalCloseRequested?.Invoke(term.Id));
-            closeMi.Foreground = dangerBrush;
+            closeMi.SetResourceReference(Control.ForegroundProperty, "BadgeDangerFgBrush");
             termCtx.Items.Add(closeMi);
             row.ContextMenu = termCtx;
-            row.MouseEnter += (_, _) => { if (!selected) row.Background = (Brush)FindResource("NavHoverBrush"); };
-            row.MouseLeave += (_, _) => { if (!selected) row.Background = Brushes.Transparent; };
+
+            row.MouseEnter += (_, _) =>
+            {
+                if (!selected) ApplyRowBackground(row, false, hovered: true);
+                dot.Visibility = Visibility.Collapsed;
+                closeBtn.Visibility = Visibility.Visible;
+            };
+            row.MouseLeave += (_, _) =>
+            {
+                if (!selected) ApplyRowBackground(row, false, hovered: false);
+                closeBtn.Visibility = Visibility.Collapsed;
+                dot.Visibility = Visibility.Visible;
+            };
             row.MouseLeftButtonDown += (_, _) => TerminalSelected?.Invoke(term.Id);
             TerminalsPanel.Children.Add(row);
         }
@@ -204,15 +197,16 @@ public partial class SidebarView : UserControl
 
             var row = new Border
             {
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 6.5, 10, 6.5),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(10, 6, 8, 6),
                 Margin = new Thickness(0, 1, 0, 1),
                 Cursor = Cursors.Hand,
                 AllowDrop = true,
                 BorderThickness = new Thickness(1),
-                BorderBrush = Brushes.Transparent,
-                Background = selected ? (Brush)FindResource("NavActiveBrush") : Brushes.Transparent
+                BorderBrush = Brushes.Transparent
             };
+            ApplyRowBackground(row, selected, hovered: false);
+
             if (_menuCallbacks is not null)
                 row.ContextMenu = HostContextMenuFactory.Build(this, host, _menuCallbacks);
 
@@ -220,75 +214,84 @@ public partial class SidebarView : UserControl
             if (snap?.ActiveEndpoint is not null && snap.Reachable)
             {
                 string sev = DisplayFormatters.RttSeverity(snap.ActiveEndpoint.RttMs);
-                string fgKey = sev switch { "ok" => "SuccessBrush", "warn" => "WarningBrush", "danger" => "DangerBrush", _ => "TextMutedBrush" };
-                var rttText = new TextBlock
+                string fgKey = sev switch
+                {
+                    "ok" => "BadgeSuccessFgBrush",
+                    "warn" => "BadgeWarnFgBrush",
+                    "danger" => "BadgeDangerFgBrush",
+                    _ => "TextTertiaryBrush"
+                };
+                var rttText = new System.Windows.Controls.TextBlock
                 {
                     Text = $"{snap.ActiveEndpoint.RttMs}ms",
-                    FontSize = 10.5,
-                    FontFamily = (FontFamily)FindResource("MonoFont"),
-                    Foreground = (Brush)FindResource(fgKey),
+                    FontSize = 11,
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(6, 0, 0, 0)
                 };
+                Typography.SetNumeralAlignment(rttText, FontNumeralAlignment.Tabular);
+                rttText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, fgKey);
                 DockPanel.SetDock(rttText, Dock.Right);
                 dock.Children.Add(rttText);
             }
             else if (snap is not null && !snap.Reachable)
             {
-                var offText = new TextBlock
+                var offText = new System.Windows.Controls.TextBlock
                 {
-                    Text = "离线",
-                    FontSize = 10.5,
-                    Foreground = (Brush)FindResource("WarningBrush"),
+                    Text = snap.AuthGuidance is not null ? "待认证" : "离线",
+                    FontSize = 11,
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(6, 0, 0, 0)
                 };
+                offText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "BadgeWarnFgBrush");
                 DockPanel.SetDock(offText, Dock.Right);
                 dock.Children.Add(offText);
             }
 
-            Brush dotBrush = snap is null
-                ? (Brush)FindResource("TextMutedBrush")
+            string dotKey = snap is null
+                ? "TextTertiaryBrush"
                 : snap.Reachable
-                    ? (Brush)FindResource("SuccessBrush")
-                    : (Brush)FindResource("WarningBrush");
+                    ? "StatusOnlineBrush"
+                    : "ActionAmberBrush";
 
             var dot = new Ellipse
             {
                 Width = 6.5,
                 Height = 6.5,
-                Fill = dotBrush,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 8, 0)
             };
+            dot.SetResourceReference(Shape.FillProperty, dotKey);
             DockPanel.SetDock(dot, Dock.Left);
             dock.Children.Add(dot);
 
-            dock.Children.Add(new TextBlock
+            var hostLabel = new System.Windows.Controls.TextBlock
             {
                 Text = host.Name,
                 FontSize = 12.5,
                 FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = (Brush)FindResource(selected ? "TextPrimaryBrush" : "TextSecondaryBrush"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            hostLabel.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, selected ? "TextPrimaryBrush" : "TextBodyBrush");
+            dock.Children.Add(hostLabel);
 
             row.Child = dock;
-            row.MouseEnter += (_, _) => { if (!selected) row.Background = (Brush)FindResource("NavHoverBrush"); };
-            row.MouseLeave += (_, _) => { if (!selected) row.Background = Brushes.Transparent; };
+            row.MouseEnter += (_, _) => { if (!selected) ApplyRowBackground(row, false, hovered: true); };
+            row.MouseLeave += (_, _) => { if (!selected) ApplyRowBackground(row, false, hovered: false); };
             row.MouseLeftButtonDown += (_, args) =>
             {
                 if (args.ClickCount >= 2) HostActivated?.Invoke(host);
                 else HostSelected?.Invoke(host.Id);
             };
+            row.ToolTip = $"单击查看 {host.Name} 详情 · 双击直接打开终端 · 拖入文件直传";
             row.DragEnter += (_, e) =>
             {
                 if (e.Data.GetDataPresent(DataFormats.FileDrop))
                 {
                     e.Effects = DragDropEffects.Copy;
-                    row.Background = (Brush)FindResource("AccentSoftBrush");
-                    row.BorderBrush = (Brush)FindResource("AccentBrush");
+                    row.BorderThickness = new Thickness(1.5);
+                    row.SetResourceReference(Border.BackgroundProperty, "NavSelectedBgBrush");
+                    row.SetResourceReference(Border.BorderBrushProperty, "NavAccentBarBrush");
                     e.Handled = true;
                 }
             };
@@ -299,12 +302,14 @@ public partial class SidebarView : UserControl
             };
             row.DragLeave += (_, _) =>
             {
-                row.Background = selected ? (Brush)FindResource("NavActiveBrush") : Brushes.Transparent;
+                ApplyRowBackground(row, selected, hovered: false);
+                row.BorderThickness = new Thickness(1);
                 row.BorderBrush = Brushes.Transparent;
             };
             row.Drop += (_, e) =>
             {
-                row.Background = selected ? (Brush)FindResource("NavActiveBrush") : Brushes.Transparent;
+                ApplyRowBackground(row, selected, hovered: false);
+                row.BorderThickness = new Thickness(1);
                 row.BorderBrush = Brushes.Transparent;
                 if (e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
                 {
@@ -317,15 +322,15 @@ public partial class SidebarView : UserControl
         }
     }
 
-    private void OnNavChecked(object sender, RoutedEventArgs e)
+    private static void ApplyRowBackground(Border row, bool selected, bool hovered)
     {
-        if (_suppressNavEvent) return;
-        if (sender is RadioButton rb && rb.Tag is string tag)
-            SectionSelected?.Invoke(tag);
+        if (selected)
+            row.SetResourceReference(Border.BackgroundProperty, "NavSelectedBgBrush");
+        else if (hovered)
+            row.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
+        else
+            row.Background = Brushes.Transparent;
     }
 
-    private void OnToggleSidebarClick(object sender, RoutedEventArgs e) => ToggleSidebarRequested?.Invoke();
     private void OnBackOverviewClick(object sender, RoutedEventArgs e) => BackToOverviewRequested?.Invoke();
-    private void OnAiActivityClick(object sender, RoutedEventArgs e) => AiActivityRequested?.Invoke();
-    private void OnTopDragMouseDown(object sender, MouseButtonEventArgs e) => DragWindowRequested?.Invoke(e);
 }

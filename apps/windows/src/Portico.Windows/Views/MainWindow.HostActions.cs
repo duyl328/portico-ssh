@@ -232,11 +232,83 @@ public partial class MainWindow
 
     private void AdjustApprovalTimerInterval()
     {
-        var desired = (_pendingApprovalCount > 0 || AiCenterView.HasActiveWork)
-            ? TimeSpan.FromMilliseconds(1200)
+        var desired = (_pendingApprovalCount > 0 || _pendingKbiCount > 0 || AiCenterView.HasActiveWork)
+            ? TimeSpan.FromMilliseconds(800)
             : TimeSpan.FromSeconds(5);
         if (_approvalTimer.Interval != desired)
             _approvalTimer.Interval = desired;
+    }
+
+    private async Task SendWatcherHeartbeatAsync()
+    {
+        if (_offlineDemoMode) return;
+        try
+        {
+            await _policyService.SendWatcherHeartbeatAsync(_watcherId, Environment.ProcessId, ttlSecs: 15);
+        }
+        catch { }
+    }
+
+    private void SyncTrayCompanionStatus()
+    {
+        if (!_trayService.IsAttached) return;
+        int online = _hosts.Count(h => _snapshots.TryGetValue(h.Id, out var s) && s.Reachable && string.IsNullOrWhiteSpace(s.Error));
+        _trayService.UpdateCompanionStatus(online, _hosts.Count, _pendingApprovalCount, _pendingKbiCount, AiCenterView.ActiveJitCount);
+    }
+
+    private async Task PollKbiChallengesAsync()
+    {
+        if (_offlineDemoMode) return;
+        try
+        {
+            var challenges = await _policyService.ListKbiChallengesAsync();
+            _pendingKbiCount = challenges.Count;
+            var activeIds = challenges.Select(c => c.ChallengeId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            _dismissedKbiIds.RemoveWhere(id => !activeIds.Contains(id));
+
+            if (_activeKbiDialog is not null &&
+                !string.IsNullOrEmpty(_activeKbiDialog.CurrentChallengeId) &&
+                !activeIds.Contains(_activeKbiDialog.CurrentChallengeId))
+            {
+                try { _activeKbiDialog.Close(); } catch { }
+                _activeKbiDialog = null;
+            }
+
+            if (_activeKbiDialog is null)
+            {
+                var next = challenges.FirstOrDefault(c => !_dismissedKbiIds.Contains(c.ChallengeId));
+                if (next is not null)
+                    ShowKbiChallengeDialog(next);
+            }
+        }
+        catch { }
+    }
+
+    private void ShowKbiChallengeDialog(KbiChallengeModel challenge)
+    {
+        if (_activeKbiDialog is not null) return;
+        var dlg = new KbiChallengeDialog(challenge);
+        if (IsVisible && WindowState != System.Windows.WindowState.Minimized)
+            dlg.Owner = this;
+
+        dlg.SubmitRequested += async (id, responses) =>
+        {
+            await _policyService.RespondKbiChallengeAsync(id, responses);
+            ShowToast($"已提交「{challenge.HostName}」二次验证");
+        };
+        dlg.CancelRequested += async id =>
+        {
+            _dismissedKbiIds.Add(id);
+            try { await _policyService.CancelKbiChallengeAsync(id); } catch { }
+        };
+        dlg.Closed += (_, _) =>
+        {
+            _activeKbiDialog = null;
+            SyncTrayCompanionStatus();
+        };
+        _activeKbiDialog = dlg;
+        dlg.Show();
+        dlg.Activate();
     }
 
     private async Task AdaptiveApprovalPollAsync()
@@ -246,6 +318,14 @@ public partial class MainWindow
         try
         {
             await AiCenterView.RefreshAsync(notifyPopup: _prefs.AiApprovalPopupEnabled);
+            await PollKbiChallengesAsync();
+            try
+            {
+                var dStatus = await _client.CallAsync<DaemonStatus>("daemon.status", null, TimeSpan.FromSeconds(2));
+                AiCenterView.SetDaemonStatus(dStatus);
+            }
+            catch { }
+            SyncTrayCompanionStatus();
             AdjustApprovalTimerInterval();
             if (_inspectingHostId is not null && _hostDetailTab == "files")
                 await FilesView.RefreshTransfersAsync();
@@ -354,24 +434,52 @@ public partial class MainWindow
 
     private void OnNewPendingApproval(ApprovalRecord rec)
     {
-        if (_offlineDemoMode || _approvalPopupOpen || !_prefs.AiApprovalPopupEnabled) return;
+        if (_offlineDemoMode || !_prefs.AiApprovalPopupEnabled) return;
+        OpenApprovalPopupForRecord(rec, userInitiated: false);
+    }
+
+    private void OpenApprovalPopupForRecord(ApprovalRecord rec, bool userInitiated)
+    {
+        if (_offlineDemoMode || (!userInitiated && _approvalPopupOpen)) return;
         _approvalPopupOpen = true;
         var popup = new ApprovalPopupWindow(rec);
-        popup.DecisionMade += async choice =>
+        popup.ApproveRequested += async id => await AiCenterView.DecideAsync(id, true);
+        popup.RejectRequested += async id => await AiCenterView.DecideAsync(id, false);
+        popup.HandoverRequested += async id => await AiCenterView.HandoverAsync(id);
+        popup.ApproveWithJitRequested += async (id, ttl) =>
         {
-            _approvalPopupOpen = false;
+            await _policyService.DecideApprovalWithJitAsync(id, ttlSecs: ttl);
+            await AiCenterView.RefreshAsync(notifyPopup: false);
+            SyncTrayCompanionStatus();
+            ShowToast($"已批准并授予 {ttl / 60} 分钟临时免审 (JIT)");
+        };
+        popup.ApproveSudoPasswordRequested += async (id, password, saveForSubsequent) =>
+        {
+            await _policyService.ApproveSudoWithPasswordAsync(id, password, saveForSubsequent);
+            await AiCenterView.RefreshAsync(notifyPopup: false);
+            ShowToast(saveForSubsequent ? "已授权执行 sudo 并加密保存凭据至密钥库" : "已授权执行受控 sudo 命令");
+        };
+        popup.LearnRuleRequested += async (hostName, pattern, effect) =>
+        {
             try
             {
-                if (choice == ApprovalPopupChoice.Approve) await AiCenterView.DecideAsync(rec.Id, true);
-                else if (choice == ApprovalPopupChoice.Reject) await AiCenterView.DecideAsync(rec.Id, false);
-                else if (choice == ApprovalPopupChoice.Handover) await AiCenterView.HandoverAsync(rec.Id);
+                await _policyService.AddScopedPolicyRuleAsync(
+                    pattern,
+                    "controlled",
+                    "从桌面审批弹窗记住",
+                    PolicyScopeModel.ForHost(hostName),
+                    effect);
+                _ = CommandsView.RefreshAsync();
             }
             catch (Exception ex)
             {
-                _telemetry.Logger.Exception("ui", "approval.popup_decision_failed", ex, host: rec.HostName, context: $"id={rec.Id} choice={choice}");
+                _telemetry.Logger.Exception("ui", "approval.learn_rule_failed", ex, host: hostName, context: $"pattern={pattern}");
+                ShowToast($"记住规则失败: {ex.Message}");
             }
         };
+        popup.Closed += (_, _) => _approvalPopupOpen = false;
         popup.Show();
+        popup.Activate();
     }
 
     private void RestoreFromTray()
@@ -507,11 +615,133 @@ public partial class MainWindow
 
     private void OpenQuickJump()
     {
-        var dlg = new QuickJumpDialog(_hosts) { Owner = this };
-        if (dlg.ShowDialog() == true && dlg.ChosenHost is not null)
+        var dlg = new QuickJumpDialog(_hosts, _snapshots) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        if (!string.IsNullOrEmpty(dlg.SelectedCommandId))
         {
-            if (dlg.OpenTerminal) _ = OpenDockedTerminalForHostAsync(dlg.ChosenHost);
-            else OpenHostDetail(dlg.ChosenHost.Id, "overview");
+            ExecuteCommandPaletteAction(dlg.SelectedCommandId);
+            return;
         }
+
+        if (dlg.ChosenHost is not null)
+        {
+            switch (dlg.SelectedAction)
+            {
+                case QuickJumpAction.Files:
+                    OpenHostDetail(dlg.ChosenHost.Id, "files");
+                    break;
+                case QuickJumpAction.Detail:
+                    OpenHostDetail(dlg.ChosenHost.Id, "overview");
+                    break;
+                default:
+                    if (dlg.OpenTerminal) _ = OpenDockedTerminalForHostAsync(dlg.ChosenHost);
+                    else OpenHostDetail(dlg.ChosenHost.Id, "overview");
+                    break;
+            }
+        }
+    }
+
+    private void ExecuteCommandPaletteAction(string commandId)
+    {
+        switch (commandId)
+        {
+            case "nav:fleet": CloseHostDetail(); SelectSection("status"); break;
+            case "nav:terminal":
+                if (_terminalView.ActiveSessionId is not null) OpenFullScreenTerminal(_terminalView.ActiveSessionId);
+                else if (_hosts.FirstOrDefault() is { } firstHost) _ = OpenDockedTerminalForHostAsync(firstHost);
+                break;
+            case "nav:files":
+                if ((CurrentInspectedHost ?? _hosts.FirstOrDefault()) is { } fh) OpenHostDetail(fh.Id, "files");
+                break;
+            case "nav:containers": SelectSection("containers"); break;
+            case "nav:tunnels":
+                if ((CurrentInspectedHost ?? _hosts.FirstOrDefault()) is { } th) OpenHostDetail(th.Id, "tunnels");
+                break;
+            case "nav:commands": SelectSection("snippets"); break;
+            case "nav:ai": SelectSection("ai"); break;
+            case "nav:vault": SelectSection("vault"); break;
+            case "nav:settings": SelectSection("settings"); break;
+            case "action:add_host": OpenHostForm(null); break;
+            case "action:import_ssh": _ = ImportSshConfigAsync(); break;
+            case "action:import_1password": OpenOnePasswordImportDialog(); break;
+            case "action:toggle_theme": OnToggleThemeClick(this, new System.Windows.RoutedEventArgs()); break;
+            case "action:refresh": OnRefreshClick(this, new System.Windows.RoutedEventArgs()); break;
+            case "action:revoke_all_jit": _ = RevokeAllJitAsync(); break;
+        }
+    }
+
+    private void OpenOnePasswordImportDialog()
+    {
+        var dlg = new OnePasswordImportDialog(_client) { Owner = this };
+        dlg.ShowDialog();
+        if (dlg.ImportedCount > 0)
+        {
+            ShowToast($"已从 1Password 导入 {dlg.ImportedCount} 个 SSH 密钥至密钥库");
+            _ = VaultView.RefreshAsync();
+        }
+    }
+
+    private async Task QuickChangeHostTierAsync(string hostId, string newTier)
+    {
+        try
+        {
+            var updated = await _policyService.SetHostSecurityPolicyAsync(hostId, tier: newTier);
+            int idx = _hosts.FindIndex(h => h.Id == updated.Id);
+            if (idx >= 0) _hosts[idx] = updated;
+            SyncAllViews();
+            UpdateShellState();
+            ShowToast($"已将「{updated.Name}」安全分级切换为 {HostTierHelper.DisplayName(updated.EffectiveTier)}");
+        }
+        catch (Exception ex) { ShowToast($"切换安全分级失败: {ex.Message}"); }
+    }
+
+    private void OpenEnrollKeyForHost(string hostId)
+    {
+        var host = _hosts.FirstOrDefault(h => h.Id == hostId);
+        if (host is not null)
+            OpenAuthAssistant(host);
+    }
+
+    private async Task MergeAllCandidatesAsync()
+    {
+        var suggestions = Services.HostMergeHelper.DetectMergeSuggestions(_hosts);
+        if (suggestions.Count == 0) return;
+        if (!ConfirmDialog.ShowConfirm(this, "一键合并全部同机多入口",
+                $"检测到 {suggestions.Count} 组同机多入口主机，确定全部合并吗？\n合并后将保留主记录并自动按延迟选路。",
+                confirmLabel: "合并全部"))
+            return;
+
+        int merged = 0;
+        var mergedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in suggestions)
+        {
+            if (mergedIds.Contains(s.Primary.Id) || mergedIds.Contains(s.Secondary.Id)) continue;
+            try
+            {
+                await _client.CallRawAsync("host.merge", new Dictionary<string, object?>
+                {
+                    ["target"] = s.Primary.Id,
+                    ["source"] = s.Secondary.Id
+                });
+                mergedIds.Add(s.Secondary.Id);
+                merged++;
+            }
+            catch { }
+        }
+        await ReloadHostsAsync();
+        if (merged > 0) ShowToast($"已完成 {merged} 组同机入口合并");
+    }
+
+    private async Task RevokeAllJitAsync()
+    {
+        try
+        {
+            await _policyService.RevokeAllJitGrantsAsync();
+            await AiCenterView.RefreshAsync(notifyPopup: false);
+            SyncTrayCompanionStatus();
+            ShowToast("已急停撤销全部 AI 临时免审授权 (JIT)");
+        }
+        catch (Exception ex) { ShowToast($"撤销 JIT 失败: {ex.Message}"); }
     }
 }

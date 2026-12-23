@@ -4,190 +4,314 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
                  xmlns:views="clr-namespace:Portico.Windows.Views"
-                 xmlns:controls="clr-namespace:Portico.Windows.Controls"
-                 Title="Portico" Icon="pack://application:,,,/Assets/Portico.ico"
+                 Title="Portico" Icon="pack://application:,,,/Portico;component/Assets/Portico.ico"
                  Width="1280" Height="800" MinWidth="920" MinHeight="580"
                  WindowStartupLocation="CenterScreen"
                  ExtendsContentIntoTitleBar="True"
-                 WindowBackdropType="Mica"
+                 WindowBackdropType="None"
                  WindowCornerPreference="Round"
-                 Background="{DynamicResource WindowBgBrush}"
+                 Background="{DynamicResource AppSurfaceBgBrush}"
                  Foreground="{DynamicResource TextPrimaryBrush}"
                  UseLayoutRounding="True"
                  SnapsToDevicePixels="True"
-                 TextOptions.TextFormattingMode="Display"
-                 TextOptions.TextRenderingMode="ClearType"
                  RenderOptions.ClearTypeHint="Enabled"
                  RenderOptions.BitmapScalingMode="HighQuality"
-                 StateChanged="OnWindowStateChanged"
                  KeyDown="OnWindowKeyDown">
-    <Grid x:Name="WindowOuterGrid" Background="Transparent">
+    <Grid x:Name="WindowOuterGrid" Background="{DynamicResource AppSurfaceBgBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <!-- ROW 0: Official WPF-UI Fluent 2 TitleBar (Native Win11 Caption Buttons + Snap Layouts) -->
-        <ui:TitleBar x:Name="RootTitleBar" Grid.Row="0" Height="42" Padding="8,0,0,0"
+        <!-- ROW 0: Single-Row 48px Fluent 2 TitleBar (Padding=9 aligns ≡ icon center at X=25px with sidebar icons below) -->
+        <ui:TitleBar x:Name="RootTitleBar" Grid.Row="0" Height="48" Padding="9,0,0,0"
                      Foreground="{DynamicResource TextPrimaryBrush}"
                      ButtonsForeground="{DynamicResource TextPrimaryBrush}"
                      ShowMinimize="True" ShowMaximize="True" ShowClose="True"
                      CloseWindowByDoubleClickOnIcon="False">
             <ui:TitleBar.Header>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,8,0">
-                    <ui:Button x:Name="BtnAppMenu" Appearance="Transparent" Width="32" Height="30" Padding="0"
-                               Icon="{ui:SymbolIcon Navigation20}" Foreground="{DynamicResource TextPrimaryBrush}"
-                               Margin="0,0,2,0" ToolTip="应用菜单" Click="OnAppMenuClick">
-                        <ui:Button.ContextMenu>
-                            <ContextMenu>
-                                <MenuItem Header="添加主机" InputGestureText="Ctrl+N" Click="OnAddHostClick"/>
-                                <MenuItem Header="导入 ~/.ssh/config" InputGestureText="Ctrl+I" Click="OnImportSshClick"/>
-                                <MenuItem Header="刷新全部主机" InputGestureText="Ctrl+R" Click="OnRefreshClick"/>
-                                <Separator/>
-                                <MenuItem Header="切换浅色 / 深色主题" Click="OnToggleThemeClick"/>
-                                <MenuItem Header="打开密钥库 Vault" Click="OnMenuVaultClick"/>
-                                <MenuItem Header="设置" InputGestureText="Ctrl+," Click="OnMenuSettingsClick"/>
-                                <Separator/>
-                                <MenuItem Header="最小化" Click="OnMinimizeWindowClick"/>
-                                <MenuItem Header="最大化 / 还原" Click="OnMaximizeWindowClick"/>
-                                <MenuItem Header="关闭窗口" Foreground="{DynamicResource DangerBrush}" Click="OnCloseWindowClick"/>
-                            </ContextMenu>
-                        </ui:Button.ContextMenu>
-                    </ui:Button>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                    <ui:Button x:Name="BtnPaneToggle" Appearance="Transparent" BorderThickness="0"
+                               Width="32" Height="32" Padding="0" Margin="0,0,8,0"
+                               Icon="{ui:SymbolIcon Navigation20}"
+                               Foreground="{DynamicResource TextBodyBrush}"
+                               ToolTip="展开 / 收起导航栏 (Ctrl+Alt+S)"
+                               Click="OnToggleSidebarClick"/>
 
-                    <ui:Button Appearance="Transparent" Width="32" Height="30" Padding="0"
-                               Icon="{ui:SymbolIcon PanelLeft20}" Foreground="{DynamicResource TextPrimaryBrush}"
-                               Margin="0,0,8,0" ToolTip="展开 / 收起侧边栏 (Ctrl+Alt+S)" Click="OnToggleSidebarClick"/>
+                    <!-- Cyan-Blue Gradient 3D Dimensional Portico Brand Mark -->
+                    <Border Width="22" Height="22" CornerRadius="6" Margin="0,0,8,0" VerticalAlignment="Center">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                <GradientStop Color="#38BDF8" Offset="0"/>
+                                <GradientStop Color="#0284C7" Offset="0.65"/>
+                                <GradientStop Color="#1D4ED8" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Border.Background>
+                        <Viewbox Width="14" Height="14" VerticalAlignment="Center" HorizontalAlignment="Center" Stretch="Uniform">
+                            <Canvas Width="128" Height="128">
+                                <Path Fill="#FFFFFF"
+                                      Data="M 24 72 L 24 30 Q 24 18 36 18 L 92 18 Q 104 18 104 30 L 104 46 L 82 57 L 82 43 Q 82 40 79 40 L 49 40 Q 46 40 46 43 L 46 61 Z"/>
+                                <Path Fill="#BAE6FD"
+                                      Data="M 104 56 L 104 98 Q 104 110 92 110 L 36 110 Q 24 110 24 98 L 24 82 L 46 71 L 46 85 Q 46 88 49 88 L 79 88 Q 82 88 82 85 L 82 67 Z"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
 
-                    <!-- Portico J1 Interlocking Fold Vector Brand Mark -->
-                    <Viewbox Width="18" Height="18" Margin="0,0,7,0" VerticalAlignment="Center" Stretch="Uniform">
-                        <Canvas Width="128" Height="128">
-                            <Path Fill="{DynamicResource TextPrimaryBrush}"
-                                  Data="M 24 72 L 24 30 Q 24 18 36 18 L 92 18 Q 104 18 104 30 L 104 46 L 82 57 L 82 43 Q 82 40 79 40 L 49 40 Q 46 40 46 43 L 46 61 Z"/>
-                            <Path Fill="{DynamicResource TextMutedBrush}"
-                                  Data="M 104 56 L 104 98 Q 104 110 92 110 L 36 110 Q 24 110 24 98 L 24 82 L 46 71 L 46 85 Q 46 88 49 88 L 79 88 Q 82 88 82 85 L 82 67 Z"/>
-                        </Canvas>
-                    </Viewbox>
-                    <TextBlock Text="Portico" FontSize="12.5" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Text="Portico" FontFamily="{StaticResource DisplayFont}"
+                               FontSize="14" FontWeight="Bold"
+                               Foreground="{DynamicResource TextPrimaryBrush}"
+                               VerticalAlignment="Center"/>
                 </StackPanel>
             </ui:TitleBar.Header>
 
             <ui:TitleBar.TrailingContent>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,4,0">
-                    <Border x:Name="ApprovalPill" Visibility="Collapsed" VerticalAlignment="Center"
-                            CornerRadius="5" Padding="8,3" Margin="0,0,6,0" Cursor="Hand"
-                            Background="{DynamicResource WarningSoftBrush}"
-                            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
-                            MouseLeftButtonDown="OnApprovalPillClick">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                    <ui:Badge x:Name="ApprovalPill" Visibility="Collapsed" VerticalAlignment="Center"
+                              Appearance="Secondary" Padding="8,3" Margin="0,0,6,0" Cursor="Hand"
+                              Background="{DynamicResource BadgeWarnBgBrush}"
+                              BorderBrush="Transparent" BorderThickness="0"
+                              MouseLeftButtonDown="OnApprovalPillClick">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Ellipse Width="6" Height="6" Fill="{DynamicResource WarningBrush}" Margin="0,0,6,0"/>
-                            <TextBlock x:Name="TxtApprovalPill" Text="待审批 AI (1)" FontSize="11.5" FontWeight="Medium"
-                                       Foreground="{DynamicResource WarningBrush}"/>
+                            <Ellipse Width="6" Height="6" Fill="{DynamicResource ActionAmberBrush}" Margin="0,0,5,0"/>
+                            <TextBlock x:Name="TxtApprovalPill" Text="待审批 AI (1)" FontSize="11.5"
+                                       FontWeight="SemiBold" Foreground="{DynamicResource BadgeWarnFgBrush}"/>
                         </StackPanel>
-                    </Border>
-                    <ui:Button Appearance="Transparent" Width="32" Height="30" Padding="0" Margin="0,0,2,0"
-                               Foreground="{DynamicResource TextPrimaryBrush}"
-                               ToolTip="切换浅色 / 深色主题" Click="OnToggleThemeClick">
-                        <controls:CrispIcon x:Name="IconThemeToggle" Kind="Moon" IconSize="14.5"/>
-                    </ui:Button>
-                    <ui:Button Appearance="Transparent" Width="32" Height="30" Padding="0" Margin="0,0,2,0"
-                               Icon="{ui:SymbolIcon ArrowClockwise20}" Foreground="{DynamicResource TextPrimaryBrush}"
+                    </ui:Badge>
+
+                    <ui:Button x:Name="BtnThemeToggle" Appearance="Transparent" BorderThickness="0" Width="32" Height="32" Padding="0" Margin="0,0,2,0"
+                               Icon="{ui:SymbolIcon WeatherMoon20}"
+                               Foreground="{DynamicResource TextBodyBrush}"
+                               ToolTip="切换浅色 / 深色主题" Click="OnToggleThemeClick"/>
+                    <ui:Button Appearance="Transparent" BorderThickness="0" Width="32" Height="32" Padding="0" Margin="0,0,2,0"
+                               Icon="{ui:SymbolIcon ArrowClockwise20}"
+                               Foreground="{DynamicResource TextBodyBrush}"
                                ToolTip="刷新全部主机 (Ctrl+R)" Click="OnRefreshClick"/>
-                    <ui:Button Appearance="Transparent" Width="32" Height="30" Padding="0" Margin="0,0,4,0"
-                               Icon="{ui:SymbolIcon Add20}" Foreground="{DynamicResource TextPrimaryBrush}"
+                    <ui:Button x:Name="BtnAddHost" Appearance="Transparent" BorderThickness="0" Width="32" Height="32" Padding="0" Margin="0,0,2,0"
+                               Icon="{ui:SymbolIcon Add20}"
+                               Foreground="{DynamicResource TextBodyBrush}"
                                ToolTip="添加主机 (Ctrl+N)" Click="OnAddHostClick"/>
                 </StackPanel>
             </ui:TitleBar.TrailingContent>
         </ui:TitleBar>
 
-        <!-- True Window-Centered Fluent 2 Quick Search Pill (matches Win11 Settings / VS Code) -->
-        <Button Grid.Row="0" Panel.ZIndex="2" Width="320" Height="28" Cursor="Hand"
+        <!-- Single-Layer Pure-White Search Box: zero nested box-in-box, zero text clipping, focus-only bottom blue accent line -->
+        <Border x:Name="SearchBoxShell" Grid.Row="0" Panel.ZIndex="2"
+                Width="360" Height="34" CornerRadius="4"
                 VerticalAlignment="Center" HorizontalAlignment="Center"
-                shell:WindowChrome.IsHitTestVisibleInChrome="True"
-                ToolTip="快速搜索主机、IP、标签 (Ctrl+K)" Click="OnQuickJumpClick">
-            <Button.Template>
-                <ControlTemplate TargetType="Button">
-                    <Border x:Name="searchBd" CornerRadius="5" Padding="10,0"
-                            Background="{DynamicResource SurfaceBgBrush}"
-                            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
-                        <DockPanel VerticalAlignment="Center">
-                            <TextBlock DockPanel.Dock="Right" Text="Ctrl+K" FontSize="10.5" FontFamily="{StaticResource MonoFont}"
-                                       Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                <ui:SymbolIcon Symbol="Search20" FontSize="13" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,7,0"/>
-                                <TextBlock Text="搜索主机、IP、标签…" FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
-                            </StackPanel>
-                        </DockPanel>
+                Background="{DynamicResource SearchBgBrush}"
+                BorderBrush="{DynamicResource SearchBorderBrush}"
+                BorderThickness="1"
+                ClipToBounds="True"
+                shell:WindowChrome.IsHitTestVisibleInChrome="True">
+            <Grid>
+                <Grid Margin="10,0,10,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <ui:SymbolIcon Grid.Column="0" Symbol="Search16" FontSize="14"
+                                   Foreground="{DynamicResource TextTertiaryBrush}"
+                                   VerticalAlignment="Center" Margin="0,0,8,0"/>
+
+                    <!-- Plain borderless transparent TextBox (OverridesDefaultStyle removes WPF-UI nested inner chrome!) -->
+                    <Grid Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtSearchPlaceholder"
+                                   Text="搜索主机、IP、标签…"
+                                   FontSize="12.5"
+                                   Foreground="{DynamicResource TextTertiaryBrush}"
+                                   VerticalAlignment="Center"
+                                   IsHitTestVisible="False"/>
+                        <TextBox x:Name="TitleSearchBox"
+                                 OverridesDefaultStyle="True"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 Padding="0,2,0,2"
+                                 FontFamily="{StaticResource UiFont}"
+                                 FontSize="12.5"
+                                 Foreground="{DynamicResource TextPrimaryBrush}"
+                                 CaretBrush="{DynamicResource TextPrimaryBrush}"
+                                 VerticalAlignment="Center"
+                                 VerticalContentAlignment="Center"
+                                 TextChanged="OnSearchTextChanged"
+                                 PreviewKeyDown="OnSearchKeyDown"
+                                 GotKeyboardFocus="OnSearchFocusChanged"
+                                 LostKeyboardFocus="OnSearchFocusChanged">
+                            <TextBox.Template>
+                                <ControlTemplate TargetType="TextBox">
+                                    <ScrollViewer x:Name="PART_ContentHost"
+                                                  Margin="0" Padding="0"
+                                                  Focusable="False"
+                                                  HorizontalScrollBarVisibility="Hidden"
+                                                  VerticalScrollBarVisibility="Hidden"
+                                                  VerticalAlignment="Center"/>
+                                </ControlTemplate>
+                            </TextBox.Template>
+                        </TextBox>
+                    </Grid>
+
+                    <TextBlock Grid.Column="2" Text="Ctrl+K" FontSize="11"
+                               Foreground="{DynamicResource TextTertiaryBrush}"
+                               VerticalAlignment="Center" Margin="8,0,0,0"
+                               IsHitTestVisible="False"/>
+                </Grid>
+
+                <!-- Focus-only bottom blue highlight line (hidden at rest, visible only when IsKeyboardFocusWithin=True) -->
+                <Border x:Name="SearchFocusLine" Height="2" VerticalAlignment="Bottom"
+                        Background="{DynamicResource SearchAccentLineBrush}"
+                        Visibility="Collapsed" IsHitTestVisible="False"/>
+
+                <!-- Live Host Autocomplete Dropdown -->
+                <Popup x:Name="SearchSuggestionsPopup"
+                       PlacementTarget="{Binding ElementName=SearchBoxShell}"
+                       Placement="Bottom" VerticalOffset="4"
+                       AllowsTransparency="True" StaysOpen="False">
+                    <Border Width="360" MaxHeight="260" CornerRadius="6" Padding="4"
+                            Background="{DynamicResource CardSurfaceBgBrush}"
+                            BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1">
+                        <ListBox x:Name="SearchSuggestionsList"
+                                 Background="Transparent" BorderThickness="0"
+                                 ItemContainerStyle="{StaticResource QuickJumpListItem}"
+                                 PreviewMouseLeftButtonUp="OnSearchSuggestionMouseUp"/>
                     </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="searchBd" Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}"/>
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Button.Template>
-        </Button>
+                </Popup>
+            </Grid>
+        </Border>
 
-        <!-- ROW 1: Norn Windows Two-Card Floating Layout (Opaque Sidebar Card + 7px Handle + Opaque Workspace Card) -->
-        <Grid Grid.Row="1">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="SidebarCol" Width="216" MinWidth="176" MaxWidth="340"/>
-                <ColumnDefinition x:Name="SplitterCol" Width="7"/>
-                <ColumnDefinition Width="*"/>
-            </Grid.ColumnDefinitions>
+        <!-- ROW 1: Native WPF-UI NavigationView (Cool #F3F6FA Left Pane + #F8FAFC Docked Rounded Canvas + ZERO Redundant Top Row/Line) -->
+        <ui:NavigationView x:Name="RootNavigation" Grid.Row="1"
+                           Background="{DynamicResource AppSurfaceBgBrush}"
+                           PaneDisplayMode="Left"
+                           OpenPaneLength="216"
+                           CompactPaneLength="48"
+                           IsPaneOpen="True"
+                           IsPaneToggleVisible="False"
+                           IsTopSeparatorVisible="False"
+                           IsBackButtonVisible="Collapsed"
+                           IsFooterSeparatorVisible="True"
+                           Transition="None"
+                           ItemInvoked="OnNavigationItemInvoked"
+                           PaneOpened="OnNavigationPaneToggled"
+                           PaneClosed="OnNavigationPaneToggled">
+            <ui:NavigationView.MenuItems>
+                <ui:NavigationViewItem x:Name="NavStatus" Content="主机状态" TargetPageTag="status"
+                                       AutomationProperties.AutomationId="NavStatus"
+                                       Icon="{ui:SymbolIcon Grid20}" Click="OnNavigationItemClick"/>
+                <ui:NavigationViewItem x:Name="NavContainers" TargetPageTag="containers"
+                                       AutomationProperties.AutomationId="NavContainers"
+                                       Icon="{ui:SymbolIcon Box20}" Click="OnNavigationItemClick">
+                    <ui:NavigationViewItem.Content>
+                        <Grid Width="156">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Docker 容器" VerticalAlignment="Center"/>
+                            <Border x:Name="BadgeContainers" Grid.Column="1"
+                                    CornerRadius="9" Padding="6,1" VerticalAlignment="Center"
+                                    Background="{DynamicResource SegmentedTrackBgBrush}"
+                                    Visibility="Collapsed">
+                                <TextBlock x:Name="TxtContainersBadge" Text="0" FontSize="11"
+                                           FontWeight="Medium" Foreground="{DynamicResource TextSecondaryBrush}"
+                                           Typography.NumeralAlignment="Tabular"/>
+                            </Border>
+                        </Grid>
+                    </ui:NavigationViewItem.Content>
+                </ui:NavigationViewItem>
+                <ui:NavigationViewItem x:Name="NavSnippets" Content="指令编排" TargetPageTag="snippets"
+                                       AutomationProperties.AutomationId="NavSnippets"
+                                       Icon="{ui:SymbolIcon Code20}" Click="OnNavigationItemClick"/>
+                <ui:NavigationViewItem x:Name="NavAi" TargetPageTag="ai"
+                                       AutomationProperties.AutomationId="NavAi"
+                                       Icon="{ui:SymbolIcon Sparkle20}" Click="OnNavigationItemClick">
+                    <ui:NavigationViewItem.Content>
+                        <Grid Width="156">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="AI 接入" VerticalAlignment="Center"/>
+                            <Border x:Name="BadgeAiPending" Grid.Column="1"
+                                    CornerRadius="9" Padding="6,1" VerticalAlignment="Center"
+                                    Background="{DynamicResource BadgeWarnBgBrush}"
+                                    Visibility="Collapsed">
+                                <TextBlock x:Name="TxtAiPending" Text="0" FontSize="11"
+                                           FontWeight="SemiBold" Foreground="{DynamicResource BadgeWarnFgBrush}"
+                                           Typography.NumeralAlignment="Tabular"/>
+                            </Border>
+                            <Ellipse x:Name="DotAiOnline" Grid.Column="1" Width="7" Height="7"
+                                     Fill="{DynamicResource StatusOnlineBrush}" VerticalAlignment="Center"
+                                     Margin="0,0,2,0"/>
+                        </Grid>
+                    </ui:NavigationViewItem.Content>
+                </ui:NavigationViewItem>
 
-            <!-- Left Floating Opaque Card (Norn Windows New-IDEA Style) -->
-            <Border x:Name="SidebarCard" Grid.Column="0" Margin="8,0,0,8" CornerRadius="10"
-                    Background="{DynamicResource SidebarBgBrush}"
-                    BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+                <!-- Dynamic Active Sessions + Quick Device List inside scrollable MenuItems region ABOVE FooterMenuItems -->
                 <views:SidebarView x:Name="Sidebar"/>
-            </Border>
+            </ui:NavigationView.MenuItems>
 
-            <!-- Subtle 7px Resizable Handle (exact Norn width) -->
-            <GridSplitter x:Name="SidebarSplitter" Grid.Column="1" Width="7" HorizontalAlignment="Stretch"
-                          Background="Transparent" ResizeBehavior="PreviousAndNext" Cursor="SizeWE"
-                          DragCompleted="OnSidebarResized"/>
+            <ui:NavigationView.FooterMenuItems>
+                <ui:NavigationViewItem x:Name="NavVault" TargetPageTag="vault"
+                                       AutomationProperties.AutomationId="NavVault"
+                                       Icon="{ui:SymbolIcon LockClosed20}" Click="OnNavigationItemClick">
+                    <ui:NavigationViewItem.Content>
+                        <Grid Width="156">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="密钥库 Vault" VerticalAlignment="Center"/>
+                            <Ellipse x:Name="DotVaultStatus" Grid.Column="1" Width="7" Height="7"
+                                     Fill="{DynamicResource StatusOnlineBrush}" VerticalAlignment="Center"
+                                     Margin="0,0,2,0"/>
+                        </Grid>
+                    </ui:NavigationViewItem.Content>
+                </ui:NavigationViewItem>
+                <ui:NavigationViewItem x:Name="NavSettings" Content="设置" TargetPageTag="settings"
+                                       AutomationProperties.AutomationId="NavSettings"
+                                       Icon="{ui:SymbolIcon Settings20}" Click="OnNavigationItemClick"/>
+            </ui:NavigationView.FooterMenuItems>
 
-            <!-- Right Floating Opaque Workspace Card -->
-            <Border x:Name="WorkspaceCard" Grid.Column="2" Margin="0,0,8,8" CornerRadius="10"
-                    Background="{DynamicResource WorkspaceBgBrush}"
-                    BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
-                <Grid>
+            <!-- Bounded Workspace Canvas (#F8FAFC with 1px #E2E8F0 top-left hairline and CornerRadius="8,0,0,0") -->
+            <ui:NavigationView.ContentOverlay>
+                <Grid x:Name="WorkspaceRootGrid">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="46"/>
+                        <RowDefinition Height="48"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
-                    <!-- Clean Workspace Contextual Header (100% dedicated to content, zero caption-button crowding!) -->
-                    <Border Grid.Row="0" Background="{DynamicResource WorkspaceBgBrush}"
-                            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
-                            CornerRadius="10,10,0,0" Padding="18,0,14,0">
+                    <!-- Clean Contextual Workspace Header -->
+                    <Border Grid.Row="0" Background="Transparent"
+                            BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,0,0,1"
+                            Padding="20,0,18,0">
                         <DockPanel>
                             <!-- RIGHT CONTEXTUAL ACTIONS -->
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                <!-- Mode A Actions -->
+                                <!-- Mode A Actions (Fleet / Standard Sections) -->
                                 <StackPanel x:Name="HeaderStandardActions" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Border x:Name="DisplayModePill" Style="{StaticResource SegmentedPillBorder}" Margin="0,0,8,0" Visibility="Collapsed">
+                                    <!-- Lightweight #EEF2F6 Segmented Pill Track for Grid / List Switch -->
+                                    <Border x:Name="DisplayModePill" Style="{StaticResource SegmentedPillBorder}"
+                                            Margin="0,0,8,0" Visibility="Collapsed">
                                         <StackPanel Orientation="Horizontal">
                                             <RadioButton x:Name="BtnModeCard" GroupName="HostViewMode" Style="{StaticResource SegmentedButton}"
-                                                         Padding="7,3" IsChecked="True" ToolTip="状态卡片视图" Checked="OnDisplayModeCardChecked">
-                                                <controls:CrispIcon Kind="Grid" IconSize="13"/>
+                                                         Padding="7,4" IsChecked="True" ToolTip="状态卡片视图" Checked="OnDisplayModeCardChecked">
+                                                <ui:SymbolIcon Symbol="Grid20" FontSize="14"/>
                                             </RadioButton>
                                             <RadioButton x:Name="BtnModeList" GroupName="HostViewMode" Style="{StaticResource SegmentedButton}"
-                                                         Padding="7,3" ToolTip="紧凑列表视图" Checked="OnDisplayModeListChecked">
-                                                <controls:CrispIcon Kind="List" IconSize="13"/>
+                                                         Padding="7,4" ToolTip="紧凑列表视图" Checked="OnDisplayModeListChecked">
+                                                <ui:SymbolIcon Symbol="TextBulletListLtr20" FontSize="14"/>
                                             </RadioButton>
                                         </StackPanel>
                                     </Border>
 
-                                    <Button x:Name="BtnHeaderImport" Style="{StaticResource SecondaryButton}" Padding="10,4.5" FontSize="11.5"
-                                            ToolTip="无损导入 ~/.ssh/config (Ctrl+I)" Click="OnImportSshClick">
-                                        <StackPanel Orientation="Horizontal">
-                                            <controls:CrispIcon Kind="Download" IconSize="12.5" Margin="0,0,5,0"/>
-                                            <TextBlock Text="导入 SSH Config"/>
-                                        </StackPanel>
-                                    </Button>
+                                    <ui:Button x:Name="BtnHeaderImport" Appearance="Secondary" Padding="11,5" FontSize="12"
+                                               Background="{DynamicResource CardSurfaceBgBrush}"
+                                               BorderBrush="{DynamicResource CardOutlineBrush}"
+                                               Icon="{ui:SymbolIcon ArrowDownload20}" Content="导入 SSH Config"
+                                               ToolTip="无损导入 ~/.ssh/config (Ctrl+I)" Click="OnImportSshClick"/>
                                 </StackPanel>
 
                                 <!-- Mode B Actions (Master-Detail Host Inspector) -->
@@ -197,36 +321,44 @@
                                             <RadioButton x:Name="DetailTabOverview" GroupName="HostDetailTab" Style="{StaticResource SegmentedButton}"
                                                          IsChecked="True" Checked="OnDetailTabOverviewChecked">
                                                 <StackPanel Orientation="Horizontal">
-                                                    <controls:CrispIcon Kind="BarChart" IconSize="12.5" Margin="0,0,5,0"/>
+                                                    <ui:SymbolIcon Symbol="DataBarVertical20" FontSize="13" Margin="0,0,5,0"/>
                                                     <TextBlock Text="性能概览" FontSize="11.5"/>
                                                 </StackPanel>
                                             </RadioButton>
                                             <RadioButton x:Name="DetailTabFiles" GroupName="HostDetailTab" Style="{StaticResource SegmentedButton}"
                                                          Checked="OnDetailTabFilesChecked">
                                                 <StackPanel Orientation="Horizontal">
-                                                    <controls:CrispIcon Kind="Folder" IconSize="12.5" Margin="0,0,5,0"/>
+                                                    <ui:SymbolIcon Symbol="Folder20" FontSize="13" Margin="0,0,5,0"/>
                                                     <TextBlock Text="文件管理" FontSize="11.5"/>
                                                 </StackPanel>
                                             </RadioButton>
                                         </StackPanel>
                                     </Border>
 
-                                    <Button Content="编辑" Style="{StaticResource SecondaryButton}" Padding="9,4.5" FontSize="11.5"
-                                            Margin="0,0,6,0" Click="OnDetailEditClick"/>
-                                    <Button Content="刷新" Style="{StaticResource SecondaryButton}" Padding="9,4.5" FontSize="11.5"
-                                            Margin="0,0,6,0" Click="OnRefreshClick"/>
-                                    <Button x:Name="BtnDetailTerminal" Style="{StaticResource PrimaryButton}" Padding="10,4.5" FontSize="11.5"
-                                            Margin="0,0,6,0" Click="OnDetailToggleTerminalClick">
-                                        <StackPanel Orientation="Horizontal">
-                                            <controls:CrispIcon Kind="Terminal" IconSize="12.5" Margin="0,0,5,0"/>
-                                            <TextBlock x:Name="TxtDetailTermBtn" Text="打开终端"/>
+                                    <ui:Button x:Name="BtnDetailServices" Appearance="Secondary" Padding="10,5" FontSize="12"
+                                               Margin="0,0,6,0" ToolTip="展开 / 收起右侧系统服务与容器分栏（左侧保留实时资源）"
+                                               Click="OnDetailToggleServicesClick">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <ui:SymbolIcon Symbol="PanelRight20" FontSize="13.5" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                            <TextBlock Text="服务" FontSize="12" VerticalAlignment="Center"/>
+                                            <Ellipse x:Name="DotDetailServicesAlert" Width="5.5" Height="5.5"
+                                                     Fill="{DynamicResource ActionAmberBrush}"
+                                                     Margin="5,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                         </StackPanel>
-                                    </Button>
-                                    <Button x:Name="BtnDetailMore" Style="{StaticResource SecondaryButton}" Width="28" Height="27" Padding="0"
-                                            Margin="0,0,5,0" ToolTip="更多操作（Windows Terminal、端口映射、自动建钥、删除主机）"
-                                            Click="OnDetailMoreClick">
-                                        <controls:CrispIcon Kind="More" IconSize="14"/>
-                                        <Button.ContextMenu>
+                                    </ui:Button>
+
+                                    <ui:Button Content="编辑" Appearance="Secondary" Padding="10,5" FontSize="12"
+                                               Margin="0,0,6,0" Click="OnDetailEditClick"/>
+                                    <ui:Button Content="刷新" Appearance="Secondary" Padding="10,5" FontSize="12"
+                                               Margin="0,0,6,0" Click="OnRefreshClick"/>
+                                    <ui:Button x:Name="BtnDetailTerminal" Appearance="Primary" Padding="10,5" FontSize="12"
+                                               Icon="{ui:SymbolIcon WindowConsole20}" Content="打开终端"
+                                               Margin="0,0,4,0" Click="OnDetailToggleTerminalClick"/>
+                                    <ui:Button x:Name="BtnDetailMore" Appearance="Transparent" BorderThickness="0" Width="30" Height="30" Padding="0"
+                                               Icon="{ui:SymbolIcon MoreHorizontal20}" Margin="0,0,2,0"
+                                               ToolTip="更多操作（Windows Terminal、端口映射、自动建钥、删除主机）"
+                                               Click="OnDetailMoreClick">
+                                        <ui:Button.ContextMenu>
                                             <ContextMenu x:Name="DetailMoreMenu">
                                                 <MenuItem Header="在 Windows Terminal 中打开" Click="OnMoreExternalTerminalClick"/>
                                                 <MenuItem Header="复制 SSH 命令（自动隔离 known_hosts）" Click="OnMoreCopySshCommandClick"/>
@@ -234,24 +366,22 @@
                                                 <MenuItem Header="首次自动建钥 / 认证助手" Click="OnMoreAuthClick"/>
                                                 <MenuItem Header="刷新多入口延迟探测" Click="OnMoreProbeEndpointsClick"/>
                                                 <Separator/>
-                                                <MenuItem Header="删除主机" Foreground="{DynamicResource DangerBrush}" Click="OnMoreDeleteHostClick"/>
+                                                <MenuItem Header="删除主机" Foreground="{DynamicResource BadgeDangerFgBrush}" Click="OnMoreDeleteHostClick"/>
                                             </ContextMenu>
-                                        </Button.ContextMenu>
-                                    </Button>
-                                    <Button Style="{StaticResource SecondaryButton}" Width="28" Height="27" Padding="0"
-                                            ToolTip="关闭详情并返回主机列表 (Esc)" Click="OnCloseDetailClick">
-                                        <controls:CrispIcon Kind="Close" IconSize="12"/>
-                                    </Button>
+                                        </ui:Button.ContextMenu>
+                                    </ui:Button>
+                                    <ui:Button Appearance="Transparent" BorderThickness="0" Width="30" Height="30" Padding="0"
+                                               Icon="{ui:SymbolIcon Dismiss16}"
+                                               ToolTip="关闭详情并返回主机列表 (Esc)" Click="OnCloseDetailClick"/>
                                 </StackPanel>
 
                                 <!-- Mode C Actions (Full-Screen Terminal) -->
                                 <StackPanel x:Name="HeaderTerminalActions" Visibility="Collapsed" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button Content="收回到主机详情" Style="{StaticResource SecondaryButton}" Padding="10,4.5" FontSize="11.5"
-                                            Margin="0,0,6,0" Click="OnShrinkTerminalToDetailClick"/>
-                                    <Button Style="{StaticResource SecondaryButton}" Width="28" Height="27" Padding="0"
-                                            ToolTip="退出全屏终端" Click="OnCloseFullTerminalClick">
-                                        <controls:CrispIcon Kind="Close" IconSize="12"/>
-                                    </Button>
+                                    <ui:Button Content="收回到主机详情" Appearance="Secondary" Padding="10,5" FontSize="12"
+                                               Margin="0,0,4,0" Click="OnShrinkTerminalToDetailClick"/>
+                                    <ui:Button Appearance="Transparent" BorderThickness="0" Width="30" Height="30" Padding="0"
+                                               Icon="{ui:SymbolIcon Dismiss16}"
+                                               ToolTip="退出全屏终端" Click="OnCloseFullTerminalClick"/>
                                 </StackPanel>
                             </StackPanel>
 
@@ -259,49 +389,61 @@
                             <Grid VerticalAlignment="Center">
                                 <!-- Mode A: Standard Section Header -->
                                 <StackPanel x:Name="HeaderStandardLeft" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock x:Name="TxtHeaderTitle" Text="主机状态" FontSize="14.5" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="TxtHeaderSubtitle" Text="实时设备状态与连接入口" FontSize="12"
-                                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="10,1,0,0"/>
+                                    <TextBlock x:Name="TxtHeaderTitle" Text="主机状态"
+                                               FontFamily="{StaticResource DisplayFont}"
+                                               FontSize="16" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                               VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="TxtHeaderSubtitle" Text="实时设备状态与连接入口"
+                                               FontSize="12"
+                                               Foreground="{DynamicResource TextSecondaryBrush}"
+                                               VerticalAlignment="Center" Margin="10,2,0,0"
+                                               Typography.NumeralAlignment="Tabular"/>
                                 </StackPanel>
 
                                 <!-- Mode B: Master-Detail Host Inspector Header -->
                                 <StackPanel x:Name="HeaderDetailLeft" Visibility="Collapsed" VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <ContentControl x:Name="DetailOsBadgeHost" Margin="0,0,7,0" VerticalAlignment="Center"/>
-                                        <TextBlock x:Name="TxtDetailHostName" Text="Host" FontSize="14.5" FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                        <ContentControl x:Name="DetailOsBadgeHost" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="TxtDetailHostName" Text="Host"
+                                                   FontFamily="{StaticResource DisplayFont}"
+                                                   FontSize="15.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                                   VerticalAlignment="Center"/>
                                         <StackPanel x:Name="DetailTagsPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,0,0">
-                                        <TextBlock x:Name="TxtDetailSub" Text="" FontSize="11" FontFamily="{StaticResource MonoFont}"
-                                                   Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
-                                        <Button Style="{StaticResource GhostIconButton}" Width="20" Height="18" Margin="4,0,0,0"
-                                                ToolTip="复制主机地址" Click="OnCopyDetailAddressClick">
-                                            <controls:CrispIcon Kind="Copy" IconSize="11.5"/>
-                                        </Button>
+                                        <TextBlock x:Name="TxtDetailSub" Text="" FontSize="11.5"
+                                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                                   Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                                        <ui:Button Appearance="Transparent" BorderThickness="0" Width="20" Height="20" Padding="0" Margin="4,0,0,0"
+                                                   Icon="{ui:SymbolIcon Copy16}"
+                                                   ToolTip="复制主机地址" Click="OnCopyDetailAddressClick"/>
                                     </StackPanel>
                                 </StackPanel>
 
                                 <!-- Mode C: Full-Screen Terminal Header -->
                                 <StackPanel x:Name="HeaderTerminalLeft" Visibility="Collapsed" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse Width="8" Height="8" Fill="{DynamicResource SuccessBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="TxtFullTermTitle" Text="Terminal" FontSize="14" FontWeight="SemiBold"
+                                    <Ellipse Width="7" Height="7" Fill="{DynamicResource StatusOnlineBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="TxtFullTermTitle" Text="Terminal"
+                                               FontFamily="{StaticResource DisplayFont}"
+                                               FontSize="14.5" FontWeight="SemiBold"
                                                Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-                                    <Border CornerRadius="9" Padding="8,2" Margin="10,0,0,0" Background="{DynamicResource SurfaceAltBgBrush}">
-                                        <TextBlock Text="ConPTY · Named Pipe Agent" FontSize="10.5" FontFamily="{StaticResource MonoFont}"
-                                                   Foreground="{DynamicResource TextMutedBrush}"/>
+                                    <Border CornerRadius="4" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center"
+                                            Background="{DynamicResource SegmentedTrackBgBrush}">
+                                        <TextBlock Text="ConPTY · Named Pipe Agent" FontSize="11"
+                                                   Foreground="{DynamicResource TextSecondaryBrush}"/>
                                     </Border>
                                 </StackPanel>
                             </Grid>
                         </DockPanel>
                     </Border>
 
-                    <!-- Active Workspace Body + Floating Bottom-Right Capsules -->
+                    <!-- Active Workspace Body + Official Snackbar Presenter -->
                     <Grid Grid.Row="1">
                         <views:FleetView x:Name="FleetView" Visibility="Visible"/>
 
-                        <!-- Master-Detail Host Inspector + Embedded Files + Bottom-Docked ConPTY Drawer -->
+                        <!-- Master-Detail Host Inspector + Embedded Files + Adaptive Right/Bottom Resizable ConPTY Terminal -->
                         <Grid x:Name="HostDetailShell" Visibility="Collapsed">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="*"/>
@@ -310,20 +452,39 @@
                             </Grid.RowDefinitions>
 
                             <Grid Grid.Row="0">
-                                <views:HostDetailView x:Name="HostDetailView" Visibility="Visible"/>
-                                <views:FilesView x:Name="FilesView" Visibility="Collapsed"/>
-                                <views:TunnelsView x:Name="TunnelsView" Visibility="Collapsed"/>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition x:Name="RightTermSplitterCol" Width="0"/>
+                                    <ColumnDefinition x:Name="RightTermCol" Width="0" MinWidth="0"/>
+                                </Grid.ColumnDefinitions>
+
+                                <Grid Grid.Column="0">
+                                    <views:HostDetailView x:Name="HostDetailView" Visibility="Visible"/>
+                                    <views:FilesView x:Name="FilesView" Visibility="Collapsed"/>
+                                    <views:TunnelsView x:Name="TunnelsView" Visibility="Collapsed"/>
+                                </Grid>
+
+                                <GridSplitter x:Name="RightTermSplitter" Grid.Column="1"
+                                              Style="{StaticResource FluentVerticalSplitter}"
+                                              Visibility="Collapsed"
+                                              ToolTip="拖动调整右侧终端宽度（双击恢复默认）"
+                                              DragCompleted="OnRightTermSplitterDragCompleted"
+                                              MouseDoubleClick="OnRightTermSplitterDoubleClick"/>
+
+                                <Border x:Name="RightTerminalContainer" Grid.Column="2" Visibility="Collapsed" ClipToBounds="True"/>
                             </Grid>
 
-                            <GridSplitter x:Name="DockedTermSplitter" Grid.Row="1" Height="5" HorizontalAlignment="Stretch"
-                                          Background="{DynamicResource BorderSubtleBrush}" Cursor="SizeNS" Visibility="Collapsed"/>
+                            <GridSplitter x:Name="DockedTermSplitter" Grid.Row="1"
+                                          Style="{StaticResource FluentHorizontalSplitter}"
+                                          Visibility="Collapsed"
+                                          ToolTip="拖动调整底部终端高度（双击恢复默认）"
+                                          DragCompleted="OnBottomTermSplitterDragCompleted"
+                                          MouseDoubleClick="OnBottomTermSplitterDoubleClick"/>
 
-                            <Border x:Name="DockedTerminalContainer" Grid.Row="2" Visibility="Collapsed"
-                                    CornerRadius="0,0,9,9" ClipToBounds="True"/>
+                            <Border x:Name="DockedTerminalContainer" Grid.Row="2" Visibility="Collapsed" ClipToBounds="True"/>
                         </Grid>
 
-                        <Border x:Name="FullScreenTerminalContainer" Visibility="Collapsed"
-                                CornerRadius="0,0,9,9" ClipToBounds="True"/>
+                        <Border x:Name="FullScreenTerminalContainer" Visibility="Collapsed" ClipToBounds="True"/>
 
                         <views:ContainersView x:Name="ContainersView" Visibility="Collapsed"/>
                         <views:CommandsView x:Name="CommandsView" Visibility="Collapsed"/>
@@ -331,13 +492,12 @@
                         <views:VaultView x:Name="VaultView" Visibility="Collapsed"/>
                         <views:SettingsView x:Name="SettingsView" Visibility="Collapsed"/>
 
-                        <!-- Official WPF-UI Fluent 2 Snackbar Presenter -->
                         <ui:SnackbarPresenter x:Name="RootSnackbarPresenter"
                                               HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                               MaxWidth="420" Margin="0,0,18,16"/>
                     </Grid>
                 </Grid>
-            </Border>
-        </Grid>
+            </ui:NavigationView.ContentOverlay>
+        </ui:NavigationView>
     </Grid>
 </ui:FluentWindow>

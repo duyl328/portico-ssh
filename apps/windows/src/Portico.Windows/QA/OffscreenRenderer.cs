@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Portico.Windows.Dialogs;
@@ -20,6 +21,7 @@ public static class OffscreenRenderer
 {
     public static void RenderAll(string outputDir, Application app)
     {
+        Controls.ViewTransitionHelper.SuppressAnimations = true;
         Directory.CreateDirectory(outputDir);
         var fx = BuildSampleFixtures();
         var dummyClient = new DaemonClient(Path.Combine(Path.GetTempPath(), "portico-qa-dummy"), @"\\.\pipe\portico-qa-dummy");
@@ -37,12 +39,17 @@ public static class OffscreenRenderer
             ("09-fullscreen-term-dark.png", AppThemeMode.Dark, "status", "h-5090", "overview", false, true, false, "grid", null),
             ("10-fingerprint-conflict-dark.png", AppThemeMode.Dark, "status", "h-router", "overview", false, false, false, "grid", null),
             ("11-containers-dark.png", AppThemeMode.Dark, "containers", null, "overview", false, false, false, "grid", fx.DockerInspect),
+            ("11b-containers-light.png", AppThemeMode.Light, "containers", null, "overview", false, false, false, "grid", fx.DockerInspect),
             ("12-commands-light.png", AppThemeMode.Light, "snippets", null, "overview", false, false, false, "grid", null),
+            ("12b-commands-dark.png", AppThemeMode.Dark, "snippets", null, "overview", false, false, false, "grid", null),
             ("13-ai-center-dark.png", AppThemeMode.Dark, "ai", null, "overview", false, false, false, "grid", null),
+            ("13b-ai-center-light.png", AppThemeMode.Light, "ai", null, "overview", false, false, false, "grid", null),
             ("14-tunnels-light.png", AppThemeMode.Light, "status", "h-5090", "tunnels", false, false, false, "grid", null),
             ("15-settings-dark.png", AppThemeMode.Dark, "settings", null, "overview", false, false, false, "grid", null),
+            ("15b-settings-light.png", AppThemeMode.Light, "settings", null, "overview", false, false, false, "grid", null),
             ("16-auth-guidance-light.png", AppThemeMode.Light, "status", "h-auth", "overview", false, false, false, "grid", null),
-            ("17-host-files-light.png", AppThemeMode.Light, "status", "h-5090", "files", false, false, false, "grid", null)
+            ("17-host-files-light.png", AppThemeMode.Light, "status", "h-5090", "files", false, false, false, "grid", null),
+            ("08b-vault-dark.png", AppThemeMode.Dark, "vault", null, "overview", false, false, false, "grid", null)
         };
 
         foreach (var (fileName, theme, section, hostId, detailTab, dockedTerm, fullTerm, emptyHosts, layout, dockerInspect) in scenarios)
@@ -80,22 +87,28 @@ public static class OffscreenRenderer
                 dockerInspect,
                 fx.TunnelRules,
                 fx.Tunnels,
-                fx.Ports);
+                fx.Ports,
+                fx.JitGrants,
+                fx.Services);
+
+            var bgBrush = (Brush)app.FindResource("SolidBackgroundFillColorBaseBrush");
+            var fgBrush = (Brush)app.FindResource("TextFillColorPrimaryBrush");
 
             var root = (FrameworkElement)win.Content;
             win.Content = null;
+
             var hostBorder = new Border
             {
                 Width = 1280,
                 Height = 800,
-                Background = (Brush)app.FindResource("WindowBgBrush"),
+                Background = bgBrush,
                 Child = root
             };
-            TextElement.SetForeground(hostBorder, (Brush)app.FindResource("TextPrimaryBrush"));
+            TextElement.SetForeground(hostBorder, fgBrush);
             hostBorder.Measure(new Size(1280, 800));
             hostBorder.Arrange(new Rect(0, 0, 1280, 800));
             hostBorder.UpdateLayout();
-            ThemeManager.SyncTitleBarsInTree(hostBorder, theme, (Brush)app.FindResource("TextPrimaryBrush"));
+            ThemeManager.SyncTitleBarsInTree(hostBorder, theme, fgBrush);
             hostBorder.UpdateLayout();
 
             var rtb = new RenderTargetBitmap(1280, 800, 96, 96, PixelFormats.Pbgra32);
@@ -112,19 +125,36 @@ public static class OffscreenRenderer
         RenderDialogSnapshot(new AuthAssistantDialog(dummyClient, fx.Hosts[0]), 540, 0, Path.Combine(outputDir, "18-dialog-auth-light.png"), app);
         RenderDialogSnapshot(new ApprovalPopupWindow(fx.Approvals[0]), 460, 0, Path.Combine(outputDir, "21-dialog-approval-light.png"), app);
         RenderDialogSnapshot(new ConfirmDialog("移除主机", "确定从 Portico 移除主机「5090-gpu-lab」？\n（不会改动远端服务器或 ~/.ssh/config）", "移除主机", isConfirm: true, isDestructive: true), 420, 0, Path.Combine(outputDir, "22-dialog-confirm-light.png"), app);
+        RenderDialogSnapshot(new WorkspaceFormDialog("5090-gpu-lab", "portico-linux", "/home/dev/src/portico-linux"), 460, 0, Path.Combine(outputDir, "33-dialog-workspace-light.png"), app);
+        RenderDialogSnapshot(new AtomicCommandDialog(), 520, 0, Path.Combine(outputDir, "34-dialog-atomic-cmd-light.png"), app);
+        RenderDialogSnapshot(new HostFormDialog(dummyClient, fx.Hosts[0]), 640, 700, Path.Combine(outputDir, "19b-dialog-hostform-light.png"), app);
         RenderDialogSnapshot(new CrossHostTransferDialog(fx.Hosts[0], "/srv/portico-prod/porticod-release.tar.gz", fx.Hosts), 500, 0, Path.Combine(outputDir, "25-dialog-crosshost-light.png"), app);
         RenderMenuAndSnackbarShowcase(Path.Combine(outputDir, "28-menu-and-snackbar-light.png"), app, fx.Hosts);
 
         ThemeManager.Apply(AppThemeMode.Dark, app);
+        RenderDialogSnapshot(new ConfirmDialog("移除主机", "确定从 Portico 移除主机「5090-gpu-lab」？\n（不会改动远端服务器或 ~/.ssh/config）", "移除主机", isConfirm: true, isDestructive: true), 420, 0, Path.Combine(outputDir, "22b-dialog-confirm-dark.png"), app);
         RenderDialogSnapshot(new HostFormDialog(dummyClient, fx.Hosts[0]), 640, 700, Path.Combine(outputDir, "19-dialog-hostform-dark.png"), app);
         RenderDialogSnapshot(new ApprovalPopupWindow(fx.Approvals[0]), 460, 0, Path.Combine(outputDir, "20-dialog-approval-dark.png"), app);
         RenderDialogSnapshot(new ChmodDialog("/srv/portico-prod/docker-compose.yml", 0x1A4, "-rw-r--r--"), 420, 0, Path.Combine(outputDir, "23-dialog-chmod-dark.png"), app);
-        RenderDialogSnapshot(new QuickJumpDialog(fx.Hosts), 540, 430, Path.Combine(outputDir, "24-dialog-quickjump-dark.png"), app);
+        RenderDialogSnapshot(new QuickJumpDialog(fx.Hosts, fx.Snapshots), 540, 480, Path.Combine(outputDir, "24-dialog-quickjump-dark.png"), app);
         var vaultDlg = new VaultDialog(dummyClient, new WindowsKeyStore(Path.Combine(Path.GetTempPath(), "portico-qa-dummy")));
         vaultDlg.LoadQaFixture();
         RenderDialogSnapshot(vaultDlg, 620, 560, Path.Combine(outputDir, "27-dialog-vault-dark.png"), app);
 
+        // Render new v3 parity dialogs (KBI 2FA, KeyDetail+Enroll, 1Password Import, Sudo/JIT Approval)
+        RenderDialogSnapshot(new KbiChallengeDialog(fx.KbiChallenge), 460, 0, Path.Combine(outputDir, "29-dialog-kbi-dark.png"), app);
+        RenderDialogSnapshot(new OnePasswordImportDialog(dummyClient), 560, 500, Path.Combine(outputDir, "31-dialog-1password-dark.png"), app);
+
+        ThemeManager.Apply(AppThemeMode.Light, app);
+        RenderDialogSnapshot(
+            new KeyDetailDialog(new SecurityPolicyService(dummyClient), "s1", "portico-5090-ed25519", "ssh_private_key",
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI9fA4kLxQ2pR8vC7eT1nW portico-managed",
+                "SHA256:9fA4kLxQ2pR8vC7eT1nW0zH5mJ3yB6dU4sE8gK2wN1o", fx.Hosts),
+            560, 0, Path.Combine(outputDir, "30-dialog-keydetail-light.png"), app);
+        RenderDialogSnapshot(new ApprovalPopupWindow(fx.Approvals[1]), 460, 0, Path.Combine(outputDir, "32-dialog-approval-stg-light.png"), app);
+
         // Render Fluent 2 Menu + Submenu + Snackbar showcase on dark canvas
+        ThemeManager.Apply(AppThemeMode.Dark, app);
         RenderMenuAndSnackbarShowcase(Path.Combine(outputDir, "26-menu-and-snackbar-dark.png"), app, fx.Hosts);
     }
 
@@ -145,9 +175,9 @@ public static class OffscreenRenderer
             Width = width,
             Height = resolvedHeight,
             CornerRadius = new CornerRadius(8),
-            BorderBrush = (Brush)app.FindResource("BorderStrongBrush"),
+            BorderBrush = (Brush)app.FindResource("CardOutlineHoverBrush"),
             BorderThickness = new Thickness(1),
-            Background = (Brush)app.FindResource("WindowBgBrush"),
+            Background = (Brush)app.FindResource("AppSurfaceBgBrush"),
             ClipToBounds = true,
             Child = root
         };
@@ -172,7 +202,7 @@ public static class OffscreenRenderer
         {
             Width = 760,
             Height = 460,
-            Background = (Brush)app.FindResource("WindowBgBrush")
+            Background = (Brush)app.FindResource("AppSurfaceBgBrush")
         };
         TextElement.SetForeground(canvas, (Brush)app.FindResource("TextPrimaryBrush"));
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(24) };
@@ -196,8 +226,8 @@ public static class OffscreenRenderer
         {
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(4),
-            Background = (Brush)app.FindResource("SurfaceBgBrush"),
-            BorderBrush = (Brush)app.FindResource("BorderStrongBrush"),
+            Background = (Brush)app.FindResource("CardSurfaceBgBrush"),
+            BorderBrush = (Brush)app.FindResource("CardOutlineHoverBrush"),
             BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, 0, 24, 0),
@@ -261,7 +291,10 @@ public static class OffscreenRenderer
         string DockerInspect,
         List<PortForwardRuleStatusModel> TunnelRules,
         List<TunnelInfo> Tunnels,
-        List<ListeningPort> Ports);
+        List<ListeningPort> Ports,
+        List<JitGrantModel> JitGrants,
+        KbiChallengeModel KbiChallenge,
+        HostServicesReport Services);
 
     private static QaFixture BuildSampleFixtures()
     {
@@ -270,6 +303,8 @@ public static class OffscreenRenderer
             new()
             {
                 Id = "h-5090", Name = "5090-gpu-lab", Group = "Workstations", Username = "jimmy",
+                Tier = "prod",
+                SecurityPolicy = new HostSecurityPolicyModel { AllowedWritePaths = ["/home/dev/src", "/srv/portico-prod"], DenyPaths = ["/etc/ssh"], TouchIdSudoEnabled = true, CountdownSecs = 8 },
                 Tags = ["rtx-5090", "ubuntu", "cuda"], Auth = new HostAuthRef { Type = "vault_secret" },
                 Fingerprint = "SHA256:9fA4kLxQ2pR8vC7eT1nW0zH5mJ3yB6dU4sE8gK2wN1o",
                 Endpoints =
@@ -296,6 +331,8 @@ public static class OffscreenRenderer
             new()
             {
                 Id = "h-jp", Name = "gomami-jp", Group = "Servers", Username = "root",
+                Tier = "staging",
+                SecurityPolicy = new HostSecurityPolicyModel { CountdownSecs = 10 },
                 Tags = ["docker", "edge"], Auth = new HostAuthRef { Type = "external_key_file" },
                 Endpoints = [new HostEndpoint { Label = "Public", Address = "45.77.21.88", Port = 22, Priority = 0 }],
                 Profile = new HostProfile { Purpose = "Tokyo edge gateway & Docker apps", OsHint = "Debian 12" }
@@ -400,17 +437,20 @@ public static class OffscreenRenderer
         {
             new()
             {
-                Id = "apr-101", HostName = "5090-gpu-lab",
+                Id = "apr-101", HostName = "5090-gpu-lab", HostTier = "prod", Effect = "ask", RequiresTouchId = true,
                 Command = "sudo systemctl restart docker && docker system prune -f",
                 Risk = "high_risk", Reason = "Privilege escalation (sudo) + container state mutation",
-                State = "pending", Source = "Antigravity MCP"
+                MatchedRule = "builtin:sudo-elevation",
+                State = "pending", Source = "Antigravity MCP",
+                CreatedAt = DateTimeOffset.UtcNow.ToString("O")
             },
             new()
             {
-                Id = "apr-100", HostName = "gomami-jp",
+                Id = "apr-102", HostName = "gomami-jp", HostTier = "staging", Effect = "countdown_auto", CountdownSecs = 10,
                 Command = "docker restart trace-gateway",
-                Risk = "controlled", Reason = "Controlled container restart",
-                State = "approved", Source = "Codex CLI"
+                Risk = "controlled", Reason = "STG L2 countdown auto-approve",
+                State = "pending", Source = "Codex CLI",
+                CreatedAt = DateTimeOffset.UtcNow.ToString("O")
             }
         };
 
@@ -445,8 +485,9 @@ public static class OffscreenRenderer
 
         var policies = new List<PolicyRuleItem>
         {
-            new() { Id = "pol1", Pattern = "ros2 topic pub", RiskLevel = "high_risk", Reason = "Physical actuator motion requires human supervision" },
-            new() { Id = "pol2", Pattern = "systemctl stop", RiskLevel = "high_risk", Reason = "Production service stop guard" }
+            new() { Id = "pol1", Pattern = "ros2 topic pub", RiskLevel = "high_risk", Scope = PolicyScopeModel.ForTier("hardware"), Effect = "handover_only", Reason = "Physical actuator motion requires human supervision" },
+            new() { Id = "pol2", Pattern = "systemctl stop", RiskLevel = "high_risk", Scope = PolicyScopeModel.ForHost("5090-gpu-lab"), Effect = "ask", Reason = "Production service stop guard" },
+            new() { Id = "pol3", Pattern = "docker compose up", RiskLevel = "controlled", Scope = PolicyScopeModel.ForTag("edge"), Effect = "countdown_auto", Reason = "Edge stack deploy with countdown" }
         };
 
         var logs = new List<TelemetryLogEntryModel>
@@ -518,6 +559,52 @@ public static class OffscreenRenderer
             new() { Proto = "tcp", BindAddress = "0.0.0.0", Port = 443, Container = "caddy-proxy", Pid = 2210 }
         };
 
-        return new QaFixture(hosts, snaps, files, transfers, approvals, activity, commands, playbooks, policies, logs, dockerInspect, tunnelRules, tunnels, ports);
+        var jitGrants = new List<JitGrantModel>
+        {
+            new()
+            {
+                Id = "jit-01",
+                Scope = PolicyScopeModel.ForHost("5090-gpu-lab"),
+                MaxRisk = "controlled",
+                AllowedPaths = ["/home/dev/src/portico-linux"],
+                Source = "Antigravity MCP",
+                Reason = "15m deployment window",
+                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-3),
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(12),
+                MaxWritesPerMin = 12
+            }
+        };
+
+        var kbiChallenge = new KbiChallengeModel
+        {
+            ChallengeId = "kbi-01",
+            HostName = "bastion-prod-hz",
+            Username = "ops",
+            Name = "Duo Two-Factor Authentication",
+            Instructions = "Enter your 6-digit TOTP authenticator code to continue SSH login.",
+            Prompts =
+            [
+                new KbiPromptModel { Prompt = "Verification code:", Echo = false }
+            ],
+            CreatedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(90)
+        };
+
+        var services = new HostServicesReport
+        {
+            HostId = "h-5090",
+            HostName = "5090-gpu-lab",
+            Managers = ["systemd"],
+            Platform = "linux",
+            Summary = new HostServicesSummary { Total = 3, Running = 2, Starting = 0, Failed = 1, Stopped = 0, AutoStartEnabled = 3, AutoStartInactive = 1 },
+            Services =
+            [
+                new HostServiceEntry { Name = "docker.service", Description = "Docker Application Container Engine", Manager = "systemd", Scope = "system", State = "running", AutoStart = true, AutoStartState = "enabled", Pid = 1482 },
+                new HostServiceEntry { Name = "vllm-worker.service", Description = "vLLM Inference Serving Daemon", Manager = "systemd", Scope = "system", State = "running", AutoStart = true, AutoStartState = "enabled", Pid = 4120 },
+                new HostServiceEntry { Name = "metrics-exporter.service", Description = "GPU Prometheus Exporter", Manager = "systemd", Scope = "system", State = "failed", AutoStart = true, AutoStartState = "enabled" }
+            ]
+        };
+
+        return new QaFixture(hosts, snaps, files, transfers, approvals, activity, commands, playbooks, policies, logs, dockerInspect, tunnelRules, tunnels, ports, jitGrants, kbiChallenge, services);
     }
 }

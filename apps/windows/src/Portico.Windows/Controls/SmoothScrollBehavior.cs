@@ -60,6 +60,7 @@ public static class SmoothScrollBehavior
     {
         private readonly ScrollViewer _sv;
         private double _targetOffset;
+        private double _dpiY = 1.0;
         private bool _animating;
         private long _lastTick;
         private static readonly double TickToSeconds = 1.0 / Stopwatch.Frequency;
@@ -118,6 +119,7 @@ public static class SmoothScrollBehavior
         {
             if (_animating) return;
             _animating = true;
+            _dpiY = Math.Max(1.0, VisualTreeHelper.GetDpi(_sv).DpiScaleY);
             _lastTick = Stopwatch.GetTimestamp();
             CompositionTarget.Rendering += OnRenderFrame;
         }
@@ -137,10 +139,9 @@ public static class SmoothScrollBehavior
 
             double current = _sv.VerticalOffset;
             double diff = _targetOffset - current;
-            double dpiY = VisualTreeHelper.GetDpi(_sv).DpiScaleY;
             if (Math.Abs(diff) < 0.35)
             {
-                _sv.ScrollToVerticalOffset(SnapOffsetToDevicePixels(_targetOffset, dpiY));
+                _sv.ScrollToVerticalOffset(SnapOffsetToDevicePixels(_targetOffset, _dpiY));
                 StopAnimation();
                 return;
             }
@@ -148,7 +149,7 @@ public static class SmoothScrollBehavior
             // Frame-rate-independent crisp exponential smoothing (snappy ~65ms half-life, zero floaty lag),
             // snapped to physical device pixels to keep ClearType text sharp during & after scrolling.
             double factor = 1.0 - Math.Exp(-18.0 * dt);
-            double next = SnapOffsetToDevicePixels(current + diff * factor, dpiY);
+            double next = SnapOffsetToDevicePixels(current + diff * factor, _dpiY);
             _sv.ScrollToVerticalOffset(next);
         }
     }

@@ -586,5 +586,153 @@ await RunTest("ClientLogger JSONL rolling write, readback, pruning, crash log & 
     return Task.CompletedTask;
 });
 
+await RunTest("v3 SecurityPolicy, BastionShell validator, JIT, KBI & ServiceInspect/Action JSON parity", () =>
+{
+    Assert(HostTierHelper.Normalize("PRODUCTION") == "prod", "tier normalize");
+    Assert(HostTierHelper.ShortBadge("read_only") == "RO", "tier short badge");
+    Assert(HostSecurityValidator.ValidateCountdownSeconds(10) is null, "valid countdown 10s");
+    Assert(HostSecurityValidator.ValidateCountdownSeconds(0) is not null, "invalid countdown 0s");
+    Assert(HostSecurityValidator.ValidateCountdownSeconds(61) is not null, "invalid countdown 61s");
+
+    var safeSteps = new List<BastionStepModel>
+    {
+        new() { Expect = "Select server:", Send = "2", SendNewline = true, TimeoutMs = 8000 }
+    };
+    Assert(HostSecurityValidator.ValidateBastionSteps(safeSteps) is null, "safe bastion step");
+
+    var unsafeSteps = new List<BastionStepModel>
+    {
+        new() { Expect = "Enter OTP code:", Send = "123456", SendNewline = true, TimeoutMs = 8000 }
+    };
+    Assert(HostSecurityValidator.ValidateBastionSteps(unsafeSteps) is not null, "bastion validator must reject OTP");
+
+    var unsafePwdSteps = new List<BastionStepModel>
+    {
+        new() { Expect = "请输入密码:", Send = "hunter2", SendNewline = true, TimeoutMs = 8000 }
+    };
+    Assert(HostSecurityValidator.ValidateBastionSteps(unsafePwdSteps) is not null, "bastion validator must reject Chinese password");
+
+    const string hostJson = """
+    {
+      "id": "h-v3",
+      "name": "prod-db",
+      "username": "ops",
+      "tier": "prod",
+      "transport_mode": {
+        "type": "bastion_shell",
+        "steps": [{ "expect": "Host>", "send": "db-01", "send_newline": true, "timeout_ms": 5000 }],
+        "ready_prompt": "$ "
+      },
+      "security_policy": {
+        "allowed_write_paths": ["/srv/app"],
+        "deny_paths": ["/etc"],
+        "touch_id_sudo_enabled": true,
+        "countdown_secs": 12
+      },
+      "endpoints": [{ "label": "LAN", "address": "10.0.0.5", "port": 22 }]
+    }
+    """;
+    var host = JsonSerializer.Deserialize<HostItem>(hostJson, PorticoJson.Options)!;
+    Assert(host.EffectiveTier == "prod", "host tier decode");
+    Assert(host.EffectiveTransportMode.IsBastionShell && host.EffectiveTransportMode.Steps?.Count == 1, "bastion transport decode");
+    Assert(host.EffectiveSecurityPolicy.TouchIdSudoEnabled && host.EffectiveSecurityPolicy.CountdownSecs == 12, "security policy decode");
+
+    const string inspectJson = """
+    {
+      "name": "nginx.service",
+      "manager": "systemd",
+      "scope": "system",
+      "active_state": "active",
+      "sub_state": "running",
+      "main_pid": 1024,
+      "memory_bytes": 67108864,
+      "listening_ports": [80, 443],
+      "recent_errors": ["warn: worker reload"]
+    }
+    """;
+    var svcInspect = JsonSerializer.Deserialize<ServiceInspectInfoModel>(inspectJson, PorticoJson.Options)!;
+    Assert(svcInspect.MainPid == 1024 && svcInspect.ListeningPorts.SequenceEqual(new ushort[] { 80, 443 }), "service inspect decode");
+
+    const string actionJson = """
+    {
+      "ok": false,
+      "service": "nginx.service",
+      "manager": "systemd",
+      "action": "restart",
+      "requires_privilege": true,
+      "suggested_terminal_command": "sudo systemctl restart nginx.service",
+      "message": "Interactive authentication required."
+    }
+    """;
+    var svcAction = JsonSerializer.Deserialize<ServiceActionResultModel>(actionJson, PorticoJson.Options)!;
+    Assert(!svcAction.Ok && svcAction.RequiresPrivilege && svcAction.SuggestedTerminalCommand!.Contains("sudo"), "service action decode");
+
+    const string kbiJson = """
+    {
+      "challenge_id": "11111111-1111-1111-1111-111111111111",
+      "host_name": "bastion",
+      "username": "ops",
+      "name": "2FA",
+      "instructions": "Enter code",
+      "prompts": [{ "prompt": "Code:", "echo": false }],
+      "created_at": "2026-12-23T05:00:00Z",
+      "expires_at": "2026-12-23T05:02:00Z"
+    }
+    """;
+    var kbi = JsonSerializer.Deserialize<KbiChallengeModel>(kbiJson, PorticoJson.Options)!;
+    Assert(kbi.HostName == "bastion" && kbi.Prompts.Count == 1 && !kbi.Prompts[0].Echo, "kbi challenge decode");
+
+    string searchMsg = TerminalBridge.BuildSearchMessage("error", backward: true, caseSensitive: false);
+    var searchNode = JsonNode.Parse(searchMsg)!;
+    Assert(searchNode["type"]!.GetValue<string>() == "search" && searchNode["direction"]!.GetValue<string>() == "prev", "terminal search message");
+    return Task.CompletedTask;
+});
+
+await RunTest("SecurityPolicyService preserves explicit null countdown_secs over real NamedPipeServerStream", async () =>
+{
+    string pipeName = $"portico-policy-test-{Guid.NewGuid():N}";
+    string fullPipe = $@"\\.\pipe\{pipeName}";
+    string? capturedRequest = null;
+
+    using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 2, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+    var serverTask = Task.Run(async () =>
+    {
+        await server.WaitForConnectionAsync();
+        using var reader = new StreamReader(server, new UTF8Encoding(false), false, 4096, leaveOpen: true);
+        using var writer = new StreamWriter(server, new UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true };
+        capturedRequest = await reader.ReadLineAsync();
+        var req = JsonNode.Parse(capturedRequest!)!;
+        long id = req["id"]!.GetValue<long>();
+        string resp = JsonSerializer.Serialize(new
+        {
+            id,
+            result = new
+            {
+                id = "h-1",
+                name = "stg-box",
+                username = "ops",
+                tier = "staging",
+                endpoints = Array.Empty<object>()
+            }
+        });
+        await writer.WriteLineAsync(resp);
+    });
+
+    var client = new DaemonClient(Path.GetTempPath(), fullPipe, TimeSpan.FromSeconds(5));
+    var svc = new SecurityPolicyService(client);
+    var updated = await svc.SetHostSecurityPolicyAsync("h-1", tier: "staging", clearCountdownSecs: true);
+    await serverTask;
+
+    Assert(updated.EffectiveTier == "staging", "updated host tier");
+    Assert(capturedRequest is not null && capturedRequest.Contains("\"countdown_secs\":null", StringComparison.Ordinal),
+        $"expected explicit countdown_secs:null in RPC request, got: {capturedRequest}");
+});
+
+await RunTest("WPF STA UI Automation: NavigationView left tabs hit-test & click, TitleBar toggles, HostDetail, Approval & KBI dialogs", () =>
+{
+    Portico.Windows.Tests.UiAutomationTests.RunAll(Assert);
+    return Task.CompletedTask;
+});
+
 Console.WriteLine($"\nResult: {passed} passed, {failed} failed.");
 Environment.Exit(failed == 0 ? 0 : 1);

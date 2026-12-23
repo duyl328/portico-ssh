@@ -4,10 +4,11 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  Width="420" SizeToContent="Height"
                  WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-                 ExtendsContentIntoTitleBar="True" WindowBackdropType="Mica" WindowCornerPreference="Round"
+                 ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
+                 Background="{DynamicResource CanvasSurfaceBgBrush}"
                  Foreground="{DynamicResource TextPrimaryBrush}"
                  UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled">
-    <Grid>
+    <Grid Background="{DynamicResource CanvasSurfaceBgBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -26,8 +27,8 @@
             <ui:TextBox x:Name="InputBox"/>
         </StackPanel>
 
-        <Border Grid.Row="2" Background="{DynamicResource SurfaceAltBgBrush}"
-                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
+        <Border Grid.Row="2" Background="{DynamicResource AppSurfaceBgBrush}"
+                BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,1,0,0"
                 Padding="20,11">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <ui:Button Content="取消" Appearance="Secondary" Margin="0,0,8,0" IsCancel="True"/>

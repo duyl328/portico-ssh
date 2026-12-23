@@ -4,10 +4,11 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  Title="主机配置" Width="640" MaxHeight="740" SizeToContent="Height"
                  WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-                 ExtendsContentIntoTitleBar="True" WindowBackdropType="Mica" WindowCornerPreference="Round"
+                 ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
+                 Background="{DynamicResource CanvasSurfaceBgBrush}"
                  Foreground="{DynamicResource TextPrimaryBrush}"
                  UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled">
-    <Grid>
+    <Grid Background="{DynamicResource CanvasSurfaceBgBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -20,7 +21,7 @@
                      ShowMinimize="False" ShowMaximize="False" ShowClose="True"
                      CloseWindowByDoubleClickOnIcon="False">
             <ui:TitleBar.Icon>
-                <ui:SymbolIcon Symbol="Server20" Foreground="{DynamicResource AccentBrush}" FontSize="16"/>
+                <ui:SymbolIcon Symbol="Server20" Foreground="{DynamicResource NavAccentBarBrush}" FontSize="16"/>
             </ui:TitleBar.Icon>
         </ui:TitleBar>
 
@@ -48,26 +49,29 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- Multi-Endpoint Editor (Zero title clipping!) -->
-                <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12" Padding="14,12">
+                <!-- Multi-Endpoint Editor -->
+                <ui:Card Background="{DynamicResource CardSurfaceBgBrush}"
+                         BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
+                         HorizontalContentAlignment="Stretch" Margin="0,0,0,12" Padding="14,12">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,4">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                 <ui:Button x:Name="BtnTestEndpoints" Content="测试连接" Appearance="Secondary"
                                            Padding="10,4" FontSize="12" Margin="0,0,6,0" Click="OnTestEndpointsClick"/>
-                                <ui:Button Content="+ 添加入口" Appearance="Secondary"
+                                <ui:Button Content="添加入口" Icon="{ui:SymbolIcon Add20}" Appearance="Secondary"
                                            Padding="10,4" FontSize="12" Click="OnAddEndpointRowClick"/>
                             </StackPanel>
                             <TextBlock Text="多网络入口" FontSize="13" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
                         </DockPanel>
                         <TextBlock Text="支持排序、锁定与并发探测；首行地址栏可直接粘贴 ssh user@host -p 2222 自动解析"
-                                   FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,10"/>
+                                   FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,10"/>
                         <StackPanel x:Name="EndpointsEditorPanel"/>
-                        <TextBlock x:Name="TxtProbeResult" Visibility="Collapsed" FontSize="11.5" FontFamily="{StaticResource MonoFont}"
+                        <TextBlock x:Name="TxtProbeResult" Visibility="Collapsed" FontSize="11.5"
+                                   Typography.NumeralAlignment="Tabular"
                                    Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,6,0,0"/>
                     </StackPanel>
-                </Border>
+                </ui:Card>
 
                 <!-- Auth Mode & WorkDir -->
                 <Grid Margin="0,0,0,12">
@@ -86,7 +90,7 @@
                     </StackPanel>
                     <StackPanel Grid.Column="2">
                         <TextBlock Text="默认工作目录（可选）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                        <ui:TextBox x:Name="WorkDirBox" FontFamily="{StaticResource MonoFont}" PlaceholderText="例如 /srv/app"/>
+                        <ui:TextBox x:Name="WorkDirBox" PlaceholderText="例如 /srv/app"/>
                     </StackPanel>
                 </Grid>
 
@@ -140,8 +144,8 @@
             </StackPanel>
         </ScrollViewer>
 
-        <Border Grid.Row="2" Background="{DynamicResource SurfaceAltBgBrush}"
-                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
+        <Border Grid.Row="2" Background="{DynamicResource AppSurfaceBgBrush}"
+                BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,1,0,0"
                 Padding="20,11">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <ui:Button Content="取消" Appearance="Secondary" Margin="0,0,8,0" IsCancel="True"/>

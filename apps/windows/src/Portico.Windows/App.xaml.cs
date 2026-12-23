@@ -46,6 +46,10 @@ public partial class App : Application
             }
         }
 
+        bool agentOnly = e.Args.Any(a =>
+            a.Equals("--agent-only", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("--background", StringComparison.OrdinalIgnoreCase));
+
         var client = new DaemonClient();
         _logger = new ClientLogger(client.DataDir, client.PipeEndpoint);
         client.AttachLogger(_logger);
@@ -81,8 +85,19 @@ public partial class App : Application
         var prefs = UiPreferencesStore.Load(client.DataDir);
         ThemeManager.ApplyPreference(prefs.Appearance, this);
 
-        var mainWindow = new MainWindow(client, prefs, offlineDemoMode: false, telemetry: _telemetry);
+        var mainWindow = new MainWindow(client, prefs, offlineDemoMode: false, telemetry: _telemetry, startMinimizedToTray: agentOnly);
         MainWindow = mainWindow;
-        mainWindow.Show();
+        if (agentOnly)
+        {
+            mainWindow.WindowState = WindowState.Minimized;
+            mainWindow.ShowInTaskbar = false;
+            mainWindow.Show();
+            mainWindow.Hide();
+            mainWindow.ShowInTaskbar = true;
+        }
+        else
+        {
+            mainWindow.Show();
+        }
     }
 }
