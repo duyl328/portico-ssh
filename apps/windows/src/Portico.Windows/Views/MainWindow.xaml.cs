@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Threading;
+using Microsoft.Web.WebView2.Wpf;
 using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
@@ -16,6 +18,8 @@ public partial class MainWindow : FluentWindow
     private readonly WindowsKeyStore _keyStore;
     private readonly TelemetryTracker _telemetry;
     private readonly LocalEditWatcher _editWatcher;
+    private readonly FluentDialogService _dialogService = new();
+    private readonly IDisposable _terminalOverlayRegistration;
     private readonly GlobalHotkeyService _hotkeyService = new();
     private readonly PowerLifecycleService _powerService = new();
     private readonly TrayIconService _trayService = new();
@@ -32,13 +36,15 @@ public partial class MainWindow : FluentWindow
 
     private List<HostItem> _hosts = new();
     private Dictionary<string, HostSnapshot> _snapshots = new();
-    private readonly Dictionary<string, HostItem> _searchSuggestionMap = new(StringComparer.OrdinalIgnoreCase);
     private string _activeSection = "status"; // status | containers | snippets | ai | vault | settings
     private string? _inspectingHostId;
     private string _hostDetailTab = "overview"; // overview | files | tunnels
     private bool _dockedTerminalOpen;
     private bool _servicesSplitOpen = true;
     private string? _fullScreenTerminalId;
+    private bool _wasFullScreenTerminal;
+    private bool? _paneOpenBeforeFullScreen;
+    private bool _suppressPaneTogglePrefSave;
     private string _lastAnimatedViewKey = "";
     private bool _vaultUnlocked = true;
     private int _pendingApprovalCount;
@@ -58,6 +64,8 @@ public partial class MainWindow : FluentWindow
     private DateTime _lastOfflineRefreshUtc = DateTime.MinValue;
     private DateTime _lastContainerRefreshUtc = DateTime.MinValue;
 
+    public IFluentDialogService DialogService => _dialogService;
+
     public MainWindow(DaemonClient client, UiPreferences? prefs = null, bool offlineDemoMode = false, TelemetryTracker? telemetry = null, bool startMinimizedToTray = false)
     {
         InitializeComponent();
@@ -69,6 +77,16 @@ public partial class MainWindow : FluentWindow
         _servicesSplitOpen = _prefs.DetailServicesSplitOpen;
         if (offlineDemoMode)
             ViewTransitionHelper.SuppressAnimations = true;
+
+        _dialogService.AttachHost(RootContentDialogHost);
+        _terminalOverlayRegistration = _dialogService.RegisterOverlayParticipant(suspended =>
+        {
+            if (Dispatcher.CheckAccess())
+                ApplyTerminalAirspaceSuspension(suspended);
+            else
+                Dispatcher.Invoke(() => ApplyTerminalAirspaceSuspension(suspended));
+        });
+
         _keyStore = new WindowsKeyStore(client.DataDir);
         _telemetry = telemetry ?? new TelemetryTracker(client);
         if (_client.Logger is null)
@@ -165,12 +183,31 @@ public partial class MainWindow : FluentWindow
             {
                 try { Task.Run(() => _policyService.UnregisterWatcherAsync(_watcherId)).Wait(TimeSpan.FromMilliseconds(600)); } catch { }
             }
+            _terminalOverlayRegistration.Dispose();
             _editWatcher.Dispose();
             _hotkeyService.Dispose();
             _powerService.Dispose();
             _trayService.Dispose();
             _terminalView.DisposeSessions();
         };
+    }
+
+    private void ApplyTerminalAirspaceSuspension(bool suspended)
+    {
+        SuspendWebViewHostChildren(_terminalView.FindName("WebViewHost") as Panel, suspended);
+        SuspendWebViewHostChildren(_terminalView.FindName("SplitWebViewHost") as Panel, suspended);
+    }
+
+    private static void SuspendWebViewHostChildren(Panel? host, bool suspended)
+    {
+        if (host is null) return;
+        foreach (UIElement child in host.Children)
+        {
+            if (child is WebView2 webView)
+            {
+                webView.Visibility = suspended ? Visibility.Hidden : Visibility.Visible;
+            }
+        }
     }
 
     private void SyncThemeToggleIcon(AppThemeMode mode)
@@ -361,10 +398,19 @@ public partial class MainWindow : FluentWindow
 
     private void SetSidebarOpen(bool open, bool save = true)
     {
-        _prefs.SidebarOpen = open;
-        RootNavigation.IsPaneOpen = open;
-        Sidebar.SetPaneExpanded(open);
-        if (save) SavePrefs();
+        if (!_wasFullScreenTerminal)
+            _prefs.SidebarOpen = open;
+        _suppressPaneTogglePrefSave = !save || _wasFullScreenTerminal;
+        try
+        {
+            RootNavigation.IsPaneOpen = open;
+            Sidebar.SetPaneExpanded(open);
+        }
+        finally
+        {
+            _suppressPaneTogglePrefSave = false;
+        }
+        if (save && !_wasFullScreenTerminal) SavePrefs();
     }
 
     private void SyncGlobalHotkey()

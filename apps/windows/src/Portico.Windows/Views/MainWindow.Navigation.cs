@@ -3,7 +3,6 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using Portico.Windows.Controls;
 using Portico.Windows.Models;
-using Portico.Windows.Themes;
 using Wpf.Ui.Controls;
 
 namespace Portico.Windows.Views;
@@ -60,7 +59,7 @@ public partial class MainWindow
         UpdateShellState();
     }
 
-    private void OpenFullScreenTerminal(string sessionId)
+    public void OpenFullScreenTerminal(string sessionId)
     {
         _terminalView.SelectSession(sessionId);
         _fullScreenTerminalId = sessionId;
@@ -75,20 +74,29 @@ public partial class MainWindow
         var inspected = (!isFullTerm && _activeSection == "status") ? CurrentInspectedHost : null;
         bool isDetail = inspected is not null;
 
-        bool showQuickDevices = _hosts.Count > 0 && (isFullTerm || _activeSection != "status" || isDetail);
+        // Compact rail auto-collapse in full-screen terminal cockpit, auto-restoring on exit.
+        ApplyFullScreenPaneAutoCollapse(isFullTerm);
+
+        // Context-aware device switcher: hidden on Hosts Overview to avoid fleet duplication,
+        // revealed smoothly when drilling into Host Detail / Files / Port Forwarding.
+        bool showQuickDevices = _hosts.Count > 0 && isDetail;
         int totalContainers = _snapshots.Values.Sum(s => s.Containers.Count);
 
         SyncNavigationSelection(_activeSection, isFullTerm);
         SyncNavigationBadges(totalContainers, _pendingApprovalCount, _vaultUnlocked);
         Sidebar.SetPaneExpanded(RootNavigation.IsPaneOpen);
-        Sidebar.UpdateData(_hosts, _snapshots, _inspectingHostId, showQuickDevices, _terminalView.GetSidebarEntries(), _fullScreenTerminalId);
+        Sidebar.UpdateData(
+            _hosts,
+            _snapshots,
+            _inspectingHostId,
+            showQuickDevices: Sidebar.IsContextDeviceSwitcherVisible,
+            _terminalView.GetSidebarEntries(),
+            _fullScreenTerminalId);
+        Sidebar.SetContextDeviceSwitcherVisible(showQuickDevices);
 
-        HeaderStandardLeft.Visibility = (!isDetail && !isFullTerm) ? Visibility.Visible : Visibility.Collapsed;
-        HeaderStandardActions.Visibility = (!isDetail && !isFullTerm) ? Visibility.Visible : Visibility.Collapsed;
-        HeaderDetailLeft.Visibility = isDetail ? Visibility.Visible : Visibility.Collapsed;
-        HeaderDetailActions.Visibility = isDetail ? Visibility.Visible : Visibility.Collapsed;
-        HeaderTerminalLeft.Visibility = isFullTerm ? Visibility.Visible : Visibility.Collapsed;
-        HeaderTerminalActions.Visibility = isFullTerm ? Visibility.Visible : Visibility.Collapsed;
+        HeaderStandardBar.Visibility = (!isDetail && !isFullTerm) ? Visibility.Visible : Visibility.Collapsed;
+        HeaderDetailBar.Visibility = isDetail ? Visibility.Visible : Visibility.Collapsed;
+        HeaderTerminalBar.Visibility = isFullTerm ? Visibility.Visible : Visibility.Collapsed;
 
         if (isFullTerm)
             TxtFullTermTitle.Text = _terminalView.ActiveSessionTitle;
@@ -115,6 +123,7 @@ public partial class MainWindow
             _suppressDetailTabEvent = true;
             DetailTabOverview.IsChecked = _hostDetailTab == "overview";
             DetailTabFiles.IsChecked = _hostDetailTab == "files";
+            DetailTabTunnels.IsChecked = _hostDetailTab == "tunnels";
             _suppressDetailTabEvent = false;
         }
 
@@ -135,6 +144,61 @@ public partial class MainWindow
         }
         SyncDetailServicesButtonVisual();
 
+        UpdateTerminalSlotPlacement(isFullTerm, isDetail, dockTerminalOnRight, shellWidth);
+        TriggerActiveViewTransition(isFullTerm, isDetail);
+
+        RootSnackbarPresenter.Margin = (isFullTerm || (isDetail && _dockedTerminalOpen))
+            ? new Thickness(0, 0, 18, 56)
+            : new Thickness(0, 0, 18, 16);
+
+        if (_pendingApprovalCount > 0)
+        {
+            ApprovalPill.Visibility = Visibility.Visible;
+            TxtApprovalPill.Text = $"待审批 AI ({_pendingApprovalCount})";
+        }
+        else
+        {
+            ApprovalPill.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void ApplyFullScreenPaneAutoCollapse(bool isFullTerm)
+    {
+        if (isFullTerm && !_wasFullScreenTerminal)
+        {
+            _paneOpenBeforeFullScreen = RootNavigation.IsPaneOpen;
+            _wasFullScreenTerminal = true;
+            _suppressPaneTogglePrefSave = true;
+            try
+            {
+                RootNavigation.IsPaneOpen = false;
+                Sidebar.SetPaneExpanded(false);
+            }
+            finally
+            {
+                _suppressPaneTogglePrefSave = false;
+            }
+        }
+        else if (!isFullTerm && _wasFullScreenTerminal)
+        {
+            _wasFullScreenTerminal = false;
+            bool restoreOpen = _paneOpenBeforeFullScreen ?? _prefs.SidebarOpen;
+            _paneOpenBeforeFullScreen = null;
+            _suppressPaneTogglePrefSave = true;
+            try
+            {
+                RootNavigation.IsPaneOpen = restoreOpen;
+                Sidebar.SetPaneExpanded(restoreOpen);
+            }
+            finally
+            {
+                _suppressPaneTogglePrefSave = false;
+            }
+        }
+    }
+
+    private void UpdateTerminalSlotPlacement(bool isFullTerm, bool isDetail, bool dockTerminalOnRight, double shellWidth)
+    {
         if (isFullTerm)
         {
             DetachTerminalView();
@@ -185,48 +249,38 @@ public partial class MainWindow
             CollapseBottomTerminalSlot();
             BtnDetailTerminal.Content = "打开终端";
         }
+    }
 
-        // Smooth Fluent 2 entrance animation whenever the active page/tab changes
+    private void TriggerActiveViewTransition(bool isFullTerm, bool isDetail)
+    {
         string viewKey = isFullTerm
             ? $"term:{_fullScreenTerminalId}"
             : (isDetail ? $"detail:{_inspectingHostId}:{_hostDetailTab}" : $"sec:{_activeSection}");
-        if (!string.Equals(_lastAnimatedViewKey, viewKey, StringComparison.Ordinal))
-        {
-            _lastAnimatedViewKey = viewKey;
-            FrameworkElement? targetToAnimate = isFullTerm
-                ? FullScreenTerminalContainer
-                : isDetail
-                    ? (_hostDetailTab switch
-                    {
-                        "files" => FilesView,
-                        "tunnels" => TunnelsView,
-                        _ => HostDetailView
-                    })
-                    : (_activeSection switch
-                    {
-                        "containers" => ContainersView,
-                        "snippets" => CommandsView,
-                        "ai" => AiCenterView,
-                        "vault" => VaultView,
-                        "settings" => SettingsView,
-                        _ => FleetView
-                    });
+        if (string.Equals(_lastAnimatedViewKey, viewKey, StringComparison.Ordinal))
+            return;
+
+        _lastAnimatedViewKey = viewKey;
+        FrameworkElement? targetToAnimate = isFullTerm
+            ? FullScreenTerminalContainer
+            : isDetail
+                ? (_hostDetailTab switch
+                {
+                    "files" => FilesView,
+                    "tunnels" => TunnelsView,
+                    _ => HostDetailView
+                })
+                : (_activeSection switch
+                {
+                    "containers" => ContainersView,
+                    "snippets" => CommandsView,
+                    "ai" => AiCenterView,
+                    "vault" => VaultView,
+                    "settings" => SettingsView,
+                    _ => FleetView
+                });
+
+        if (!ViewTransitionHelper.AnimateNativeTransition(targetToAnimate, RootNavigation.Transition, durationMs: 175))
             ViewTransitionHelper.AnimatePageEnter(targetToAnimate, offsetY: 8, durationMs: 175);
-        }
-
-        RootSnackbarPresenter.Margin = (isFullTerm || (isDetail && _dockedTerminalOpen))
-            ? new Thickness(0, 0, 18, 56)
-            : new Thickness(0, 0, 18, 16);
-
-        if (_pendingApprovalCount > 0)
-        {
-            ApprovalPill.Visibility = Visibility.Visible;
-            TxtApprovalPill.Text = $"待审批 AI ({_pendingApprovalCount})";
-        }
-        else
-        {
-            ApprovalPill.Visibility = Visibility.Collapsed;
-        }
     }
 
     private void SyncNavigationSelection(string section, bool fullScreenTerminal)
@@ -257,7 +311,7 @@ public partial class MainWindow
         }
 
         DotVaultStatus.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
-            vaultUnlocked ? "StatusOnlineBrush" : "ActionAmberBrush");
+            vaultUnlocked ? "StatusOnlineBrush" : "StatusWarnBrush");
         NavVault.Icon = new SymbolIcon(vaultUnlocked ? SymbolRegular.LockOpen20 : SymbolRegular.LockClosed20);
     }
 
@@ -295,40 +349,53 @@ public partial class MainWindow
         DockedTermRow.Height = new GridLength(0);
     }
 
-    private void SyncDetailServicesButtonVisual()
+    private void SyncAllViews()
     {
-        if (BtnDetailServices is null) return;
-        bool active = _inspectingHostId is not null && _hostDetailTab == "overview" && _servicesSplitOpen && !(_dockedTerminalOpen && (ActualWidth >= 920 || Width >= 920));
-        // Keep Secondary appearance so '打开终端' remains the sole Primary blue CTA; show subtle active border/tint instead.
-        BtnDetailServices.Appearance = ControlAppearance.Secondary;
-        BtnDetailServices.SetResourceReference(System.Windows.Controls.Control.BorderBrushProperty,
-            active ? "NavAccentBarBrush" : "CardOutlineBrush");
-        BtnDetailServices.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty,
-            active ? "NavSelectedBgBrush" : "CardSurfaceBgBrush");
-        if (DotDetailServicesAlert is not null)
-            DotDetailServicesAlert.Visibility = HostDetailView.HasServiceOrContainerAlert ? Visibility.Visible : Visibility.Collapsed;
+        var active = CurrentInspectedHost ?? _hosts.FirstOrDefault();
+        HostSnapshot? snap = active is not null && _snapshots.TryGetValue(active.Id, out var s) ? s : null;
+
+        SyncSearchSuggestions();
+        FleetView.UpdateData(_hosts, _snapshots);
+        HostDetailView.UpdateHost(CurrentInspectedHost, snap, _hosts);
+        _terminalView.SetHost(active);
+        _terminalView.UpdateHostTelemetry(_hosts.ToDictionary(h => h.Id, h => h), _snapshots);
+        ContainersView.UpdateData(_hosts, _snapshots);
+        FilesView.SetHost(active, _hosts);
+        TunnelsView.SetHost(active);
+        CommandsView.SetHosts(_hosts, active);
+        VaultView.SetHosts(_hosts);
+        SyncTrayCompanionStatus();
     }
 
-    private void OnDetailToggleServicesClick(object sender, RoutedEventArgs e)
+    private void OnNavigationItemClick(object sender, RoutedEventArgs e)
     {
-        if (_hostDetailTab != "overview")
+        if (sender is NavigationViewItem item && !string.IsNullOrWhiteSpace(item.TargetPageTag))
         {
-            _hostDetailTab = "overview";
-            _servicesSplitOpen = true;
-            _dockedTerminalOpen = false;
+            SelectSection(item.TargetPageTag);
+            e.Handled = true;
         }
-        else if (_dockedTerminalOpen && (ActualWidth >= 1040 || Width >= 1040))
+    }
+
+    private void OnNavigationItemInvoked(NavigationView sender, RoutedEventArgs args)
+    {
+        var item = args.OriginalSource as NavigationViewItem ?? sender.SelectedItem as NavigationViewItem;
+        if (item is not null && !string.IsNullOrWhiteSpace(item.TargetPageTag))
         {
-            _dockedTerminalOpen = false;
-            _servicesSplitOpen = true;
+            if (_activeSection != item.TargetPageTag || _fullScreenTerminalId is not null || _inspectingHostId is not null)
+                SelectSection(item.TargetPageTag);
+            args.Handled = true;
         }
-        else
+    }
+
+    private void OnNavigationPaneToggled(NavigationView sender, RoutedEventArgs args)
+    {
+        bool open = sender.IsPaneOpen;
+        Sidebar.SetPaneExpanded(open);
+        if (!_suppressPaneTogglePrefSave && !_wasFullScreenTerminal && _prefs.SidebarOpen != open)
         {
-            _servicesSplitOpen = !_servicesSplitOpen;
+            _prefs.SidebarOpen = open;
+            SavePrefs();
         }
-        _prefs.DetailServicesSplitOpen = _servicesSplitOpen;
-        SavePrefs();
-        UpdateShellState();
     }
 
     private void OnRightTermSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
@@ -361,368 +428,6 @@ public partial class MainWindow
         ShowToast("已恢复底部终端默认高度");
     }
 
-    private void UpdateStandardHeader()
-    {
-        string statusSubtitle;
-        if (_hosts.Count == 0)
-        {
-            statusSubtitle = "实时设备状态与连接入口";
-        }
-        else
-        {
-            int online = _hosts.Count(h => _snapshots.TryGetValue(h.Id, out var s) && s.Reachable && string.IsNullOrWhiteSpace(s.Error));
-            int authPending = _hosts.Count(h => _snapshots.TryGetValue(h.Id, out var s) && FleetView.IsAuthPending(s));
-            int fpConflict = _hosts.Count(h => _snapshots.TryGetValue(h.Id, out var s) && !s.Reachable && FingerprintMismatchInfo.Parse(s.Error) is not null);
-
-            var parts = new List<string> { $"{online}/{_hosts.Count} 在线" };
-            if (authPending > 0) parts.Add($"{authPending} 待认证");
-            if (fpConflict > 0) parts.Add($"{fpConflict} 指纹冲突");
-            statusSubtitle = string.Join(" · ", parts);
-        }
-
-        (TxtHeaderTitle.Text, TxtHeaderSubtitle.Text) = _activeSection switch
-        {
-            "status" => ("主机状态", statusSubtitle),
-            "containers" => ("Docker 容器", "跨主机 Docker 聚合视图"),
-            "snippets" => ("指令编排", "人机共享的原子化运维积木"),
-            "ai" => ("AI 接入", "省 Token MCP / CLI 与桌面安全审批"),
-            "vault" => ("密钥库 Vault", "Windows DPAPI + Argon2id + XChaCha20-Poly1305"),
-            "settings" => ("设置", "原生 ConPTY + xterm.js 终端与本地守护进程"),
-            _ => ("Portico", "")
-        };
-
-        bool showStatusTools = _activeSection == "status" && _hosts.Count > 0;
-        DisplayModePill.Visibility = showStatusTools ? Visibility.Visible : Visibility.Collapsed;
-        BtnHeaderImport.Visibility = _activeSection == "status" ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void UpdateDetailHeader(HostItem host)
-    {
-        _snapshots.TryGetValue(host.Id, out var snap);
-        DetailOsBadgeHost.Content = OsBadgeFactory.Create(snap?.System?.OsName ?? host.Profile.OsHint, 18);
-        TxtDetailHostName.Text = host.Name;
-
-        string epAddr = snap?.ActiveEndpoint?.Address ?? host.Endpoints.FirstOrDefault()?.Address ?? "-";
-        int epPort = snap?.ActiveEndpoint?.Port ?? host.Endpoints.FirstOrDefault()?.Port ?? 22;
-        string authLbl = host.Auth?.Type switch { "vault_secret" => "密钥库托管", "external_key_file" => "本地私钥", _ => "自动匹配" };
-        TxtDetailSub.Text = $"{host.Username}@{epAddr}:{epPort} · {authLbl}";
-
-        DetailTagsPanel.Children.Clear();
-        var tierBadge = HostTierBadgeFactory.Create(host.EffectiveTier, compact: true);
-        tierBadge.Margin = new Thickness(0, 0, 5, 0);
-        DetailTagsPanel.Children.Add(tierBadge);
-        string grp = DisplayFormatters.HostDisplayGroup(host);
-        if (!string.IsNullOrWhiteSpace(grp) && !grp.Equals("General", StringComparison.OrdinalIgnoreCase))
-            DetailTagsPanel.Children.Add(BuildTagBadge(grp, isGroup: true));
-        foreach (var tag in host.Tags.Where(t => !t.Equals("ssh-config", StringComparison.OrdinalIgnoreCase)).Take(3))
-            DetailTagsPanel.Children.Add(BuildTagBadge($"#{tag}", isGroup: false));
-    }
-
-    private static Badge BuildTagBadge(string text, bool isGroup) => new()
-    {
-        Appearance = ControlAppearance.Secondary,
-        Padding = new Thickness(7, 2, 7, 2),
-        Margin = new Thickness(0, 0, 5, 0),
-        Content = new Wpf.Ui.Controls.TextBlock
-        {
-            Text = text,
-            FontTypography = FontTypography.Caption,
-            FontSize = 11,
-            Appearance = isGroup ? TextColor.Secondary : TextColor.Tertiary
-        }
-    };
-
-    private void SyncAllViews()
-    {
-        var active = CurrentInspectedHost ?? _hosts.FirstOrDefault();
-        HostSnapshot? snap = active is not null && _snapshots.TryGetValue(active.Id, out var s) ? s : null;
-
-        SyncSearchSuggestions();
-        FleetView.UpdateData(_hosts, _snapshots);
-        HostDetailView.UpdateHost(CurrentInspectedHost, snap, _hosts);
-        _terminalView.SetHost(active);
-        _terminalView.UpdateHostTelemetry(_hosts.ToDictionary(h => h.Id, h => h), _snapshots);
-        ContainersView.UpdateData(_hosts, _snapshots);
-        FilesView.SetHost(active, _hosts);
-        TunnelsView.SetHost(active);
-        CommandsView.SetHosts(_hosts, active);
-        VaultView.SetHosts(_hosts);
-        SyncTrayCompanionStatus();
-    }
-
-    private void SyncSearchSuggestions()
-    {
-        _searchSuggestionMap.Clear();
-        foreach (var h in _hosts)
-        {
-            string ep = DisplayFormatters.PrimaryEndpointLabel(h);
-            string tags = h.Tags.Count > 0 ? $" · #{string.Join(" #", h.Tags.Take(2))}" : "";
-            string label = $"{h.Name} ({ep}){tags}";
-            _searchSuggestionMap[label] = h;
-        }
-    }
-
-    private void OnNavigationItemClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is NavigationViewItem item && !string.IsNullOrWhiteSpace(item.TargetPageTag))
-        {
-            SelectSection(item.TargetPageTag);
-            e.Handled = true;
-        }
-    }
-
-    private void OnNavigationItemInvoked(NavigationView sender, RoutedEventArgs args)
-    {
-        var item = args.OriginalSource as NavigationViewItem ?? sender.SelectedItem as NavigationViewItem;
-        if (item is not null && !string.IsNullOrWhiteSpace(item.TargetPageTag))
-        {
-            if (_activeSection != item.TargetPageTag || _fullScreenTerminalId is not null || _inspectingHostId is not null)
-                SelectSection(item.TargetPageTag);
-            args.Handled = true;
-        }
-    }
-
-    private void OnNavigationPaneToggled(NavigationView sender, RoutedEventArgs args)
-    {
-        bool open = sender.IsPaneOpen;
-        Sidebar.SetPaneExpanded(open);
-        if (_prefs.SidebarOpen != open)
-        {
-            _prefs.SidebarOpen = open;
-            SavePrefs();
-        }
-    }
-
-    private void OnSearchFocusChanged(object sender, KeyboardFocusChangedEventArgs e)
-    {
-        bool focused = SearchBoxShell.IsKeyboardFocusWithin;
-        SearchFocusLine.Visibility = focused ? Visibility.Visible : Visibility.Collapsed;
-        if (!focused)
-            SearchSuggestionsPopup.IsOpen = false;
-    }
-
-    private void OnSearchTextChanged(object sender, TextChangedEventArgs e)
-    {
-        string query = (TitleSearchBox.Text ?? "").Trim();
-        TxtSearchPlaceholder.Visibility = string.IsNullOrEmpty(query) ? Visibility.Visible : Visibility.Collapsed;
-        FleetView.SetSearchQuery(query);
-        if (string.IsNullOrEmpty(query))
-        {
-            SearchSuggestionsPopup.IsOpen = false;
-            return;
-        }
-
-        var matches = _hosts
-            .Where(h => DisplayFormatters.HostMatchesQuery(h, query))
-            .Take(8)
-            .Select(h => $"{h.Name} ({DisplayFormatters.PrimaryEndpointLabel(h)})")
-            .ToList();
-        SearchSuggestionsList.ItemsSource = matches;
-        SearchSuggestionsPopup.IsOpen = matches.Count > 0;
-        if (matches.Count > 0)
-            SearchSuggestionsList.SelectedIndex = 0;
-    }
-
-    private void OnSearchKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Escape)
-        {
-            TitleSearchBox.Text = "";
-            SearchSuggestionsPopup.IsOpen = false;
-            Keyboard.ClearFocus();
-            e.Handled = true;
-            return;
-        }
-        if (e.Key == Key.Down && SearchSuggestionsPopup.IsOpen && SearchSuggestionsList.Items.Count > 0)
-        {
-            SearchSuggestionsList.SelectedIndex = (SearchSuggestionsList.SelectedIndex + 1) % SearchSuggestionsList.Items.Count;
-            e.Handled = true;
-            return;
-        }
-        if (e.Key == Key.Up && SearchSuggestionsPopup.IsOpen && SearchSuggestionsList.Items.Count > 0)
-        {
-            SearchSuggestionsList.SelectedIndex = (SearchSuggestionsList.SelectedIndex - 1 + SearchSuggestionsList.Items.Count) % SearchSuggestionsList.Items.Count;
-            e.Handled = true;
-            return;
-        }
-        if (e.Key == Key.Enter)
-        {
-            CommitSearchSelection(openTerminal: Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || Keyboard.Modifiers.HasFlag(ModifierKeys.Shift));
-            e.Handled = true;
-        }
-    }
-
-    private void OnSearchSuggestionMouseUp(object sender, MouseButtonEventArgs e)
-    {
-        CommitSearchSelection(openTerminal: false);
-    }
-
-    private void CommitSearchSelection(bool openTerminal)
-    {
-        string query = (TitleSearchBox.Text ?? "").Trim();
-        HostItem? matched = null;
-
-        if (SearchSuggestionsPopup.IsOpen && SearchSuggestionsList.SelectedItem is string picked)
-        {
-            string hostName = picked.Split(" (")[0];
-            matched = _hosts.FirstOrDefault(h => h.Name.Equals(hostName, StringComparison.OrdinalIgnoreCase));
-        }
-        matched ??= string.IsNullOrEmpty(query) ? null : _hosts.FirstOrDefault(h => DisplayFormatters.HostMatchesQuery(h, query));
-
-        SearchSuggestionsPopup.IsOpen = false;
-        TitleSearchBox.Text = "";
-        Keyboard.ClearFocus();
-
-        if (matched is not null)
-        {
-            if (openTerminal) _ = OpenDockedTerminalForHostAsync(matched);
-            else OpenHostDetail(matched.Id, "overview");
-        }
-        else if (string.IsNullOrEmpty(query))
-        {
-            OpenQuickJump();
-        }
-        else
-        {
-            ShowToast($"未找到匹配「{query}」的主机");
-        }
-    }
-
-    private void OnToggleSidebarClick(object sender, RoutedEventArgs e) => SetSidebarOpen(!RootNavigation.IsPaneOpen);
-
-    private void OnToggleThemeClick(object sender, RoutedEventArgs e)
-    {
-        string next = ThemeManager.Current == AppThemeMode.Dark ? "light" : "dark";
-        _prefs.Appearance = next;
-        ThemeManager.ApplyPreference(next);
-        SavePrefs();
-    }
-
-    private void OnAddHostClick(object sender, RoutedEventArgs e) => OpenHostForm(null);
-    private async void OnImportSshClick(object sender, RoutedEventArgs e) => await ImportSshConfigAsync();
-    private void OnApprovalPillClick(object sender, MouseButtonEventArgs e) => SelectSection("ai");
-    private void OnCloseDetailClick(object sender, RoutedEventArgs e) => CloseHostDetail();
-    private void OnDetailEditClick(object sender, RoutedEventArgs e) { if (CurrentInspectedHost is not null) OpenHostForm(CurrentInspectedHost); }
-
-    private void OnCopyDetailAddressClick(object sender, RoutedEventArgs e)
-    {
-        var h = CurrentInspectedHost;
-        if (h is null) return;
-        string addr = (_snapshots.TryGetValue(h.Id, out var s) ? s.ActiveEndpoint?.Address : null) ?? h.Endpoints.FirstOrDefault()?.Address ?? "";
-        if (!string.IsNullOrEmpty(addr)) { Clipboard.SetText(addr); ShowToast($"已复制地址 {addr}"); }
-    }
-
-    private async void OnDetailToggleTerminalClick(object sender, RoutedEventArgs e)
-    {
-        var h = CurrentInspectedHost;
-        if (h is null) return;
-        if (_dockedTerminalOpen) { _dockedTerminalOpen = false; UpdateShellState(); }
-        else await OpenDockedTerminalForHostAsync(h);
-    }
-
-    private void OnDetailMoreClick(object sender, RoutedEventArgs e)
-    {
-        if (BtnDetailMore.ContextMenu is not null)
-        {
-            BtnDetailMore.ContextMenu.PlacementTarget = BtnDetailMore;
-            BtnDetailMore.ContextMenu.IsOpen = true;
-        }
-    }
-
-    private async void OnMoreExternalTerminalClick(object sender, RoutedEventArgs e)
-    {
-        var h = CurrentInspectedHost ?? _hosts.FirstOrDefault(x => x.Id == _terminalView.ActiveSessionHostId);
-        if (h is not null) { _terminalView.SetHost(h); await _terminalView.LaunchExternalTerminalAsync(h.Profile.WorkDir); }
-    }
-
-    private void OnMoreCopySshCommandClick(object sender, RoutedEventArgs e)
-    {
-        var h = CurrentInspectedHost;
-        if (h is null) return;
-        _snapshots.TryGetValue(h.Id, out var snap);
-        string cmd = DisplayFormatters.FormatSshCommand(h, snap, _hosts);
-        Clipboard.SetText(cmd);
-        ShowToast($"已复制：{cmd}");
-    }
-
-    private void OnMorePortsClick(object sender, RoutedEventArgs e)
-    {
-        if (CurrentInspectedHost is null) return;
-        _hostDetailTab = "tunnels";
-        UpdateShellState();
-        if (!_offlineDemoMode) _ = TunnelsView.RefreshAsync();
-    }
-
-    private void OnMoreAuthClick(object sender, RoutedEventArgs e) { if (CurrentInspectedHost is not null) OpenAuthAssistant(CurrentInspectedHost); }
-    private async void OnMoreProbeEndpointsClick(object sender, RoutedEventArgs e) { if (CurrentInspectedHost is not null) await ProbeEndpointsAsync(CurrentInspectedHost); }
-    private async void OnMoreDeleteHostClick(object sender, RoutedEventArgs e) { if (CurrentInspectedHost is not null) await ConfirmDeleteHostAsync(CurrentInspectedHost); }
-
-    private void OnDetailTabOverviewChecked(object sender, RoutedEventArgs e)
-    {
-        if (_suppressDetailTabEvent || !IsLoaded) return;
-        _hostDetailTab = "overview";
-        UpdateShellState();
-    }
-
-    private void OnDetailTabFilesChecked(object sender, RoutedEventArgs e)
-    {
-        if (_suppressDetailTabEvent || !IsLoaded) return;
-        _hostDetailTab = "files";
-        UpdateShellState();
-        if (!_offlineDemoMode) _ = FilesView.RefreshAsync();
-    }
-
-    private void OnDisplayModeCardChecked(object sender, RoutedEventArgs e)
-    {
-        if (_suppressModeEvent || !IsLoaded) return;
-        _prefs.FleetLayout = "grid";
-        FleetView.SetLayoutMode("grid");
-        SavePrefs();
-    }
-
-    private void OnDisplayModeListChecked(object sender, RoutedEventArgs e)
-    {
-        if (_suppressModeEvent || !IsLoaded) return;
-        _prefs.FleetLayout = "list";
-        FleetView.SetLayoutMode("list");
-        SavePrefs();
-    }
-
-    private void OnShrinkTerminalToDetailClick(object sender, RoutedEventArgs e)
-    {
-        string? hid = _terminalView.ActiveSessionHostId ?? _hosts.FirstOrDefault()?.Id;
-        _fullScreenTerminalId = null;
-        if (hid is not null)
-        {
-            _activeSection = "status";
-            _inspectingHostId = hid;
-            _dockedTerminalOpen = true;
-        }
-        UpdateShellState();
-    }
-
-    private void OnCloseFullTerminalClick(object sender, RoutedEventArgs e)
-    {
-        _fullScreenTerminalId = null;
-        UpdateShellState();
-    }
-
-    private async void OnRefreshClick(object sender, RoutedEventArgs e)
-    {
-        if (_inspectingHostId is not null)
-        {
-            if (_hostDetailTab == "files") await FilesView.RefreshAsync();
-            else if (_hostDetailTab == "tunnels") await TunnelsView.RefreshAsync();
-            else await ProbeSingleHostAsync(_inspectingHostId);
-            return;
-        }
-        if (_activeSection == "status" || _activeSection == "containers") await ProbeAllAsync();
-        else if (_activeSection == "snippets") await CommandsView.RefreshAsync();
-        else if (_activeSection == "ai") await AiCenterView.RefreshAsync(notifyPopup: false);
-        else if (_activeSection == "vault") await VaultView.RefreshAsync();
-        else if (_activeSection == "settings") await SettingsView.RefreshAsync();
-    }
-
     private void OnWindowKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape && _inspectingHostId is not null && _fullScreenTerminalId is null && Keyboard.FocusedElement is not System.Windows.Controls.TextBox)
@@ -737,7 +442,7 @@ public partial class MainWindow
         bool shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
         if (!ctrl) return;
 
-        if (alt && e.Key == Key.S) { SetSidebarOpen(!_prefs.SidebarOpen); e.Handled = true; return; }
+        if (alt && e.Key == Key.S) { SetSidebarOpen(!RootNavigation.IsPaneOpen); e.Handled = true; return; }
         if (shift && e.Key == Key.F)
         {
             if (_fullScreenTerminalId is not null) OnShrinkTerminalToDetailClick(sender, e);
