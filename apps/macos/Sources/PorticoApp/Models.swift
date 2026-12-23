@@ -234,6 +234,7 @@ struct PortForwardRuleStatusModel: Codable, Equatable, Identifiable {
 
 struct HostProfile: Codable, Equatable, Hashable {
     var purpose: String?
+    var architecture: String?
     var hardware: String?
     var os_hint: String?
     var work_dir: String?
@@ -241,18 +242,26 @@ struct HostProfile: Codable, Equatable, Hashable {
     var notes: String?
     var cautions: [String]
     var workspaces: [WorkspaceProfile]
+    var dossier_updated_at: String?
+    var dossier_updated_by: String?
+    var human_locked_fields: [String]
 
     init(
         purpose: String? = nil,
+        architecture: String? = nil,
         hardware: String? = nil,
         os_hint: String? = nil,
         work_dir: String? = nil,
         key_services: [String] = [],
         notes: String? = nil,
         cautions: [String] = [],
-        workspaces: [WorkspaceProfile] = []
+        workspaces: [WorkspaceProfile] = [],
+        dossier_updated_at: String? = nil,
+        dossier_updated_by: String? = nil,
+        human_locked_fields: [String] = []
     ) {
         self.purpose = purpose
+        self.architecture = architecture
         self.hardware = hardware
         self.os_hint = os_hint
         self.work_dir = work_dir
@@ -260,11 +269,15 @@ struct HostProfile: Codable, Equatable, Hashable {
         self.notes = notes
         self.cautions = cautions
         self.workspaces = workspaces
+        self.dossier_updated_at = dossier_updated_at
+        self.dossier_updated_by = dossier_updated_by
+        self.human_locked_fields = human_locked_fields
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         purpose = try c.decodeIfPresent(String.self, forKey: .purpose)
+        architecture = try c.decodeIfPresent(String.self, forKey: .architecture)
         hardware = try c.decodeIfPresent(String.self, forKey: .hardware)
         os_hint = try c.decodeIfPresent(String.self, forKey: .os_hint)
         work_dir = try c.decodeIfPresent(String.self, forKey: .work_dir)
@@ -272,6 +285,9 @@ struct HostProfile: Codable, Equatable, Hashable {
         notes = try c.decodeIfPresent(String.self, forKey: .notes)
         cautions = try c.decodeIfPresent([String].self, forKey: .cautions) ?? []
         workspaces = try c.decodeIfPresent([WorkspaceProfile].self, forKey: .workspaces) ?? []
+        dossier_updated_at = try c.decodeIfPresent(String.self, forKey: .dossier_updated_at)
+        dossier_updated_by = try c.decodeIfPresent(String.self, forKey: .dossier_updated_by)
+        human_locked_fields = try c.decodeIfPresent([String].self, forKey: .human_locked_fields) ?? []
     }
 }
 

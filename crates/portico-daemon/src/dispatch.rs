@@ -14,11 +14,12 @@ use portico_core::ssh::{
 };
 use portico_core::{CoreError, SecretPayload, parse_ssh_config_file};
 use portico_protocol::{
-    AiApprovalPolicyConfig, AuthRef, AutoAuthInput, ConnectWithPasswordInput,
-    CreateHostInput, EnrollKeyInput, EnrollKeyResult, Host, HostServicesFilter, HostSnapshot,
-    ImportSshConfigResult, IpcRequest, IpcResponse, LaunchTerminalInput, LaunchTerminalResult,
-    NetworkPolicy, ProbeMode, ServiceAction, UpdateHostInput, UpdateHostProfileInput,
-    UpgradeToDedicatedKeyInput, VaultBackupImportResult,
+    AgentHostDossierPatch, AiApprovalPolicyConfig, AuthRef, AutoAuthInput,
+    ConnectWithPasswordInput, CreateHostInput, EnrollKeyInput, EnrollKeyResult, Host,
+    HostServicesFilter, HostSnapshot, ImportSshConfigResult, IpcRequest, IpcResponse,
+    LaunchTerminalInput, LaunchTerminalResult, NetworkPolicy, ProbeMode, ServiceAction,
+    UpdateHostInput, UpdateHostProfileInput, UpgradeToDedicatedKeyInput,
+    VaultBackupImportResult,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -154,12 +155,12 @@ async fn dispatch_inner(
     if matches!(method, "remote.cp" | "remote.sync") {
         let started = std::time::Instant::now();
         let ps = params.clone();
-        let res = crate::sync_dispatch::dispatch(state, method, params).await;
+        let mut res = crate::sync_dispatch::dispatch(state, method, params).await;
         crate::activity_hook::record_ai_rpc_call(
             state,
             method,
             &ps,
-            &res,
+            &mut res,
             started.elapsed().as_millis() as u64,
         )
         .await;
@@ -194,13 +195,13 @@ async fn dispatch_inner(
         } else {
             None
         };
-        let res = crate::bridge_dispatch::dispatch(state, method, params).await;
+        let mut res = crate::bridge_dispatch::dispatch(state, method, params).await;
         if let Some(ref ps) = params_snapshot {
             crate::activity_hook::record_ai_rpc_call(
                 state,
                 method,
                 ps,
-                &res,
+                &mut res,
                 started.elapsed().as_millis() as u64,
             )
             .await;
@@ -210,12 +211,12 @@ async fn dispatch_inner(
     if matches!(method, "ai.exec_start" | "ai.exec_poll" | "ai.exec_cancel") {
         let started = std::time::Instant::now();
         let ps = params.clone();
-        let res = crate::async_exec::dispatch(state, method, params).await;
+        let mut res = crate::async_exec::dispatch(state, method, params).await;
         crate::activity_hook::record_ai_rpc_call(
             state,
             method,
             &ps,
-            &res,
+            &mut res,
             started.elapsed().as_millis() as u64,
         )
         .await;
@@ -241,13 +242,13 @@ async fn dispatch_inner(
         } else {
             None
         };
-        let res = crate::ai_dispatch::dispatch(state, method, params).await;
+        let mut res = crate::ai_dispatch::dispatch(state, method, params).await;
         if let Some(ref ps) = params_snapshot {
             crate::activity_hook::record_ai_rpc_call(
                 state,
                 method,
                 ps,
-                &res,
+                &mut res,
                 started.elapsed().as_millis() as u64,
             )
             .await;
@@ -360,6 +361,25 @@ async fn dispatch_inner(
             let input: UpdateHostProfileInput = parse_params(params)?;
             let mut hosts = state.hosts.write().await;
             let updated = hosts.update_profile(input)?;
+            Ok(serde_json::to_value(updated)?)
+        }
+        "host.dossier_update" => {
+            let session_id = params
+                .get("_ai_session_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let mut patch: AgentHostDossierPatch = parse_params(params)?;
+            let resolved = crate::ai_dispatch::resolve_host_fuzzy(state, &patch.host).await?;
+            patch.host = resolved.id.to_string();
+            let updated = {
+                let mut hosts = state.hosts.write().await;
+                hosts.merge_agent_dossier(patch)?
+            };
+            state
+                .dossier_signals
+                .lock()
+                .await
+                .mark_updated(session_id.as_deref(), updated.id, chrono::Utc::now());
             Ok(serde_json::to_value(updated)?)
         }
         "host.lock_endpoint" => {

@@ -30,6 +30,9 @@ pub struct AiHostBrief {
     pub docker: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hw: Option<String>,
+    /// Tier 1 Progressive Disclosure: concise one-line role/purpose from the host dossier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warn: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

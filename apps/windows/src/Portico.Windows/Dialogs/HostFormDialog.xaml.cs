@@ -54,6 +54,7 @@ public partial class HostFormDialog : WpfUi.FluentWindow
             ProxyJumpBox.Text = existing.ProxyJump ?? "";
             TagsBox.Text = string.Join(", ", existing.Tags);
             PurposeBox.Text = existing.Profile.Purpose ?? "";
+            ArchitectureBox.Text = existing.Profile.Architecture ?? "";
             HardwareBox.Text = existing.Profile.Hardware ?? "";
             CautionsBox.Text = string.Join(Environment.NewLine, existing.Profile.Cautions);
 
@@ -482,6 +483,7 @@ public partial class HostFormDialog : WpfUi.FluentWindow
         var tags = TagsBox.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
         var cautions = CautionsBox.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
         string? purpose = string.IsNullOrWhiteSpace(PurposeBox.Text) ? null : PurposeBox.Text.Trim();
+        string? architecture = string.IsNullOrWhiteSpace(ArchitectureBox.Text) ? null : ArchitectureBox.Text.Trim();
         string? hardware = string.IsNullOrWhiteSpace(HardwareBox.Text) ? null : HardwareBox.Text.Trim();
         string? workDir = string.IsNullOrWhiteSpace(WorkDirBox.Text) ? null : WorkDirBox.Text.Trim();
         string? proxyJump = string.IsNullOrWhiteSpace(ProxyJumpBox.Text) ? null : ProxyJumpBox.Text.Trim();
@@ -525,6 +527,7 @@ public partial class HostFormDialog : WpfUi.FluentWindow
                 {
                     ["host"] = _existing.Id,
                     ["purpose"] = purpose,
+                    ["architecture"] = architecture,
                     ["hardware"] = hardware,
                     ["work_dir"] = workDir,
                     ["cautions"] = cautions
@@ -544,6 +547,7 @@ public partial class HostFormDialog : WpfUi.FluentWindow
                     ["profile"] = new Dictionary<string, object?>
                     {
                         ["purpose"] = purpose,
+                        ["architecture"] = architecture,
                         ["hardware"] = hardware,
                         ["work_dir"] = workDir,
                         ["cautions"] = cautions

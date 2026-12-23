@@ -75,6 +75,21 @@ impl AsyncJobRegistry {
             .count()
     }
 
+    pub async fn meta_for_job(&self, job_id: &str) -> Option<(String, String, Option<String>)> {
+        let map = self.jobs.lock().await;
+        let entry = map.get(job_id)?;
+        let raw_cmd = entry
+            .distill_meta
+            .as_ref()
+            .map(|m| m.raw_command.clone())
+            .unwrap_or_default();
+        let ws = entry
+            .distill_meta
+            .as_ref()
+            .and_then(|m| m.workspace.clone());
+        Some((entry.host.clone(), raw_cmd, ws))
+    }
+
     pub async fn cancel_all(&self) {
         let mut map = self.jobs.lock().await;
         for entry in map.values_mut() {

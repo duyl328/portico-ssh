@@ -762,6 +762,32 @@ await RunTest("CommandSuggestionItem JSON roundtrip & MetricsSummary formatting"
     return Task.CompletedTask;
 });
 
+await RunTest("HostProfile living dossier JSON roundtrip & backwards compatibility", () =>
+{
+    string json = """
+    {
+      "purpose": "US ingress proxy",
+      "architecture": "Nginx:443 SNI -> Caddy -> 3x-ui:2053",
+      "hardware": "2 vCPU · 2GB RAM",
+      "key_services": ["nginx", "caddy", "x-ui"],
+      "cautions": ["Run nginx -t before reload"],
+      "dossier_updated_at": "2026-12-23T09:00:00Z",
+      "dossier_updated_by": "agent",
+      "human_locked_fields": ["purpose"]
+    }
+    """;
+    var profile = JsonSerializer.Deserialize<HostProfile>(json, PorticoJson.Options)!;
+    Assert(profile.Purpose == "US ingress proxy", "dossier purpose");
+    Assert(profile.Architecture == "Nginx:443 SNI -> Caddy -> 3x-ui:2053", "dossier architecture");
+    Assert(profile.DossierUpdatedBy == "agent", "dossier updated_by");
+    Assert(profile.HumanLockedFields.Count == 1 && profile.HumanLockedFields[0] == "purpose", "human locked fields");
+
+    var legacy = JsonSerializer.Deserialize<HostProfile>("{}", PorticoJson.Options)!;
+    Assert(legacy.Architecture is null && legacy.DossierUpdatedBy is null && legacy.HumanLockedFields.Count == 0,
+        "legacy empty HostProfile must deserialize cleanly");
+    return Task.CompletedTask;
+});
+
 await RunTest("WPF STA UI Automation: NavigationView left tabs hit-test & click, TitleBar toggles, HostDetail, Approval & KBI dialogs", () =>
 {
     Portico.Windows.Tests.UiAutomationTests.RunAll(Assert);

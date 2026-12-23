@@ -23,6 +23,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     "host_services",
     "host_services_ops",
     "command_suggestions",
+    "host_dossier",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

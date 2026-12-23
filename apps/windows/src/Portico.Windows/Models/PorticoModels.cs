@@ -55,6 +55,7 @@ public sealed class HostWorkspace
 public sealed class HostProfile
 {
     [JsonPropertyName("purpose")] public string? Purpose { get; set; }
+    [JsonPropertyName("architecture")] public string? Architecture { get; set; }
     [JsonPropertyName("hardware")] public string? Hardware { get; set; }
     [JsonPropertyName("os_hint")] public string? OsHint { get; set; }
     [JsonPropertyName("work_dir")] public string? WorkDir { get; set; }
@@ -62,6 +63,9 @@ public sealed class HostProfile
     [JsonPropertyName("notes")] public string? Notes { get; set; }
     [JsonPropertyName("cautions")] public List<string> Cautions { get; set; } = new();
     [JsonPropertyName("workspaces")] public List<HostWorkspace> Workspaces { get; set; } = new();
+    [JsonPropertyName("dossier_updated_at")] public string? DossierUpdatedAt { get; set; }
+    [JsonPropertyName("dossier_updated_by")] public string? DossierUpdatedBy { get; set; }
+    [JsonPropertyName("human_locked_fields")] public List<string> HumanLockedFields { get; set; } = new();
 }
 
 public sealed class HostAuthRef

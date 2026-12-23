@@ -597,12 +597,33 @@ public partial class HostDetailView : UserControl
         ProfilePanel.Children.Clear();
         if (!string.IsNullOrWhiteSpace(host.ProxyJump)) AddKeyValue(ProfilePanel, "跳板机", host.ProxyJump, mono: true);
         if (!string.IsNullOrWhiteSpace(host.Profile.Hardware)) AddKeyValue(ProfilePanel, "硬件", host.Profile.Hardware);
-        if (!string.IsNullOrWhiteSpace(host.Profile.Purpose)) AddKeyValue(ProfilePanel, "用途", host.Profile.Purpose);
+        if (!string.IsNullOrWhiteSpace(host.Profile.Purpose)) AddKeyValue(ProfilePanel, "定位", host.Profile.Purpose);
         if (!string.IsNullOrWhiteSpace(host.Profile.WorkDir)) AddKeyValue(ProfilePanel, "工作目录", host.Profile.WorkDir, mono: true);
+        if (host.Profile.KeyServices.Count > 0) AddKeyValue(ProfilePanel, "关键服务", string.Join(", ", host.Profile.KeyServices));
         if (!string.IsNullOrWhiteSpace(host.Profile.Notes)) AddKeyValue(ProfilePanel, "备注", host.Profile.Notes);
+        if (!string.IsNullOrWhiteSpace(host.Profile.Architecture))
+        {
+            var archTitle = MakeText("架构链路与设计备忘", 11.5, "TextTertiaryBrush", FontWeights.SemiBold);
+            archTitle.Margin = new Thickness(0, 8, 0, 4);
+            ProfilePanel.Children.Add(archTitle);
+            var archBody = MakeText(host.Profile.Architecture, 12, "TextPrimaryBrush");
+            archBody.TextWrapping = TextWrapping.Wrap;
+            ProfilePanel.Children.Add(archBody);
+        }
+        if (!string.IsNullOrWhiteSpace(host.Profile.DossierUpdatedBy))
+        {
+            string sourceLabel = host.Profile.DossierUpdatedBy == "human"
+                ? "人工维护"
+                : host.Profile.DossierUpdatedBy.StartsWith("agent:", StringComparison.OrdinalIgnoreCase)
+                    ? $"AI 维护 · {host.Profile.DossierUpdatedBy["agent:".Length..]}"
+                    : "AI 维护";
+            var srcTxt = MakeText($"档案来源：{sourceLabel}", 11, "TextTertiaryBrush");
+            srcTxt.Margin = new Thickness(0, 6, 0, 0);
+            ProfilePanel.Children.Add(srcTxt);
+        }
         if (ProfilePanel.Children.Count == 0)
         {
-            var hint = MakeText("点击顶部「编辑」可补充硬件型号、工作目录与安全禁忌，AI 接入时会自动读取这些上下文。", 12, "TextTertiaryBrush");
+            var hint = MakeText("AI 在探索或变更这台主机时会自动沉淀定位、架构链路、项目路径与硬件红线；也可点顶部「编辑」手动设定。", 12, "TextTertiaryBrush");
             hint.TextWrapping = TextWrapping.Wrap;
             ProfilePanel.Children.Add(hint);
         }

@@ -75,6 +75,13 @@ public static class UiAutomationTests
             {
                 Id = "h-1", Name = "prod-api", Group = "Servers", Username = "ops", Tier = "prod",
                 Tags = ["docker", "prod"],
+                Profile = new HostProfile
+                {
+                    Purpose = "US ingress gateway",
+                    Architecture = "Nginx:443 SNI -> Caddy -> 3x-ui",
+                    KeyServices = ["nginx", "caddy"],
+                    DossierUpdatedBy = "agent"
+                },
                 Endpoints = [new HostEndpoint { Label = "LAN", Address = "10.0.0.10", Port = 22 }]
             },
             new()
@@ -259,6 +266,12 @@ public static class UiAutomationTests
             var secPolicy = detailView!.FindName("SecurityPolicySection") as UIElement;
             var svcSection = detailView.FindName("ServicesSection") as UIElement;
             assert(secPolicy is not null && svcSection is not null, "HostDetailView must host SecurityPolicySection & ServicesSection");
+            var profilePanel = detailView.FindName("ProfilePanel") as Panel;
+            assert(profilePanel is not null && profilePanel.Children.Count >= 3,
+                "HostDetailView ProfilePanel must render living dossier architecture, services, and metadata");
+            var archBlock = FindFirstVisualChild<System.Windows.Controls.TextBlock>(
+                profilePanel!, tb => tb.Text.Contains("Nginx:443 SNI -> Caddy", StringComparison.Ordinal));
+            assert(archBlock is not null, "HostDetailView ProfilePanel must display HostProfile.Architecture");
 
             var rightPane = detailView.FindName("RightInspectorPane") as UIElement;
             var detailGrip = detailView.FindName("DetailSplitGrip") as UIElement;
@@ -338,36 +351,11 @@ public static class UiAutomationTests
                 $"KbiChallengeDialog must render 2 prompt rows, got {promptsPanel?.Children.Count}");
             kbiDlg.Close();
 
-            // Verify CommandSuggestionsBanner stays collapsed when empty and surfaces pending items cleanly
+            // Verify streamlined CommandsView mounts cleanly without noisy auto-suggestion banner
             if (win.FindName("CommandsView") is CommandsView cmdView)
             {
-                var banner = cmdView.FindName("SuggestionsBanner") as CommandSuggestionsBanner;
-                assert(banner is not null && banner.Visibility == Visibility.Collapsed,
-                    "CommandSuggestionsBanner must be Collapsed when there are no pending suggestions");
-                cmdView.LoadSuggestionsFixture([
-                    new CommandSuggestionItem
-                    {
-                        Id = "sug-1",
-                        SuggestedName = "cmd-dotnet-build",
-                        Description = "构建 Windows Release 客户端",
-                        HostName = "主 windows",
-                        OsFamily = "windows",
-                        SkeletonTemplate = "dotnet build {{path}} -c {{config}}",
-                        InferredRisk = "controlled",
-                        SuccessCount = 4,
-                        PreventedRetries = 3,
-                        FrictionScore = 18,
-                        Status = "pending"
-                    }
-                ]);
-                FlushDispatcher(win);
-                assert(banner!.Visibility == Visibility.Visible && banner.PendingCount == 1,
-                    "CommandSuggestionsBanner must become Visible when pending suggestions exist");
-                var toggleBtn = banner.FindName("BtnToggleExpand") as ButtonBase;
-                assert(toggleBtn is not null, "CommandSuggestionsBanner must expose collapse toggle");
-                InvokeButtonBase(toggleBtn!);
-                FlushDispatcher(win);
-                assert(!banner.IsExpanded, "CommandSuggestionsBanner should collapse on toggle click");
+                assert(cmdView.FindName("SuggestionsBanner") is null,
+                    "CommandsView must stay clean without a noisy auto-suggestion banner");
             }
         }
         finally

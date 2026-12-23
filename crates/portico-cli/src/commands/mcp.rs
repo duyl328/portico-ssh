@@ -22,7 +22,7 @@ const MCP_PROGRESS_KEEPALIVE_INTERVAL_SECS: u64 = 10;
 
 const MCP_INSTRUCTIONS: &str = "\
 Portico Native Multi-Host Execution Plane (`pssh`): Every registered Windows, Linux, macOS, GPU, or edge host is embedded directly as a local-like native environment—issue native OS commands and read/edit/create files directly while Portico transparently handles auth, multi-network routing, shell/UTF-8 compatibility, long scripts, atomic backups, and long-running builds. \
-Start with portico_overview to see all embedded hosts, and call portico_inspect (fuzzy host match) before mutations to read workspaces, profile.cautions & host-matched atomic_commands (prefer portico_run_atomic when a saved command fits). \
+Start with portico_overview (Tier 1: role/metrics) and call portico_inspect (Tier 2: living host dossier, architecture/why, cautions, workspaces, top commands). Maintain each host's living dossier via portico_update_host_dossier when exploring a blank host or changing gateway/Docker/services/toolchains/hardware cautions (<=40 lines, never secrets). \
 For code & files use portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch (single or atomic batch `edits[]`), portico_fs_write (create/overwrite with `.bak`), portico_fs_undo, portico_cp, portico_sync (`only_git_changed`, skips build artifacts), and portico_tunnel_open. \
 For commands & builds use portico_exec (`workspace`/`cwd`/`env`/`raw`; auto-promotes long runs to background `job_id` -> portico_exec_poll, paginate via portico_read_output). Use portico_open_terminal when the user wants an interactive shell. \
 Self-review every mutating/high-risk command before calling; Portico acts as an optional L3 safety fuse. \
@@ -503,6 +503,16 @@ async fn handle_tool_call(
             .call("host.launch_terminal", args)
             .await
             .map_err(|e| e.to_string()),
+        "portico_update_host_dossier" => {
+            if let Some(obj) = args.as_object_mut() {
+                obj.entry("updated_by")
+                    .or_insert_with(|| json!(format!("agent:{}", session.client_label)));
+            }
+            client
+                .call("host.dossier_update", args)
+                .await
+                .map_err(|e| e.to_string())
+        }
         _ => Err(format!("unknown tool '{name}'")),
     };
 
@@ -529,11 +539,11 @@ async fn handle_tool_call(
 }
 
 fn tool_definitions() -> Value {
-    let ro = json!({ "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true });
-    let local_ux = json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true });
-    let mutating = json!({ "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true });
+    let ro = json!({ "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true });
+    let local_ux = json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false });
+    let mutating = json!({ "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false });
 
-    json!([
+    let mut tools = match json!([
         {
             "name": "portico_overview",
             "description": "List all embedded Portico hosts (OS, online/RTT, disk/CPU/mem/GPU/Docker, alerts).",
@@ -748,7 +758,12 @@ fn tool_definitions() -> Value {
                 "required": ["id"],
                 "properties": { "id": { "type": "string" } }
             }
-        },
+        }
+    ]) {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    };
+    if let Value::Array(extra) = json!([
         {
             "name": "portico_run_atomic",
             "description": "Run saved atomic command or playbook.",
@@ -907,8 +922,31 @@ fn tool_definitions() -> Value {
                     "working_dir": { "type": "string" }
                 }
             }
+        },
+        {
+            "name": "portico_update_host_dossier",
+            "description": "Update host living dossier (role, architecture, services, cautions; no secrets).",
+            "annotations": local_ux,
+            "inputSchema": {
+                "type": "object",
+                "required": ["host"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "purpose": { "type": "string" },
+                    "architecture": { "type": "string" },
+                    "key_services": { "type": "array", "items": { "type": "string" } },
+                    "remove_key_services": { "type": "array", "items": { "type": "string" } },
+                    "cautions": { "type": "array", "items": { "type": "string" } },
+                    "remove_cautions": { "type": "array", "items": { "type": "string" } },
+                    "notes": { "type": "string" },
+                    "work_dir": { "type": "string" }
+                }
+            }
         }
-    ])
+    ]) {
+        tools.extend(extra);
+    }
+    Value::Array(tools)
 }
 
 fn inject_approval_wait_defaults(args: &mut Value, client_label: &str) {
@@ -1008,6 +1046,7 @@ mod tests {
         for required in [
             "portico_overview",
             "portico_inspect",
+            "portico_update_host_dossier",
             "portico_service",
             "portico_services",
             "portico_fs_list",
