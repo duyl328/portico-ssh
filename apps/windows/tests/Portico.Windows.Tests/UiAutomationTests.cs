@@ -370,6 +370,9 @@ public static class UiAutomationTests
                 FlushDispatcher(win);
                 assert(!banner.IsExpanded, "CommandSuggestionsBanner should collapse on toggle click");
             }
+
+            // 7. Verify Fluent 2 SidebarView context switching, tokens, and ViewTransitionHelper guards
+            SidebarAndTransitionTests.RunOnSta(assert);
         }
         finally
         {
