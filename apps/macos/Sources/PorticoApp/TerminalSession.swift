@@ -25,7 +25,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     @Published var state: TerminalSessionState = .connecting
     @Published var dynamicTitle: String?
-    @Published var canvasBackgroundColor: NSColor = TerminalColorTheme.obsidian.staticPalette.background
+    @Published var canvasBackgroundColor: NSColor = TerminalColorTheme.auto.resolvedPalette(appearance: .system).background
 
     var onProcessExit: ((UUID, Int32?) -> Void)?
 
@@ -258,82 +258,6 @@ struct EmbeddedTerminalHostView: NSViewRepresentable {
             tv.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8)
         ])
         session.focus()
-    }
-}
-
-/// Native AppKit vertical splitter handle for resizing the bottom-docked terminal drawer.
-/// Explicitly opts out of window dragging (`mouseDownCanMoveWindow = false`) and tracks global
-/// screen Y coordinates (`NSEvent.mouseLocation.y`) for 100% jitter-free resizing.
-struct TerminalResizeHandle: NSViewRepresentable {
-    @Binding var height: CGFloat
-    let minHeight: CGFloat
-    let maxHeight: CGFloat
-    var onCommit: ((CGFloat) -> Void)? = nil
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(height: $height, minHeight: minHeight, maxHeight: maxHeight, onCommit: onCommit)
-    }
-
-    func makeNSView(context: Context) -> ResizeHandleNSView {
-        let view = ResizeHandleNSView()
-        view.coordinator = context.coordinator
-        return view
-    }
-
-    func updateNSView(_ nsView: ResizeHandleNSView, context: Context) {
-        context.coordinator.height = $height
-        context.coordinator.minHeight = minHeight
-        context.coordinator.maxHeight = maxHeight
-        context.coordinator.onCommit = onCommit
-    }
-
-    final class Coordinator {
-        var height: Binding<CGFloat>
-        var minHeight: CGFloat
-        var maxHeight: CGFloat
-        var onCommit: ((CGFloat) -> Void)?
-        var dragStartScreenY: CGFloat = 0
-        var dragStartHeight: CGFloat = 0
-        var lastClampedHeight: CGFloat = 0
-
-        init(height: Binding<CGFloat>, minHeight: CGFloat, maxHeight: CGFloat, onCommit: ((CGFloat) -> Void)?) {
-            self.height = height
-            self.minHeight = minHeight
-            self.maxHeight = maxHeight
-            self.onCommit = onCommit
-        }
-    }
-
-    final class ResizeHandleNSView: NSView {
-        weak var coordinator: Coordinator?
-
-        override var mouseDownCanMoveWindow: Bool { false }
-
-        override func resetCursorRects() {
-            super.resetCursorRects()
-            addCursorRect(bounds, cursor: .resizeUpDown)
-        }
-
-        override func mouseDown(with event: NSEvent) {
-            guard let coordinator else { return }
-            coordinator.dragStartScreenY = NSEvent.mouseLocation.y
-            coordinator.dragStartHeight = coordinator.height.wrappedValue
-            coordinator.lastClampedHeight = coordinator.dragStartHeight
-        }
-
-        override func mouseDragged(with event: NSEvent) {
-            guard let coordinator else { return }
-            // macOS screen Y increases upward: dragging up increases terminal height.
-            let deltaY = NSEvent.mouseLocation.y - coordinator.dragStartScreenY
-            let clamped = min(coordinator.maxHeight, max(coordinator.minHeight, coordinator.dragStartHeight + deltaY))
-            coordinator.lastClampedHeight = clamped
-            coordinator.height.wrappedValue = clamped
-        }
-
-        override func mouseUp(with event: NSEvent) {
-            guard let coordinator else { return }
-            coordinator.onCommit?(coordinator.lastClampedHeight)
-        }
     }
 }
 

@@ -14,20 +14,27 @@ struct HostDetailPaneView: View {
     let host: Host
     var leadingTopInset: CGFloat = 0
 
+    private struct DetailViewportFlags: Equatable {
+        var canSideBySideOverview: Bool = true
+        var canSideBySideFiles: Bool = true
+        var canStackVertically: Bool = true
+        var isWideOverview: Bool = true
+        var isCompactStackedOverview: Bool = false
+
+        func canShowSideBySide(for tab: HostDetailTab) -> Bool {
+            tab == .files ? canSideBySideFiles : canSideBySideOverview
+        }
+    }
+
     private static let savedTerminalHeightKey = "portico.dockedTerminalHeight"
-    private static let savedLeftTelemetryWidthKey = "portico.detailLeftTelemetryWidth"
-    private static let defaultLeftTelemetryWidth: CGFloat = 340
 
     @State private var dockedTerminalHeight: CGFloat = {
         let saved = UserDefaults.standard.double(forKey: "portico.dockedTerminalHeight")
-        return saved > 100 ? CGFloat(saved) : 320
+        return saved > 100 ? CGFloat(saved).rounded() : 320
     }()
-    @State private var leftTelemetryWidth: CGFloat = {
-        let saved = UserDefaults.standard.double(forKey: "portico.detailLeftTelemetryWidth")
-        return saved >= 280 ? min(460, max(280, CGFloat(saved))) : 340
-    }()
-    @State private var splitDragStartWidth: CGFloat?
-    @State private var splitDividerHovered = false
+    @State private var viewportFlags = DetailViewportFlags()
+    @State private var bottomDragStartHeight: CGFloat?
+    @State private var bottomDividerHovered = false
     @State private var showMoreMenu = false
     @State private var showDeleteConfirm = false
     @State private var runningDiagnostic = false
@@ -189,24 +196,22 @@ struct HostDetailPaneView: View {
                     )
                     .fixedSize()
 
-                    // Right-side Services & Containers split-pane inspector toggle
-                    let servicesOpen = nav.hostDetailTab == .overview && nav.isServicesInspectorOpen
+                    // Independent Right Companion Pane: Services tab trigger (does not change left Overview/Files tab)
+                    let servicesActiveInHeader = nav.isRightPaneOpen && nav.rightPaneTab == .services
                     Button {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                            if nav.hostDetailTab != .overview {
-                                nav.hostDetailTab = .overview
-                                store.hostDetailTab = .overview
-                                nav.isServicesInspectorOpen = true
+                            if servicesActiveInHeader {
+                                nav.closeRightPane()
                             } else {
-                                nav.isServicesInspectorOpen.toggle()
+                                nav.openRightPane(.services)
                             }
                         }
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "sidebar.trailing")
-                                .font(.system(size: 11.5, weight: servicesOpen ? .semibold : .regular))
+                                .font(.system(size: 11.5, weight: servicesActiveInHeader ? .semibold : .regular))
                             Text("服务")
-                                .font(.system(size: 12, weight: servicesOpen ? .semibold : .regular))
+                                .font(.system(size: 12, weight: servicesActiveInHeader ? .semibold : .regular))
                                 .fixedSize()
                             if hasServiceOrContainerAlert {
                                 Circle()
@@ -218,17 +223,17 @@ struct HostDetailPaneView: View {
                                     .frame(width: 5.5, height: 5.5)
                             }
                         }
-                        .foregroundStyle(servicesOpen ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                        .foregroundStyle(servicesActiveInHeader ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
                         .padding(.horizontal, 10)
                         .frame(height: 28)
                         .background(
-                            servicesOpen ? PorticoTheme.cardBg : PorticoTheme.secondaryBtnBg,
+                            servicesActiveInHeader ? PorticoTheme.cardBg : PorticoTheme.secondaryBtnBg,
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .strokeBorder(
-                                    servicesOpen ? PorticoTheme.textTertiary.opacity(0.45) : PorticoTheme.secondaryBtnBorder,
+                                    servicesActiveInHeader ? PorticoTheme.textTertiary.opacity(0.45) : PorticoTheme.secondaryBtnBorder,
                                     lineWidth: 1
                                 )
                         )
@@ -237,7 +242,7 @@ struct HostDetailPaneView: View {
                     .buttonStyle(.plain)
                     .focusEffectDisabled()
                     .fixedSize()
-                    .help(servicesOpen ? "收起右侧服务面板" : "在右侧展开服务与容器面板（左侧保留实时资源）")
+                    .help(servicesActiveInHeader ? "收起右侧工作区面板" : "在右侧工作区打开「服务」标签（左侧保持当前概览/文件不变）")
 
                     Button {
                         store.editingHost = host
@@ -264,6 +269,9 @@ struct HostDetailPaneView: View {
                     .disabled(isProbing)
 
                     Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            nav.openRightPane(.terminal)
+                        }
                         Task {
                             await store.launchTerminal(
                                 for: host,
@@ -276,7 +284,7 @@ struct HostDetailPaneView: View {
                             Image(systemName: "apple.terminal")
                                 .font(.system(size: 11.5))
                             Text(
-                                activeDockedTerminal != nil
+                                (nav.isRightPaneOpen && nav.rightPaneTab == .terminal && activeDockedTerminal != nil)
                                     ? "聚焦终端"
                                     : (hostTerminalSessions.isEmpty ? "打开终端" : "展开终端")
                             )
@@ -397,226 +405,73 @@ struct HostDetailPaneView: View {
 
             Rectangle().fill(PorticoTheme.divider).frame(height: 1)
 
-            // Pane Body + Bottom-Docked Resizable Terminal (allows dragging up to ~92% of body height)
-            GeometryReader { bodyGeo in
-                let maxTerminalHeight = max(220, bodyGeo.size.height - 56)
-                let clampedTerminalHeight = min(maxTerminalHeight, max(160, dockedTerminalHeight))
-                let heightBinding = Binding<CGFloat>(
-                    get: { clampedTerminalHeight },
-                    set: { newHeight in
-                        dockedTerminalHeight = newHeight
-                    }
-                )
+            // Independent Left (`概览 | 文件`) + Right (`终端 | 服务`) Split Workspace.
+            // Uses discrete `onGeometryChange` breakpoints + `HostDetailSplitPaneLayout` so window resize
+            // and divider dragging do ZERO per-pixel `HostDetailPaneView.body` re-evaluations.
+            let rightPaneVisible = nav.isRightPaneOpen && store.fullScreenTerminalSessionId == nil
+            let canSideBySide = viewportFlags.canShowSideBySide(for: nav.hostDetailTab)
+            let clampedBottomHeight = min(560, max(180, dockedTerminalHeight))
 
-                let dockRightOnWide = activeDockedTerminal != nil
-                    && store.fullScreenTerminalSessionId == nil
-                    && TerminalSplitLayoutPolicy.shouldDockDetailTerminalOnRight(
-                        containerWidth: bodyGeo.size.width,
-                        isServicesInspectorOpen: nav.isServicesInspectorOpen,
-                        isFilesTab: nav.hostDetailTab == .files
+            Group {
+                if !rightPaneVisible {
+                    leftPaneContent(isCompactOverview: false)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if canSideBySide {
+                    HostDetailSplitContainer(
+                        leftTab: nav.hostDetailTab,
+                        left: leftPaneContent(isCompactOverview: nav.hostDetailTab == .overview),
+                        right: rightCompanionWorkspacePane
                     )
-
-                VStack(spacing: 0) {
-                    ZStack {
-                        if nav.hostDetailTab == .files {
-                            RemoteFilesView(
-                                store: store,
-                                coordinator: RemoteFilesCoordinator.shared,
-                                host: host,
-                                initialPath: nav.initialFilePath,
-                                onOpenNewWindow: { hostId, dir in
-                                    openWindow(
-                                        id: "portico-window",
-                                        value: PorticoWindowRequest(
-                                            section: .status,
-                                            hostId: hostId,
-                                            hostTab: .files,
-                                            initialFilePath: dir
-                                        )
-                                    )
-                                }
-                            )
+                } else if viewportFlags.canStackVertically {
+                    // Narrow viewport fallback: keep both panes above their minimum widths by stacking vertically
+                    VStack(spacing: 0) {
+                        leftPaneContent(isCompactOverview: viewportFlags.isCompactStackedOverview)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .transition(.opacity.combined(with: .offset(y: 4)))
-                        } else if dockRightOnWide, let dockedSession = activeDockedTerminal {
-                            rightDockedTerminalSplitView(
-                                bodyWidth: bodyGeo.size.width,
-                                dockedSession: dockedSession
-                            )
-                            .transition(.opacity)
-                        } else if nav.isServicesInspectorOpen && bodyGeo.size.width >= 680 {
-                            // Split-pane live mode: LEFT = real-time telemetry & host context, RIGHT = full-height services & containers
-                            let maxLeft = min(460, max(280, bodyGeo.size.width - 390))
-                            let clampedLeft = min(maxLeft, max(280, leftTelemetryWidth))
 
-                            HStack(spacing: 0) {
-                                ScrollView {
-                                    VStack(alignment: .leading, spacing: 10) {
-                                        alertBanners
-
-                                        if let snap = snapshot {
-                                            HostSystemSpecsCard(snapshot: snap, compact: true) { text, toast in
-                                                store.copyText(text, toast: toast)
-                                            }
-                                            HostTelemetrySection(snapshot: snap, compactColumn: true)
-                                        }
-
-                                        ActivePortForwardsStrip(store: store, filterHostId: host.id)
-                                        HostSecurityPolicySection(store: store, host: host, compact: true)
-                                        HostEndpointsOverviewCard(
-                                            store: store,
-                                            host: host,
-                                            snapshot: snapshot,
-                                            selection: selection
-                                        )
-                                        HostProfileOverviewCard(store: store, host: host)
-                                    }
-                                    .padding(14)
-                                }
-                                .frame(width: clampedLeft)
-                                .frame(maxHeight: .infinity)
-
-                                // Subtle resizable split divider (drag to adjust, double-click resets)
-                                ZStack {
-                                    Rectangle()
-                                        .fill(splitDividerHovered || splitDragStartWidth != nil
-                                            ? PorticoTheme.textTertiary.opacity(0.45)
-                                            : PorticoTheme.divider)
-                                        .frame(width: splitDividerHovered || splitDragStartWidth != nil ? 2 : 1)
-                                }
-                                .frame(width: 7)
-                                .frame(maxHeight: .infinity)
-                                .contentShape(Rectangle())
-                                .onHover { hovering in
-                                    splitDividerHovered = hovering
-                                    if hovering {
-                                        NSCursor.resizeLeftRight.push()
-                                    } else {
-                                        NSCursor.pop()
-                                    }
-                                }
-                                .gesture(
-                                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                                        .onChanged { value in
-                                            let start = splitDragStartWidth ?? clampedLeft
-                                            if splitDragStartWidth == nil {
-                                                splitDragStartWidth = start
-                                            }
-                                            leftTelemetryWidth = min(maxLeft, max(280, start + value.translation.width))
-                                        }
-                                        .onEnded { _ in
-                                            splitDragStartWidth = nil
-                                            UserDefaults.standard.set(Double(leftTelemetryWidth), forKey: Self.savedLeftTelemetryWidthKey)
-                                        }
-                                )
-                                .onTapGesture(count: 2) {
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        leftTelemetryWidth = Self.defaultLeftTelemetryWidth
-                                    }
-                                    UserDefaults.standard.set(Double(Self.defaultLeftTelemetryWidth), forKey: Self.savedLeftTelemetryWidthKey)
-                                }
-                                .help("拖动调整左右栏宽度（双击恢复默认）")
-
-                                servicesWorkspaceTab(showCloseButton: true)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else if nav.isServicesInspectorOpen {
-                            // Narrow window fallback: show services full-width with return button
-                            servicesWorkspaceTab(showCloseButton: true)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .transition(.opacity)
-                        } else {
-                            // Full-width Overview mode (when right Services pane is closed)
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    alertBanners
-
-                                    if let snap = snapshot {
-                                        HostSystemSpecsCard(snapshot: snap) { text, toast in
-                                            store.copyText(text, toast: toast)
-                                        }
-                                        HostTelemetrySection(snapshot: snap)
-                                    }
-
-                                    ActivePortForwardsStrip(store: store, filterHostId: host.id)
-
-                                    if bodyGeo.size.width >= 720 {
-                                        HStack(alignment: .top, spacing: 12) {
-                                            HostProfileOverviewCard(store: store, host: host)
-                                                .frame(maxWidth: .infinity, alignment: .topLeading)
-                                            HostEndpointsOverviewCard(
-                                                store: store,
-                                                host: host,
-                                                snapshot: snapshot,
-                                                selection: selection
-                                            )
-                                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                                        }
-                                    } else {
-                                        HostProfileOverviewCard(store: store, host: host)
-                                        HostEndpointsOverviewCard(
-                                            store: store,
-                                            host: host,
-                                            snapshot: snapshot,
-                                            selection: selection
-                                        )
-                                    }
-
-                                    HostSecurityPolicySection(store: store, host: host)
-
-                                    // Rich bottom 2-column live preview (Services & Auto-Start / Docker Containers)
-                                    HostOverviewServicesPreviewSection(
-                                        store: store,
-                                        host: host,
-                                        snapshot: snapshot,
-                                        isWide: bodyGeo.size.width >= 720,
-                                        onOpenServices: { sub in
-                                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                                                nav.servicesSubTab = sub
-                                                nav.isServicesInspectorOpen = true
-                                            }
-                                        }
-                                    )
-                                }
-                                .frame(maxWidth: 1020, alignment: .leading)
-                                .padding(.horizontal, 20)
-                                .padding(.vertical, 16)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .transition(.opacity.combined(with: .offset(y: 4)))
-                        }
-                    }
-                    .animation(.spring(response: 0.28, dampingFraction: 0.88), value: nav.hostDetailTab)
-                    .animation(.spring(response: 0.28, dampingFraction: 0.88), value: nav.isServicesInspectorOpen)
-
-                    if let dockedSession = activeDockedTerminal,
-                       store.fullScreenTerminalSessionId == nil,
-                       !dockRightOnWide
-                    {
-                        DockedHostTerminalView(
-                            store: store,
-                            host: host,
-                            sessions: hostTerminalSessions,
-                            activeSession: dockedSession,
-                            height: heightBinding,
-                            maxHeight: maxTerminalHeight,
-                            onCommitHeight: { committed in
-                                UserDefaults.standard.set(Double(committed), forKey: Self.savedTerminalHeightKey)
-                            }
+                        horizontalSplitDivider(
+                            currentHeight: clampedBottomHeight,
+                            maxHeight: 560
                         )
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+
+                        rightCompanionWorkspacePane
+                            .frame(height: clampedBottomHeight)
+                            .frame(maxWidth: .infinity)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    // Very compact viewport fallback: show right workspace full-frame with close button
+                    rightCompanionWorkspacePane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .animation(.spring(response: 0.28, dampingFraction: 0.88), value: nav.hostDetailTab)
+            .animation(.spring(response: 0.28, dampingFraction: 0.88), value: nav.isRightPaneOpen)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: DetailViewportFlags.self) { proxy in
+                let w = proxy.size.width
+                let h = proxy.size.height
+                return DetailViewportFlags(
+                    canSideBySideOverview: HostDetailSplitLayoutPolicy.canShowSideBySide(containerWidth: w, leftTab: .overview),
+                    canSideBySideFiles: HostDetailSplitLayoutPolicy.canShowSideBySide(containerWidth: w, leftTab: .files),
+                    canStackVertically: h >= 480,
+                    isWideOverview: w >= 760,
+                    isCompactStackedOverview: w < 520
+                )
+            } action: { newFlags in
+                viewportFlags = newFlags
+            }
         }
         .background(PorticoTheme.workspaceBg)
         .onChange(of: host.id) { _, _ in
             diagnosticReport = nil
             runningDiagnostic = false
+        }
+        .onChange(of: store.dockedTerminalByHost[host.id]) { _, newSessionId in
+            if newSessionId != nil {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    nav.openRightPane(.terminal)
+                }
+            }
         }
         .confirmationDialog(
             "确定移除主机「\(host.name)」？",
@@ -633,12 +488,27 @@ struct HostDetailPaneView: View {
     }
 
     @ViewBuilder
-    private func rightDockedTerminalSplitView(bodyWidth: CGFloat, dockedSession: TerminalSession) -> some View {
-        let clampedLeft = TerminalSplitLayoutPolicy.clampedInfoWidth(
-            leftTelemetryWidth,
-            containerWidth: bodyWidth
-        )
-        HStack(spacing: 0) {
+    private func leftPaneContent(isCompactOverview: Bool) -> some View {
+        if nav.hostDetailTab == .files {
+            RemoteFilesView(
+                store: store,
+                coordinator: RemoteFilesCoordinator.shared,
+                host: host,
+                initialPath: nav.initialFilePath,
+                onOpenNewWindow: { hostId, dir in
+                    openWindow(
+                        id: "portico-window",
+                        value: PorticoWindowRequest(
+                            section: .status,
+                            hostId: hostId,
+                            hostTab: .files,
+                            initialFilePath: dir
+                        )
+                    )
+                }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if isCompactOverview {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     alertBanners
@@ -662,49 +532,182 @@ struct HostDetailPaneView: View {
                 }
                 .padding(14)
             }
-            .frame(width: clampedLeft)
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                IntegerCenteredColumnLayout(maxWidth: 1020, minHorizontalPadding: 20) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        alertBanners
 
-            ZStack {
-                Rectangle()
-                    .fill(PorticoTheme.divider)
-                    .frame(width: 1)
-            }
-            .frame(width: 7)
-            .contentShape(Rectangle())
-            .onHover { hovering in
-                if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-            }
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        if splitDragStartWidth == nil { splitDragStartWidth = clampedLeft }
-                        let base = splitDragStartWidth ?? clampedLeft
-                        leftTelemetryWidth = TerminalSplitLayoutPolicy.clampedInfoWidth(
-                            base + value.translation.width,
-                            containerWidth: bodyWidth
-                        )
+                        if let snap = snapshot {
+                            HostSystemSpecsCard(snapshot: snap) { text, toast in
+                                store.copyText(text, toast: toast)
+                            }
+                            HostTelemetrySection(snapshot: snap)
+                        }
+
+                        ActivePortForwardsStrip(store: store, filterHostId: host.id)
+
+                        if viewportFlags.isWideOverview {
+                            HStack(alignment: .top, spacing: 12) {
+                                HostProfileOverviewCard(store: store, host: host)
+                                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                                HostEndpointsOverviewCard(
+                                    store: store,
+                                    host: host,
+                                    snapshot: snapshot,
+                                    selection: selection
+                                )
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                            }
+                        } else {
+                            HostProfileOverviewCard(store: store, host: host)
+                            HostEndpointsOverviewCard(
+                                store: store,
+                                host: host,
+                                snapshot: snapshot,
+                                selection: selection
+                            )
+                        }
+
+                        HostSecurityPolicySection(store: store, host: host)
+
+                        if !nav.isRightPaneOpen {
+                            HostOverviewServicesPreviewSection(
+                                store: store,
+                                host: host,
+                                snapshot: snapshot,
+                                isWide: viewportFlags.isWideOverview,
+                                onOpenServices: { sub in
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                        nav.servicesSubTab = sub
+                                        nav.openRightPane(.services)
+                                    }
+                                }
+                            )
+                        }
                     }
-                    .onEnded { _ in
-                        splitDragStartWidth = nil
-                        UserDefaults.standard.set(Double(leftTelemetryWidth), forKey: Self.savedLeftTelemetryWidthKey)
-                    }
-            )
-            .onTapGesture(count: 2) {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    leftTelemetryWidth = TerminalSplitLayoutPolicy.defaultInfoWidth
-                    UserDefaults.standard.set(Double(leftTelemetryWidth), forKey: Self.savedLeftTelemetryWidthKey)
+                    .padding(.vertical, 16)
                 }
             }
-
-            RightDockedHostTerminalView(
-                store: store,
-                host: host,
-                sessions: hostTerminalSessions,
-                activeSession: dockedSession
-            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func horizontalSplitDivider(currentHeight: CGFloat, maxHeight: CGFloat) -> some View {
+        ZStack {
+            Rectangle()
+                .fill(bottomDividerHovered || bottomDragStartHeight != nil
+                    ? PorticoTheme.textTertiary.opacity(0.45)
+                    : PorticoTheme.divider)
+                .frame(height: bottomDividerHovered || bottomDragStartHeight != nil ? 2 : 1)
+        }
+        .frame(height: 7)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            bottomDividerHovered = hovering
+            if hovering {
+                NSCursor.resizeUpDown.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    let start = bottomDragStartHeight ?? currentHeight
+                    if bottomDragStartHeight == nil {
+                        bottomDragStartHeight = start
+                    }
+                    dockedTerminalHeight = min(maxHeight, max(180, (start - value.translation.height).rounded()))
+                }
+                .onEnded { _ in
+                    bottomDragStartHeight = nil
+                    UserDefaults.standard.set(Double(dockedTerminalHeight), forKey: Self.savedTerminalHeightKey)
+                }
+        )
+        .help("拖动调整上下高度")
+    }
+
+    private var rightCompanionWorkspacePane: some View {
+        VStack(spacing: 0) {
+            HostDetailRightWorkspaceTabBar(
+                activeTab: $nav.rightPaneTab,
+                terminalSessionCount: hostTerminalSessions.count,
+                hasServiceAlert: hasServiceOrContainerAlert,
+                hasServiceFailure: (store.hostServices[host.id]?.summary.failed ?? 0) > 0,
+                onSelectTab: { tab in
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        nav.rightPaneTab = tab
+                    }
+                    if tab == .terminal {
+                        if let active = activeDockedTerminal {
+                            active.focus()
+                        } else {
+                            Task {
+                                await store.launchTerminal(
+                                    for: host,
+                                    workingDir: host.profile.work_dir,
+                                    docked: true
+                                )
+                            }
+                        }
+                    }
+                },
+                onClose: {
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                        nav.closeRightPane()
+                    }
+                }
+            )
+
+            // Mount ONLY the active right tab so SwiftTerm and HostServicesPaneView never both
+            // re-layout simultaneously during live resizing (TerminalSession owns its live NSView PTY).
+            Group {
+                if nav.rightPaneTab == .terminal {
+                    if let dockedSession = activeDockedTerminal {
+                        RightDockedHostTerminalView(
+                            store: store,
+                            host: host,
+                            sessions: hostTerminalSessions,
+                            activeSession: dockedSession,
+                            showCloseButton: false
+                        )
+                    } else {
+                        VStack(spacing: 12) {
+                            Image(systemName: "apple.terminal")
+                                .font(.system(size: 26, weight: .light))
+                                .foregroundStyle(PorticoTheme.textTertiary)
+                            Text("尚未连接「\(host.name)」的内嵌终端")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(PorticoTheme.textSecondary)
+                            Button {
+                                Task {
+                                    await store.launchTerminal(
+                                        for: host,
+                                        workingDir: host.profile.work_dir,
+                                        docked: true
+                                    )
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "apple.terminal").font(.system(size: 11.5))
+                                    Text("打开终端")
+                                }
+                            }
+                            .buttonStyle(TahoePrimaryButtonStyle(compact: true))
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(PorticoTheme.workspaceBg)
+                    }
+                } else {
+                    servicesWorkspaceTab(showCloseButton: false)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder

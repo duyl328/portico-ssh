@@ -386,7 +386,7 @@ struct ColumnResizeHandle: View {
                         updateCursorState()
                     }
                     let proposed = (dragStartWidth ?? width) + value.translation.width * direction
-                    width = min(max(proposed, minWidth), maxWidth)
+                    width = min(max(proposed, minWidth), maxWidth).rounded()
                 }
                 .onEnded { _ in
                     dragStartWidth = nil

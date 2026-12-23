@@ -14,23 +14,23 @@ struct SettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                PorticoBrandSettingsBanner()
-                appearanceAndHotkeyCard
-                terminalCard
-                networkPolicyCard
-                sftpHelperPolicyCard
-                vaultSecurityCard
-                autoRefreshAndThresholdsCard
-                DiagnosticsSettingsCard(store: store)
-                daemonAndDataCard
+            IntegerCenteredColumnLayout(maxWidth: 880, minHorizontalPadding: 24) {
+                VStack(alignment: .leading, spacing: 16) {
+                    PorticoBrandSettingsBanner()
+                    appearanceAndHotkeyCard
+                    terminalCard
+                    networkPolicyCard
+                    sftpHelperPolicyCard
+                    vaultSecurityCard
+                    autoRefreshAndThresholdsCard
+                    DiagnosticsSettingsCard(store: store)
+                    daemonAndDataCard
+                }
+                .padding(.top, 6)
+                .padding(.bottom, 28)
             }
-            .frame(maxWidth: 880, alignment: .leading)
-            .padding(.horizontal, 24)
-            .padding(.top, 6)
-            .padding(.bottom, 28)
-            .frame(maxWidth: .infinity, alignment: .center)
         }
+        .background(PorticoTheme.workspaceBg)
         .onAppear {
             store.refreshDeviceKeyStorageKind()
             Task { await filesCoordinator.refreshBundledHelpers(client: store.client) }
