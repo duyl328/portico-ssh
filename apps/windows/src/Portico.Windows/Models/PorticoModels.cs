@@ -84,6 +84,13 @@ public sealed class HostItem
     [JsonPropertyName("auth")] public HostAuthRef? Auth { get; set; }
     [JsonPropertyName("proxy_jump")] public string? ProxyJump { get; set; }
     [JsonPropertyName("fingerprint")] public string? Fingerprint { get; set; }
+    [JsonPropertyName("tier")] public string? Tier { get; set; }
+    [JsonPropertyName("transport_mode")] public TransportModeModel? TransportMode { get; set; }
+    [JsonPropertyName("security_policy")] public HostSecurityPolicyModel? SecurityPolicy { get; set; }
+
+    [JsonIgnore] public string EffectiveTier => HostTierHelper.Normalize(Tier);
+    [JsonIgnore] public TransportModeModel EffectiveTransportMode => TransportMode ?? new TransportModeModel();
+    [JsonIgnore] public HostSecurityPolicyModel EffectiveSecurityPolicy => SecurityPolicy ?? new HostSecurityPolicyModel();
 }
 
 public sealed class EndpointHit
@@ -456,6 +463,23 @@ public sealed class ApprovalRecord
     [JsonPropertyName("source")] public string? Source { get; set; }
     [JsonPropertyName("host_cautions")] public List<string> HostCautions { get; set; } = new();
     [JsonPropertyName("created_at")] public string? CreatedAt { get; set; }
+    [JsonPropertyName("host_tier")] public string? HostTier { get; set; }
+    [JsonPropertyName("effect")] public string? Effect { get; set; }
+    [JsonPropertyName("countdown_secs")] public ulong? CountdownSecs { get; set; }
+    [JsonPropertyName("matched_rule")] public string? MatchedRule { get; set; }
+    [JsonPropertyName("requires_touch_id")] public bool RequiresTouchId { get; set; }
+
+    [JsonIgnore] public string EffectiveHostTier => HostTierHelper.Normalize(HostTier);
+    [JsonIgnore] public string EffectiveEffect => PolicyEffectHelper.Normalize(Effect);
+    [JsonIgnore] public bool IsCountdownAuto => EffectiveEffect == PolicyEffectHelper.CountdownAuto && (CountdownSecs ?? 0) > 0;
+    [JsonIgnore] public bool IsHandoverOnly => EffectiveEffect == PolicyEffectHelper.HandoverOnly;
+    [JsonIgnore] public bool RequiresSudo => RequiresTouchId || SecurityCommandHelper.CommandRequiresSudo(Command);
+    [JsonIgnore] public bool CanGrantJit =>
+        !string.Equals(Risk, "high_risk", StringComparison.OrdinalIgnoreCase) &&
+        !RequiresSudo &&
+        EffectiveEffect != PolicyEffectHelper.HandoverOnly &&
+        EffectiveEffect != PolicyEffectHelper.Deny &&
+        EffectiveHostTier != HostTierHelper.ReadOnly;
 }
 
 public sealed class AiClientSession
@@ -530,6 +554,10 @@ public sealed class PolicyRuleItem
     [JsonPropertyName("pattern")] public string Pattern { get; set; } = "";
     [JsonPropertyName("risk_level")] public string RiskLevel { get; set; } = "high_risk";
     [JsonPropertyName("reason")] public string? Reason { get; set; }
+    [JsonPropertyName("scope")] public PolicyScopeModel? Scope { get; set; }
+    [JsonPropertyName("effect")] public string? Effect { get; set; }
+
+    [JsonIgnore] public PolicyScopeModel EffectiveScope => Scope ?? PolicyScopeModel.Global();
 }
 
 public sealed class NetworkPolicyModel
@@ -584,9 +612,14 @@ public sealed class HostServiceEntry
     [JsonPropertyName("command_or_path")] public string? CommandOrPath { get; set; }
     [JsonPropertyName("is_system")] public bool IsSystem { get; set; }
 
+    [JsonIgnore] public bool IsRunning => State is "running" or "exited";
+    [JsonIgnore] public bool IsStarting => State == "starting";
+    [JsonIgnore] public bool IsFailed => State == "failed";
     [JsonIgnore] public bool IsStartingOrFailed => State is "starting" or "failed";
     [JsonIgnore] public bool IsActiveOrStarting => State is "starting" or "running" or "stopping" or "failed";
     [JsonIgnore] public bool IsAutoStartInactive => AutoStart && State is "stopped" or "failed";
+    [JsonIgnore] public bool SupportsLifecycleActions =>
+        Manager is "systemd" or "launchd" or "windows_service" or "openrc" or "sysvinit" or "procd" or "docker";
 
     [JsonIgnore]
     public string StateLabel => State switch

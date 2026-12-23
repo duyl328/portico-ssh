@@ -15,15 +15,28 @@ namespace Portico.Windows.Views;
 public partial class HostDetailView : UserControl
 {
     private DaemonClient? _client;
+    private SecurityPolicyService? _policyService;
     private HostItem? _host;
+    private HostSnapshot? _lastSnap;
     private string? _lastHostId;
     private List<HostItem> _allHosts = new();
+    private IReadOnlyList<PolicyRuleItem>? _policyRules;
     private FingerprintMismatchInfo? _mismatch;
     private HostItem? _matchedSibling;
     private bool _specsExpanded;
+    private bool _servicesSplitRequested = true;
+    private bool _forceSingleColumn;
+    private bool _servicesSplitActive;
+    private double _preferredLeftWidth = 390.0;
     private readonly Dictionary<string, HostServicesReport> _servicesCache = new();
     private readonly HashSet<string> _servicesLoading = new();
     private readonly Dictionary<string, string> _servicesErrors = new();
+
+    public bool IsServicesSplitEffective => _servicesSplitActive;
+    public bool HasServiceOrContainerAlert =>
+        (_host is not null && _servicesCache.TryGetValue(_host.Id, out var r) &&
+         (r.Summary.Failed > 0 || r.Summary.Starting > 0 || r.Summary.AutoStartInactive > 0)) ||
+        (_lastSnap?.Containers.Any(c => !string.Equals(c.State, "running", StringComparison.OrdinalIgnoreCase)) ?? false);
 
     public event Action<HostItem>? AuthRequested;
     public event Action<HostItem>? AuthResolvedRequested;
@@ -36,16 +49,168 @@ public partial class HostDetailView : UserControl
     public event Action<HostItem, string, string>? AddWorkspaceRequested;
     public event Action<HostItem, string>? RemoveWorkspaceRequested;
     public event Action<HostItem, string>? LaunchWorkspaceTerminalRequested;
+    public event Action<HostItem>? HostUpdated;
+    public event Action? PolicyRulesChanged;
+    public event Action<string, string>? OpenTerminalCommandRequested;
+    public event Action<double>? LeftWidthChanged;
+    public event Action? CloseServicesInspectorRequested;
+    public event Action? AlertStateChanged;
     public event Action<string>? ToastRequested;
 
-    public HostDetailView() => InitializeComponent();
+    public HostDetailView()
+    {
+        InitializeComponent();
 
-    public void Attach(DaemonClient client) => _client = client;
+        SecurityPolicySection.HostUpdated += updated => HostUpdated?.Invoke(updated);
+        SecurityPolicySection.PolicyRulesChanged += () => PolicyRulesChanged?.Invoke();
+        SecurityPolicySection.StatusMessage += msg => ToastRequested?.Invoke(msg);
+
+        ServicesSection.RefreshRequested += () => { if (_host is not null) _ = FetchHostServicesAsync(_host, silent: false); };
+        ServicesSection.OpenTerminalCommandRequested += (hostId, cmd) => OpenTerminalCommandRequested?.Invoke(hostId, cmd);
+        ServicesSection.StatusMessage += msg => ToastRequested?.Invoke(msg);
+
+        SizeChanged += (_, _) => ApplyResponsiveSplitLayout(animate: false);
+    }
+
+    public void SetSplitInspectorState(bool open, double leftWidth, bool forceSingleColumn = false, bool animate = true)
+    {
+        _servicesSplitRequested = open;
+        _preferredLeftWidth = Math.Clamp(leftWidth, 300.0, 540.0);
+        _forceSingleColumn = forceSingleColumn;
+        ApplyResponsiveSplitLayout(animate);
+    }
+
+    private void ApplyResponsiveSplitLayout(bool animate)
+    {
+        double width = ActualWidth > 0 ? ActualWidth : 1040;
+        bool shouldSplit = _servicesSplitRequested && !_forceSingleColumn && width >= 680;
+        bool compactLeft = shouldSplit || _forceSingleColumn || width < 720;
+
+        bool changed = shouldSplit != _servicesSplitActive;
+        _servicesSplitActive = shouldSplit;
+
+        if (shouldSplit)
+        {
+            double maxLeft = Math.Clamp(width - 360, 280, 480);
+            double targetLeft = Math.Clamp(_preferredLeftWidth, 280, maxLeft);
+            LeftDetailColumn.Width = new GridLength(targetLeft, GridUnitType.Pixel);
+            LeftDetailColumn.MinWidth = 280;
+            LeftDetailColumn.MaxWidth = maxLeft;
+            DetailSplitterColumn.Width = new GridLength(9, GridUnitType.Pixel);
+            RightInspectorColumn.Width = new GridLength(1, GridUnitType.Star);
+            DetailSplitGrip.Visibility = Visibility.Visible;
+            RightInspectorPane.Visibility = Visibility.Visible;
+            RootPanel.MaxWidth = double.PositiveInfinity;
+            RootPanel.Margin = new Thickness(14, 14, 12, 24);
+
+            if (InlineServicesHost.Content == ServicesSection)
+            {
+                InlineServicesHost.Content = null;
+                RightServicesHost.Content = ServicesSection;
+            }
+            InlineServicesHost.Visibility = Visibility.Collapsed;
+
+            if (changed && animate)
+                Controls.ViewTransitionHelper.AnimateDrawerSlideIn(RightInspectorPane, 16, 185);
+        }
+        else
+        {
+            LeftDetailColumn.MinWidth = 0;
+            LeftDetailColumn.MaxWidth = double.PositiveInfinity;
+            LeftDetailColumn.Width = new GridLength(1, GridUnitType.Star);
+            DetailSplitterColumn.Width = new GridLength(0, GridUnitType.Pixel);
+            RightInspectorColumn.Width = new GridLength(0, GridUnitType.Pixel);
+            DetailSplitGrip.Visibility = Visibility.Collapsed;
+            RightInspectorPane.Visibility = Visibility.Collapsed;
+            RootPanel.MaxWidth = _forceSingleColumn ? double.PositiveInfinity : 960;
+            RootPanel.Margin = _forceSingleColumn ? new Thickness(14, 14, 12, 24) : new Thickness(20, 16, 20, 28);
+
+            if (RightServicesHost.Content == ServicesSection)
+            {
+                RightServicesHost.Content = null;
+                InlineServicesHost.Content = ServicesSection;
+            }
+            InlineServicesHost.Visibility = Visibility.Visible;
+        }
+
+        // Adapt telemetry rings & lower cards to column width (no cramping in left split column!)
+        TelemetryRingsGrid.Columns = compactLeft ? 1 : 3;
+        CardComputeRing.Margin = compactLeft ? new Thickness(0, 0, 0, 10) : new Thickness(0, 0, 12, 0);
+        CardMemoryRing.Margin = compactLeft ? new Thickness(0, 0, 0, 10) : new Thickness(0, 0, 12, 0);
+
+        if (compactLeft)
+        {
+            LowerGapCol.Width = new GridLength(0);
+            LowerRightCol.Width = new GridLength(0);
+            Grid.SetRow(EndpointsCard, 1);
+            Grid.SetColumn(EndpointsCard, 0);
+            EndpointsCard.Margin = new Thickness(0, 12, 0, 0);
+        }
+        else
+        {
+            LowerGapCol.Width = new GridLength(14);
+            LowerRightCol.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(EndpointsCard, 0);
+            Grid.SetColumn(EndpointsCard, 2);
+            EndpointsCard.Margin = new Thickness(0);
+        }
+    }
+
+    private void OnDetailSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (!_servicesSplitActive) return;
+        _preferredLeftWidth = Math.Clamp(LeftDetailColumn.ActualWidth, 300.0, 540.0);
+        LeftWidthChanged?.Invoke(_preferredLeftWidth);
+    }
+
+    private void OnDetailSplitterDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (!_servicesSplitActive) return;
+        _preferredLeftWidth = 390.0;
+        ApplyResponsiveSplitLayout(animate: false);
+        LeftWidthChanged?.Invoke(_preferredLeftWidth);
+        ToastRequested?.Invoke("已恢复详情页默认左右栏宽度");
+    }
+
+    private void OnCloseRightInspectorClick(object sender, RoutedEventArgs e)
+        => CloseServicesInspectorRequested?.Invoke();
+
+    private void OnRightInspectorTabChanged(object sender, RoutedEventArgs e)
+    {
+        if (RightServicesHost is null || RightContainersHost is null) return;
+        bool showContainers = RightTabContainers.IsChecked == true;
+        RightServicesHost.Visibility = showContainers ? Visibility.Collapsed : Visibility.Visible;
+        RightContainersHost.Visibility = showContainers ? Visibility.Visible : Visibility.Collapsed;
+        Controls.ViewTransitionHelper.AnimatePageEnter(showContainers ? RightContainersHost : RightServicesHost, 5, 140);
+    }
+
+    public void Attach(DaemonClient client)
+    {
+        _client = client;
+        _policyService = new SecurityPolicyService(client);
+        SecurityPolicySection.Initialize(_policyService);
+        ServicesSection.Initialize(_policyService);
+    }
+
+    public void SetPolicyRules(IReadOnlyList<PolicyRuleItem> rules)
+    {
+        _policyRules = rules;
+        if (_host is not null)
+            SecurityPolicySection.SetHost(_host, _policyRules);
+    }
+
+    public void LoadQaServicesReport(HostItem host, HostServicesReport report)
+    {
+        _servicesCache[host.Id] = report;
+        ServicesSection.SetHost(host);
+        ServicesSection.SetReport(report, null, false);
+    }
 
     public void UpdateHost(HostItem? host, HostSnapshot? snap, List<HostItem>? allHosts = null)
     {
         bool switchedHost = host is not null && !string.Equals(_lastHostId, host.Id, StringComparison.OrdinalIgnoreCase);
         _host = host;
+        _lastSnap = snap;
         _lastHostId = host?.Id;
         if (allHosts is not null) _allHosts = allHosts;
         if (host is null) return;
@@ -63,9 +228,83 @@ public partial class HostDetailView : UserControl
         RenderDisks(snap);
         RenderProfileAndWorkspaces(host);
         RenderEndpoints(host, snap);
-        RenderServices(host, snap);
+        RenderRightContainers(host, snap);
+        SecurityPolicySection.SetHost(host, _policyRules);
+        ServicesSection.SetHost(host);
+        SyncServicesSection(host);
+        ApplyResponsiveSplitLayout(animate: false);
+        AlertStateChanged?.Invoke();
         if (snap?.Reachable == true && !_servicesCache.ContainsKey(host.Id) && !_servicesLoading.Contains(host.Id))
             _ = FetchHostServicesAsync(host, silent: true);
+    }
+
+    private void RenderRightContainers(HostItem host, HostSnapshot? snap)
+    {
+        if (RightContainersPanel is null) return;
+        RightContainersPanel.Children.Clear();
+
+        var containers = snap?.Containers ?? [];
+        int running = containers.Count(c => string.Equals(c.State, "running", StringComparison.OrdinalIgnoreCase));
+        int exited = containers.Count - running;
+        TxtRightTabContainers.Text = containers.Count > 0 ? $"Docker 容器 ({containers.Count})" : "Docker 容器";
+        TxtRightContainersSummary.Text = containers.Count > 0
+            ? $"共 {containers.Count} 个容器 · 运行中 {running}{(exited > 0 ? $" · 已停止 {exited}" : "")}"
+            : (!string.IsNullOrWhiteSpace(snap?.DockerError) ? $"Docker 提示：{snap!.DockerError}" : "此主机当前未检测到 Docker 容器");
+
+        if (containers.Count == 0)
+            return;
+
+        foreach (var c in containers)
+        {
+            bool isRunning = string.Equals(c.State, "running", StringComparison.OrdinalIgnoreCase);
+            var card = new Wpf.Ui.Controls.Card
+            {
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 8),
+                BorderThickness = new Thickness(1),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch
+            };
+            card.SetResourceReference(Control.BackgroundProperty, "CardSurfaceBgBrush");
+            card.SetResourceReference(Control.BorderBrushProperty, "CardOutlineBrush");
+
+            var dock = new DockPanel();
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (isRunning)
+            {
+                var btnShell = MakeActionBtn("Shell", ControlAppearance.Secondary, new Thickness(0, 0, 6, 0));
+                btnShell.Click += (_, _) => OpenTerminalCommandRequested?.Invoke(host.Id, ContainersView.BuildDockerExecCommand(c.Name));
+                actions.Children.Add(btnShell);
+            }
+            var btnLogs = MakeActionBtn("日志", ControlAppearance.Secondary);
+            btnLogs.Click += (_, _) => OpenTerminalCommandRequested?.Invoke(host.Id, ContainersView.BuildDockerLogsCommand(c.Name));
+            actions.Children.Add(btnLogs);
+            DockPanel.SetDock(actions, Dock.Right);
+            dock.Children.Add(actions);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var dot = new Ellipse { Width = 6.5, Height = 6.5, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
+            dot.SetResourceReference(Shape.FillProperty, isRunning ? "StatusOnlineBrush" : "ActionAmberBrush");
+            titleRow.Children.Add(dot);
+
+            var nameTxt = MakeText(c.Name, 12.5, "TextPrimaryBrush", FontWeights.SemiBold);
+            nameTxt.TextTrimming = TextTrimming.CharacterEllipsis;
+            titleRow.Children.Add(nameTxt);
+            info.Children.Add(titleRow);
+
+            var subParts = new List<string> { c.Image };
+            if (!string.IsNullOrWhiteSpace(c.Status)) subParts.Add(c.Status);
+            if (c.CpuPercent is not null) subParts.Add($"CPU {c.CpuPercent:F1}%");
+            if (!string.IsNullOrWhiteSpace(c.EffectiveMemoryDisplay)) subParts.Add(c.EffectiveMemoryDisplay!);
+            var subTxt = MakeText(string.Join(" · ", subParts), 11, "TextSecondaryBrush", tabular: true);
+            subTxt.TextTrimming = TextTrimming.CharacterEllipsis;
+            subTxt.Margin = new Thickness(13.5, 2, 0, 0);
+            info.Children.Add(subTxt);
+
+            dock.Children.Add(info);
+            card.Content = dock;
+            RightContainersPanel.Children.Add(card);
+        }
     }
 
     private void RenderAlerts(HostItem host, HostSnapshot? snap)
@@ -669,34 +908,12 @@ public partial class HostDetailView : UserControl
     private void OnAddWorkspaceClick(object sender, RoutedEventArgs e)
     {
         if (_host is null) return;
-        var nameDlg = new Dialogs.TextPromptDialog("登记工作区", "工作区名称（例如 portico-linux）:");
-        if (nameDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(nameDlg.Value)) return;
-        var rootDlg = new Dialogs.TextPromptDialog("工作区路径", "远端项目根目录路径:", "/home/dev/app");
-        if (rootDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(rootDlg.Value)) return;
-        AddWorkspaceRequested?.Invoke(_host, nameDlg.Value.Trim(), rootDlg.Value.Trim());
-    }
-
-    private string CurrentServicesFilterMode()
-    {
-        if (SvcTabAutostart?.IsChecked == true) return "autostart";
-        if (SvcTabStarting?.IsChecked == true) return "starting";
-        if (SvcTabAll?.IsChecked == true) return "all";
-        return "active";
-    }
-
-    private async void OnRefreshServicesClick(object sender, RoutedEventArgs e)
-    {
-        if (_host is not null) await FetchHostServicesAsync(_host, silent: false);
-    }
-
-    private void OnServicesFilterChanged(object sender, RoutedEventArgs e)
-    {
-        if (_host is not null) RenderServices(_host, null);
-    }
-
-    private void OnServicesSearchChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_host is not null) RenderServices(_host, null);
+        var dlg = new Dialogs.WorkspaceFormDialog(_host.Name, defaultRoot: _host.Profile.WorkDir ?? "/home/dev/app")
+        {
+            Owner = Window.GetWindow(this)
+        };
+        if (dlg.ShowDialog() == true)
+            AddWorkspaceRequested?.Invoke(_host, dlg.WorkspaceName, dlg.WorkspaceRoot);
     }
 
     private async Task FetchHostServicesAsync(HostItem host, bool silent)
@@ -704,7 +921,7 @@ public partial class HostDetailView : UserControl
         if (_client is null || _servicesLoading.Contains(host.Id)) return;
         _servicesLoading.Add(host.Id);
         _servicesErrors.Remove(host.Id);
-        if (_host?.Id == host.Id) RenderServices(host, null);
+        if (_host?.Id == host.Id) SyncServicesSection(host);
 
         try
         {
@@ -724,133 +941,22 @@ public partial class HostDetailView : UserControl
         finally
         {
             _servicesLoading.Remove(host.Id);
-            if (_host?.Id == host.Id) RenderServices(host, null);
+            if (_host?.Id == host.Id) SyncServicesSection(host);
         }
     }
 
-    private void RenderServices(HostItem host, HostSnapshot? snap)
+    private void SyncServicesSection(HostItem host)
     {
-        if (ServicesListPanel is null) return;
-        ServicesListPanel.Children.Clear();
-
-        bool isLoading = _servicesLoading.Contains(host.Id);
         _servicesCache.TryGetValue(host.Id, out var report);
         _servicesErrors.TryGetValue(host.Id, out var err);
-
-        BtnRefreshServices.IsEnabled = !isLoading && (snap is null || snap.Reachable);
-        BtnRefreshServices.Content = isLoading ? "检测中…" : (report is null ? "检测服务" : "刷新");
-
-        if (report is null)
+        bool isLoading = _servicesLoading.Contains(host.Id);
+        ServicesSection.SetReport(report, err, isLoading);
+        if (TxtRightTabServices is not null)
         {
-            TxtServicesSummary.Text = "";
-            TxtServicesAlert.Visibility = Visibility.Collapsed;
-            var msg = MakeText(
-                isLoading
-                    ? "正在检测主机运行服务与开机自启动列表…"
-                    : (!string.IsNullOrEmpty(err)
-                        ? $"服务检测失败：{err}"
-                        : "点击右上角「检测服务」拉取正在启动/运行的服务及自启动列表。"),
-                12, !string.IsNullOrEmpty(err) ? "BadgeDangerFgBrush" : "TextTertiaryBrush");
-            msg.TextWrapping = TextWrapping.Wrap;
-            msg.Margin = new Thickness(0, 4, 0, 4);
-            ServicesListPanel.Children.Add(msg);
-            return;
+            TxtRightTabServices.Text = report is not null
+                ? $"系统服务 ({report.Summary.Running}/{report.Summary.Total})"
+                : "系统服务";
         }
-
-        var s = report.Summary;
-        TxtServicesSummary.Text = $"运行 {s.Running} · 启动中 {s.Starting} · 异常 {s.Failed} · 自启动 {s.AutoStartEnabled}";
-        if (s.Starting > 0 || s.Failed > 0 || s.AutoStartInactive > 0)
-        {
-            var parts = new List<string>();
-            if (s.Starting > 0) parts.Add($"{s.Starting} 个服务正在启动");
-            if (s.Failed > 0) parts.Add($"{s.Failed} 个服务启动失败");
-            if (s.AutoStartInactive > 0) parts.Add($"{s.AutoStartInactive} 个自启动服务当前未运行");
-            TxtServicesAlert.Text = string.Join(" · ", parts);
-            TxtServicesAlert.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            TxtServicesAlert.Visibility = Visibility.Collapsed;
-        }
-
-        string mode = CurrentServicesFilterMode();
-        bool includeSystem = ChkServicesIncludeSystem?.IsChecked == true;
-        var filtered = report.Filter(mode, includeSystem, ServicesSearchBox?.Text);
-        if (filtered.Count == 0)
-        {
-            var empty = MakeText(
-                mode == "starting"
-                    ? $"当前没有正在启动或失败的服务（共检测 {s.Total} 项）"
-                    : "无匹配服务，可切换筛选页签或勾选「含系统服务」。",
-                12, "TextTertiaryBrush");
-            empty.Margin = new Thickness(0, 6, 0, 6);
-            ServicesListPanel.Children.Add(empty);
-            return;
-        }
-
-        var items = filtered.Take(35).ToList();
-        for (int i = 0; i < items.Count; i++)
-        {
-            if (i > 0) ServicesListPanel.Children.Add(MakeDivider());
-            var svc = items[i];
-            var row = new DockPanel { Margin = new Thickness(0, 7, 0, 7) };
-            var rightBadges = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(rightBadges, Dock.Right);
-
-            // Restrained badge discipline: calm LatencyPillBg + 5px emerald dot for running; warn/danger only on alerts
-            if (svc.State == "running")
-                rightBadges.Children.Add(BuildStatusPill(svc.StateLabel, "LatencyPillBgBrush", "LatencyPillFgBrush", "StatusOnlineBrush"));
-            else if (svc.State is "starting" or "stopping")
-                rightBadges.Children.Add(BuildStatusPill(svc.StateLabel, "BadgeWarnBgBrush", "BadgeWarnFgBrush"));
-            else if (svc.State == "failed")
-                rightBadges.Children.Add(BuildStatusPill(svc.StateLabel, "BadgeDangerBgBrush", "BadgeDangerFgBrush"));
-            else
-            {
-                var st = MakeText(svc.StateLabel, 11, "TextTertiaryBrush", FontWeights.Medium);
-                st.Margin = new Thickness(0, 0, 8, 0);
-                st.VerticalAlignment = VerticalAlignment.Center;
-                rightBadges.Children.Add(st);
-            }
-
-            if (svc.IsAutoStartInactive)
-                rightBadges.Children.Add(BuildStatusPill("自启未运行", "BadgeWarnBgBrush", "BadgeWarnFgBrush"));
-            else
-            {
-                var autoLbl = MakeText(svc.AutoStartLabel, 11, "TextSecondaryBrush");
-                autoLbl.Margin = new Thickness(0, 0, 8, 0);
-                autoLbl.VerticalAlignment = VerticalAlignment.Center;
-                rightBadges.Children.Add(autoLbl);
-            }
-
-            var mgr = MakeText(svc.Scope == "user" ? $"{svc.Manager}(u)" : svc.Manager, 11, "TextTertiaryBrush");
-            mgr.VerticalAlignment = VerticalAlignment.Center;
-            rightBadges.Children.Add(mgr);
-            row.Children.Add(rightBadges);
-
-            var leftCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var nameRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var svcName = MakeText(svc.Name, 12.5, "TextPrimaryBrush", FontWeights.Medium);
-            svcName.TextTrimming = TextTrimming.CharacterEllipsis;
-            nameRow.Children.Add(svcName);
-            if (svc.Pid is not null)
-            {
-                var pid = MakeText($"PID {svc.Pid}", 11, "TextTertiaryBrush", tabular: true);
-                pid.Margin = new Thickness(8, 0, 0, 0);
-                pid.VerticalAlignment = VerticalAlignment.Center;
-                nameRow.Children.Add(pid);
-            }
-            leftCol.Children.Add(nameRow);
-
-            string? sub = svc.Description ?? svc.CommandOrPath;
-            if (!string.IsNullOrWhiteSpace(sub))
-            {
-                var subTxt = MakeText(sub, 11, "TextTertiaryBrush");
-                subTxt.TextTrimming = TextTrimming.CharacterEllipsis;
-                subTxt.Margin = new Thickness(0, 2, 12, 0);
-                leftCol.Children.Add(subTxt);
-            }
-            row.Children.Add(leftCol);
-            ServicesListPanel.Children.Add(row);
-        }
+        AlertStateChanged?.Invoke();
     }
 }

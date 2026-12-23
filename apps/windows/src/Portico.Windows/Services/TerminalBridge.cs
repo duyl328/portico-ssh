@@ -1,18 +1,229 @@
+using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
 using Portico.Windows.Themes;
 
 namespace Portico.Windows.Services;
 
 /// <summary>
-/// Pure helper for bridging raw ConPTY byte streams with the offline xterm.js WebView2 host.
-/// Handles bounded raw VT scrollback replay, base64 framing, and ANSI 16-color theme payloads.
+/// Bridges raw ConPTY byte streams with an offline xterm.js WebView2 instance,
+/// while retaining static framing helpers for bounded VT scrollback replay,
+/// ANSI 16-color theme payloads, and in-terminal buffer search.
 /// </summary>
-public static class TerminalBridge
+public sealed class TerminalBridge : IDisposable
 {
     public const int DefaultMaxRawBytes = 256 * 1024;
     public const int DefaultKeepRawBytes = 192 * 1024;
+
+    private static Task<CoreWebView2Environment>? _sharedEnvironmentTask;
+
+    private WebView2? _webView;
+    private bool _initStarted;
+    private bool _ready;
+    private bool _failed;
+    private bool _disposed;
+    private short _cols = 120;
+    private short _rows = 32;
+
+    public WebView2? WebView => _webView;
+    public bool IsReady => _ready;
+    public bool IsFailed => _failed;
+    public short Cols => _cols;
+    public short Rows => _rows;
+
+    public event Action<short, short>? Ready;
+    public event Action<string>? InputReceived;
+    public event Action<short, short>? Resized;
+    public event Action<int, int>? SearchResultChanged;
+    public event Action? OpenSearchRequested;
+    public event Action? InitFailed;
+
+    public async Task EnsureInitializedAsync(Panel hostContainer, TerminalPaletteSpec initialPalette)
+    {
+        if (_disposed || _failed || _initStarted)
+            return;
+
+        string assetsDir = Path.Combine(AppContext.BaseDirectory, "Assets", "Terminal");
+        if (!File.Exists(Path.Combine(assetsDir, "terminal.html")))
+        {
+            _failed = true;
+            InitFailed?.Invoke();
+            return;
+        }
+
+        _initStarted = true;
+        try
+        {
+            var wv = new WebView2
+            {
+                DefaultBackgroundColor = System.Drawing.Color.FromArgb(
+                    initialPalette.Background.R,
+                    initialPalette.Background.G,
+                    initialPalette.Background.B)
+            };
+            _webView = wv;
+            hostContainer.Children.Clear();
+            hostContainer.Children.Add(wv);
+            hostContainer.Visibility = Visibility.Visible;
+
+            var env = await GetOrCreateEnvironmentAsync();
+            if (_disposed)
+                return;
+
+            await wv.EnsureCoreWebView2Async(env);
+            if (_disposed || wv.CoreWebView2 is null)
+                return;
+
+            wv.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+            wv.CoreWebView2.Settings.AreDevToolsEnabled = false;
+            wv.CoreWebView2.Settings.IsStatusBarEnabled = false;
+            wv.CoreWebView2.Settings.IsZoomControlEnabled = false;
+
+            wv.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                "portico.local",
+                assetsDir,
+                CoreWebView2HostResourceAccessKind.Allow);
+
+            wv.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+            wv.CoreWebView2.Navigate("https://portico.local/terminal.html");
+        }
+        catch
+        {
+            _failed = true;
+            _ready = false;
+            InitFailed?.Invoke();
+        }
+    }
+
+    private static Task<CoreWebView2Environment> GetOrCreateEnvironmentAsync()
+    {
+        if (_sharedEnvironmentTask is not null && !_sharedEnvironmentTask.IsFaulted && !_sharedEnvironmentTask.IsCanceled)
+            return _sharedEnvironmentTask;
+
+        string userDataDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Portico", "webview2");
+        Directory.CreateDirectory(userDataDir);
+        _sharedEnvironmentTask = CoreWebView2Environment.CreateAsync(null, userDataDir);
+        return _sharedEnvironmentTask;
+    }
+
+    private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        if (_disposed)
+            return;
+        HandleWebMessageJson(e.WebMessageAsJson);
+    }
+
+    public void HandleWebMessageJson(string webMessageJson)
+    {
+        try
+        {
+            var msg = JsonNode.Parse(webMessageJson);
+            string? type = msg?["type"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(type))
+                return;
+
+            switch (type)
+            {
+                case "ready":
+                    _ready = true;
+                    _cols = (short)Math.Clamp(msg?["cols"]?.GetValue<int>() ?? 120, 20, 400);
+                    _rows = (short)Math.Clamp(msg?["rows"]?.GetValue<int>() ?? 32, 6, 150);
+                    Ready?.Invoke(_cols, _rows);
+                    break;
+
+                case "input":
+                    string? data = msg?["data"]?.GetValue<string>();
+                    if (!string.IsNullOrEmpty(data))
+                        InputReceived?.Invoke(data);
+                    break;
+
+                case "resize":
+                    _cols = (short)Math.Clamp(msg?["cols"]?.GetValue<int>() ?? _cols, 20, 400);
+                    _rows = (short)Math.Clamp(msg?["rows"]?.GetValue<int>() ?? _rows, 6, 150);
+                    Resized?.Invoke(_cols, _rows);
+                    break;
+
+                case "search_result":
+                    int matchIndex = msg?["matchIndex"]?.GetValue<int>() ?? 0;
+                    int totalMatches = msg?["totalMatches"]?.GetValue<int>() ?? 0;
+                    SearchResultChanged?.Invoke(matchIndex, totalMatches);
+                    break;
+
+                case "open_search":
+                    OpenSearchRequested?.Invoke();
+                    break;
+            }
+        }
+        catch { }
+    }
+
+    public void PostMessage(string jsonMessage)
+    {
+        if (_disposed || !_ready || _webView?.CoreWebView2 is null)
+            return;
+        try
+        {
+            _webView.CoreWebView2.PostWebMessageAsJson(jsonMessage);
+        }
+        catch { }
+    }
+
+    public void Write(byte[] rawBytes) => PostMessage(BuildWriteMessage(rawBytes));
+
+    public void ResetAndWrite(byte[] rawBytes) => PostMessage(BuildResetAndWriteMessage(rawBytes));
+
+    public void Clear() => PostMessage(BuildClearMessage());
+
+    public void Focus() => PostMessage(BuildFocusMessage());
+
+    public void Fit() => PostMessage(BuildFitMessage());
+
+    public void ApplyTheme(TerminalPaletteSpec palette, double fontSize)
+    {
+        if (_webView is not null)
+        {
+            _webView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(
+                palette.Background.R,
+                palette.Background.G,
+                palette.Background.B);
+        }
+        if (_ready)
+            PostMessage(BuildThemeMessage(palette, fontSize));
+    }
+
+    public void Search(string query, bool backward = false, bool caseSensitive = false)
+        => PostMessage(BuildSearchMessage(query, backward, caseSensitive));
+
+    public void ClearSearch()
+        => PostMessage(BuildClearSearchMessage());
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        _ready = false;
+        try
+        {
+            if (_webView?.CoreWebView2 is not null)
+                _webView.CoreWebView2.WebMessageReceived -= OnWebMessageReceived;
+            _webView?.Dispose();
+        }
+        catch { }
+        _webView = null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Static Protocol & Buffer Helpers (preserved for direct usage & unit tests)
+    // -------------------------------------------------------------------------
 
     public static string BuildWriteMessage(byte[] rawBytes)
         => JsonSerializer.Serialize(new { type = "write", data = Convert.ToBase64String(rawBytes) });
@@ -28,6 +239,17 @@ public static class TerminalBridge
     public static string BuildFocusMessage() => """{"type":"focus"}""";
 
     public static string BuildFitMessage() => """{"type":"fit"}""";
+
+    public static string BuildSearchMessage(string query, bool backward = false, bool caseSensitive = false)
+        => JsonSerializer.Serialize(new
+        {
+            type = "search",
+            query = query ?? "",
+            direction = backward ? "prev" : "next",
+            caseSensitive
+        });
+
+    public static string BuildClearSearchMessage() => """{"type":"search_clear"}""";
 
     public static string BuildThemeMessage(TerminalPaletteSpec palette, double fontSize)
     {
@@ -103,4 +325,46 @@ public static class TerminalBridge
     }
 
     public static string ToHex(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+
+    public static List<int> FindPlainTextMatches(string? text, string? query)
+    {
+        var hits = new List<int>();
+        if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(query))
+            return hits;
+        int idx = 0;
+        int step = Math.Max(1, query.Length);
+        while (idx <= text.Length - query.Length)
+        {
+            int found = text.IndexOf(query, idx, StringComparison.OrdinalIgnoreCase);
+            if (found < 0) break;
+            hits.Add(found);
+            idx = found + step;
+        }
+        return hits;
+    }
+
+    public static string ResolvePorticoCliPath()
+    {
+        string? selfPath = Environment.ProcessPath;
+        bool IsSafeCli(string path) =>
+            File.Exists(path) &&
+            (selfPath is null || !string.Equals(Path.GetFullPath(path), Path.GetFullPath(selfPath), StringComparison.OrdinalIgnoreCase));
+
+        string? daemon = DaemonClient.FindDaemonBinary();
+        if (daemon is not null)
+        {
+            string sibling = Path.Combine(Path.GetDirectoryName(daemon) ?? "", "portico.exe");
+            if (IsSafeCli(sibling)) return sibling;
+        }
+
+        string relBin = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "bin", "portico.exe"));
+        if (IsSafeCli(relBin)) return relBin;
+
+        string localBin = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Portico", "bin", "portico.exe");
+        if (IsSafeCli(localBin)) return localBin;
+
+        return "portico.exe";
+    }
 }

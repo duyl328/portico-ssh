@@ -59,9 +59,30 @@
                 </StackPanel>
             </StackPanel>
 
-            <!-- Populated Host Content (Merge Suggestions + Responsive 3-Col Grid / Compact List) -->
+            <!-- Populated Host Content (Filter Bar + Merge Suggestions + Responsive 3-Col Grid / Compact List) -->
             <StackPanel x:Name="PopulatedPanel" VerticalAlignment="Top">
+                <!-- Auto-shown Subtle Filter Chip Bar (Collapsed with 0px footprint when single group / no tags / no query) -->
+                <DockPanel x:Name="FilterBarContainer" Visibility="Collapsed" Margin="0,0,0,10">
+                    <ui:Button x:Name="BtnClearFilter" DockPanel.Dock="Right"
+                               Appearance="Transparent" BorderThickness="0"
+                               Content="清除筛选" FontSize="11.5" Padding="8,3"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               VerticalAlignment="Center" Visibility="Collapsed"
+                               Click="OnClearFilterClick"/>
+                    <WrapPanel x:Name="FilterChipsPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
+                </DockPanel>
+
                 <StackPanel x:Name="MergeSuggestionsPanel" Visibility="Collapsed" Margin="0,0,0,12"/>
+
+                <!-- Empty Filtered Result State (shown only when hosts exist but current filter matches 0) -->
+                <ui:Card x:Name="FilterEmptyCard" Padding="24,20" Visibility="Collapsed" Margin="0,4,0,0">
+                    <StackPanel HorizontalAlignment="Center">
+                        <ui:TextBlock x:Name="TxtFilterEmpty" Text="没有符合当前筛选条件的主机"
+                                      FontTypography="BodyStrong" Appearance="Secondary" HorizontalAlignment="Center"/>
+                        <ui:Button Appearance="Secondary" Content="清除筛选" Padding="12,5" FontSize="12"
+                                   HorizontalAlignment="Center" Margin="0,10,0,0" Click="OnClearFilterClick"/>
+                    </StackPanel>
+                </ui:Card>
 
                 <!-- Full-width Responsive Grid (negative right gutter aligns rightmost card 0px flush with header right edge) -->
                 <UniformGrid x:Name="CardsGrid" Columns="3" Margin="0,0,-12,0"

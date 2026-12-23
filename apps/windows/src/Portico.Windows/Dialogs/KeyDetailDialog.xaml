@@ -1,0 +1,264 @@
+<ui:FluentWindow x:Class="Portico.Windows.Dialogs.KeyDetailDialog"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 Title="密钥详情与一键部署"
+                 Width="560"
+                 SizeToContent="Height"
+                 MaxHeight="740"
+                 WindowStartupLocation="CenterOwner"
+                 ResizeMode="NoResize"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica"
+                 WindowCornerPreference="Round"
+                 Background="{DynamicResource CanvasSurfaceBgBrush}"
+                 Foreground="{DynamicResource TextPrimaryBrush}"
+                 UseLayoutRounding="True"
+                 SnapsToDevicePixels="True"
+                 RenderOptions.ClearTypeHint="Enabled">
+    <Grid Background="{DynamicResource CanvasSurfaceBgBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar x:Name="DlgTitleBar"
+                     Grid.Row="0"
+                     Height="40"
+                     Title="密钥详情"
+                     Foreground="{DynamicResource TextPrimaryBrush}"
+                     ButtonsForeground="{DynamicResource TextPrimaryBrush}"
+                     ShowMinimize="False"
+                     ShowMaximize="False"
+                     ShowClose="True"
+                     CloseWindowByDoubleClickOnIcon="False">
+            <ui:TitleBar.Icon>
+                <ui:SymbolIcon Symbol="Key20" Foreground="{DynamicResource NavAccentBarBrush}" FontSize="15"/>
+            </ui:TitleBar.Icon>
+        </ui:TitleBar>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="20,10,20,16">
+                <!-- Metadata Header -->
+                <StackPanel Margin="0,0,0,12">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtSecretName"
+                                   Text=""
+                                   FontFamily="{StaticResource DisplayFont}"
+                                   FontSize="16"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                   VerticalAlignment="Center"/>
+                        <Border x:Name="KindPill"
+                                CornerRadius="4"
+                                Padding="7,2"
+                                Margin="8,0,0,0"
+                                Background="{DynamicResource LatencyPillBgBrush}"
+                                VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtSecretKind"
+                                       Text="SSH 密钥"
+                                       FontSize="11"
+                                       FontWeight="Medium"
+                                       Foreground="{DynamicResource LatencyPillFgBrush}"/>
+                        </Border>
+                    </StackPanel>
+                    <TextBlock x:Name="TxtSecretId"
+                               Text=""
+                               FontSize="11.5"
+                               Typography.NumeralAlignment="Tabular"
+                               Foreground="{DynamicResource TextTertiaryBrush}"
+                               Margin="0,3,0,0"/>
+                </StackPanel>
+
+                <!-- Fingerprint & Public Key Card -->
+                <ui:Card Background="{DynamicResource CardSurfaceBgBrush}"
+                         BorderBrush="{DynamicResource CardOutlineBrush}"
+                         BorderThickness="1"
+                         HorizontalContentAlignment="Stretch"
+                         Padding="14,12"
+                         Margin="0,0,0,12">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,5">
+                            <ui:Button x:Name="BtnCopyFingerprint"
+                                       DockPanel.Dock="Right"
+                                       Content="复制指纹"
+                                       Icon="{ui:SymbolIcon Copy16}"
+                                       Appearance="Transparent"
+                                       BorderThickness="0"
+                                       Padding="8,2"
+                                       FontSize="11.5"
+                                       Click="OnCopyFingerprintClick"/>
+                            <TextBlock Text="密钥指纹（Fingerprint）"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <Border Background="{DynamicResource CanvasSurfaceBgBrush}"
+                                BorderBrush="{DynamicResource CardOutlineBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="10,7"
+                                Margin="0,0,0,10">
+                            <TextBlock x:Name="TxtFingerprint"
+                                       Text="—"
+                                       FontFamily="{StaticResource MonoFont}"
+                                       FontSize="11.5"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       TextWrapping="Wrap"/>
+                        </Border>
+
+                        <DockPanel Margin="0,0,0,5">
+                            <ui:Button x:Name="BtnCopyPublicKey"
+                                       DockPanel.Dock="Right"
+                                       Content="复制公钥"
+                                       Icon="{ui:SymbolIcon Copy16}"
+                                       Appearance="Secondary"
+                                       Padding="9,3"
+                                       FontSize="11.5"
+                                       Click="OnCopyPublicKeyClick"/>
+                            <TextBlock Text="公钥（Public Key）"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <ui:TextBox x:Name="PublicKeyBox"
+                                    IsReadOnly="True"
+                                    AcceptsReturn="True"
+                                    TextWrapping="Wrap"
+                                    Height="76"
+                                    VerticalScrollBarVisibility="Auto"
+                                    FontFamily="{StaticResource MonoFont}"
+                                    FontSize="11"
+                                    ClearButtonEnabled="False"/>
+                    </StackPanel>
+                </ui:Card>
+
+                <!-- One-Click Enroll Dedicated Key to Host -->
+                <ui:Card Background="{DynamicResource CardSurfaceBgBrush}"
+                         BorderBrush="{DynamicResource CardOutlineBrush}"
+                         BorderThickness="1"
+                         HorizontalContentAlignment="Stretch"
+                         Padding="14,12">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                            <ui:SymbolIcon Symbol="Shield20"
+                                           FontSize="15"
+                                           Foreground="{DynamicResource NavAccentBarBrush}"
+                                           Margin="0,0,6,0"
+                                           VerticalAlignment="Center"/>
+                            <TextBlock Text="一键部署专属密钥到主机"
+                                       FontFamily="{StaticResource DisplayFont}"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <TextBlock Text="通过一次临时密码登录为目标主机签发并写入专属 SSH 密钥，完成后密码立即从内存清除。"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,10"/>
+
+                        <TextBlock Text="目标主机"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Margin="0,0,0,4"/>
+                        <ComboBox x:Name="HostSelectorCombo"
+                                  Height="34"
+                                  Padding="10,4"
+                                  FontSize="12"
+                                  VerticalContentAlignment="Center"
+                                  Margin="0,0,0,8"/>
+
+                        <TextBlock Text="主机登录密码（仅用于本次首次部署）"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Margin="0,0,0,4"/>
+                        <ui:PasswordBox x:Name="EnrollPasswordBox"
+                                        PlaceholderText="输入目标主机当前 SSH 登录密码"
+                                        RevealButtonEnabled="True"
+                                        Margin="0,0,0,8"/>
+
+                        <TextBlock Text="自定义密钥名称（可选）"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Margin="0,0,0,4"/>
+                        <ui:TextBox x:Name="CustomKeyNameBox"
+                                    PlaceholderText="默认使用当前密钥名称"
+                                    ClearButtonEnabled="False"
+                                    Margin="0,0,0,8"/>
+
+                        <CheckBox x:Name="ChkTrustFingerprint"
+                                  Content="首次连接时信任新主机指纹"
+                                  FontSize="12"
+                                  Foreground="{DynamicResource TextSecondaryBrush}"
+                                  Margin="0,0,0,10"/>
+
+                        <DockPanel>
+                            <ui:Button x:Name="BtnDeploy"
+                                       DockPanel.Dock="Right"
+                                       Content="部署到主机"
+                                       Appearance="Primary"
+                                       Padding="14,6"
+                                       Click="OnDeployClick"/>
+                            <TextBlock x:Name="TxtCopyNotice"
+                                       Text=""
+                                       FontSize="11.5"
+                                       Foreground="{DynamicResource BadgeSuccessFgBrush}"
+                                       VerticalAlignment="Center"/>
+                        </DockPanel>
+
+                        <!-- Result / Error Banner -->
+                        <Border x:Name="EnrollResultBanner"
+                                Visibility="Collapsed"
+                                CornerRadius="6"
+                                BorderThickness="1"
+                                Padding="10,8"
+                                Margin="0,10,0,0">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
+                                    <Border x:Name="VerifiedBadge"
+                                            CornerRadius="4"
+                                            Padding="6,2"
+                                            Margin="0,0,8,0"
+                                            VerticalAlignment="Center">
+                                        <TextBlock x:Name="TxtVerifiedBadge"
+                                                   Text="已验证"
+                                                   FontSize="10.5"
+                                                   FontWeight="SemiBold"/>
+                                    </Border>
+                                    <TextBlock x:Name="TxtEnrollResultTitle"
+                                               Text=""
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               TextWrapping="Wrap"
+                                               VerticalAlignment="Center"/>
+                                </StackPanel>
+                                <TextBlock x:Name="TxtEnrollResultDetail"
+                                           Text=""
+                                           FontFamily="{StaticResource MonoFont}"
+                                           FontSize="11"
+                                           TextWrapping="Wrap"
+                                           Visibility="Collapsed"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ui:Card>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="2"
+                Background="{DynamicResource AppSurfaceBgBrush}"
+                BorderBrush="{DynamicResource CardDividerBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="20,11">
+            <ui:Button Content="完成"
+                       Appearance="Secondary"
+                       HorizontalAlignment="Right"
+                       IsCancel="True"/>
+        </Border>
+    </Grid>
+</ui:FluentWindow>

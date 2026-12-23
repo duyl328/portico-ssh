@@ -283,11 +283,13 @@ public partial class SidebarView : UserControl
                 if (args.ClickCount >= 2) HostActivated?.Invoke(host);
                 else HostSelected?.Invoke(host.Id);
             };
+            row.ToolTip = $"单击查看 {host.Name} 详情 · 双击直接打开终端 · 拖入文件直传";
             row.DragEnter += (_, e) =>
             {
                 if (e.Data.GetDataPresent(DataFormats.FileDrop))
                 {
                     e.Effects = DragDropEffects.Copy;
+                    row.BorderThickness = new Thickness(1.5);
                     row.SetResourceReference(Border.BackgroundProperty, "NavSelectedBgBrush");
                     row.SetResourceReference(Border.BorderBrushProperty, "NavAccentBarBrush");
                     e.Handled = true;
@@ -301,11 +303,13 @@ public partial class SidebarView : UserControl
             row.DragLeave += (_, _) =>
             {
                 ApplyRowBackground(row, selected, hovered: false);
+                row.BorderThickness = new Thickness(1);
                 row.BorderBrush = Brushes.Transparent;
             };
             row.Drop += (_, e) =>
             {
                 ApplyRowBackground(row, selected, hovered: false);
+                row.BorderThickness = new Thickness(1);
                 row.BorderBrush = Brushes.Transparent;
                 if (e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
                 {

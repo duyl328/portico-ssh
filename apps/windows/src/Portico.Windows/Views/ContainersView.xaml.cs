@@ -84,6 +84,23 @@ public partial class ContainersView : UserControl
         InspectDrawer.Visibility = Visibility.Visible;
     }
 
+    public void FilterByHost(string hostName, bool exitedOnly = false)
+    {
+        if (exitedOnly)
+        {
+            _stateFilter = "stopped";
+            if (RadExited is not null) RadExited.IsChecked = true;
+        }
+        else
+        {
+            _stateFilter = "all";
+            if (RadAll is not null) RadAll.IsChecked = true;
+        }
+        if (FilterBox is not null)
+            FilterBox.Text = hostName ?? "";
+        RenderList();
+    }
+
     private void OnFilterChanged(object sender, TextChangedEventArgs e)
     {
         RenderList();
@@ -294,7 +311,8 @@ public partial class ContainersView : UserControl
         if (running)
         {
             AddActionBtn(actions, "重启", () => RunContainerActionAsync(host, c, "restart"));
-            AddActionBtn(actions, "停止", () => RunContainerActionAsync(host, c, "stop"), ControlAppearance.Danger);
+            var stopBtn = AddActionBtn(actions, "停止", () => RunContainerActionAsync(host, c, "stop"), ControlAppearance.Secondary);
+            stopBtn.SetResourceReference(Control.ForegroundProperty, "BadgeDangerFgBrush");
         }
         else
         {
@@ -670,7 +688,7 @@ public partial class ContainersView : UserControl
         return menu;
     }
 
-    private void AddActionBtn(Panel panel, string label, Func<Task> handler, ControlAppearance appearance = ControlAppearance.Secondary)
+    private Wpf.Ui.Controls.Button AddActionBtn(Panel panel, string label, Func<Task> handler, ControlAppearance appearance = ControlAppearance.Secondary)
     {
         var btn = new Wpf.Ui.Controls.Button
         {
@@ -687,6 +705,7 @@ public partial class ContainersView : UserControl
             finally { btn.IsEnabled = true; }
         };
         panel.Children.Add(btn);
+        return btn;
     }
 
     private static string ShellSingleQuote(string value) => "'" + value.Replace("'", "'\\''") + "'";

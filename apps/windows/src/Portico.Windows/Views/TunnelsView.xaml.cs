@@ -123,7 +123,8 @@ public partial class TunnelsView : UserControl
             btnToggle.Click += async (_, _) => await ToggleRuleAsync(r.Id, item.Active);
             btns.Children.Add(btnToggle);
 
-            var btnDel = MakeActionBtn("删除", ControlAppearance.Danger);
+            var btnDel = MakeActionBtn("删除", ControlAppearance.Secondary);
+            btnDel.SetResourceReference(Control.ForegroundProperty, "BadgeDangerFgBrush");
             btnDel.Click += async (_, _) => await DeleteRuleAsync(r.Id);
             btns.Children.Add(btnDel);
 
@@ -197,7 +198,8 @@ public partial class TunnelsView : UserControl
                 try { Process.Start(new ProcessStartInfo($"http://127.0.0.1:{t.LocalPort}") { UseShellExecute = true }); }
                 catch { }
             };
-            var btnClose = MakeActionBtn("关闭", ControlAppearance.Danger);
+            var btnClose = MakeActionBtn("关闭", ControlAppearance.Secondary);
+            btnClose.SetResourceReference(Control.ForegroundProperty, "BadgeDangerFgBrush");
             btnClose.Click += async (_, _) => await CloseTunnelAsync(t.Id);
             btns.Children.Add(btnOpen);
             btns.Children.Add(btnClose);

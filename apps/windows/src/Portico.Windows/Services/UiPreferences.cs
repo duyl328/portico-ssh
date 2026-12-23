@@ -29,6 +29,10 @@ public sealed class UiPreferences
     [JsonPropertyName("disk_warn_threshold")] public int DiskWarnThreshold { get; set; } = 80;
     [JsonPropertyName("load_warn_threshold")] public int LoadWarnThreshold { get; set; } = 70;
     [JsonPropertyName("sftp_missing_policy")] public string SftpMissingPolicy { get; set; } = "ask"; // ask | auto | fallback
+    [JsonPropertyName("detail_services_split_open")] public bool DetailServicesSplitOpen { get; set; } = true;
+    [JsonPropertyName("detail_left_width")] public double DetailLeftWidth { get; set; } = 390.0;
+    [JsonPropertyName("detail_terminal_width")] public double DetailTerminalWidth { get; set; } = 520.0;
+    [JsonPropertyName("detail_terminal_height")] public double DetailTerminalHeight { get; set; } = 270.0;
 }
 
 public static class UiPreferencesStore

@@ -17,6 +17,8 @@ public sealed class HostMenuCallbacks
     public Action<HostItem>? CopySshCommand { get; init; }
     public Action<HostItem>? CopyAddress { get; init; }
     public Action<HostItem>? EditHost { get; init; }
+    public Action<HostItem>? EnrollKey { get; init; }
+    public Action<HostItem, string>? ChangeTier { get; init; }
     public Func<IReadOnlyList<HostItem>>? GetAllHosts { get; init; }
     public Action<HostItem, HostItem>? MergeIntoHost { get; init; }
     public Action<HostItem>? DeleteHost { get; init; }
@@ -28,7 +30,12 @@ public sealed class HostMenuCallbacks
 /// </summary>
 public static class HostContextMenuFactory
 {
-    public static ContextMenu Build(FrameworkElement resourceScope, HostItem host, HostMenuCallbacks cb)
+    public static ContextMenu Build(
+        FrameworkElement resourceScope,
+        HostItem host,
+        HostMenuCallbacks cb,
+        Action<string>? onEnrollKey = null,
+        Action<string, string>? onChangeTier = null)
     {
         var menu = new ContextMenu();
         menu.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
@@ -58,8 +65,48 @@ public static class HostContextMenuFactory
             menu.Items.Add(MakeItem("刷新探测与延迟", "Refresh", iconBrush, () => cb.ProbeHost(host), textBrush: textPrimary));
         if (cb.OpenAuth is not null)
             menu.Items.Add(MakeItem("认证助手 / 首次建钥", "Key", iconBrush, () => cb.OpenAuth(host), textBrush: textPrimary));
+
+        Action? enrollAction = onEnrollKey is not null
+            ? () => onEnrollKey(host.Id)
+            : cb.EnrollKey is not null
+                ? () => cb.EnrollKey(host)
+                : null;
+        if (enrollAction is not null)
+            menu.Items.Add(MakeItem("一键部署专属密钥 (免密升级)", "Key", iconBrush, enrollAction, textBrush: textPrimary));
+
         if (cb.EditHost is not null)
             menu.Items.Add(MakeItem("编辑主机配置…", "Pencil", iconBrush, () => cb.EditHost(host), textBrush: textPrimary));
+
+        Action<string>? tierAction = onChangeTier is not null
+            ? tier => onChangeTier(host.Id, tier)
+            : cb.ChangeTier is not null
+                ? tier => cb.ChangeTier(host, tier)
+                : null;
+        if (tierAction is not null)
+        {
+            var tierMenu = new MenuItem
+            {
+                Header = "切换安全分级",
+                Icon = CrispIcon.Create("Shield", 13.5, iconBrush)
+            };
+            tierMenu.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
+            string currentTier = host.EffectiveTier;
+            foreach (string tier in HostTierHelper.AllTiers)
+            {
+                string t = tier;
+                var sub = new MenuItem
+                {
+                    Header = HostTierHelper.DisplayName(t),
+                    IsCheckable = true,
+                    IsChecked = string.Equals(currentTier, t, StringComparison.OrdinalIgnoreCase),
+                    ToolTip = HostTierHelper.PresetSubtitle(t)
+                };
+                sub.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
+                sub.Click += (_, _) => tierAction(t);
+                tierMenu.Items.Add(sub);
+            }
+            menu.Items.Add(tierMenu);
+        }
 
         if (cb.MergeIntoHost is not null && cb.GetAllHosts is not null)
         {

@@ -1,0 +1,316 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using Portico.Windows;
+using Portico.Windows.Dialogs;
+using Portico.Windows.Models;
+using Portico.Windows.Services;
+using Portico.Windows.Themes;
+using Portico.Windows.Views;
+using Wpf.Ui.Controls;
+
+namespace Portico.Windows.Tests;
+
+/// <summary>
+/// Real STA WPF UI automation & hit-testing suite that boots the real App resource dictionary
+/// and MainWindow visual tree, verifies that no visual overlay blocks clicks (VisualTreeHelper.HitTest),
+/// and invokes real ButtonBase / AutomationPeer interactions across every navigation tab and key flow.
+/// </summary>
+public static class UiAutomationTests
+{
+    public static void RunAll(Action<bool, string> assert)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                RunOnSta(assert);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (failure is not null)
+            throw new Exception($"WPF UI automation test failed: {failure}", failure);
+    }
+
+    private static void RunOnSta(Action<bool, string> assert)
+    {
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Clear();
+        app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary { Theme = Wpf.Ui.Appearance.ApplicationTheme.Light });
+        app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ControlsDictionary());
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("pack://application:,,,/Portico;component/Themes/CommonStyles.xaml", UriKind.Absolute)
+        });
+        ThemeManager.Apply(AppThemeMode.Light, app);
+
+        var dummyClient = new DaemonClient(Path.Combine(Path.GetTempPath(), "portico-uia-test"), @"\\.\pipe\portico-uia-test");
+        var prefs = new UiPreferences { Appearance = "light", FleetLayout = "grid", SidebarOpen = true };
+        var win = new MainWindow(dummyClient, prefs, offlineDemoMode: true)
+        {
+            Width = 1280,
+            Height = 800,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -32000,
+            Top = -32000,
+            ShowInTaskbar = false,
+            ShowActivated = false
+        };
+
+        var hosts = new List<HostItem>
+        {
+            new()
+            {
+                Id = "h-1", Name = "prod-api", Group = "Servers", Username = "ops", Tier = "prod",
+                Tags = ["docker", "prod"],
+                Endpoints = [new HostEndpoint { Label = "LAN", Address = "10.0.0.10", Port = 22 }]
+            },
+            new()
+            {
+                Id = "h-2", Name = "stg-web", Group = "Servers", Username = "ops", Tier = "staging",
+                Tags = ["web"],
+                Endpoints = [new HostEndpoint { Label = "LAN", Address = "10.0.0.11", Port = 22 }]
+            }
+        };
+        var snaps = new Dictionary<string, HostSnapshot>
+        {
+            ["h-1"] = new()
+            {
+                HostId = "h-1", HostName = "prod-api", Reachable = true, CpuPercent = 22,
+                ActiveEndpoint = new EndpointHit { Label = "LAN", Address = "10.0.0.10", Port = 22, RttMs = 5 },
+                Memory = new UsageBytes { UsedBytes = 4_000_000_000, TotalBytes = 16_000_000_000 }
+            }
+        };
+
+        win.LoadQaFixture(
+            hosts, snaps, null, "status", "overview", false, false,
+            [], [], [], new AiActivitySnapshot(), [], [], [], []);
+
+        // Show off-screen so real WPF HwndSource, control templates, VisualTreeHelper.HitTest, and AutomationPeers are active!
+        win.Show();
+        FlushDispatcher(win);
+
+        try
+        {
+            // 1. Verify EVERY left NavigationViewItem is hit-testable (not obscured by overlay/chrome) AND clicking switches the visible view!
+            var navCases = new (string NavName, string ExpectedViewName)[]
+            {
+                ("NavContainers", "ContainersView"),
+                ("NavSnippets", "CommandsView"),
+                ("NavAi", "AiCenterView"),
+                ("NavVault", "VaultView"),
+                ("NavSettings", "SettingsView"),
+                ("NavStatus", "FleetView")
+            };
+
+            foreach (var (navName, viewName) in navCases)
+            {
+                var navItem = win.FindName(navName) as NavigationViewItem;
+                assert(navItem is not null, $"NavigationViewItem '{navName}' must exist");
+                assert(navItem!.ActualWidth >= 32 && navItem.ActualHeight >= 20,
+                    $"'{navName}' must have non-zero hit area (got {navItem.ActualWidth}x{navItem.ActualHeight})");
+
+                // Real geometric HitTest at the center of the nav item inside the window!
+                Point centerInWin = navItem.TransformToAncestor(win)
+                    .Transform(new Point(navItem.ActualWidth / 2.0, navItem.ActualHeight / 2.0));
+                var hit = VisualTreeHelper.HitTest(win, centerInWin);
+                assert(hit?.VisualHit is not null, $"HitTest at {centerInWin} for '{navName}' returned null");
+                assert(IsDescendantOf(hit!.VisualHit, navItem),
+                    $"HitTest for '{navName}' at {centerInWin} hit '{hit.VisualHit.GetType().Name}' instead of '{navName}' (something is blocking clicks!)");
+
+                // Invoke via real WPF Click / AutomationPeer (same path as user mouse click!)
+                InvokeButtonBase(navItem);
+                FlushDispatcher(win);
+
+                var targetView = win.FindName(viewName) as UIElement;
+                assert(targetView is not null && targetView.Visibility == Visibility.Visible,
+                    $"Clicking '{navName}' must make '{viewName}' Visible (actual: {targetView?.Visibility})");
+                assert(navItem.IsActive, $"Clicking '{navName}' must mark '{navName}.IsActive == true'");
+            }
+
+            // 2. Verify TitleBar pane toggle collapses and re-expands NavigationView
+            var paneBtn = win.FindName("BtnPaneToggle") as ButtonBase;
+            var nav = win.FindName("RootNavigation") as NavigationView;
+            assert(paneBtn is not null && nav is not null, "BtnPaneToggle and RootNavigation must exist");
+            bool wasOpen = nav!.IsPaneOpen;
+            InvokeButtonBase(paneBtn!);
+            FlushDispatcher(win);
+            assert(nav.IsPaneOpen != wasOpen, "Clicking BtnPaneToggle must toggle RootNavigation.IsPaneOpen");
+            InvokeButtonBase(paneBtn!);
+            FlushDispatcher(win);
+            assert(nav.IsPaneOpen == wasOpen, "Clicking BtnPaneToggle again must restore RootNavigation.IsPaneOpen");
+
+            // 3. Verify TitleBar trailing buttons (🌙 ↻ +) share the exact vertical centerline with Minimize/Maximize/Close caption buttons!
+            var themeBtn = win.FindName("BtnThemeToggle") as ButtonBase;
+            var addBtn = win.FindName("BtnAddHost") as ButtonBase;
+            var titleBar = win.FindName("RootTitleBar") as TitleBar;
+            assert(themeBtn is not null && addBtn is not null && titleBar is not null, "TitleBar buttons must exist");
+            ThemeManager.SyncTitleBarsInTree(win, ThemeManager.Current, null);
+            FlushDispatcher(win);
+            var captionBtn = FindFirstVisualChild<TitleBarButton>(titleBar!, b => b.Visibility == Visibility.Visible && b.ActualWidth > 0);
+            assert(captionBtn is not null, "TitleBar must contain visible TitleBarButton caption controls");
+            double addCenterY = addBtn!.TransformToAncestor(win).Transform(new Point(addBtn.ActualWidth / 2, addBtn.ActualHeight / 2)).Y;
+            double capCenterY = captionBtn!.TransformToAncestor(win).Transform(new Point(captionBtn.ActualWidth / 2, captionBtn.ActualHeight / 2)).Y;
+            assert(Math.Abs(addCenterY - capCenterY) <= 1.5,
+                $"TitleBar trailing buttons (Y={addCenterY:F1}) must align vertically with window caption buttons (Y={capCenterY:F1}, h={captionBtn.ActualHeight:F1})");
+
+            var beforeTheme = ThemeManager.Current;
+            InvokeButtonBase(themeBtn!);
+            FlushDispatcher(win);
+            assert(ThemeManager.Current != beforeTheme, "Clicking BtnThemeToggle must toggle Light/Dark theme");
+            InvokeButtonBase(themeBtn!);
+            FlushDispatcher(win);
+
+            // 4. Verify Host Detail opens in macOS-style Left-Detail + Right-Services/Containers Split Mode on wide desktop!
+            win.OpenHostDetail("h-1", "overview");
+            FlushDispatcher(win);
+            var detailShell = win.FindName("HostDetailShell") as UIElement;
+            var detailView = win.FindName("HostDetailView") as HostDetailView;
+            var filesView = win.FindName("FilesView") as UIElement;
+            assert(detailShell?.Visibility == Visibility.Visible && detailView?.Visibility == Visibility.Visible,
+                "OpenHostDetail must show HostDetailShell and HostDetailView");
+            var secPolicy = detailView!.FindName("SecurityPolicySection") as UIElement;
+            var svcSection = detailView.FindName("ServicesSection") as UIElement;
+            assert(secPolicy is not null && svcSection is not null, "HostDetailView must host SecurityPolicySection & ServicesSection");
+
+            var rightPane = detailView.FindName("RightInspectorPane") as UIElement;
+            var detailGrip = detailView.FindName("DetailSplitGrip") as UIElement;
+            assert(rightPane?.Visibility == Visibility.Visible && detailGrip?.Visibility == Visibility.Visible,
+                "Wide HostDetailView must default to Left Detail + Right Services/Containers split layout with draggable splitter");
+
+            // Switch right pane tab to Docker Containers and verify visibility
+            var rightTabContainers = detailView.FindName("RightTabContainers") as RadioButton;
+            assert(rightTabContainers is not null, "RightTabContainers must exist");
+            rightTabContainers!.IsChecked = true;
+            FlushDispatcher(win);
+            assert(((UIElement)detailView.FindName("RightContainersHost")!).Visibility == Visibility.Visible,
+                "Checking RightTabContainers must show RightContainersHost");
+
+            // Toggle top-bar Services split button off & back on
+            var btnDetailServices = win.FindName("BtnDetailServices") as ButtonBase;
+            assert(btnDetailServices is not null, "BtnDetailServices must exist");
+            InvokeButtonBase(btnDetailServices!);
+            FlushDispatcher(win);
+            assert(rightPane!.Visibility == Visibility.Collapsed, "Clicking BtnDetailServices must collapse right split pane");
+            InvokeButtonBase(btnDetailServices!);
+            FlushDispatcher(win);
+            assert(rightPane.Visibility == Visibility.Visible, "Clicking BtnDetailServices again must re-open right split pane");
+
+            var tabFiles = win.FindName("DetailTabFiles") as RadioButton;
+            assert(tabFiles is not null, "DetailTabFiles must exist");
+            tabFiles!.IsChecked = true;
+            FlushDispatcher(win);
+            assert(filesView?.Visibility == Visibility.Visible && detailView.Visibility == Visibility.Collapsed,
+                "Checking DetailTabFiles must switch to FilesView");
+
+            // Clicking NavStatus from HostDetail must return cleanly to FleetView
+            InvokeButtonBase((ButtonBase)win.FindName("NavStatus")!);
+            FlushDispatcher(win);
+            assert(((UIElement)win.FindName("FleetView")!).Visibility == Visibility.Visible
+                && detailShell!.Visibility == Visibility.Collapsed,
+                "Clicking NavStatus from HostDetail must return to FleetView");
+
+            // 5. Verify ApprovalPopupWindow renders both Sudo and STG Countdown states cleanly
+            var sudoPopup = new ApprovalPopupWindow(new ApprovalRecord
+            {
+                Id = "apr-sudo", HostName = "prod-api", HostTier = "prod", Effect = "ask", RequiresTouchId = true,
+                Command = "sudo systemctl restart nginx", Risk = "high_risk", Reason = "sudo", State = "pending"
+            });
+            assert(((UIElement)sudoPopup.FindName("SudoPasswordPanel")!).Visibility == Visibility.Visible,
+                "ApprovalPopupWindow must show SudoPasswordPanel for sudo commands");
+            assert(((UIElement)sudoPopup.FindName("BtnApprove")!).Visibility == Visibility.Collapsed,
+                "ApprovalPopupWindow must hide plain Approve button in sudo mode");
+
+            var stgPopup = new ApprovalPopupWindow(new ApprovalRecord
+            {
+                Id = "apr-stg", HostName = "stg-web", HostTier = "staging", Effect = "countdown_auto", CountdownSecs = 10,
+                Command = "docker restart web", Risk = "controlled", Reason = "stg l2", State = "pending",
+                CreatedAt = DateTimeOffset.UtcNow.ToString("O")
+            });
+            assert(((UIElement)stgPopup.FindName("CountdownBanner")!).Visibility == Visibility.Visible,
+                "ApprovalPopupWindow must show CountdownBanner for STG countdown_auto");
+            assert(((UIElement)stgPopup.FindName("BtnApproveJit")!).Visibility == Visibility.Visible,
+                "ApprovalPopupWindow must show 15m JIT button for L2 controlled non-sudo command");
+            sudoPopup.Close();
+            stgPopup.Close();
+
+            // 6. Verify KbiChallengeDialog builds masked/echo inputs matching prompt count
+            var kbiDlg = new KbiChallengeDialog(new KbiChallengeModel
+            {
+                ChallengeId = "kbi-1", HostName = "bastion", Username = "ops",
+                Prompts =
+                [
+                    new KbiPromptModel { Prompt = "Username confirm", Echo = true },
+                    new KbiPromptModel { Prompt = "OTP Code", Echo = false }
+                ],
+                CreatedAt = DateTimeOffset.UtcNow,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(2)
+            });
+            var promptsPanel = kbiDlg.FindName("PromptsPanel") as Panel;
+            assert(promptsPanel is not null && promptsPanel.Children.Count == 2,
+                $"KbiChallengeDialog must render 2 prompt rows, got {promptsPanel?.Children.Count}");
+            kbiDlg.Close();
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static void InvokeButtonBase(ButtonBase button)
+    {
+        if (UIElementAutomationPeer.CreatePeerForElement(button) is IInvokeProvider provider)
+        {
+            provider.Invoke();
+        }
+        else
+        {
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+        }
+    }
+
+    private static bool IsDescendantOf(DependencyObject node, DependencyObject ancestor)
+    {
+        DependencyObject? cur = node;
+        while (cur is not null)
+        {
+            if (ReferenceEquals(cur, ancestor)) return true;
+            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+        }
+        return false;
+    }
+
+    private static T? FindFirstVisualChild<T>(DependencyObject root, Func<T, bool>? predicate = null) where T : DependencyObject
+    {
+        var q = new Queue<DependencyObject>();
+        q.Enqueue(root);
+        while (q.Count > 0)
+        {
+            var cur = q.Dequeue();
+            if (cur is T match && (predicate is null || predicate(match))) return match;
+            int n = VisualTreeHelper.GetChildrenCount(cur);
+            for (int i = 0; i < n; i++)
+                q.Enqueue(VisualTreeHelper.GetChild(cur, i));
+        }
+        return null;
+    }
+
+    private static void FlushDispatcher(Window win)
+    {
+        win.UpdateLayout();
+        win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+        win.UpdateLayout();
+    }
+}

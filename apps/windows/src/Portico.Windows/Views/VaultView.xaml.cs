@@ -1,8 +1,10 @@
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using Portico.Windows.Dialogs;
+using Portico.Windows.Models;
 using Portico.Windows.Services;
 using Wpf.Ui.Controls;
 
@@ -12,11 +14,13 @@ public partial class VaultView : UserControl
 {
     private DaemonClient? _client;
     private WindowsKeyStore? _keyStore;
+    private List<HostItem> _hosts = new();
     private bool _unlocked = true;
 
     public event Action<string>? ToastRequested;
     public event Action? OpenVaultDialogRequested;
     public event Action<bool>? VaultLockStateChanged;
+    public event Action? HostsChanged;
 
     public VaultView()
     {
@@ -29,14 +33,19 @@ public partial class VaultView : UserControl
         _keyStore = keyStore;
     }
 
+    public void SetHosts(IReadOnlyList<HostItem> hosts)
+    {
+        _hosts = hosts?.ToList() ?? new List<HostItem>();
+    }
+
     public void LoadQaFixture()
     {
         _unlocked = true;
         UpdateHeader(unlocked: true, count: 3);
         RenderRows([
-            ("s1", "portico-5090-ed25519", "ssh_private_key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI9fA4kLxQ2pR8vC7eT1nW portico-managed"),
-            ("s2", "portico-win11-ed25519", "ssh_private_key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkP7mN2vQ8rS4tW1xY9zA portico-managed"),
-            ("s3", "portico-gomami-ed25519", "ssh_private_key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI2xR9vM4pL8nK1jH5gF3d portico-managed")
+            ("s1", "portico-5090-ed25519", "ssh_private_key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI9fA4kLxQ2pR8vC7eT1nW portico-managed", null),
+            ("s2", "portico-win11-ed25519", "ssh_private_key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkP7mN2vQ8rS4tW1xY9zA portico-managed", null),
+            ("s3", "portico-gomami-ed25519", "ssh_private_key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI2xR9vM4pL8nK1jH5gF3d portico-managed", null)
         ]);
     }
 
@@ -59,7 +68,7 @@ public partial class VaultView : UserControl
             }
 
             var list = await _client.CallRawAsync("vault.list");
-            var rows = new List<(string Id, string Name, string Kind, string? PubKey)>();
+            var rows = new List<(string Id, string Name, string Kind, string? PubKey, string? Fingerprint)>();
             if (list is JsonArray arr)
             {
                 foreach (var item in arr)
@@ -68,7 +77,8 @@ public partial class VaultView : UserControl
                     string name = item?["name"]?.GetValue<string>() ?? "unnamed";
                     string kind = item?["kind"]?.GetValue<string>() ?? "ssh_private_key";
                     string? pub = item?["public_key"]?.GetValue<string>();
-                    rows.Add((id, name, kind, pub));
+                    string? fp = item?["fingerprint"]?.GetValue<string>();
+                    rows.Add((id, name, kind, pub, fp));
                 }
             }
             RenderRows(rows);
@@ -104,14 +114,14 @@ public partial class VaultView : UserControl
         SecretsPanel.Children.Add(tb);
     }
 
-    private void RenderRows(List<(string Id, string Name, string Kind, string? PubKey)> rows)
+    private void RenderRows(List<(string Id, string Name, string Kind, string? PubKey, string? Fingerprint)> rows)
     {
         SecretsPanel.Children.Clear();
         if (rows.Count == 0)
         {
             var empty = new System.Windows.Controls.TextBlock
             {
-                Text = "当前暂无托管密钥。点击「新增凭据」或主机详情中的「首次自动建钥」添加。",
+                Text = "当前暂无托管密钥。点击「新增凭据」、「从 1Password 导入」或主机详情中的「首次自动建钥」添加。",
                 FontSize = 12.5,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(20, 34, 20, 34)
@@ -123,7 +133,9 @@ public partial class VaultView : UserControl
 
         for (int i = 0; i < rows.Count; i++)
         {
-            var (id, name, kind, pubKey) = rows[i];
+            var (id, name, kind, pubKey, fingerprint) = rows[i];
+            bool isSshKey = string.Equals(kind, "ssh_private_key", StringComparison.OrdinalIgnoreCase);
+
             if (i > 0)
             {
                 var sep = new Border { Height = 1 };
@@ -141,6 +153,21 @@ public partial class VaultView : UserControl
 
             var dp = new DockPanel();
             var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+            if (isSshKey)
+            {
+                var detailBtn = new Wpf.Ui.Controls.Button
+                {
+                    Content = "详情 / 部署",
+                    Appearance = ControlAppearance.Secondary,
+                    Icon = new SymbolIcon(SymbolRegular.Key20) { FontSize = 13 },
+                    Padding = new Thickness(9, 4, 9, 4),
+                    FontSize = 11.5,
+                    Margin = new Thickness(0, 0, 6, 0)
+                };
+                detailBtn.Click += async (_, _) => await OpenKeyDetailAsync(id, name, kind, pubKey, fingerprint);
+                actions.Children.Add(detailBtn);
+            }
 
             if (!string.IsNullOrWhiteSpace(pubKey))
             {
@@ -175,17 +202,29 @@ public partial class VaultView : UserControl
             var delBtn = new Wpf.Ui.Controls.Button
             {
                 Content = "删除",
-                Appearance = ControlAppearance.Danger,
+                Appearance = ControlAppearance.Secondary,
                 Padding = new Thickness(9, 4, 9, 4),
                 FontSize = 11.5
             };
+            delBtn.SetResourceReference(Control.ForegroundProperty, "BadgeDangerFgBrush");
             delBtn.Click += async (_, _) => await DeleteSecretAsync(id, name);
             actions.Children.Add(delBtn);
 
             DockPanel.SetDock(actions, Dock.Right);
             dp.Children.Add(actions);
 
-            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var left = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = Brushes.Transparent
+            };
+            if (isSshKey)
+            {
+                left.Cursor = Cursors.Hand;
+                left.ToolTip = "点击查看公钥详情或一键部署到主机";
+                left.MouseLeftButtonUp += async (_, _) => await OpenKeyDetailAsync(id, name, kind, pubKey, fingerprint);
+            }
+
             var topLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
             var nameBlock = new System.Windows.Controls.TextBlock
@@ -208,7 +247,7 @@ public partial class VaultView : UserControl
             kindPill.SetResourceReference(Border.BackgroundProperty, "LatencyPillBgBrush");
             var kindText = new System.Windows.Controls.TextBlock
             {
-                Text = kind == "ssh_private_key" ? "SSH 密钥" : "登录密码",
+                Text = isSshKey ? "SSH 密钥" : "登录密码",
                 FontSize = 10.5,
                 FontWeight = FontWeights.Medium
             };
@@ -221,7 +260,7 @@ public partial class VaultView : UserControl
             bool hasPubKey = !string.IsNullOrWhiteSpace(pubKey);
             var subBlock = new System.Windows.Controls.TextBlock
             {
-                Text = hasPubKey ? pubKey : "已加密存储于本地 Vault（点击右侧「安全查看」解密）",
+                Text = hasPubKey ? pubKey : "已加密存储于本地 Vault（点击「详情 / 部署」或「安全查看」）",
                 FontSize = 11.5,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(0, 4, 14, 0),
@@ -241,6 +280,70 @@ public partial class VaultView : UserControl
             dp.Children.Add(left);
             row.Child = dp;
             SecretsPanel.Children.Add(row);
+        }
+    }
+
+    private async Task OpenKeyDetailAsync(string id, string name, string kind, string? pubKey, string? fingerprint)
+    {
+        if (_client is null)
+        {
+            ToastRequested?.Invoke("守护进程未连接");
+            return;
+        }
+
+        string? resolvedPubKey = pubKey;
+        string? resolvedFingerprint = fingerprint;
+
+        // If list metadata omitted public_key, read ONLY public_key / fingerprint metadata (never pass private key).
+        if (string.IsNullOrWhiteSpace(resolvedPubKey) && string.Equals(kind, "ssh_private_key", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                JsonNode? res = await _client.CallRawAsync("vault.reveal_secret", new Dictionary<string, object?> { ["query"] = id });
+                resolvedPubKey = res?["payload"]?["public_key"]?.GetValue<string>()
+                                 ?? res?["public_key"]?.GetValue<string>();
+                if (string.IsNullOrWhiteSpace(resolvedFingerprint))
+                    resolvedFingerprint = res?["fingerprint"]?.GetValue<string>();
+            }
+            catch { }
+        }
+
+        var dlg = new KeyDetailDialog(
+            new SecurityPolicyService(_client),
+            id,
+            name,
+            kind,
+            resolvedPubKey,
+            resolvedFingerprint,
+            _hosts)
+        {
+            Owner = Window.GetWindow(this)
+        };
+        dlg.ShowDialog();
+
+        if (dlg.EnrollResultBanner.Visibility == Visibility.Visible &&
+            dlg.VerifiedBadge.Visibility == Visibility.Visible)
+        {
+            HostsChanged?.Invoke();
+            ToastRequested?.Invoke($"已完成密钥「{name}」的主机部署并同步状态");
+            await RefreshAsync();
+        }
+    }
+
+    private async void OnImportOnePasswordClick(object sender, RoutedEventArgs e)
+    {
+        if (_client is null)
+        {
+            ToastRequested?.Invoke("守护进程未连接");
+            return;
+        }
+
+        var dlg = new OnePasswordImportDialog(_client) { Owner = Window.GetWindow(this) };
+        dlg.ShowDialog();
+        if (dlg.ImportedCount > 0)
+        {
+            ToastRequested?.Invoke($"已从 1Password 导入 {dlg.ImportedCount} 把 SSH 密钥");
+            await RefreshAsync();
         }
     }
 

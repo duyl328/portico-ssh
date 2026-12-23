@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -471,24 +472,68 @@ public partial class FilesView
 
         InspectorContent.Children.Add(MakeInspectorDivider(new Thickness(0, 12, 0, 12)));
 
-        if (!detailed.IsDir)
-            AddInspectorAction("打开并自动回传", primary: true, () => _ = DownloadAndOpenAsync(detailed));
-        else
-            AddInspectorAction("进入目录", primary: true, () => _ = NavigateToAsync(detailed.Path));
+        // Restrained 2x2 action layout (Primary + Download on row 1; Copy Path + More menu on row 2)
+        // Replaces the previous vertical stack of 9-10 giant buttons with clean Finder/Fluent 2 hierarchy.
+        var primaryRow = new UniformGrid { Columns = 2, Margin = new Thickness(0, 0, 0, 6) };
+        var btnPrimary = MakeCompactInspectorBtn(
+            detailed.IsDir ? "进入目录" : "打开编辑",
+            primary: true,
+            new Thickness(0, 0, 4, 0),
+            () => { if (detailed.IsDir) _ = NavigateToAsync(detailed.Path); else _ = DownloadAndOpenAsync(detailed); });
+        btnPrimary.ToolTip = detailed.IsDir ? "打开此远程目录" : "下载到临时目录打开，保存后自动回传远端";
+        var btnDownload = MakeCompactInspectorBtn("下载", primary: false, new Thickness(4, 0, 0, 0),
+            () => _ = DownloadToLocalAsync([detailed]));
+        primaryRow.Children.Add(btnPrimary);
+        primaryRow.Children.Add(btnDownload);
+        InspectorContent.Children.Add(primaryRow);
 
-        AddInspectorAction("下载到本地 / 另存为…", primary: false, () => _ = DownloadToLocalAsync([detailed]));
-        if (detailed.IsDir)
-            AddInspectorAction("计算目录大小", primary: false, () => _ = ComputeDirSizeAsync(detailed));
-        if (detailed.IsSymlink)
-            AddInspectorAction("解析符号链接目标", primary: false, () => _ = ReadSymlinkAsync(detailed));
-        AddInspectorAction("刷新详细属性 (stat)", primary: false, () => _ = StatEntryAsync(detailed));
-        AddInspectorAction("修改权限 (chmod)…", primary: false, () => _ = ChmodEntryAsync(detailed));
-        AddInspectorAction("复制远端路径", primary: false, () => { Clipboard.SetText(detailed.Path); ToastRequested?.Invoke($"已复制路径 {detailed.Path}"); });
-        if (_allHosts.Count > 1)
-            AddInspectorAction("跨主机流式传输…", primary: false, () => _ = CrossHostTransferAsync(detailed));
-        AddInspectorAction("在此打开终端", primary: false, () => OpenTerminalHereRequested?.Invoke(detailed.IsDir ? detailed.Path : _currentPath));
-        AddInspectorAction("重命名…", primary: false, () => _ = RenameEntryAsync(detailed));
-        AddInspectorAction("删除", primary: false, () => _ = DeleteEntriesAsync([detailed]), danger: true);
+        var secondaryRow = new UniformGrid { Columns = 2 };
+        var btnCopyPath = MakeCompactInspectorBtn("复制路径", primary: false, new Thickness(0, 0, 4, 0),
+            () => { Clipboard.SetText(detailed.Path); ToastRequested?.Invoke($"已复制路径 {detailed.Path}"); });
+
+        var moreMenu = new ContextMenu();
+        var addMenu = (string header, Action act, bool danger) =>
+        {
+            var mi = new MenuItem { Header = header };
+            if (danger) mi.SetResourceReference(Control.ForegroundProperty, "BadgeDangerFgBrush");
+            mi.Click += (_, _) => act();
+            moreMenu.Items.Add(mi);
+        };
+        addMenu("重命名…", () => _ = RenameEntryAsync(detailed), false);
+        addMenu("修改权限 (chmod)…", () => _ = ChmodEntryAsync(detailed), false);
+        addMenu("刷新详细属性 (stat)", () => _ = StatEntryAsync(detailed), false);
+        if (detailed.IsDir) addMenu("计算目录大小", () => _ = ComputeDirSizeAsync(detailed), false);
+        if (detailed.IsSymlink) addMenu("解析符号链接目标", () => _ = ReadSymlinkAsync(detailed), false);
+        if (_allHosts.Count > 1) addMenu("跨主机流式传输…", () => _ = CrossHostTransferAsync(detailed), false);
+        addMenu("在此打开终端", () => OpenTerminalHereRequested?.Invoke(detailed.IsDir ? detailed.Path : _currentPath), false);
+        moreMenu.Items.Add(new Separator());
+        addMenu("删除", () => _ = DeleteEntriesAsync([detailed]), true);
+
+        var btnMore = MakeCompactInspectorBtn("更多操作 ▾", primary: false, new Thickness(4, 0, 0, 0), () => { });
+        btnMore.ContextMenu = moreMenu;
+        btnMore.Click += (_, _) =>
+        {
+            moreMenu.PlacementTarget = btnMore;
+            moreMenu.IsOpen = true;
+        };
+        secondaryRow.Children.Add(btnCopyPath);
+        secondaryRow.Children.Add(btnMore);
+        InspectorContent.Children.Add(secondaryRow);
+    }
+
+    private static UiButton MakeCompactInspectorBtn(string label, bool primary, Thickness margin, Action click)
+    {
+        var btn = new UiButton
+        {
+            Content = label,
+            Appearance = primary ? ControlAppearance.Primary : ControlAppearance.Secondary,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = margin,
+            Padding = new Thickness(8, 6, 8, 6),
+            FontSize = 12
+        };
+        btn.Click += (_, _) => click();
+        return btn;
     }
 
     private static Border MakeInspectorDivider(Thickness margin)
@@ -517,21 +562,6 @@ public partial class FilesView
         val.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
         sp.Children.Add(val);
         InspectorContent.Children.Add(sp);
-    }
-
-    private void AddInspectorAction(string label, bool primary, Action click, bool danger = false)
-    {
-        var btn = new UiButton
-        {
-            Content = label,
-            Appearance = primary ? ControlAppearance.Primary : danger ? ControlAppearance.Danger : ControlAppearance.Secondary,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Margin = new Thickness(0, 0, 0, 6),
-            Padding = new Thickness(10, 6, 10, 6),
-            FontSize = 12
-        };
-        btn.Click += (_, _) => click();
-        InspectorContent.Children.Add(btn);
     }
 
     private void RenderTransfers()

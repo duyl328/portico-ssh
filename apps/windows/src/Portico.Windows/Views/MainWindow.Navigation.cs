@@ -109,33 +109,100 @@ public partial class MainWindow
             _suppressDetailTabEvent = false;
         }
 
+        double shellWidth = ActualWidth > 0 ? ActualWidth : Width;
+        bool dockTerminalOnRight = isDetail
+            && _dockedTerminalOpen
+            && _hostDetailTab == "overview"
+            && shellWidth >= 920;
+
+        if (isDetail && _hostDetailTab == "overview")
+        {
+            bool effectiveServicesSplit = _servicesSplitOpen && !dockTerminalOnRight;
+            HostDetailView.SetSplitInspectorState(
+                open: effectiveServicesSplit,
+                leftWidth: _prefs.DetailLeftWidth,
+                forceSingleColumn: dockTerminalOnRight,
+                animate: !_offlineDemoMode);
+        }
+        SyncDetailServicesButtonVisual();
+
         if (isFullTerm)
         {
             DetachTerminalView();
             _terminalView.SetDrawerMode(isDockedDrawer: false);
             FullScreenTerminalContainer.Child = _terminalView;
+            CollapseRightTerminalSlot();
+            CollapseBottomTerminalSlot();
+            BtnDetailTerminal.Content = "打开终端";
+        }
+        else if (dockTerminalOnRight)
+        {
+            bool newlyShown = RightTerminalContainer.Visibility != Visibility.Visible;
+            DetachTerminalView();
+            CollapseBottomTerminalSlot();
+            _terminalView.SetDrawerMode(isDockedDrawer: true);
+            RightTerminalContainer.Child = _terminalView;
+            RightTermSplitter.Visibility = Visibility.Visible;
+            RightTerminalContainer.Visibility = Visibility.Visible;
+            RightTermSplitterCol.Width = new GridLength(9);
+            double desiredW = Math.Clamp(_prefs.DetailTerminalWidth, 380, Math.Max(420, shellWidth - 520));
+            if (RightTermCol.Width.Value < 320)
+                RightTermCol.Width = new GridLength(desiredW);
+            RightTermCol.MinWidth = 340;
+            BtnDetailTerminal.Content = "收起终端";
+            if (newlyShown)
+                ViewTransitionHelper.AnimateDrawerSlideIn(RightTerminalContainer, 18, 185);
         }
         else if (isDetail && _dockedTerminalOpen)
         {
+            bool newlyShown = DockedTerminalContainer.Visibility != Visibility.Visible;
             DetachTerminalView();
+            CollapseRightTerminalSlot();
             _terminalView.SetDrawerMode(isDockedDrawer: true);
             DockedTerminalContainer.Child = _terminalView;
             DockedTermSplitter.Visibility = Visibility.Visible;
             DockedTerminalContainer.Visibility = Visibility.Visible;
-            DockedTermSplitterRow.Height = new GridLength(5);
-            if (DockedTermRow.Height.Value < 120)
-                DockedTermRow.Height = new GridLength(255);
+            DockedTermSplitterRow.Height = new GridLength(9);
+            if (DockedTermRow.Height.Value < 140)
+                DockedTermRow.Height = new GridLength(Math.Clamp(_prefs.DetailTerminalHeight, 180, 480));
             DockedTermRow.MinHeight = 140;
             BtnDetailTerminal.Content = "收起终端";
+            if (newlyShown)
+                ViewTransitionHelper.AnimatePageEnter(DockedTerminalContainer, 14, 180);
         }
         else
         {
-            DockedTermSplitter.Visibility = Visibility.Collapsed;
-            DockedTerminalContainer.Visibility = Visibility.Collapsed;
-            DockedTermSplitterRow.Height = new GridLength(0);
-            DockedTermRow.MinHeight = 0;
-            DockedTermRow.Height = new GridLength(0);
+            CollapseRightTerminalSlot();
+            CollapseBottomTerminalSlot();
             BtnDetailTerminal.Content = "打开终端";
+        }
+
+        // Smooth Fluent 2 entrance animation whenever the active page/tab changes
+        string viewKey = isFullTerm
+            ? $"term:{_fullScreenTerminalId}"
+            : (isDetail ? $"detail:{_inspectingHostId}:{_hostDetailTab}" : $"sec:{_activeSection}");
+        if (!string.Equals(_lastAnimatedViewKey, viewKey, StringComparison.Ordinal))
+        {
+            _lastAnimatedViewKey = viewKey;
+            FrameworkElement? targetToAnimate = isFullTerm
+                ? FullScreenTerminalContainer
+                : isDetail
+                    ? (_hostDetailTab switch
+                    {
+                        "files" => FilesView,
+                        "tunnels" => TunnelsView,
+                        _ => HostDetailView
+                    })
+                    : (_activeSection switch
+                    {
+                        "containers" => ContainersView,
+                        "snippets" => CommandsView,
+                        "ai" => AiCenterView,
+                        "vault" => VaultView,
+                        "settings" => SettingsView,
+                        _ => FleetView
+                    });
+            ViewTransitionHelper.AnimatePageEnter(targetToAnimate, offsetY: 8, durationMs: 175);
         }
 
         RootSnackbarPresenter.Margin = (isFullTerm || (isDetail && _dockedTerminalOpen))
@@ -197,7 +264,92 @@ public partial class MainWindow
     private void DetachTerminalView()
     {
         if (DockedTerminalContainer.Child == _terminalView) DockedTerminalContainer.Child = null;
+        if (RightTerminalContainer.Child == _terminalView) RightTerminalContainer.Child = null;
         if (FullScreenTerminalContainer.Child == _terminalView) FullScreenTerminalContainer.Child = null;
+    }
+
+    private void CollapseRightTerminalSlot()
+    {
+        RightTermSplitter.Visibility = Visibility.Collapsed;
+        RightTerminalContainer.Visibility = Visibility.Collapsed;
+        RightTermSplitterCol.Width = new GridLength(0);
+        RightTermCol.MinWidth = 0;
+        RightTermCol.Width = new GridLength(0);
+    }
+
+    private void CollapseBottomTerminalSlot()
+    {
+        DockedTermSplitter.Visibility = Visibility.Collapsed;
+        DockedTerminalContainer.Visibility = Visibility.Collapsed;
+        DockedTermSplitterRow.Height = new GridLength(0);
+        DockedTermRow.MinHeight = 0;
+        DockedTermRow.Height = new GridLength(0);
+    }
+
+    private void SyncDetailServicesButtonVisual()
+    {
+        if (BtnDetailServices is null) return;
+        bool active = _inspectingHostId is not null && _hostDetailTab == "overview" && _servicesSplitOpen && !(_dockedTerminalOpen && (ActualWidth >= 920 || Width >= 920));
+        // Keep Secondary appearance so '打开终端' remains the sole Primary blue CTA; show subtle active border/tint instead.
+        BtnDetailServices.Appearance = ControlAppearance.Secondary;
+        BtnDetailServices.SetResourceReference(System.Windows.Controls.Control.BorderBrushProperty,
+            active ? "NavAccentBarBrush" : "CardOutlineBrush");
+        BtnDetailServices.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty,
+            active ? "NavSelectedBgBrush" : "CardSurfaceBgBrush");
+        if (DotDetailServicesAlert is not null)
+            DotDetailServicesAlert.Visibility = HostDetailView.HasServiceOrContainerAlert ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnDetailToggleServicesClick(object sender, RoutedEventArgs e)
+    {
+        if (_hostDetailTab != "overview")
+        {
+            _hostDetailTab = "overview";
+            _servicesSplitOpen = true;
+            _dockedTerminalOpen = false;
+        }
+        else if (_dockedTerminalOpen && (ActualWidth >= 1040 || Width >= 1040))
+        {
+            _dockedTerminalOpen = false;
+            _servicesSplitOpen = true;
+        }
+        else
+        {
+            _servicesSplitOpen = !_servicesSplitOpen;
+        }
+        _prefs.DetailServicesSplitOpen = _servicesSplitOpen;
+        SavePrefs();
+        UpdateShellState();
+    }
+
+    private void OnRightTermSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (RightTerminalContainer.Visibility != Visibility.Visible) return;
+        _prefs.DetailTerminalWidth = Math.Clamp(RightTermCol.ActualWidth, 340, 820);
+        SavePrefs();
+    }
+
+    private void OnRightTermSplitterDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        _prefs.DetailTerminalWidth = 520.0;
+        RightTermCol.Width = new GridLength(520.0);
+        SavePrefs();
+        ShowToast("已恢复右侧终端默认宽度");
+    }
+
+    private void OnBottomTermSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (DockedTerminalContainer.Visibility != Visibility.Visible) return;
+        _prefs.DetailTerminalHeight = Math.Clamp(DockedTermRow.ActualHeight, 160, 560);
+        SavePrefs();
+    }
+
+    private void OnBottomTermSplitterDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        _prefs.DetailTerminalHeight = 270.0;
+        DockedTermRow.Height = new GridLength(270.0);
+        SavePrefs();
+        ShowToast("已恢复底部终端默认高度");
     }
 
     private void UpdateStandardHeader()
@@ -247,6 +399,9 @@ public partial class MainWindow
         TxtDetailSub.Text = $"{host.Username}@{epAddr}:{epPort} · {authLbl}";
 
         DetailTagsPanel.Children.Clear();
+        var tierBadge = HostTierBadgeFactory.Create(host.EffectiveTier, compact: true);
+        tierBadge.Margin = new Thickness(0, 0, 5, 0);
+        DetailTagsPanel.Children.Add(tierBadge);
         string grp = DisplayFormatters.HostDisplayGroup(host);
         if (!string.IsNullOrWhiteSpace(grp) && !grp.Equals("General", StringComparison.OrdinalIgnoreCase))
             DetailTagsPanel.Children.Add(BuildTagBadge(grp, isGroup: true));
@@ -277,10 +432,13 @@ public partial class MainWindow
         FleetView.UpdateData(_hosts, _snapshots);
         HostDetailView.UpdateHost(CurrentInspectedHost, snap, _hosts);
         _terminalView.SetHost(active);
+        _terminalView.UpdateHostTelemetry(_hosts.ToDictionary(h => h.Id, h => h), _snapshots);
         ContainersView.UpdateData(_hosts, _snapshots);
         FilesView.SetHost(active, _hosts);
         TunnelsView.SetHost(active);
         CommandsView.SetHosts(_hosts, active);
+        VaultView.SetHosts(_hosts);
+        SyncTrayCompanionStatus();
     }
 
     private void SyncSearchSuggestions()
@@ -295,11 +453,22 @@ public partial class MainWindow
         }
     }
 
-    private void OnNavigationItemInvoked(NavigationView sender, RoutedEventArgs args)
+    private void OnNavigationItemClick(object sender, RoutedEventArgs e)
     {
-        if (args.OriginalSource is NavigationViewItem item && !string.IsNullOrWhiteSpace(item.TargetPageTag))
+        if (sender is NavigationViewItem item && !string.IsNullOrWhiteSpace(item.TargetPageTag))
         {
             SelectSection(item.TargetPageTag);
+            e.Handled = true;
+        }
+    }
+
+    private void OnNavigationItemInvoked(NavigationView sender, RoutedEventArgs args)
+    {
+        var item = args.OriginalSource as NavigationViewItem ?? sender.SelectedItem as NavigationViewItem;
+        if (item is not null && !string.IsNullOrWhiteSpace(item.TargetPageTag))
+        {
+            if (_activeSection != item.TargetPageTag || _fullScreenTerminalId is not null || _inspectingHostId is not null)
+                SelectSection(item.TargetPageTag);
             args.Handled = true;
         }
     }
@@ -327,6 +496,7 @@ public partial class MainWindow
     {
         string query = (TitleSearchBox.Text ?? "").Trim();
         TxtSearchPlaceholder.Visibility = string.IsNullOrEmpty(query) ? Visibility.Visible : Visibility.Collapsed;
+        FleetView.SetSearchQuery(query);
         if (string.IsNullOrEmpty(query))
         {
             SearchSuggestionsPopup.IsOpen = false;
@@ -570,7 +740,7 @@ public partial class MainWindow
         {
             case Key.D0: CloseHostDetail(); SelectSection("status"); e.Handled = true; break;
             case Key.K:
-                TitleSearchBox.Focus();
+                OpenQuickJump();
                 e.Handled = true;
                 break;
             case Key.N: OpenHostForm(null); e.Handled = true; break;

@@ -4,7 +4,7 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
                  xmlns:views="clr-namespace:Portico.Windows.Views"
-                 Title="Portico" Icon="pack://application:,,,/Assets/Portico.ico"
+                 Title="Portico" Icon="pack://application:,,,/Portico;component/Assets/Portico.ico"
                  Width="1280" Height="800" MinWidth="920" MinHeight="580"
                  WindowStartupLocation="CenterScreen"
                  ExtendsContentIntoTitleBar="True"
@@ -88,7 +88,7 @@
                                Icon="{ui:SymbolIcon ArrowClockwise20}"
                                Foreground="{DynamicResource TextBodyBrush}"
                                ToolTip="刷新全部主机 (Ctrl+R)" Click="OnRefreshClick"/>
-                    <ui:Button Appearance="Transparent" BorderThickness="0" Width="32" Height="32" Padding="0" Margin="0,0,2,0"
+                    <ui:Button x:Name="BtnAddHost" Appearance="Transparent" BorderThickness="0" Width="32" Height="32" Padding="0" Margin="0,0,2,0"
                                Icon="{ui:SymbolIcon Add20}"
                                Foreground="{DynamicResource TextBodyBrush}"
                                ToolTip="添加主机 (Ctrl+N)" Click="OnAddHostClick"/>
@@ -198,9 +198,11 @@
                            PaneClosed="OnNavigationPaneToggled">
             <ui:NavigationView.MenuItems>
                 <ui:NavigationViewItem x:Name="NavStatus" Content="主机状态" TargetPageTag="status"
-                                       Icon="{ui:SymbolIcon Grid20}"/>
+                                       AutomationProperties.AutomationId="NavStatus"
+                                       Icon="{ui:SymbolIcon Grid20}" Click="OnNavigationItemClick"/>
                 <ui:NavigationViewItem x:Name="NavContainers" TargetPageTag="containers"
-                                       Icon="{ui:SymbolIcon Box20}">
+                                       AutomationProperties.AutomationId="NavContainers"
+                                       Icon="{ui:SymbolIcon Box20}" Click="OnNavigationItemClick">
                     <ui:NavigationViewItem.Content>
                         <Grid Width="156">
                             <Grid.ColumnDefinitions>
@@ -220,9 +222,11 @@
                     </ui:NavigationViewItem.Content>
                 </ui:NavigationViewItem>
                 <ui:NavigationViewItem x:Name="NavSnippets" Content="指令编排" TargetPageTag="snippets"
-                                       Icon="{ui:SymbolIcon Code20}"/>
+                                       AutomationProperties.AutomationId="NavSnippets"
+                                       Icon="{ui:SymbolIcon Code20}" Click="OnNavigationItemClick"/>
                 <ui:NavigationViewItem x:Name="NavAi" TargetPageTag="ai"
-                                       Icon="{ui:SymbolIcon Sparkle20}">
+                                       AutomationProperties.AutomationId="NavAi"
+                                       Icon="{ui:SymbolIcon Sparkle20}" Click="OnNavigationItemClick">
                     <ui:NavigationViewItem.Content>
                         <Grid Width="156">
                             <Grid.ColumnDefinitions>
@@ -251,7 +255,8 @@
 
             <ui:NavigationView.FooterMenuItems>
                 <ui:NavigationViewItem x:Name="NavVault" TargetPageTag="vault"
-                                       Icon="{ui:SymbolIcon LockClosed20}">
+                                       AutomationProperties.AutomationId="NavVault"
+                                       Icon="{ui:SymbolIcon LockClosed20}" Click="OnNavigationItemClick">
                     <ui:NavigationViewItem.Content>
                         <Grid Width="156">
                             <Grid.ColumnDefinitions>
@@ -266,7 +271,8 @@
                     </ui:NavigationViewItem.Content>
                 </ui:NavigationViewItem>
                 <ui:NavigationViewItem x:Name="NavSettings" Content="设置" TargetPageTag="settings"
-                                       Icon="{ui:SymbolIcon Settings20}"/>
+                                       AutomationProperties.AutomationId="NavSettings"
+                                       Icon="{ui:SymbolIcon Settings20}" Click="OnNavigationItemClick"/>
             </ui:NavigationView.FooterMenuItems>
 
             <!-- Bounded Workspace Canvas (#F8FAFC with 1px #E2E8F0 top-left hairline and CornerRadius="8,0,0,0") -->
@@ -328,6 +334,18 @@
                                             </RadioButton>
                                         </StackPanel>
                                     </Border>
+
+                                    <ui:Button x:Name="BtnDetailServices" Appearance="Secondary" Padding="10,5" FontSize="12"
+                                               Margin="0,0,6,0" ToolTip="展开 / 收起右侧系统服务与容器分栏（左侧保留实时资源）"
+                                               Click="OnDetailToggleServicesClick">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <ui:SymbolIcon Symbol="PanelRight20" FontSize="13.5" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                            <TextBlock Text="服务" FontSize="12" VerticalAlignment="Center"/>
+                                            <Ellipse x:Name="DotDetailServicesAlert" Width="5.5" Height="5.5"
+                                                     Fill="{DynamicResource ActionAmberBrush}"
+                                                     Margin="5,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                        </StackPanel>
+                                    </ui:Button>
 
                                     <ui:Button Content="编辑" Appearance="Secondary" Padding="10,5" FontSize="12"
                                                Margin="0,0,6,0" Click="OnDetailEditClick"/>
@@ -425,7 +443,7 @@
                     <Grid Grid.Row="1">
                         <views:FleetView x:Name="FleetView" Visibility="Visible"/>
 
-                        <!-- Master-Detail Host Inspector + Embedded Files + Bottom-Docked ConPTY Drawer -->
+                        <!-- Master-Detail Host Inspector + Embedded Files + Adaptive Right/Bottom Resizable ConPTY Terminal -->
                         <Grid x:Name="HostDetailShell" Visibility="Collapsed">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="*"/>
@@ -434,13 +452,34 @@
                             </Grid.RowDefinitions>
 
                             <Grid Grid.Row="0">
-                                <views:HostDetailView x:Name="HostDetailView" Visibility="Visible"/>
-                                <views:FilesView x:Name="FilesView" Visibility="Collapsed"/>
-                                <views:TunnelsView x:Name="TunnelsView" Visibility="Collapsed"/>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition x:Name="RightTermSplitterCol" Width="0"/>
+                                    <ColumnDefinition x:Name="RightTermCol" Width="0" MinWidth="0"/>
+                                </Grid.ColumnDefinitions>
+
+                                <Grid Grid.Column="0">
+                                    <views:HostDetailView x:Name="HostDetailView" Visibility="Visible"/>
+                                    <views:FilesView x:Name="FilesView" Visibility="Collapsed"/>
+                                    <views:TunnelsView x:Name="TunnelsView" Visibility="Collapsed"/>
+                                </Grid>
+
+                                <GridSplitter x:Name="RightTermSplitter" Grid.Column="1"
+                                              Style="{StaticResource FluentVerticalSplitter}"
+                                              Visibility="Collapsed"
+                                              ToolTip="拖动调整右侧终端宽度（双击恢复默认）"
+                                              DragCompleted="OnRightTermSplitterDragCompleted"
+                                              MouseDoubleClick="OnRightTermSplitterDoubleClick"/>
+
+                                <Border x:Name="RightTerminalContainer" Grid.Column="2" Visibility="Collapsed" ClipToBounds="True"/>
                             </Grid>
 
-                            <GridSplitter x:Name="DockedTermSplitter" Grid.Row="1" Height="5" HorizontalAlignment="Stretch"
-                                          Background="{DynamicResource CanvasBorderBrush}" Cursor="SizeNS" Visibility="Collapsed"/>
+                            <GridSplitter x:Name="DockedTermSplitter" Grid.Row="1"
+                                          Style="{StaticResource FluentHorizontalSplitter}"
+                                          Visibility="Collapsed"
+                                          ToolTip="拖动调整底部终端高度（双击恢复默认）"
+                                          DragCompleted="OnBottomTermSplitterDragCompleted"
+                                          MouseDoubleClick="OnBottomTermSplitterDoubleClick"/>
 
                             <Border x:Name="DockedTerminalContainer" Grid.Row="2" Visibility="Collapsed" ClipToBounds="True"/>
                         </Grid>

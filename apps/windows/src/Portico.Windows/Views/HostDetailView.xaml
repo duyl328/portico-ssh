@@ -3,9 +3,17 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              xmlns:controls="clr-namespace:Portico.Windows.Controls"
+             xmlns:views="clr-namespace:Portico.Windows.Views"
              Background="Transparent">
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel x:Name="RootPanel" MaxWidth="960" Margin="20,16,20,28">
+    <Grid x:Name="SplitLayoutGrid">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="LeftDetailColumn" Width="*"/>
+            <ColumnDefinition x:Name="DetailSplitterColumn" Width="0"/>
+            <ColumnDefinition x:Name="RightInspectorColumn" Width="0"/>
+        </Grid.ColumnDefinitions>
+
+        <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="RootPanel" MaxWidth="960" Margin="20,16,20,28">
             <!-- Smart Fingerprint Conflict Card -->
             <ui:Card x:Name="FingerprintCard" Visibility="Collapsed" Padding="16,14" Margin="0,0,0,14"
                      Background="{DynamicResource BadgeWarnBgBrush}" BorderBrush="{DynamicResource ActionAmberBrush}" BorderThickness="1"
@@ -125,15 +133,15 @@
                                            Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                             </StackPanel>
 
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <ui:SymbolIcon x:Name="IconSpecChevron" Symbol="ChevronRight20" FontSize="13"
+                            <DockPanel VerticalAlignment="Center" LastChildFill="True">
+                                <ui:SymbolIcon x:Name="IconSpecChevron" DockPanel.Dock="Left" Symbol="ChevronRight20" FontSize="13"
                                                Foreground="{DynamicResource TextTertiaryBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                                <TextBlock Text="服务器配置" FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
+                                <TextBlock DockPanel.Dock="Left" Text="服务器配置" FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
                                            Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="TxtSpecSummary" Text="" FontSize="12" Typography.NumeralAlignment="Tabular"
-                                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="10,0,12,0"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="10,0,10,0"
                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                            </StackPanel>
+                            </DockPanel>
                         </DockPanel>
                     </Border>
 
@@ -160,9 +168,9 @@
                            Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
             </DockPanel>
 
-            <UniformGrid Columns="3" Margin="0,0,0,16">
+            <UniformGrid x:Name="TelemetryRingsGrid" Columns="3" Margin="0,0,0,16">
                 <!-- Card 1: CPU / GPU -->
-                <ui:Card Padding="16,14" Margin="0,0,12,0"
+                <ui:Card x:Name="CardComputeRing" Padding="16,14" Margin="0,0,12,0"
                          Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
                          HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -176,7 +184,7 @@
                 </ui:Card>
 
                 <!-- Card 2: RAM / VRAM -->
-                <ui:Card Padding="16,14" Margin="0,0,12,0"
+                <ui:Card x:Name="CardMemoryRing" Padding="16,14" Margin="0,0,12,0"
                          Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
                          HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -190,7 +198,7 @@
                 </ui:Card>
 
                 <!-- Card 3: Total Storage -->
-                <ui:Card Padding="16,14"
+                <ui:Card x:Name="CardStorageRing" Padding="16,14"
                          Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
                          HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -226,16 +234,20 @@
                 </ui:Card>
             </StackPanel>
 
-            <!-- Lower Two-Column Details: Profile + Multi-Endpoint Smart Routing -->
-            <Grid>
+            <!-- Lower Details: Profile + Multi-Endpoint Smart Routing (2 columns wide, stacked in split mode) -->
+            <Grid x:Name="LowerDetailsGrid">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="14"/>
-                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition x:Name="LowerLeftCol" Width="*"/>
+                    <ColumnDefinition x:Name="LowerGapCol" Width="14"/>
+                    <ColumnDefinition x:Name="LowerRightCol" Width="*"/>
                 </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
 
                 <!-- Left: Device Profile + Safety Cautions + Workspaces -->
-                <ui:Card Grid.Column="0" Padding="16,14" VerticalAlignment="Top"
+                <ui:Card x:Name="ProfileCard" Grid.Row="0" Grid.Column="0" Padding="16,14" VerticalAlignment="Top"
                          Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
                          HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                     <StackPanel>
@@ -251,7 +263,7 @@
                 </ui:Card>
 
                 <!-- Right: Multi-Endpoint Smart Routing -->
-                <ui:Card Grid.Column="2" Padding="16,14" VerticalAlignment="Top"
+                <ui:Card x:Name="EndpointsCard" Grid.Row="0" Grid.Column="2" Padding="16,14" VerticalAlignment="Top"
                          Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
                          HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                     <StackPanel>
@@ -268,50 +280,77 @@
                 </ui:Card>
             </Grid>
 
-            <!-- Host Services & Auto-Start Inspection Card -->
-            <ui:Card x:Name="ServicesCard" Padding="16,14" Margin="0,16,0,0"
-                     Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
-                     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-                <StackPanel>
-                    <DockPanel Margin="0,0,0,10">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <CheckBox x:Name="ChkServicesIncludeSystem" Content="含系统服务" FontSize="11.5"
-                                      Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"
-                                      Margin="0,0,10,0" Checked="OnServicesFilterChanged" Unchecked="OnServicesFilterChanged"/>
-                            <ui:Button x:Name="BtnRefreshServices" Content="检测服务" Appearance="Secondary"
-                                       Padding="10,3.5" FontSize="11.5" Click="OnRefreshServicesClick"/>
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="主机服务与自启动" FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="TxtServicesSummary" Text="" FontSize="11.5" Typography.NumeralAlignment="Tabular"
-                                       Foreground="{DynamicResource TextTertiaryBrush}" Margin="10,0,0,0" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </DockPanel>
+            <!-- Host Security Policy & Execution Boundary Control (v3) -->
+            <views:HostSecurityPolicyControl x:Name="SecurityPolicySection" Margin="0,16,0,0"/>
 
-                    <DockPanel Margin="0,0,0,10">
-                        <ui:TextBox x:Name="ServicesSearchBox" DockPanel.Dock="Right" Width="180" Height="30" Padding="9,3" FontSize="11.5"
-                                    PlaceholderText="筛选服务名称…" ClearButtonEnabled="False" VerticalContentAlignment="Center"
-                                    TextChanged="OnServicesSearchChanged"/>
-                        <Border HorizontalAlignment="Left" Style="{StaticResource SegmentedPillBorder}">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <RadioButton x:Name="SvcTabActive" GroupName="HostSvcFilter" Content="运行与启动" IsChecked="True"
-                                             Style="{StaticResource SegmentedButton}" Checked="OnServicesFilterChanged"/>
-                                <RadioButton x:Name="SvcTabAutostart" GroupName="HostSvcFilter" Content="自启动列表"
-                                             Style="{StaticResource SegmentedButton}" Checked="OnServicesFilterChanged"/>
-                                <RadioButton x:Name="SvcTabStarting" GroupName="HostSvcFilter" Content="启动中 / 异常"
-                                             Style="{StaticResource SegmentedButton}" Checked="OnServicesFilterChanged"/>
-                                <RadioButton x:Name="SvcTabAll" GroupName="HostSvcFilter" Content="全部服务"
-                                             Style="{StaticResource SegmentedButton}" Checked="OnServicesFilterChanged"/>
-                            </StackPanel>
-                        </Border>
-                    </DockPanel>
-
-                    <TextBlock x:Name="TxtServicesAlert" Visibility="Collapsed" FontSize="11.5" FontWeight="Medium"
-                               Foreground="{DynamicResource BadgeWarnFgBrush}" Margin="0,0,0,8" TextWrapping="Wrap"/>
-                    <StackPanel x:Name="ServicesListPanel"/>
-                </StackPanel>
-            </ui:Card>
+            <!-- Inline Services Host (populated automatically when right split pane is collapsed) -->
+            <ContentControl x:Name="InlineServicesHost" Margin="0,16,0,0">
+                <views:HostServicesSectionControl x:Name="ServicesSection"/>
+            </ContentControl>
         </StackPanel>
-    </ScrollViewer>
+        </ScrollViewer>
+
+        <!-- Tactile Draggable Center Splitter (double-click resets width to 390px) -->
+        <GridSplitter x:Name="DetailSplitGrip" Grid.Column="1"
+                      Style="{StaticResource FluentVerticalSplitter}"
+                      Visibility="Collapsed"
+                      ToolTip="拖动调整左右栏宽度（双击恢复默认宽度）"
+                      DragCompleted="OnDetailSplitterDragCompleted"
+                      MouseDoubleClick="OnDetailSplitterDoubleClick"/>
+
+        <!-- Right Full-Height Live Inspector: System Services & Docker Containers (macOS Split-Pane Parity) -->
+        <Grid x:Name="RightInspectorPane" Grid.Column="2" Visibility="Collapsed"
+              Background="{DynamicResource CanvasSurfaceBgBrush}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <Border Grid.Row="0" Padding="14,10"
+                    BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,0,0,1">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <ui:Button Appearance="Transparent" BorderThickness="0" Width="28" Height="28" Padding="0"
+                                   Icon="{ui:SymbolIcon Dismiss16}"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   ToolTip="收起右侧服务与容器分栏" Click="OnCloseRightInspectorClick"/>
+                    </StackPanel>
+
+                    <Border HorizontalAlignment="Left" Style="{StaticResource SegmentedPillBorder}">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="RightTabServices" GroupName="HostDetailRightTab"
+                                         Style="{StaticResource SegmentedButton}" IsChecked="True"
+                                         Checked="OnRightInspectorTabChanged">
+                                <StackPanel Orientation="Horizontal">
+                                    <ui:SymbolIcon Symbol="Pulse20" FontSize="13" Margin="0,0,5,0"/>
+                                    <TextBlock x:Name="TxtRightTabServices" Text="系统服务" FontSize="11.5"/>
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="RightTabContainers" GroupName="HostDetailRightTab"
+                                         Style="{StaticResource SegmentedButton}"
+                                         Checked="OnRightInspectorTabChanged">
+                                <StackPanel Orientation="Horizontal">
+                                    <ui:SymbolIcon Symbol="Box20" FontSize="13" Margin="0,0,5,0"/>
+                                    <TextBlock x:Name="TxtRightTabContainers" Text="Docker 容器" FontSize="11.5"/>
+                                </StackPanel>
+                            </RadioButton>
+                        </StackPanel>
+                    </Border>
+                </DockPanel>
+            </Border>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <Grid Margin="14,12,16,24" VerticalAlignment="Top">
+                    <ContentControl x:Name="RightServicesHost" Visibility="Visible" VerticalAlignment="Top"/>
+
+                    <StackPanel x:Name="RightContainersHost" Visibility="Collapsed" VerticalAlignment="Top">
+                        <TextBlock x:Name="TxtRightContainersSummary" Text="" FontSize="12"
+                                   Foreground="{DynamicResource TextSecondaryBrush}" Margin="2,0,0,10"
+                                   Typography.NumeralAlignment="Tabular"/>
+                        <StackPanel x:Name="RightContainersPanel"/>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+        </Grid>
+    </Grid>
 </UserControl>

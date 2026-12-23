@@ -81,8 +81,8 @@ public static class ThemeManager
         }
 
         string themeUri = mode == AppThemeMode.Dark
-            ? "Themes/DarkTheme.xaml"
-            : "Themes/LightTheme.xaml";
+            ? "pack://application:,,,/Portico;component/Themes/DarkTheme.xaml"
+            : "pack://application:,,,/Portico;component/Themes/LightTheme.xaml";
 
         var merged = targetApp.Resources.MergedDictionaries;
         var existingTheme = merged.FirstOrDefault(d =>
@@ -90,7 +90,7 @@ public static class ThemeManager
             (d.Source.OriginalString.EndsWith("LightTheme.xaml", StringComparison.OrdinalIgnoreCase)
              || d.Source.OriginalString.EndsWith("DarkTheme.xaml", StringComparison.OrdinalIgnoreCase)));
 
-        var newDict = new ResourceDictionary { Source = new Uri(themeUri, UriKind.Relative) };
+        var newDict = new ResourceDictionary { Source = new Uri(themeUri, UriKind.Absolute) };
         if (existingTheme is not null)
         {
             // Re-append at the end so our cool-tone Fluent 2 tokens always override ThemesDictionary defaults.
@@ -160,10 +160,26 @@ public static class ThemeManager
                 if (fgBrush is not null)
                     tb.ButtonsForeground = fgBrush;
             }
-            else if (cur is TitleBarButton tbb && fgBrush is not null)
+            else if (cur is TitleBarButton tbb)
             {
-                tbb.ButtonsForeground = fgBrush;
-                tbb.SetValue(TitleBarButton.RenderButtonsForegroundProperty, fgBrush);
+                if (fgBrush is not null)
+                {
+                    tbb.ButtonsForeground = fgBrush;
+                    tbb.SetValue(TitleBarButton.RenderButtonsForegroundProperty, fgBrush);
+                }
+                // Stretch caption buttons (Minimize/Maximize/Close) and their immediate container chain
+                // to full TitleBar height so their glyphs share the exact vertical centerline with TrailingContent (🌙 ↻ +).
+                tbb.Height = double.NaN;
+                tbb.VerticalAlignment = VerticalAlignment.Stretch;
+                for (DependencyObject? p = VisualTreeHelper.GetParent(tbb); p is not null and not TitleBar; p = VisualTreeHelper.GetParent(p))
+                {
+                    if (p is FrameworkElement fe)
+                    {
+                        fe.VerticalAlignment = VerticalAlignment.Stretch;
+                        if (fe is System.Windows.Controls.StackPanel)
+                            fe.Height = double.NaN;
+                    }
+                }
             }
             int count = VisualTreeHelper.GetChildrenCount(cur);
             for (int i = 0; i < count; i++)

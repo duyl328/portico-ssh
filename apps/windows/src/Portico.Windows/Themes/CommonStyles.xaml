@@ -118,4 +118,75 @@
             </Setter.Value>
         </Setter>
     </Style>
+
+    <!-- Tactile Fluent 2 Resizable Splitters with Visible Grip Pill & Accent Hover Highlight -->
+    <Style x:Key="FluentVerticalSplitter" TargetType="GridSplitter">
+        <Setter Property="Width" Value="9"/>
+        <Setter Property="HorizontalAlignment" Value="Center"/>
+        <Setter Property="VerticalAlignment" Value="Stretch"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Cursor" Value="SizeWE"/>
+        <Setter Property="ResizeDirection" Value="Columns"/>
+        <Setter Property="ResizeBehavior" Value="PreviousAndNext"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="GridSplitter">
+                    <Grid Background="Transparent">
+                        <Border x:Name="Hairline" Width="1" HorizontalAlignment="Center"
+                                Background="{DynamicResource CanvasBorderBrush}"/>
+                        <Border x:Name="GripPill" Width="3" Height="34" CornerRadius="1.5"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Background="{DynamicResource CardOutlineHoverBrush}" Opacity="0.72"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Hairline" Property="Width" Value="2"/>
+                            <Setter TargetName="Hairline" Property="Background" Value="{DynamicResource NavAccentBarBrush}"/>
+                            <Setter TargetName="GripPill" Property="Width" Value="4"/>
+                            <Setter TargetName="GripPill" Property="Height" Value="44"/>
+                            <Setter TargetName="GripPill" Property="Background" Value="{DynamicResource NavAccentBarBrush}"/>
+                            <Setter TargetName="GripPill" Property="Opacity" Value="1"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="GripPill" Property="Background" Value="{DynamicResource NavAccentBarBrush}"/>
+                            <Setter TargetName="GripPill" Property="Opacity" Value="1"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="FluentHorizontalSplitter" TargetType="GridSplitter">
+        <Setter Property="Height" Value="9"/>
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Cursor" Value="SizeNS"/>
+        <Setter Property="ResizeDirection" Value="Rows"/>
+        <Setter Property="ResizeBehavior" Value="PreviousAndNext"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="GridSplitter">
+                    <Grid Background="Transparent">
+                        <Border x:Name="Hairline" Height="1" VerticalAlignment="Center"
+                                Background="{DynamicResource CanvasBorderBrush}"/>
+                        <Border x:Name="GripPill" Width="36" Height="3" CornerRadius="1.5"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Background="{DynamicResource CardOutlineHoverBrush}" Opacity="0.72"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Hairline" Property="Height" Value="2"/>
+                            <Setter TargetName="Hairline" Property="Background" Value="{DynamicResource NavAccentBarBrush}"/>
+                            <Setter TargetName="GripPill" Property="Width" Value="48"/>
+                            <Setter TargetName="GripPill" Property="Height" Value="4"/>
+                            <Setter TargetName="GripPill" Property="Background" Value="{DynamicResource NavAccentBarBrush}"/>
+                            <Setter TargetName="GripPill" Property="Opacity" Value="1"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 </ResourceDictionary>

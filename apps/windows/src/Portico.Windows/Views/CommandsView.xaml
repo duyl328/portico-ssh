@@ -16,8 +16,12 @@
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock x:Name="TxtTargetHostLabel" Text="执行主机" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
                            VerticalAlignment="Center" Margin="0,0,8,0"/>
-                <ComboBox x:Name="HostPicker" Width="168" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center"
-                          Margin="0,0,10,0" DisplayMemberPath="Name" SelectionChanged="OnHostPickerChanged"/>
+                <ComboBox x:Name="HostPicker" Width="160" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center"
+                          Margin="0,0,8,0" DisplayMemberPath="Name" SelectionChanged="OnHostPickerChanged"/>
+                <ui:Button x:Name="BtnBatchHostToggle" Content="批量选择" Appearance="Secondary"
+                           Icon="{ui:SymbolIcon Server20}"
+                           Typography.NumeralAlignment="Tabular"
+                           Height="32" Padding="10,4" Margin="0,0,8,0" Click="OnToggleBatchHostBarClick"/>
                 <ui:Button x:Name="BtnPrimaryAction" Content="新建指令" Appearance="Primary" Icon="{ui:SymbolIcon Add20}"
                            Height="32" Padding="12,4" Margin="0,0,8,0" Click="OnPrimaryActionClick"/>
                 <ui:Button Content="刷新" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowClockwise20}"
@@ -39,38 +43,126 @@
             </Border>
         </DockPanel>
 
-        <!-- Inline Quick-Add Policy Bar (visible only on Policies tab) -->
-        <ui:Card x:Name="PolicyQuickAddBar" Grid.Row="1" Margin="0,0,0,12" Padding="14,12"
-                 Background="{DynamicResource CardSurfaceBgBrush}"
-                 BorderBrush="{DynamicResource CardOutlineBrush}"
-                 BorderThickness="1"
-                 HorizontalContentAlignment="Stretch"
-                 VerticalContentAlignment="Stretch"
-                 Visibility="Collapsed">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="1.5*"/>
-                    <ColumnDefinition Width="8"/>
-                    <ColumnDefinition Width="136"/>
-                    <ColumnDefinition Width="8"/>
-                    <ColumnDefinition Width="1.4*"/>
-                    <ColumnDefinition Width="8"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <ui:TextBox x:Name="PolicyPatternBox" Grid.Column="0" FontFamily="{StaticResource MonoFont}"
-                            PlaceholderText="命令前缀或关键字（如 ros2 topic pub / rm -rf）"
-                            ToolTip="命令前缀或关键字（如 ros2 topic pub / rm -rf）"/>
-                <ComboBox x:Name="PolicyRiskCombo" Grid.Column="2" Height="34" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectedIndex="0">
-                    <ComboBoxItem Content="高危 (L3 审批)" Tag="high_risk"/>
-                    <ComboBoxItem Content="受控 (L2)" Tag="controlled"/>
-                    <ComboBoxItem Content="只读 (L1 放行)" Tag="read_only"/>
-                </ComboBox>
-                <ui:TextBox x:Name="PolicyReasonBox" Grid.Column="4"
-                            PlaceholderText="拦截或放行原因说明"
-                            ToolTip="拦截或放行原因说明"/>
-                <ui:Button Grid.Column="6" Content="添加规则" Appearance="Primary" Height="34" Padding="12,4" Click="OnQuickAddPolicyClick"/>
-            </Grid>
-        </ui:Card>
+        <!-- Row 1: Contextual Bar (Batch Host Selector on Commands/Playbooks | Quick-Add Scoped Policy on Policies) -->
+        <Grid Grid.Row="1">
+            <!-- Multi-Host Batch Selector Bar -->
+            <ui:Card x:Name="BatchHostBar" Margin="0,0,0,12" Padding="14,11"
+                     Background="{DynamicResource CardSurfaceBgBrush}"
+                     BorderBrush="{DynamicResource CardOutlineBrush}"
+                     BorderThickness="1"
+                     HorizontalContentAlignment="Stretch"
+                     VerticalContentAlignment="Stretch"
+                     Visibility="Collapsed">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:Button Content="全选" Appearance="Secondary" Padding="9,3" FontSize="11.5"
+                                       Margin="0,0,6,0" Click="OnBatchSelectAllClick"/>
+                            <ui:Button Content="清除" Appearance="Secondary" Padding="9,3" FontSize="11.5"
+                                       Click="OnBatchClearClick"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="多机批量执行目标"
+                                       FontFamily="{StaticResource DisplayFont}" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                            <Border CornerRadius="4" Padding="6,1.5" Margin="8,0,0,0"
+                                    Background="{DynamicResource LatencyPillBgBrush}" VerticalAlignment="Center">
+                                <TextBlock x:Name="TxtBatchSummary" Text="未勾选 · 默认单机"
+                                           FontSize="11" FontWeight="Medium"
+                                           Typography.NumeralAlignment="Tabular"
+                                           Foreground="{DynamicResource LatencyPillFgBrush}"/>
+                            </Border>
+                        </StackPanel>
+                    </DockPanel>
+                    <WrapPanel x:Name="BatchHostsWrap"/>
+                </StackPanel>
+            </ui:Card>
+
+            <!-- Inline Quick-Add Scoped Policy Bar (visible only on Policies tab) -->
+            <ui:Card x:Name="PolicyQuickAddBar" Margin="0,0,0,12" Padding="14,12"
+                     Background="{DynamicResource CardSurfaceBgBrush}"
+                     BorderBrush="{DynamicResource CardOutlineBrush}"
+                     BorderThickness="1"
+                     HorizontalContentAlignment="Stretch"
+                     VerticalContentAlignment="Stretch"
+                     Visibility="Collapsed">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.45*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="132"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="154"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="1.25*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBox x:Name="PolicyPatternBox" Grid.Column="0" FontFamily="{StaticResource MonoFont}"
+                                    PlaceholderText="命令前缀或关键字（如 ros2 topic pub / rm -rf）"
+                                    ToolTip="命令前缀或关键字（如 ros2 topic pub / rm -rf）"/>
+                        <ComboBox x:Name="PolicyRiskCombo" Grid.Column="2" Height="34" Padding="10,4" FontSize="12"
+                                  VerticalContentAlignment="Center" SelectedIndex="0" ToolTip="命令风险等级">
+                            <ComboBoxItem Content="高危 (L3)" Tag="high_risk"/>
+                            <ComboBoxItem Content="受控 (L2)" Tag="controlled"/>
+                            <ComboBoxItem Content="只读 (L1)" Tag="read_only"/>
+                        </ComboBox>
+                        <ComboBox x:Name="PolicyEffectCombo" Grid.Column="4" Height="34" Padding="10,4" FontSize="12"
+                                  VerticalContentAlignment="Center" SelectedIndex="2" ToolTip="命中策略后的执行动作">
+                            <ComboBoxItem Content="自动放行 (allow)" Tag="allow"/>
+                            <ComboBoxItem Content="倒计时放行 (countdown)" Tag="countdown_auto"/>
+                            <ComboBoxItem Content="弹窗审批 (ask)" Tag="ask"/>
+                            <ComboBoxItem Content="强制移交终端 (handover)" Tag="handover_only"/>
+                            <ComboBoxItem Content="拒绝执行 (deny)" Tag="deny"/>
+                        </ComboBox>
+                        <ui:TextBox x:Name="PolicyReasonBox" Grid.Column="6"
+                                    PlaceholderText="拦截或放行原因说明"
+                                    ToolTip="拦截或放行原因说明"/>
+                        <ui:Button Grid.Column="8" Content="添加规则" Appearance="Primary" Height="34" Padding="12,4"
+                                   Click="OnQuickAddPolicyClick"/>
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal" Margin="0,9,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="作用域" FontSize="12" FontWeight="Medium"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center" Margin="2,0,8,0"/>
+                        <ComboBox x:Name="PolicyScopeCombo" Width="138" Height="32" Padding="10,4" FontSize="12"
+                                  VerticalContentAlignment="Center" SelectedIndex="0"
+                                  SelectionChanged="OnPolicyScopeChanged">
+                            <ComboBoxItem Content="全局 (global)" Tag="global"/>
+                            <ComboBoxItem Content="分级 (tier)" Tag="tier"/>
+                            <ComboBoxItem Content="分组 (group)" Tag="group"/>
+                            <ComboBoxItem Content="标签 (tag)" Tag="tag"/>
+                            <ComboBoxItem Content="主机 (host)" Tag="host"/>
+                        </ComboBox>
+
+                        <ComboBox x:Name="PolicyScopeTierCombo" Width="168" Height="32" Padding="10,4" FontSize="12"
+                                  VerticalContentAlignment="Center" SelectedIndex="2" Margin="8,0,0,0"
+                                  Visibility="Collapsed">
+                            <ComboBoxItem Content="宽松 DEV" Tag="dev"/>
+                            <ComboBoxItem Content="平衡 STG" Tag="staging"/>
+                            <ComboBoxItem Content="严格 PROD" Tag="prod"/>
+                            <ComboBoxItem Content="硬件 HW" Tag="hardware"/>
+                            <ComboBoxItem Content="只读 RO" Tag="read_only"/>
+                        </ComboBox>
+
+                        <ComboBox x:Name="PolicyScopeHostCombo" Width="210" Height="32" Padding="10,4" FontSize="12"
+                                  VerticalContentAlignment="Center" IsEditable="True" Margin="8,0,0,0"
+                                  Visibility="Collapsed"/>
+
+                        <ui:TextBox x:Name="PolicyScopeValueBox" Width="210" Height="32" FontSize="12"
+                                    Margin="8,0,0,0" Visibility="Collapsed"
+                                    PlaceholderText="输入分组名或标签名"/>
+
+                        <TextBlock x:Name="TxtPolicyScopeHint"
+                                   Text="生效优先级：主机 &gt; 标签 &gt; 分组 &gt; 分级 &gt; 全局"
+                                   FontSize="11.5" Foreground="{DynamicResource TextTertiaryBrush}"
+                                   VerticalAlignment="Center" Margin="12,0,0,0"/>
+                    </StackPanel>
+                </StackPanel>
+            </ui:Card>
+        </Grid>
 
         <!-- Active Sub-Tab Body (Clean individual cards directly on canvas, no outer box) -->
         <Grid Grid.Row="2">
@@ -85,7 +177,7 @@
             </ScrollViewer>
         </Grid>
 
-        <!-- Execution Output Preview -->
+        <!-- Execution Output Preview (Structured Multi-Host / Playbook Cards + Raw Fallback) -->
         <ui:Card x:Name="OutputCard" Grid.Row="3" Margin="0,12,0,0" Padding="16,12"
                  Background="{DynamicResource CardSurfaceBgBrush}"
                  BorderBrush="{DynamicResource CardOutlineBrush}"
@@ -98,9 +190,16 @@
                     <ui:Button DockPanel.Dock="Right" Content="收起" Appearance="Secondary" Padding="9,3" FontSize="11.5" Click="OnHideOutputClick"/>
                     <TextBlock x:Name="TxtOutputTitle" Text="执行输出"
                                FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
+                               Typography.NumeralAlignment="Tabular"
                                Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
                 </DockPanel>
-                <Border CornerRadius="6" Background="{DynamicResource TerminalBgBrush}" Padding="10,8">
+
+                <ScrollViewer x:Name="BatchResultsScroll" MaxHeight="260" VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="BatchResultsPanel"/>
+                </ScrollViewer>
+
+                <Border x:Name="LegacyOutputBorder" CornerRadius="6" Background="{DynamicResource TerminalBgBrush}"
+                        Padding="10,8" Visibility="Collapsed">
                     <TextBox x:Name="RunOutputBox" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="150"
                              VerticalScrollBarVisibility="Auto" BorderThickness="0" Padding="0"
                              Background="Transparent" Foreground="{DynamicResource TerminalFgBrush}"

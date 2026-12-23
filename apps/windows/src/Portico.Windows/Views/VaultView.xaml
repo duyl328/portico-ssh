@@ -41,6 +41,8 @@
             <!-- Managed Secrets Header Toolbar (directly on canvas) -->
             <DockPanel Margin="2,0,2,10">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ui:Button Content="从 1Password 导入" Appearance="Secondary" Icon="{ui:SymbolIcon KeyMultiple20}"
+                               Padding="10,4.5" FontSize="12" Margin="0,0,8,0" Click="OnImportOnePasswordClick"/>
                     <ui:Button Content="新增凭据" Appearance="Primary" Icon="{ui:SymbolIcon Add20}"
                                Padding="11,4.5" FontSize="12" Margin="0,0,8,0" Click="OnAddSecretClick"/>
                     <ui:Button Content="高级管理弹窗" Appearance="Secondary"

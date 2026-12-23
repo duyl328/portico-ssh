@@ -1,4 +1,3 @@
-using System.IO;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Windows;
@@ -6,13 +5,12 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
-using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.Wpf;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
 using SymbolIcon = Wpf.Ui.Controls.SymbolIcon;
 using SymbolRegular = Wpf.Ui.Controls.SymbolRegular;
+using UiButton = Wpf.Ui.Controls.Button;
 
 namespace Portico.Windows.Views;
 
@@ -23,24 +21,48 @@ public partial class TerminalView : UserControl
         public required string Id { get; init; }
         public required string Title { get; init; }
         public required string HostId { get; init; }
-        public ConPtySession? Pty { get; init; }
+        public string? WorkingDir { get; init; }
+        public string? RemoteCommand { get; init; }
+        public ConPtySession? Pty { get; set; }
+        public ConnectPlan? LastConnectPlan { get; set; }
+        public bool IsDisconnected { get; set; }
+        public int? ExitCode { get; set; }
         public StringBuilder PlainBuffer { get; } = new();
         public List<byte> RawBuffer { get; } = new();
     }
 
+    private static readonly SolidColorBrush TabActiveBg = Freeze(Color.FromArgb(26, 255, 255, 255));
+    private static readonly SolidColorBrush TabHoverBg = Freeze(Color.FromArgb(16, 255, 255, 255));
+    private static readonly SolidColorBrush ChromeActiveFg = Freeze(Color.FromRgb(241, 245, 249));
+    private static readonly SolidColorBrush ChromeMutedFg = Freeze(Color.FromRgb(148, 163, 184));
+
+    private static SolidColorBrush Freeze(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+
     private DaemonClient? _client;
     private HostItem? _host;
+    private IReadOnlyDictionary<string, HostItem> _hostsById = new Dictionary<string, HostItem>();
+    private IReadOnlyDictionary<string, HostSnapshot> _snapshotsById = new Dictionary<string, HostSnapshot>();
+    private IReadOnlyList<PortForwardRuleStatusModel>? _forwards;
+
     private readonly List<TabEntry> _tabs = new();
     private string? _activeTabId;
     private string _terminalThemeId = "obsidian";
     private double _terminalFontSize = 12.5;
     private bool _headlessFallback;
     private bool _quickBarPinned;
+    private bool _isDockedDrawer;
+    private bool _sidebarUserVisible = true;
+    private bool _searchBarOpen;
+    private bool _splitOpen;
+    private bool _sftpDrawerOpen;
+    private int _fallbackSearchIndex = -1;
 
-    private WebView2? _webView;
-    private bool _webViewInitStarted;
-    private bool _webViewReady;
-    private bool _webViewFailed;
+    private readonly TerminalBridge _primaryBridge = new();
+    private TerminalBridge? _splitBridge;
+    private ConPtySession? _splitPty;
+    private readonly List<byte> _splitRawBuffer = new();
+    private readonly StringBuilder _splitPlainBuffer = new();
+
     private short _termCols = 120;
     private short _termRows = 32;
 
@@ -48,83 +70,149 @@ public partial class TerminalView : UserControl
     public event Action? SessionsListChanged;
     public event Action<string>? ExpandFullScreenRequested;
     public event Action? CollapseDrawerRequested;
+    public event Action<string, string>? QuickTierChangeRequested;
+    public event Action<string>? OpenFilesRequested;
+    public event Action<string>? OpenDetailRequested;
+    public event Action<string, string>? OpenContainerShellRequested;
+    public event Func<string, Task<ConnectPlan?>>? SplitConnectPlanRequested;
+    public event Action<string, bool>? SftpDrawerToggled;
 
     public string? ActiveSessionId => _activeTabId;
-    public string ActiveSessionTitle => _tabs.FirstOrDefault(t => t.Id == _activeTabId)?.Title ?? (_host?.Name ?? "ConPTY Terminal");
-    public string? ActiveSessionHostId => _tabs.FirstOrDefault(t => t.Id == _activeTabId)?.HostId ?? _host?.Id;
-    public bool HasRunningSessions => _tabs.Any(t => t.Pty is { IsRunning: true });
-    public int RunningSessionCount => _tabs.Count(t => t.Pty is { IsRunning: true });
+    public string ActiveSessionTitle => ActiveTab?.Title ?? (_host?.Name ?? "ConPTY Terminal");
+    public string? ActiveSessionHostId => ActiveTab?.HostId ?? _host?.Id;
+    public bool HasRunningSessions => _tabs.Any(t => t.Pty is { IsRunning: true }) || _splitPty is { IsRunning: true };
+    public int RunningSessionCount => _tabs.Count(t => t.Pty is { IsRunning: true }) + (_splitPty is { IsRunning: true } ? 1 : 0);
     public string ExternalTerminalPreference { get; set; } = "auto";
+
+    private TabEntry? ActiveTab => _tabs.FirstOrDefault(t => t.Id == _activeTabId);
 
     public TerminalView()
     {
         InitializeComponent();
         OutputBox.Text = "点击「新标签」启动原生 ConPTY + xterm.js 交互式终端（完整支持 vim / htop / tmux / ANSI 色彩）。\r\n";
-        RenderTabs();
-        SizeChanged += (_, _) =>
+
+        _primaryBridge.Ready += (cols, rows) => Dispatcher.Invoke(() =>
         {
-            if (_webViewReady)
-                PostToXterm(TerminalBridge.BuildFitMessage());
-        };
+            _termCols = cols;
+            _termRows = rows;
+            ApplyTerminalAppearance(_terminalThemeId, _terminalFontSize);
+            UpdateSurfaceVisibility();
+            SyncActiveTabOutput();
+            ActiveTab?.Pty?.Resize(_termCols, _termRows);
+            UpdateStatusBar();
+            _primaryBridge.Focus();
+        });
+        _primaryBridge.InputReceived += data => ActiveTab?.Pty?.SendInput(data);
+        _primaryBridge.Resized += (cols, rows) => Dispatcher.Invoke(() =>
+        {
+            _termCols = cols;
+            _termRows = rows;
+            ActiveTab?.Pty?.Resize(_termCols, _termRows);
+            UpdateStatusBar();
+        });
+        _primaryBridge.SearchResultChanged += (idx, total) => Dispatcher.Invoke(() => UpdateSearchCounter(idx, total));
+        _primaryBridge.OpenSearchRequested += () => Dispatcher.Invoke(OpenSearchBar);
+        _primaryBridge.InitFailed += () => Dispatcher.Invoke(UpdateSurfaceVisibility);
+
+        HostInfoSidebar.QuickTierChangeRequested += (hostId, tier) => QuickTierChangeRequested?.Invoke(hostId, tier);
+        HostInfoSidebar.OpenFilesRequested += hostId => OpenFilesRequested?.Invoke(hostId);
+        HostInfoSidebar.OpenDetailRequested += hostId => OpenDetailRequested?.Invoke(hostId);
+        HostInfoSidebar.OpenContainerShellRequested += (hostId, cid) => OpenContainerShellRequested?.Invoke(hostId, cid);
+        HostInfoSidebar.CollapseRequested += () => { _sidebarUserVisible = false; UpdateAdaptiveSidebarLayout(); };
+
+        RenderTabs();
+        SyncHostSidebarAndStatus();
+        SizeChanged += (_, _) => { UpdateAdaptiveSidebarLayout(); FitBridges(); };
     }
 
     public void Attach(DaemonClient client) => _client = client;
 
-    public void SetHeadlessFallbackMode(bool headless)
-    {
-        _headlessFallback = headless;
-        UpdateSurfaceVisibility();
-    }
+    public void SetHeadlessFallbackMode(bool headless) { _headlessFallback = headless; UpdateSurfaceVisibility(); }
 
     public void SetDrawerMode(bool isDockedDrawer)
     {
+        _isDockedDrawer = isDockedDrawer;
         BtnExpandFull.Visibility = isDockedDrawer ? Visibility.Visible : Visibility.Collapsed;
         BtnCollapseDrawer.Visibility = isDockedDrawer ? Visibility.Visible : Visibility.Collapsed;
-        if (_webViewReady)
-            Dispatcher.BeginInvoke(() => PostToXterm(TerminalBridge.BuildFitMessage()));
+        // In docked/narrow split mode, collapse secondary toolbar buttons into the clean '⋯' overflow menu to prevent clipping.
+        var fullOnlyVis = isDockedDrawer ? Visibility.Collapsed : Visibility.Visible;
+        BtnToggleSidebar.Visibility = fullOnlyVis;
+        BtnSplitPane.Visibility = fullOnlyVis;
+        BtnSftpDrawer.Visibility = fullOnlyVis;
+        BtnCtrlC.Visibility = fullOnlyVis;
+        BtnClearTerm.Visibility = fullOnlyVis;
+        BtnToggleQuickBar.Visibility = fullOnlyVis;
+        BtnLaunchWt.Visibility = fullOnlyVis;
+        BtnTermOverflow.Visibility = isDockedDrawer ? Visibility.Visible : Visibility.Collapsed;
+        UpdateAdaptiveSidebarLayout();
+        Dispatcher.BeginInvoke(FitBridges);
+    }
+
+    private void OnTermOverflowClick(object sender, RoutedEventArgs e)
+    {
+        if (BtnTermOverflow.ContextMenu is not null)
+        {
+            BtnTermOverflow.ContextMenu.PlacementTarget = BtnTermOverflow;
+            BtnTermOverflow.ContextMenu.IsOpen = true;
+        }
+    }
+
+    public void UpdateHostTelemetry(
+        IReadOnlyDictionary<string, HostItem> hosts,
+        IReadOnlyDictionary<string, HostSnapshot> snapshots,
+        IReadOnlyList<PortForwardRuleStatusModel>? forwards = null)
+    {
+        _hostsById = hosts ?? new Dictionary<string, HostItem>();
+        _snapshotsById = snapshots ?? new Dictionary<string, HostSnapshot>();
+        _forwards = forwards;
+        SyncHostSidebarAndStatus();
+    }
+
+    public void SetSftpDrawerContent(UIElement? content)
+    {
+        SftpDrawerHost.Content = content;
+        TxtSftpEmptyHint.Visibility = content is null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public List<SidebarTerminalEntry> GetSidebarEntries()
         => _tabs.Select(t => new SidebarTerminalEntry(t.Id, t.Title, t.HostId)).ToList();
 
-    public bool SelectSession(string sessionId)
-    {
-        var tab = _tabs.FirstOrDefault(t => t.Id == sessionId);
-        if (tab is null) return false;
-        _activeTabId = tab.Id;
-        RenderTabs();
-        SyncActiveTabOutput();
-        return true;
-    }
+    public bool SelectSession(string sessionId) => ActivateTab(_tabs.FirstOrDefault(t => t.Id == sessionId));
 
-    public bool SelectSessionForHost(string hostId)
-    {
-        var tab = _tabs.FirstOrDefault(t => t.HostId == hostId);
-        if (tab is null) return false;
-        _activeTabId = tab.Id;
-        RenderTabs();
-        SyncActiveTabOutput();
-        return true;
-    }
+    public bool SelectSessionForHost(string hostId) => ActivateTab(_tabs.FirstOrDefault(t => t.HostId == hostId));
 
     public void CloseSession(string sessionId) => CloseTab(sessionId);
+
+    private bool ActivateTab(TabEntry? tab)
+    {
+        if (tab is null) return false;
+        _activeTabId = tab.Id;
+        RenderTabs();
+        SyncActiveTabOutput();
+        SyncHostSidebarAndStatus();
+        return true;
+    }
 
     public void ApplyTerminalAppearance(string themeId, double fontSize)
     {
         _terminalThemeId = string.IsNullOrWhiteSpace(themeId) ? "obsidian" : themeId;
         _terminalFontSize = Math.Clamp(fontSize, 10, 22);
         var palette = TerminalPalettes.Resolve(_terminalThemeId, ThemeManager.Current);
-        TerminalSurface.Background = new SolidColorBrush(palette.Background);
-        OutputBox.Foreground = new SolidColorBrush(palette.Foreground);
-        OutputBox.FontSize = _terminalFontSize;
+        var bg = new SolidColorBrush(palette.Background);
+        var fg = new SolidColorBrush(palette.Foreground);
 
-        if (_webView is not null)
-            _webView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(palette.Background.R, palette.Background.G, palette.Background.B);
-        if (_webViewReady)
-            PostToXterm(TerminalBridge.BuildThemeMessage(palette, _terminalFontSize));
+        TerminalSurface.Background = bg;
+        SplitPaneHost.Background = bg;
+        OutputBox.Foreground = fg;
+        OutputBox.FontSize = _terminalFontSize;
+        SplitOutputBox.Foreground = fg;
+        SplitOutputBox.FontSize = _terminalFontSize;
+
+        _primaryBridge.ApplyTheme(palette, _terminalFontSize);
+        _splitBridge?.ApplyTheme(palette, _terminalFontSize);
     }
 
-    public void SetHost(HostItem? host) => _host = host;
+    public void SetHost(HostItem? host) { _host = host; SyncHostSidebarAndStatus(); }
 
     public void LoadQaFixture(HostItem host, string themeId)
     {
@@ -148,132 +236,9 @@ public partial class TerminalView : UserControl
         t2.PlainBuffer.Append("root@gomami-jp:/srv/gateway# █");
         _tabs.Add(t1);
         _tabs.Add(t2);
-        _activeTabId = t1.Id;
-        RenderTabs();
-        SyncActiveTabOutput();
+        ActivateTab(t1);
+        UpdateAdaptiveSidebarLayout();
         SessionsListChanged?.Invoke();
-    }
-
-    private async Task EnsureWebViewInitializedAsync()
-    {
-        if (_headlessFallback || _webViewFailed || _webViewInitStarted)
-            return;
-
-        string assetsDir = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "Terminal");
-        if (!File.Exists(System.IO.Path.Combine(assetsDir, "terminal.html")))
-        {
-            _webViewFailed = true;
-            UpdateSurfaceVisibility();
-            return;
-        }
-
-        _webViewInitStarted = true;
-        try
-        {
-            var palette = TerminalPalettes.Resolve(_terminalThemeId, ThemeManager.Current);
-            var wv = new WebView2
-            {
-                DefaultBackgroundColor = System.Drawing.Color.FromArgb(palette.Background.R, palette.Background.G, palette.Background.B)
-            };
-            _webView = wv;
-            WebViewHost.Children.Clear();
-            WebViewHost.Children.Add(wv);
-            WebViewHost.Visibility = Visibility.Visible;
-
-            string userDataDir = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Portico", "webview2");
-            Directory.CreateDirectory(userDataDir);
-
-            var env = await CoreWebView2Environment.CreateAsync(null, userDataDir);
-            await wv.EnsureCoreWebView2Async(env);
-
-            wv.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-            wv.CoreWebView2.Settings.AreDevToolsEnabled = false;
-            wv.CoreWebView2.Settings.IsStatusBarEnabled = false;
-            wv.CoreWebView2.Settings.IsZoomControlEnabled = false;
-
-            wv.CoreWebView2.SetVirtualHostNameToFolderMapping(
-                "portico.local",
-                assetsDir,
-                CoreWebView2HostResourceAccessKind.Allow);
-
-            wv.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
-            wv.CoreWebView2.Navigate("https://portico.local/terminal.html");
-        }
-        catch
-        {
-            _webViewFailed = true;
-            _webViewReady = false;
-            UpdateSurfaceVisibility();
-        }
-    }
-
-    private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
-    {
-        try
-        {
-            var msg = JsonNode.Parse(e.WebMessageAsJson);
-            string? type = msg?["type"]?.GetValue<string>();
-            if (string.IsNullOrEmpty(type)) return;
-
-            switch (type)
-            {
-                case "ready":
-                    _webViewReady = true;
-                    _termCols = (short)Math.Clamp(msg?["cols"]?.GetValue<int>() ?? 120, 20, 400);
-                    _termRows = (short)Math.Clamp(msg?["rows"]?.GetValue<int>() ?? 32, 6, 150);
-                    ApplyTerminalAppearance(_terminalThemeId, _terminalFontSize);
-                    UpdateSurfaceVisibility();
-                    SyncActiveTabOutput();
-                    ResizeActivePty(_termCols, _termRows);
-                    PostToXterm(TerminalBridge.BuildFocusMessage());
-                    break;
-
-                case "input":
-                    string? data = msg?["data"]?.GetValue<string>();
-                    if (!string.IsNullOrEmpty(data))
-                    {
-                        var active = _tabs.FirstOrDefault(t => t.Id == _activeTabId);
-                        active?.Pty?.SendInput(data);
-                    }
-                    break;
-
-                case "resize":
-                    _termCols = (short)Math.Clamp(msg?["cols"]?.GetValue<int>() ?? _termCols, 20, 400);
-                    _termRows = (short)Math.Clamp(msg?["rows"]?.GetValue<int>() ?? _termRows, 6, 150);
-                    ResizeActivePty(_termCols, _termRows);
-                    break;
-            }
-        }
-        catch { }
-    }
-
-    private void ResizeActivePty(short cols, short rows)
-    {
-        var active = _tabs.FirstOrDefault(t => t.Id == _activeTabId);
-        active?.Pty?.Resize(cols, rows);
-    }
-
-    private void PostToXterm(string jsonMessage)
-    {
-        if (_webViewReady && _webView?.CoreWebView2 is not null)
-        {
-            try { _webView.CoreWebView2.PostWebMessageAsJson(jsonMessage); }
-            catch { }
-        }
-    }
-
-    private void UpdateSurfaceVisibility()
-    {
-        bool useWebView = !_headlessFallback && !_webViewFailed && _webViewReady && _tabs.Count > 0;
-        WebViewHost.Visibility = useWebView ? Visibility.Visible : Visibility.Collapsed;
-        FallbackSurface.Visibility = useWebView ? Visibility.Collapsed : Visibility.Visible;
-
-        bool hasRunningPty = _tabs.Any(t => t.Id == _activeTabId && t.Pty is { IsRunning: true });
-        bool hideQuickBar = useWebView && hasRunningPty && !_quickBarPinned;
-        QuickExecStrip.Visibility = hideQuickBar ? Visibility.Collapsed : Visibility.Visible;
-        TxtModeBadge.Text = useWebView ? "VT100" : (_tabs.Count > 0 ? "CONPTY" : "QUICK EXEC");
     }
 
     public async Task<string?> StartEmbeddedSessionAsync(
@@ -288,87 +253,29 @@ public partial class TerminalView : UserControl
         BtnNewConPty.IsEnabled = false;
         try
         {
-            _ = EnsureWebViewInitializedAsync();
+            if (!_headlessFallback)
+                _ = _primaryBridge.EnsureInitializedAsync(WebViewHost, TerminalPalettes.Resolve(_terminalThemeId, ThemeManager.Current));
 
-            var payload = new Dictionary<string, object?> { ["host"] = host.Id };
-            if (!string.IsNullOrWhiteSpace(workingDir))
-                payload["working_dir"] = workingDir;
-            if (!string.IsNullOrWhiteSpace(remoteCommand))
-                payload["remote_command"] = remoteCommand;
-
-            var plan = await _client.CallAsync<ConnectPlan>("host.connect_plan", payload, TimeSpan.FromSeconds(20));
-            string porticoBin = ResolvePorticoCliPath();
-
+            var plan = await FetchConnectPlanAsync(host.Id, workingDir, remoteCommand);
             var pty = new ConPtySession(host.Id, host.Name, $"{plan.Endpoint.Label} {plan.Endpoint.RttMs}ms");
             var entry = new TabEntry
             {
                 Id = pty.SessionId,
                 Title = string.IsNullOrWhiteSpace(customTitle) ? $"{host.Name} · {plan.Endpoint.Label}" : customTitle,
                 HostId = host.Id,
-                Pty = pty
+                WorkingDir = workingDir,
+                RemoteCommand = remoteCommand,
+                Pty = pty,
+                LastConnectPlan = plan
             };
 
-            string banner = $"\x1b[90m[Portico ConPTY] 正在连接 {plan.HostName} ({plan.Endpoint.Address}:{plan.Endpoint.Port}, {plan.Endpoint.RttMs}ms)…\x1b[0m\r\n";
-            byte[] bannerBytes = Encoding.UTF8.GetBytes(banner);
-            TerminalBridge.AppendBoundedBytes(entry.RawBuffer, bannerBytes);
-            entry.PlainBuffer.Append(DisplayFormatters.StripAnsi(banner));
-
-            pty.RawOutputReceived += rawBytes =>
-            {
-                string clean = DisplayFormatters.StripAnsi(Encoding.UTF8.GetString(rawBytes));
-                Dispatcher.Invoke(() =>
-                {
-                    TerminalBridge.AppendBoundedBytes(entry.RawBuffer, rawBytes);
-                    entry.PlainBuffer.Append(clean);
-                    if (entry.PlainBuffer.Length > 120_000)
-                        entry.PlainBuffer.Remove(0, entry.PlainBuffer.Length - 80_000);
-
-                    if (_activeTabId == entry.Id)
-                    {
-                        if (_webViewReady)
-                        {
-                            PostToXterm(TerminalBridge.BuildWriteMessage(rawBytes));
-                        }
-                        else
-                        {
-                            OutputBox.AppendText(clean);
-                            OutputBox.ScrollToEnd();
-                        }
-                    }
-                });
-            };
-            pty.Exited += code =>
-            {
-                Dispatcher.Invoke(() =>
-                {
-                    string msg = $"\r\n\x1b[33m[会话已退出，exit code {code}]\x1b[0m\r\n";
-                    byte[] msgBytes = Encoding.UTF8.GetBytes(msg);
-                    TerminalBridge.AppendBoundedBytes(entry.RawBuffer, msgBytes);
-                    entry.PlainBuffer.Append(DisplayFormatters.StripAnsi(msg));
-                    if (_activeTabId == entry.Id)
-                    {
-                        if (_webViewReady)
-                            PostToXterm(TerminalBridge.BuildWriteMessage(msgBytes));
-                        else
-                        {
-                            OutputBox.AppendText(DisplayFormatters.StripAnsi(msg));
-                            OutputBox.ScrollToEnd();
-                        }
-                    }
-                    UpdateSurfaceVisibility();
-                });
-            };
-
-            pty.StartSsh(plan, porticoBin, _client.DataDir, _client.PipeEndpoint, _termCols, _termRows);
+            StartTabPty(entry, pty, plan);
             _tabs.Add(entry);
-            _activeTabId = entry.Id;
-            RenderTabs();
-            SyncActiveTabOutput();
+            ActivateTab(entry);
             SessionsListChanged?.Invoke();
-            if (_webViewReady)
-                PostToXterm(TerminalBridge.BuildFocusMessage());
-            else
-                CmdBox.Focus();
+
+            if (_primaryBridge.IsReady) _primaryBridge.Focus();
+            else CmdBox.Focus();
             return entry.Id;
         }
         catch (Exception ex)
@@ -382,42 +289,410 @@ public partial class TerminalView : UserControl
         }
     }
 
+    private Task<ConnectPlan> FetchConnectPlanAsync(string hostId, string? workingDir, string? remoteCommand)
+    {
+        var payload = new Dictionary<string, object?> { ["host"] = hostId };
+        if (!string.IsNullOrWhiteSpace(workingDir)) payload["working_dir"] = workingDir;
+        if (!string.IsNullOrWhiteSpace(remoteCommand)) payload["remote_command"] = remoteCommand;
+        return _client!.CallAsync<ConnectPlan>("host.connect_plan", payload, TimeSpan.FromSeconds(20));
+    }
+
+    private void WirePtyStreams(
+        ConPtySession pty, List<byte> rawBuf, StringBuilder plainBuf,
+        Func<bool> isCurrent, Func<bool> isVisibleOnPrimary,
+        Action<byte[]> writeXterm, Action<string> writeFallback, Action<int> onExited)
+    {
+        pty.RawOutputReceived += rawBytes =>
+        {
+            string clean = DisplayFormatters.StripAnsi(Encoding.UTF8.GetString(rawBytes));
+            Dispatcher.Invoke(() =>
+            {
+                if (!isCurrent()) return;
+                TerminalBridge.AppendBoundedBytes(rawBuf, rawBytes);
+                plainBuf.Append(clean);
+                if (plainBuf.Length > 120_000) plainBuf.Remove(0, plainBuf.Length - 80_000);
+                if (isVisibleOnPrimary()) { writeXterm(rawBytes); writeFallback(clean); }
+            });
+        };
+        pty.Exited += code => Dispatcher.Invoke(() => { if (isCurrent()) onExited(code); });
+    }
+
+    private void StartTabPty(TabEntry entry, ConPtySession pty, ConnectPlan plan)
+    {
+        string banner = $"\x1b[90m[Portico ConPTY] 正在连接 {plan.HostName} ({plan.Endpoint.Address}:{plan.Endpoint.Port}, {plan.Endpoint.RttMs}ms)…\x1b[0m\r\n";
+        TerminalBridge.AppendBoundedBytes(entry.RawBuffer, Encoding.UTF8.GetBytes(banner));
+        entry.PlainBuffer.Append(DisplayFormatters.StripAnsi(banner));
+
+        WirePtyStreams(
+            pty, entry.RawBuffer, entry.PlainBuffer,
+            isCurrent: () => ReferenceEquals(entry.Pty, pty) && _tabs.Contains(entry),
+            isVisibleOnPrimary: () => _activeTabId == entry.Id,
+            writeXterm: b => { if (_primaryBridge.IsReady) _primaryBridge.Write(b); },
+            writeFallback: s => { if (!_primaryBridge.IsReady) { OutputBox.AppendText(s); OutputBox.ScrollToEnd(); } },
+            onExited: code =>
+            {
+                entry.IsDisconnected = true;
+                entry.ExitCode = code;
+                string msg = $"\r\n\x1b[33m[会话已退出，exit code {code}]\x1b[0m\r\n";
+                byte[] msgBytes = Encoding.UTF8.GetBytes(msg);
+                TerminalBridge.AppendBoundedBytes(entry.RawBuffer, msgBytes);
+                entry.PlainBuffer.Append(DisplayFormatters.StripAnsi(msg));
+                if (_activeTabId == entry.Id)
+                {
+                    if (_primaryBridge.IsReady) _primaryBridge.Write(msgBytes);
+                    else { OutputBox.AppendText(DisplayFormatters.StripAnsi(msg)); OutputBox.ScrollToEnd(); }
+                }
+                RenderTabs();
+                UpdateStatusBar();
+            });
+
+        pty.StartSsh(plan, TerminalBridge.ResolvePorticoCliPath(), _client!.DataDir, _client.PipeEndpoint, _termCols, _termRows);
+    }
+
+    private async Task ReconnectActiveTabAsync()
+    {
+        var entry = ActiveTab;
+        if (entry is null || _client is null) return;
+        BtnReconnectTab.IsEnabled = false;
+        try
+        {
+            ConnectPlan? plan;
+            try { plan = await FetchConnectPlanAsync(entry.HostId, entry.WorkingDir, entry.RemoteCommand); }
+            catch { plan = entry.LastConnectPlan; }
+            if (plan is null) { ToastRequested?.Invoke("无法获取重新连接方案"); return; }
+
+            var oldPty = entry.Pty;
+            var newPty = new ConPtySession(entry.HostId, plan.HostName, $"{plan.Endpoint.Label} {plan.Endpoint.RttMs}ms");
+            entry.Pty = newPty;
+            entry.LastConnectPlan = plan;
+            entry.IsDisconnected = false;
+            entry.ExitCode = null;
+            try { oldPty?.Dispose(); } catch { }
+
+            StartTabPty(entry, newPty, plan);
+            ActivateTab(entry);
+            SessionsListChanged?.Invoke();
+            if (_primaryBridge.IsReady) _primaryBridge.Focus();
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"重新连接失败: {ex.Message}"); }
+        finally { BtnReconnectTab.IsEnabled = true; }
+    }
+
     public async Task LaunchExternalTerminalAsync(string? workingDir = null, string? remoteCommand = null)
     {
-        if (_client is null || _host is null) return;
+        var host = ResolveActiveHost();
+        if (_client is null || host is null) return;
         try
         {
             string termPref = string.IsNullOrWhiteSpace(ExternalTerminalPreference) || ExternalTerminalPreference == "auto"
-                ? "windows_terminal"
-                : ExternalTerminalPreference;
-            var payload = new Dictionary<string, object?>
-            {
-                ["host"] = _host.Id,
-                ["terminal"] = termPref
-            };
-            if (!string.IsNullOrWhiteSpace(workingDir))
-                payload["working_dir"] = workingDir;
-            if (!string.IsNullOrWhiteSpace(remoteCommand))
-                payload["remote_command"] = remoteCommand;
+                ? "windows_terminal" : ExternalTerminalPreference;
+            var payload = new Dictionary<string, object?> { ["host"] = host.Id, ["terminal"] = termPref };
+            if (!string.IsNullOrWhiteSpace(workingDir)) payload["working_dir"] = workingDir;
+            if (!string.IsNullOrWhiteSpace(remoteCommand)) payload["remote_command"] = remoteCommand;
 
             JsonNode? res = await _client.CallRawAsync("host.launch_terminal", payload);
             string used = res?["terminal_used"]?.GetValue<string>() ?? "Windows Terminal";
-            ToastRequested?.Invoke($"已在 {used} 打开 {_host.Name}");
+            ToastRequested?.Invoke($"已在 {used} 打开 {host.Name}");
         }
-        catch (Exception ex)
-        {
-            ToastRequested?.Invoke($"拉起外部终端失败: {ex.Message}");
-        }
+        catch (Exception ex) { ToastRequested?.Invoke($"拉起外部终端失败: {ex.Message}"); }
     }
 
     public void DisposeSessions()
     {
-        foreach (var t in _tabs)
-            t.Pty?.Dispose();
+        CloseSplitPane();
+        foreach (var t in _tabs) t.Pty?.Dispose();
         _tabs.Clear();
-        try { _webView?.Dispose(); } catch { }
-        _webView = null;
-        _webViewReady = false;
+        _primaryBridge.Dispose();
+    }
+
+    private HostItem? ResolveActiveHost()
+    {
+        string? hid = ActiveSessionHostId;
+        return !string.IsNullOrEmpty(hid) && _hostsById.TryGetValue(hid, out var found) ? found : _host;
+    }
+
+    private void SyncHostSidebarAndStatus()
+    {
+        var host = ResolveActiveHost();
+        HostSnapshot? snap = host is not null && _snapshotsById.TryGetValue(host.Id, out var s) ? s : null;
+        HostInfoSidebar.SetHostContext(host, snap, _forwards);
+        TxtSftpDrawerHost.Text = host?.Name ?? "";
+        UpdateStatusBar();
+    }
+
+    private void UpdateAdaptiveSidebarLayout()
+    {
+        double width = ActualWidth;
+        bool show = _sidebarUserVisible && !_isDockedDrawer && width > 0;
+        if (show && width >= 900)
+        {
+            LeftSidebarCol.Width = new GridLength(216);
+            TopSidebarRow.Height = new GridLength(0);
+            Grid.SetRow(HostInfoSidebar, 0);
+            Grid.SetRowSpan(HostInfoSidebar, 2);
+            Grid.SetColumn(HostInfoSidebar, 0);
+            HostInfoSidebar.SetCompactHorizontalMode(false);
+            HostInfoSidebar.Visibility = Visibility.Visible;
+        }
+        else if (show && width >= 560)
+        {
+            LeftSidebarCol.Width = new GridLength(0);
+            TopSidebarRow.Height = GridLength.Auto;
+            Grid.SetRow(HostInfoSidebar, 0);
+            Grid.SetRowSpan(HostInfoSidebar, 1);
+            Grid.SetColumn(HostInfoSidebar, 1);
+            HostInfoSidebar.SetCompactHorizontalMode(true);
+            HostInfoSidebar.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            LeftSidebarCol.Width = new GridLength(0);
+            TopSidebarRow.Height = new GridLength(0);
+            HostInfoSidebar.Visibility = Visibility.Collapsed;
+        }
+        BtnToggleSidebar.Foreground = HostInfoSidebar.Visibility == Visibility.Visible ? ChromeActiveFg : ChromeMutedFg;
+        Dispatcher.BeginInvoke(FitBridges);
+    }
+
+    private void UpdateStatusBar()
+    {
+        var host = ResolveActiveHost();
+        var tab = ActiveTab;
+        HostSnapshot? snap = host is not null && _snapshotsById.TryGetValue(host.Id, out var s) ? s : null;
+
+        bool disconnected = tab is { IsDisconnected: true };
+        bool running = tab?.Pty is { IsRunning: true };
+        DotStatusConnection.SetResourceReference(Shape.FillProperty,
+            disconnected ? "ActionAmberBrush" : (running || snap is { Reachable: true } ? "StatusOnlineBrush" : "TextTertiaryBrush"));
+
+        var ep = snap?.ActiveEndpoint ?? tab?.LastConnectPlan?.Endpoint;
+        TxtStatusEndpoint.Text = host is null ? "未连接"
+            : ep is not null ? $"{host.Username}@{ep.Address}:{ep.Port} · {ep.RttMs}ms"
+            : host.Endpoints.FirstOrDefault() is { } first ? $"{host.Username}@{first.Address}:{first.Port}"
+            : host.Name;
+        TxtStatusDims.Text = $"{_termCols} × {_termRows}";
+        BadgeSplitActive.Visibility = _splitOpen ? Visibility.Visible : Visibility.Collapsed;
+
+        string activeTier = host?.EffectiveTier ?? HostTierHelper.Dev;
+        UpdateStatusTierButton(BtnStatusTierDev, HostTierHelper.Dev, activeTier, "BadgeSuccessBgBrush", "BadgeSuccessFgBrush");
+        UpdateStatusTierButton(BtnStatusTierStg, HostTierHelper.Staging, activeTier, "LatencyPillBgBrush", "GpuAccentBrush");
+        UpdateStatusTierButton(BtnStatusTierProd, HostTierHelper.Prod, activeTier == HostTierHelper.Hardware ? HostTierHelper.Prod : activeTier, "BadgeWarnBgBrush", "BadgeWarnFgBrush");
+        UpdateStatusTierButton(BtnStatusTierRo, HostTierHelper.ReadOnly, activeTier, "BadgeDangerBgBrush", "BadgeDangerFgBrush");
+    }
+
+    private static void UpdateStatusTierButton(UiButton btn, string tier, string activeTier, string bgKey, string fgKey)
+    {
+        bool selected = string.Equals(tier, activeTier, StringComparison.OrdinalIgnoreCase);
+        btn.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+        btn.ToolTip = $"{HostTierHelper.DisplayName(tier)} · {HostTierHelper.PresetSubtitle(tier)}";
+        if (selected)
+        {
+            btn.SetResourceReference(Control.BackgroundProperty, bgKey);
+            btn.SetResourceReference(Control.ForegroundProperty, fgKey);
+        }
+        else
+        {
+            btn.Background = Brushes.Transparent;
+            btn.Foreground = ChromeMutedFg;
+        }
+    }
+
+    private void UpdateDisconnectBanner()
+    {
+        var tab = ActiveTab;
+        if (tab is { IsDisconnected: true })
+        {
+            TxtDisconnectMessage.Text = $"会话已断开 (退出码 {tab.ExitCode ?? 0})";
+            DisconnectBanner.Visibility = Visibility.Visible;
+        }
+        else DisconnectBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void OpenSearchBar()
+    {
+        _searchBarOpen = true;
+        SearchBarBorder.Visibility = Visibility.Visible;
+        BtnToggleSearch.Foreground = ChromeActiveFg;
+        Dispatcher.BeginInvoke(() => { SearchBox.Focus(); SearchBox.SelectAll(); });
+    }
+
+    private void CloseSearchBar()
+    {
+        _searchBarOpen = false;
+        SearchBarBorder.Visibility = Visibility.Collapsed;
+        TxtSearchMatches.Text = "";
+        _fallbackSearchIndex = -1;
+        BtnToggleSearch.Foreground = ChromeMutedFg;
+        if (_primaryBridge.IsReady) { _primaryBridge.ClearSearch(); _primaryBridge.Focus(); }
+        else OutputBox.Select(OutputBox.Text.Length, 0);
+    }
+
+    private void ExecuteSearch(bool backward)
+    {
+        string query = SearchBox.Text ?? "";
+        if (string.IsNullOrEmpty(query))
+        {
+            TxtSearchMatches.Text = "";
+            _fallbackSearchIndex = -1;
+            if (_primaryBridge.IsReady) _primaryBridge.ClearSearch();
+            return;
+        }
+        if (_primaryBridge.IsReady) { _primaryBridge.Search(query, backward: backward, caseSensitive: false); return; }
+
+        var hits = TerminalBridge.FindPlainTextMatches(OutputBox.Text, query);
+        if (hits.Count == 0) { _fallbackSearchIndex = -1; UpdateSearchCounter(0, 0); return; }
+        _fallbackSearchIndex = (_fallbackSearchIndex < 0 || _fallbackSearchIndex >= hits.Count)
+            ? (backward ? hits.Count - 1 : 0)
+            : (backward ? (_fallbackSearchIndex - 1 + hits.Count) % hits.Count : (_fallbackSearchIndex + 1) % hits.Count);
+
+        int pos = hits[_fallbackSearchIndex];
+        OutputBox.Select(pos, query.Length);
+        int lineIdx = OutputBox.GetLineIndexFromCharacterIndex(pos);
+        if (lineIdx >= 0) OutputBox.ScrollToLine(lineIdx);
+        UpdateSearchCounter(_fallbackSearchIndex + 1, hits.Count);
+    }
+
+    private void UpdateSearchCounter(int matchIndex, int totalMatches)
+    {
+        if (!_searchBarOpen || string.IsNullOrEmpty(SearchBox.Text)) { TxtSearchMatches.Text = ""; return; }
+        TxtSearchMatches.Text = totalMatches <= 0 ? "无结果" : $"{Math.Clamp(matchIndex, 1, totalMatches)}/{totalMatches}";
+        TxtSearchMatches.SetResourceReference(TextBlock.ForegroundProperty, totalMatches <= 0 ? "BadgeWarnFgBrush" : "TextSecondaryBrush");
+    }
+
+    private async Task ToggleSplitPaneAsync()
+    {
+        if (_splitOpen) { CloseSplitPane(); return; }
+        var host = ResolveActiveHost();
+        if (host is null) { ToastRequested?.Invoke("请先选择一个主机后再开启分屏"); return; }
+
+        _splitOpen = true;
+        SplitSplitterCol.Width = new GridLength(4);
+        SplitPaneCol.Width = new GridLength(1, GridUnitType.Star);
+        SplitPaneSplitter.Visibility = Visibility.Visible;
+        SplitPaneHost.Visibility = Visibility.Visible;
+        BtnSplitPane.Foreground = ChromeActiveFg;
+        UpdateStatusBar();
+
+        _splitRawBuffer.Clear();
+        _splitPlainBuffer.Clear();
+        SplitOutputBox.Text = $"[分屏终端] 正在连接 {host.Name}…\r\n";
+
+        var bridge = new TerminalBridge();
+        _splitBridge = bridge;
+        bridge.Ready += (cols, rows) => Dispatcher.Invoke(() =>
+        {
+            bridge.ApplyTheme(TerminalPalettes.Resolve(_terminalThemeId, ThemeManager.Current), _terminalFontSize);
+            SplitWebViewHost.Visibility = Visibility.Visible;
+            SplitFallbackSurface.Visibility = Visibility.Collapsed;
+            if (_splitRawBuffer.Count > 0) bridge.ResetAndWrite(_splitRawBuffer.ToArray());
+            _splitPty?.Resize(cols, rows);
+            bridge.Focus();
+        });
+        bridge.InputReceived += data => _splitPty?.SendInput(data);
+        bridge.Resized += (cols, rows) => _splitPty?.Resize(cols, rows);
+        bridge.OpenSearchRequested += () => Dispatcher.Invoke(OpenSearchBar);
+        bridge.InitFailed += () => Dispatcher.Invoke(() => { SplitWebViewHost.Visibility = Visibility.Collapsed; SplitFallbackSurface.Visibility = Visibility.Visible; });
+
+        if (!_headlessFallback)
+            _ = bridge.EnsureInitializedAsync(SplitWebViewHost, TerminalPalettes.Resolve(_terminalThemeId, ThemeManager.Current));
+        else
+        {
+            SplitWebViewHost.Visibility = Visibility.Collapsed;
+            SplitFallbackSurface.Visibility = Visibility.Visible;
+        }
+
+        try
+        {
+            ConnectPlan? plan = SplitConnectPlanRequested is not null ? await SplitConnectPlanRequested.Invoke(host.Id) : null;
+            if (plan is null && _client is not null)
+            {
+                try { plan = await FetchConnectPlanAsync(host.Id, ActiveTab?.WorkingDir ?? host.Profile.WorkDir, null); }
+                catch { plan = ActiveTab?.LastConnectPlan; }
+            }
+            plan ??= ActiveTab?.LastConnectPlan;
+
+            if (plan is not null && _client is not null && !_headlessFallback)
+            {
+                var pty = new ConPtySession(host.Id, host.Name, $"Split · {plan.Endpoint.Label}");
+                _splitPty = pty;
+                string banner = $"\x1b[90m[Portico Split ConPTY] 正在连接 {plan.HostName} ({plan.Endpoint.Address}:{plan.Endpoint.Port}, {plan.Endpoint.RttMs}ms)…\x1b[0m\r\n";
+                TerminalBridge.AppendBoundedBytes(_splitRawBuffer, Encoding.UTF8.GetBytes(banner));
+                _splitPlainBuffer.Append(DisplayFormatters.StripAnsi(banner));
+
+                WirePtyStreams(
+                    pty, _splitRawBuffer, _splitPlainBuffer,
+                    isCurrent: () => ReferenceEquals(_splitPty, pty),
+                    isVisibleOnPrimary: () => true,
+                    writeXterm: b => { if (_splitBridge is { IsReady: true }) _splitBridge.Write(b); },
+                    writeFallback: s => { if (_splitBridge is not { IsReady: true }) { SplitOutputBox.AppendText(s); SplitOutputBox.ScrollToEnd(); } },
+                    onExited: code =>
+                    {
+                        string msg = $"\r\n\x1b[33m[分屏会话已退出，exit code {code}]\x1b[0m\r\n";
+                        byte[] msgBytes = Encoding.UTF8.GetBytes(msg);
+                        TerminalBridge.AppendBoundedBytes(_splitRawBuffer, msgBytes);
+                        if (_splitBridge is { IsReady: true }) _splitBridge.Write(msgBytes);
+                        else { SplitOutputBox.AppendText(DisplayFormatters.StripAnsi(msg)); SplitOutputBox.ScrollToEnd(); }
+                    });
+
+                pty.StartSsh(plan, TerminalBridge.ResolvePorticoCliPath(), _client.DataDir, _client.PipeEndpoint, bridge.Cols, bridge.Rows);
+                if (bridge.IsReady) bridge.ResetAndWrite(_splitRawBuffer.ToArray());
+            }
+            else SplitOutputBox.Text = $"[分屏终端 · {host.Name}]\r\n独立分屏已就绪。\r\n";
+        }
+        catch (Exception ex) { ToastRequested?.Invoke($"分屏启动失败: {ex.Message}"); }
+
+        _ = Dispatcher.BeginInvoke(FitBridges);
+    }
+
+    private void CloseSplitPane()
+    {
+        _splitOpen = false;
+        try { _splitPty?.Dispose(); } catch { }
+        _splitPty = null;
+        try { _splitBridge?.Dispose(); } catch { }
+        _splitBridge = null;
+        _splitRawBuffer.Clear();
+        _splitPlainBuffer.Clear();
+
+        SplitWebViewHost.Children.Clear();
+        SplitWebViewHost.Visibility = Visibility.Collapsed;
+        SplitFallbackSurface.Visibility = Visibility.Collapsed;
+        SplitPaneHost.Visibility = Visibility.Collapsed;
+        SplitPaneSplitter.Visibility = Visibility.Collapsed;
+        SplitSplitterCol.Width = new GridLength(0);
+        SplitPaneCol.Width = new GridLength(0);
+        BtnSplitPane.Foreground = ChromeMutedFg;
+        UpdateStatusBar();
+        Dispatcher.BeginInvoke(FitBridges);
+    }
+
+    private void SetSftpDrawerOpen(bool open)
+    {
+        _sftpDrawerOpen = open;
+        SftpDrawerPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        if (open)
+            Controls.ViewTransitionHelper.AnimateDrawerSlideIn(SftpDrawerPanel, 18, 185);
+        SftpDrawerCol.Width = open ? new GridLength(440) : new GridLength(0);
+        BtnSftpDrawer.Foreground = open ? ChromeActiveFg : ChromeMutedFg;
+        TxtSftpDrawerHost.Text = ResolveActiveHost()?.Name ?? "";
+        SftpDrawerToggled?.Invoke(ActiveSessionHostId ?? _host?.Id ?? "", open);
+        Dispatcher.BeginInvoke(FitBridges);
+    }
+
+    private void FitBridges()
+    {
+        if (_primaryBridge.IsReady) _primaryBridge.Fit();
+        if (_splitOpen && _splitBridge is { IsReady: true }) _splitBridge.Fit();
+    }
+
+    private void UpdateSurfaceVisibility()
+    {
+        bool useWebView = !_headlessFallback && !_primaryBridge.IsFailed && _primaryBridge.IsReady && _tabs.Count > 0;
+        WebViewHost.Visibility = useWebView ? Visibility.Visible : Visibility.Collapsed;
+        FallbackSurface.Visibility = useWebView ? Visibility.Collapsed : Visibility.Visible;
+        bool hideQuickBar = useWebView && ActiveTab?.Pty is { IsRunning: true } && !_quickBarPinned;
+        QuickExecStrip.Visibility = hideQuickBar ? Visibility.Collapsed : Visibility.Visible;
+        TxtModeBadge.Text = useWebView ? "VT100" : (_tabs.Count > 0 ? "CONPTY" : "QUICK EXEC");
     }
 
     private void RenderTabs()
@@ -428,137 +703,97 @@ public partial class TerminalView : UserControl
             SessionTabsPanel.Children.Add(new TextBlock
             {
                 Text = _host is null ? "暂无活跃终端" : $"{_host.Name} · Quick Exec 就绪",
-                FontSize = 11.5,
-                Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
-                VerticalAlignment = VerticalAlignment.Center
+                FontSize = 11.5, Foreground = ChromeMutedFg, VerticalAlignment = VerticalAlignment.Center
             });
             UpdateSurfaceVisibility();
+            UpdateDisconnectBanner();
             return;
         }
-
-        var activeBg = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255));
-        var hoverBg = new SolidColorBrush(Color.FromArgb(16, 255, 255, 255));
 
         foreach (var tab in _tabs)
         {
             bool active = tab.Id == _activeTabId;
             var pill = new Border
             {
-                CornerRadius = new CornerRadius(5),
-                Padding = new Thickness(9, 4, 5, 4),
-                Margin = new Thickness(0, 0, 4, 0),
-                Cursor = Cursors.Hand,
-                Background = active ? activeBg : Brushes.Transparent
+                CornerRadius = new CornerRadius(5), Padding = new Thickness(9, 4, 5, 4), Margin = new Thickness(0, 0, 4, 0),
+                Cursor = Cursors.Hand, Background = active ? TabActiveBg : Brushes.Transparent
             };
-            pill.MouseEnter += (_, _) => { if (!active) pill.Background = hoverBg; };
+            pill.MouseEnter += (_, _) => { if (!active) pill.Background = TabHoverBg; };
             pill.MouseLeave += (_, _) => { if (!active) pill.Background = Brushes.Transparent; };
 
             var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var dot = new Ellipse
-            {
-                Width = 5.5,
-                Height = 5.5,
-                Margin = new Thickness(0, 0, 6, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            if (tab.Pty is { IsRunning: false })
-                dot.Fill = new SolidColorBrush(Color.FromRgb(148, 163, 184));
-            else
-                dot.SetResourceReference(Shape.FillProperty, "StatusOnlineBrush");
+            var dot = new Ellipse { Width = 5.5, Height = 5.5, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            if (tab.IsDisconnected) dot.SetResourceReference(Shape.FillProperty, "ActionAmberBrush");
+            else if (tab.Pty is { IsRunning: false }) dot.Fill = ChromeMutedFg;
+            else dot.SetResourceReference(Shape.FillProperty, "StatusOnlineBrush");
             sp.Children.Add(dot);
 
             sp.Children.Add(new TextBlock
             {
-                Text = tab.Title,
-                FontSize = 11.5,
-                FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = new SolidColorBrush(active ? Color.FromRgb(241, 245, 249) : Color.FromRgb(148, 163, 184)),
-                VerticalAlignment = VerticalAlignment.Center
+                Text = tab.Title, FontSize = 11.5, FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = active ? ChromeActiveFg : ChromeMutedFg, VerticalAlignment = VerticalAlignment.Center
             });
 
             var closeBtn = new Border
             {
-                Width = 18,
-                Height = 18,
-                CornerRadius = new CornerRadius(4),
-                Margin = new Thickness(6, 0, 0, 0),
-                Background = Brushes.Transparent,
-                Cursor = Cursors.Hand,
-                ToolTip = "关闭会话",
-                Child = new SymbolIcon(SymbolRegular.Dismiss12)
-                {
-                    FontSize = 10,
-                    Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                }
+                Width = 18, Height = 18, CornerRadius = new CornerRadius(4), Margin = new Thickness(6, 0, 0, 0),
+                Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = "关闭会话",
+                Child = new SymbolIcon(SymbolRegular.Dismiss12) { FontSize = 10, Foreground = ChromeMutedFg, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
             };
-            closeBtn.MouseEnter += (_, _) => closeBtn.Background = hoverBg;
+            closeBtn.MouseEnter += (_, _) => closeBtn.Background = TabHoverBg;
             closeBtn.MouseLeave += (_, _) => closeBtn.Background = Brushes.Transparent;
-            closeBtn.MouseLeftButtonDown += (_, ev) =>
-            {
-                ev.Handled = true;
-                CloseTab(tab.Id);
-            };
+            closeBtn.MouseLeftButtonDown += (_, ev) => { ev.Handled = true; CloseTab(tab.Id); };
             sp.Children.Add(closeBtn);
             pill.Child = sp;
-            pill.MouseLeftButtonDown += (_, _) =>
-            {
-                _activeTabId = tab.Id;
-                RenderTabs();
-                SyncActiveTabOutput();
-                SessionsListChanged?.Invoke();
-            };
+            pill.MouseLeftButtonDown += (_, _) => { ActivateTab(tab); SessionsListChanged?.Invoke(); };
             SessionTabsPanel.Children.Add(pill);
         }
         UpdateSurfaceVisibility();
+        UpdateDisconnectBanner();
     }
 
     private void CloseTab(string tabId)
     {
         var tab = _tabs.FirstOrDefault(t => t.Id == tabId);
         if (tab is null) return;
-        tab.Pty?.Dispose();
         _tabs.Remove(tab);
-        if (_activeTabId == tabId)
-            _activeTabId = _tabs.LastOrDefault()?.Id;
+        try { tab.Pty?.Dispose(); } catch { }
+        if (_activeTabId == tabId) _activeTabId = _tabs.LastOrDefault()?.Id;
         RenderTabs();
         SyncActiveTabOutput();
+        SyncHostSidebarAndStatus();
         SessionsListChanged?.Invoke();
     }
 
     private void SyncActiveTabOutput()
     {
         UpdateSurfaceVisibility();
-        var tab = _tabs.FirstOrDefault(t => t.Id == _activeTabId);
-        if (tab is not null)
+        UpdateDisconnectBanner();
+        var tab = ActiveTab;
+        if (tab is null)
         {
-            if (_webViewReady)
-            {
-                PostToXterm(TerminalBridge.BuildResetAndWriteMessage(tab.RawBuffer.ToArray()));
-                ResizeActivePty(_termCols, _termRows);
-                PostToXterm(TerminalBridge.BuildFocusMessage());
-            }
-            else
-            {
-                OutputBox.Text = tab.PlainBuffer.ToString();
-                OutputBox.ScrollToEnd();
-            }
+            OutputBox.Text = "点击「新标签」启动原生 ConPTY + xterm.js 交互式终端（完整支持 vim / htop / tmux / ANSI 色彩）。\r\n";
+            return;
+        }
+        if (_primaryBridge.IsReady)
+        {
+            _primaryBridge.ResetAndWrite(tab.RawBuffer.ToArray());
+            tab.Pty?.Resize(_termCols, _termRows);
+            _primaryBridge.Focus();
         }
         else
         {
-            OutputBox.Text = "点击「新标签」启动原生 ConPTY + xterm.js 交互式终端（完整支持 vim / htop / tmux / ANSI 色彩）。\r\n";
+            OutputBox.Text = tab.PlainBuffer.ToString();
+            OutputBox.ScrollToEnd();
         }
     }
 
     private async Task SendInputOrQuickExecAsync(string command)
     {
-        var activeTab = _tabs.FirstOrDefault(t => t.Id == _activeTabId);
-        if (activeTab?.Pty is { IsRunning: true })
+        if (ActiveTab?.Pty is { IsRunning: true } pty)
         {
-            activeTab.Pty.SendInput(command + "\r");
-            if (_webViewReady)
-                PostToXterm(TerminalBridge.BuildFocusMessage());
+            pty.SendInput(command + "\r");
+            if (_primaryBridge.IsReady) _primaryBridge.Focus();
             return;
         }
         await ExecuteQuickCommandAsync(command);
@@ -566,101 +801,77 @@ public partial class TerminalView : UserControl
 
     private async Task ExecuteQuickCommandAsync(string command)
     {
-        if (_client is null || _host is null || string.IsNullOrWhiteSpace(command)) return;
+        var host = ResolveActiveHost();
+        if (_client is null || host is null || string.IsNullOrWhiteSpace(command)) return;
         BtnRun.IsEnabled = false;
-        OutputBox.AppendText($"\r\n$ [{_host.Name}] {command}\r\n");
+        OutputBox.AppendText($"\r\n$ [{host.Name}] {command}\r\n");
         OutputBox.ScrollToEnd();
         try
         {
-            var payload = new Dictionary<string, object?>
-            {
-                ["host"] = _host.Id,
-                ["command"] = command,
-                ["raw"] = true,
-                ["sample_secs"] = 30
-            };
-
+            var payload = new Dictionary<string, object?> { ["host"] = host.Id, ["command"] = command, ["raw"] = true, ["sample_secs"] = 30 };
             JsonNode? res = await _client.CallRawAsync("ai.exec", payload, TimeSpan.FromSeconds(40));
             string execStatus = res?["status"]?.GetValue<string>() ?? "ok";
-            if (execStatus == "pending_approval")
+            if (execStatus is "pending_approval" or "handed_over" or "rejected")
             {
-                OutputBox.AppendText("[需要安全审批] 已进入 AI 安全审批队列。\r\n");
-                ToastRequested?.Invoke("该指令需要安全审批");
+                (string line, string toast) = execStatus switch
+                {
+                    "pending_approval" => ("[需要安全审批] 已进入 AI 安全审批队列。\r\n", "该指令需要安全审批"),
+                    "handed_over" => ("[终端接管] 该指令已转交本地终端人工执行。\r\n", "该指令已转交本地终端执行"),
+                    _ => ("[已拒绝] 安全审批拒绝了该指令执行。\r\n", "安全审批已拒绝该指令")
+                };
+                OutputBox.AppendText(line);
+                ToastRequested?.Invoke(toast);
                 return;
             }
-            if (execStatus == "handed_over")
-            {
-                OutputBox.AppendText("[终端接管] 该指令已转交本地终端人工执行。\r\n");
-                ToastRequested?.Invoke("该指令已转交本地终端执行");
-                return;
-            }
-            if (execStatus == "rejected")
-            {
-                OutputBox.AppendText("[已拒绝] 安全审批拒绝了该指令执行。\r\n");
-                ToastRequested?.Invoke("安全审批已拒绝该指令");
-                return;
-            }
-            var lines = res?["lines"]?.AsArray();
-            if (lines is not null)
-            {
-                foreach (var l in lines)
-                    OutputBox.AppendText(DisplayFormatters.StripAnsi(l?.GetValue<string>() ?? "") + "\r\n");
-            }
-            int? rc = res?["exit_code"]?.GetValue<int?>();
-            if (rc is not null && rc != 0)
+            if (res?["lines"]?.AsArray() is { } lines)
+                foreach (var l in lines) OutputBox.AppendText(DisplayFormatters.StripAnsi(l?.GetValue<string>() ?? "") + "\r\n");
+            if (res?["exit_code"]?.GetValue<int?>() is { } rc && rc != 0)
                 OutputBox.AppendText($"[exit {rc}]\r\n");
             OutputBox.ScrollToEnd();
         }
-        catch (Exception ex)
-        {
-            OutputBox.AppendText($"[error] {ex.Message}\r\n");
-        }
-        finally
-        {
-            BtnRun.IsEnabled = true;
-        }
+        catch (Exception ex) { OutputBox.AppendText($"[error] {ex.Message}\r\n"); }
+        finally { BtnRun.IsEnabled = true; }
     }
 
-    private static string ResolvePorticoCliPath()
+    private void OnTerminalPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        string? selfPath = Environment.ProcessPath;
-        bool IsSafeCli(string path) =>
-            File.Exists(path) &&
-            (selfPath is null || !string.Equals(System.IO.Path.GetFullPath(path), System.IO.Path.GetFullPath(selfPath), StringComparison.OrdinalIgnoreCase));
-
-        string? daemon = DaemonClient.FindDaemonBinary();
-        if (daemon is not null)
-        {
-            string sibling = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(daemon) ?? "", "portico.exe");
-            if (IsSafeCli(sibling)) return sibling;
-        }
-
-        string relBin = System.IO.Path.GetFullPath(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "bin", "portico.exe"));
-        if (IsSafeCli(relBin)) return relBin;
-
-        string localBin = System.IO.Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Portico", "bin", "portico.exe");
-        if (IsSafeCli(localBin)) return localBin;
-
-        return "portico.exe";
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F) { OpenSearchBar(); e.Handled = true; }
     }
 
-    private async void OnNewSessionClick(object sender, RoutedEventArgs e) => await StartEmbeddedSessionAsync(_host, _host?.Profile.WorkDir);
-    private async void OnLaunchWtClick(object sender, RoutedEventArgs e) => await LaunchExternalTerminalAsync(_host?.Profile.WorkDir);
+    private async void OnNewSessionClick(object sender, RoutedEventArgs e) { var h = ResolveActiveHost(); await StartEmbeddedSessionAsync(h, h?.Profile.WorkDir); }
+    private async void OnLaunchWtClick(object sender, RoutedEventArgs e) => await LaunchExternalTerminalAsync(ResolveActiveHost()?.Profile.WorkDir);
+    private void OnToggleSidebarClick(object sender, RoutedEventArgs e) { _sidebarUserVisible = !_sidebarUserVisible; UpdateAdaptiveSidebarLayout(); }
+    private void OnToggleSearchClick(object sender, RoutedEventArgs e) { if (_searchBarOpen) CloseSearchBar(); else OpenSearchBar(); }
+    private async void OnToggleSplitClick(object sender, RoutedEventArgs e) => await ToggleSplitPaneAsync();
+    private void OnToggleSftpDrawerClick(object sender, RoutedEventArgs e) => SetSftpDrawerOpen(!_sftpDrawerOpen);
+    private void OnCloseSftpDrawerClick(object sender, RoutedEventArgs e) => SetSftpDrawerOpen(false);
+    private void OnSearchTextChanged(object sender, TextChangedEventArgs e) { _fallbackSearchIndex = -1; ExecuteSearch(backward: false); }
+    private void OnSearchPrevClick(object sender, RoutedEventArgs e) => ExecuteSearch(backward: true);
+    private void OnSearchNextClick(object sender, RoutedEventArgs e) => ExecuteSearch(backward: false);
+    private void OnSearchCloseClick(object sender, RoutedEventArgs e) => CloseSearchBar();
+    private async void OnReconnectTabClick(object sender, RoutedEventArgs e) => await ReconnectActiveTabAsync();
+    private void OnCloseDisconnectedTabClick(object sender, RoutedEventArgs e) { if (_activeTabId is not null) CloseTab(_activeTabId); }
+    private void OnSendCtrlCClick(object sender, RoutedEventArgs e) => ActiveTab?.Pty?.SendInput("\x03");
+    private void OnExpandFullClick(object sender, RoutedEventArgs e) { if (_activeTabId is not null) ExpandFullScreenRequested?.Invoke(_activeTabId); }
+    private void OnCollapseDrawerClick(object sender, RoutedEventArgs e) => CollapseDrawerRequested?.Invoke();
 
-    private void OnSendCtrlCClick(object sender, RoutedEventArgs e)
+    private void OnSearchBoxPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        var activeTab = _tabs.FirstOrDefault(t => t.Id == _activeTabId);
-        activeTab?.Pty?.SendInput("\x03");
+        if (e.Key == Key.Escape) { CloseSearchBar(); e.Handled = true; }
+        else if (e.Key == Key.Enter) { ExecuteSearch(backward: Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)); e.Handled = true; }
+    }
+
+    private void OnStatusTierClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string tier } && ResolveActiveHost() is { } host)
+            QuickTierChangeRequested?.Invoke(host.Id, tier);
     }
 
     private void OnToggleQuickBarClick(object sender, RoutedEventArgs e)
     {
         _quickBarPinned = !_quickBarPinned;
         UpdateSurfaceVisibility();
-        if (QuickExecStrip.Visibility == Visibility.Visible)
-            CmdBox.Focus();
+        if (QuickExecStrip.Visibility == Visibility.Visible) CmdBox.Focus();
     }
 
     private async void OnRunClick(object sender, RoutedEventArgs e)
@@ -673,36 +884,23 @@ public partial class TerminalView : UserControl
 
     private async void OnCmdKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter)
-        {
-            e.Handled = true;
-            string cmd = CmdBox.Text.Trim();
-            CmdBox.Clear();
-            await SendInputOrQuickExecAsync(cmd);
-        }
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        string cmd = CmdBox.Text.Trim();
+        CmdBox.Clear();
+        await SendInputOrQuickExecAsync(cmd);
     }
 
     private async void OnPresetClick(object sender, RoutedEventArgs e)
     {
-        if (sender is Button b && b.Tag is string cmd)
-            await SendInputOrQuickExecAsync(cmd);
+        if (sender is Button { Tag: string cmd }) await SendInputOrQuickExecAsync(cmd);
     }
 
     private void OnClearClick(object sender, RoutedEventArgs e)
     {
-        var tab = _tabs.FirstOrDefault(t => t.Id == _activeTabId);
-        tab?.PlainBuffer.Clear();
-        tab?.RawBuffer.Clear();
+        ActiveTab?.PlainBuffer.Clear();
+        ActiveTab?.RawBuffer.Clear();
         OutputBox.Clear();
-        if (_webViewReady)
-            PostToXterm(TerminalBridge.BuildClearMessage());
+        if (_primaryBridge.IsReady) _primaryBridge.Clear();
     }
-
-    private void OnExpandFullClick(object sender, RoutedEventArgs e)
-    {
-        if (_activeTabId is not null)
-            ExpandFullScreenRequested?.Invoke(_activeTabId);
-    }
-
-    private void OnCollapseDrawerClick(object sender, RoutedEventArgs e) => CollapseDrawerRequested?.Invoke();
 }

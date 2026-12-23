@@ -12,6 +12,20 @@
         <!-- Header Bar -->
         <DockPanel Grid.Row="0" Margin="0,0,0,14">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Border x:Name="AsyncJobsPill" Visibility="Collapsed"
+                        CornerRadius="4" Padding="8,4" Margin="0,0,8,0"
+                        Background="{DynamicResource LatencyPillBgBrush}"
+                        VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="6" Height="6" Fill="{DynamicResource NavAccentBarBrush}"
+                                 VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock x:Name="TxtAsyncJobs" Text="后台异步任务: 0"
+                                   FontSize="11.5" FontWeight="Medium"
+                                   Typography.NumeralAlignment="Tabular"
+                                   Foreground="{DynamicResource LatencyPillFgBrush}"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Border>
                 <ComboBox x:Name="PolicyModeCombo" Width="195" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center"
                           Margin="0,0,8,0" SelectionChanged="OnPolicyComboChanged">
                     <ComboBoxItem Content="L3 安全熔断（推荐）" Tag="guard_high_risk"/>
@@ -34,15 +48,16 @@
             </Border>
         </DockPanel>
 
-        <!-- Tab 1: Live Activity, Sessions & Approvals -->
+        <!-- Tab 1: Live Activity, Sessions, JIT Grants & Approvals -->
         <Grid x:Name="ActivityTabGrid" Grid.Row="1">
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
             <!-- Live Connected AI Sessions Strip -->
-            <ui:Card Grid.Row="0" Margin="0,0,0,14" Padding="16,11"
+            <ui:Card Grid.Row="0" Margin="0,0,0,12" Padding="16,11"
                      Background="{DynamicResource CardSurfaceBgBrush}"
                      BorderBrush="{DynamicResource CardOutlineBrush}"
                      BorderThickness="1"
@@ -55,8 +70,45 @@
                 </DockPanel>
             </ui:Card>
 
+            <!-- Active JIT Grants Strip (visible whenever active JIT grants exist) -->
+            <ui:Card x:Name="JitGrantsCard" Grid.Row="1" Margin="0,0,0,14" Padding="16,12"
+                     Background="{DynamicResource CardSurfaceBgBrush}"
+                     BorderBrush="{DynamicResource ActionAmberBrush}"
+                     BorderThickness="1"
+                     HorizontalContentAlignment="Stretch"
+                     VerticalContentAlignment="Stretch"
+                     Visibility="Collapsed">
+                <StackPanel>
+                    <DockPanel>
+                        <ui:Button x:Name="BtnRevokeAllJit" DockPanel.Dock="Right"
+                                   Content="急停：撤销全部 JIT"
+                                   Appearance="Danger"
+                                   Icon="{ui:SymbolIcon Warning20}"
+                                   Padding="10,4" FontSize="11.5"
+                                   VerticalAlignment="Center"
+                                   Click="OnRevokeAllJitClick"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:SymbolIcon Symbol="Shield20" FontSize="15"
+                                           Foreground="{DynamicResource ActionAmberBrush}"
+                                           Margin="0,0,7,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="生效中的临时免审授权 (JIT)"
+                                       FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                            <Border CornerRadius="4" Padding="6,1.5" Margin="8,0,0,0"
+                                    Background="{DynamicResource BadgeWarnBgBrush}" VerticalAlignment="Center">
+                                <TextBlock x:Name="TxtJitCount" Text="0 项生效"
+                                           FontSize="11" FontWeight="SemiBold"
+                                           Typography.NumeralAlignment="Tabular"
+                                           Foreground="{DynamicResource BadgeWarnFgBrush}"/>
+                            </Border>
+                        </StackPanel>
+                    </DockPanel>
+                    <StackPanel x:Name="JitGrantsPanel" Margin="0,10,0,0"/>
+                </StackPanel>
+            </ui:Card>
+
             <!-- Split: Pending Approvals | Live AI Activity Audit (Clean individual cards on canvas, no outer box) -->
-            <Grid Grid.Row="1">
+            <Grid Grid.Row="2">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="1.1*"/>
                     <ColumnDefinition Width="16"/>
