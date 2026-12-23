@@ -29,6 +29,9 @@ public partial class FilesView : UserControl
     private readonly Stack<string> _forwardStack = new();
     private List<RemoteFileEntry> _entries = new();
     private List<TransferJob> _jobs = new();
+    private List<BreadcrumbSegment> _breadcrumbSegments = new();
+    private bool _breadcrumbReady;
+    private bool _breadcrumbSyncQueued;
 
     private const string RemoteEntryDragFormat = "PorticoRemoteEntryPath";
     private Point _dragStartPoint;
@@ -60,6 +63,9 @@ public partial class FilesView : UserControl
     public FilesView()
     {
         InitializeComponent();
+        PathBreadcrumbBar.Loaded += OnBreadcrumbBarLoaded;
+        PathBreadcrumbBar.Unloaded += OnBreadcrumbBarUnloaded;
+        PathBreadcrumbBar.IsVisibleChanged += OnBreadcrumbBarIsVisibleChanged;
         UpdateNavButtons();
     }
 
