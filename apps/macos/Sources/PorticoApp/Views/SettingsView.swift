@@ -31,6 +31,7 @@ struct SettingsView: View {
             }
         }
         .background(PorticoTheme.workspaceBg)
+        .accessibilityIdentifier("portico-page-settings")
         .onAppear {
             store.refreshDeviceKeyStorageKind()
             Task { await filesCoordinator.refreshBundledHelpers(client: store.client) }

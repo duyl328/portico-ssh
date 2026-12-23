@@ -627,6 +627,7 @@ public sealed class CommandSuggestionItem
     [JsonPropertyName("id")] public string Id { get; set; } = "";
     [JsonPropertyName("skeleton_hash")] public string SkeletonHash { get; set; } = "";
     [JsonPropertyName("suggested_name")] public string SuggestedName { get; set; } = "";
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
     [JsonPropertyName("host_id")] public string? HostId { get; set; }
     [JsonPropertyName("host_name")] public string? HostName { get; set; }
     [JsonPropertyName("os_family")] public string OsFamily { get; set; } = "posix";
@@ -645,6 +646,29 @@ public sealed class CommandSuggestionItem
 
     [JsonIgnore]
     public string DisplayHost => string.IsNullOrWhiteSpace(HostName) ? OsFamily : HostName!;
+
+    public static string ResolveCommandPurpose(string? command, string? explicitTask = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitTask))
+            return explicitTask.Trim();
+        var lower = (command ?? "").Trim().ToLowerInvariant();
+        if (lower.Contains("nvidia-smi")) return "检查 NVIDIA GPU 负载、温度与显存";
+        if (lower.Contains("docker compose up")) return "启动/更新 Docker Compose 服务";
+        if (lower.Contains("docker compose restart")) return "重启 Docker Compose 服务";
+        if (lower.Contains("docker ps")) return "查看 Docker 容器运行状态";
+        if (lower.Contains("docker logs")) return "查看 Docker 容器日志";
+        if (lower.Contains("systemctl restart")) return "重启 systemd 服务";
+        if (lower.Contains("systemctl status")) return "查看 systemd 服务状态";
+        if (lower.Contains("cargo test")) return "运行 Rust 单元测试";
+        if (lower.Contains("cargo build")) return "编译 Rust 项目";
+        if (lower.Contains("dotnet test")) return "编译并运行 .NET 测试";
+        if (lower.Contains("dotnet build")) return "编译 .NET 项目";
+        if (lower.Contains("swift test")) return "编译并运行 Swift 测试";
+        if (lower.Contains("swift build")) return "编译 Swift 项目";
+        if (lower.Contains("git status")) return "查看 Git 工作区状态";
+        var tok = (command ?? "").Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "command";
+        return $"执行远程命令（{tok}）";
+    }
 
     [JsonIgnore]
     public string MetricsSummary => PreventedRetries > 0

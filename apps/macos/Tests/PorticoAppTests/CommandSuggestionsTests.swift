@@ -16,6 +16,7 @@ final class CommandSuggestionsTests: XCTestCase {
           "id": "\(id)",
           "skeleton_hash": "abcd1234ef567890",
           "suggested_name": "cmd-swift-build",
+          "description": "编译 macOS Release 客户端",
           "host_name": "mac-studio",
           "os_family": "macos",
           "skeleton_template": "swift build --configuration {{config}}",
@@ -44,6 +45,11 @@ final class CommandSuggestionsTests: XCTestCase {
         let data = Data(sampleSuggestionJson().utf8)
         let decoded = try JSONDecoder().decode(CommandSuggestionModel.self, from: data)
         XCTAssertEqual(decoded.suggested_name, "cmd-swift-build")
+        XCTAssertEqual(decoded.description, "编译 macOS Release 客户端")
+        XCTAssertEqual(
+            CommandSuggestionsBannerView.initialAcceptDescription(for: decoded),
+            "编译 macOS Release 客户端"
+        )
         XCTAssertEqual(decoded.host_name, "mac-studio")
         XCTAssertNil(decoded.host_id)
         XCTAssertNil(decoded.workspace)
@@ -52,6 +58,14 @@ final class CommandSuggestionsTests: XCTestCase {
         XCTAssertEqual(decoded.inferred_params[0].default_value, "release")
         XCTAssertEqual(decoded.friction_score, 13)
         XCTAssertEqual(decoded.prevented_retries, 2)
+        XCTAssertEqual(
+            AiCommandPurposeFormatter.resolve(command: "docker ps -a", explicit: "自动沉淀（AI 已成功执行 3 次）"),
+            "查看 Docker 容器运行状态"
+        )
+        XCTAssertEqual(
+            AiCommandPurposeFormatter.resolve(command: "docker ps -a", explicit: "排查线上掉线容器"),
+            "排查线上掉线容器"
+        )
     }
 
     func testPollingScheduleTriggersCommandRefreshOnExecAndExecPoll() {

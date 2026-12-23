@@ -186,6 +186,7 @@ struct HostDetailPaneView: View {
                             }
                             .buttonStyle(.plain)
                             .focusEffectDisabled()
+                            .accessibilityIdentifier(tab == .overview ? "portico-detail-tab-overview" : "portico-detail-tab-files")
                         }
                     }
                     .padding(2)
@@ -243,6 +244,7 @@ struct HostDetailPaneView: View {
                     .focusEffectDisabled()
                     .fixedSize()
                     .help(servicesActiveInHeader ? "收起右侧工作区面板" : "在右侧工作区打开「服务」标签（左侧保持当前概览/文件不变）")
+                    .accessibilityIdentifier("portico-detail-services-toggle")
 
                     Button {
                         store.editingHost = host
@@ -396,6 +398,7 @@ struct HostDetailPaneView: View {
                     .buttonStyle(.plain)
                     .focusEffectDisabled()
                     .help("关闭详情并返回主机列表 (Esc)")
+                    .accessibilityIdentifier("portico-detail-back")
                 }
                 .layoutPriority(1)
             }
@@ -462,6 +465,7 @@ struct HostDetailPaneView: View {
             }
         }
         .background(PorticoTheme.workspaceBg)
+        .accessibilityIdentifier("portico-page-host-detail")
         .onChange(of: host.id) { _, _ in
             diagnosticReport = nil
             runningDiagnostic = false

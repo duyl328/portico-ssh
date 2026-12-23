@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct CommandSuggestionsBannerView: View {
     @ObservedObject var store: AppStore
     @State private var isExpanded = true
+    @State private var expandedSampleIds: Set<String> = []
     @State private var acceptingSuggestion: CommandSuggestionModel?
     @State private var exportedScript: CommandSuggestionExportResultModel?
 
@@ -87,14 +88,21 @@ struct CommandSuggestionsBannerView: View {
                         .foregroundStyle(PorticoTheme.textSecondary)
                 }
 
+                if let purpose = Self.resolvedDescription(for: item) {
+                    Text(purpose)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(PorticoTheme.textPrimary)
+                        .lineLimit(2)
+                }
+
                 Text(item.skeleton_template)
                     .font(PorticoTheme.monoSmall)
-                    .foregroundStyle(PorticoTheme.textSecondary)
+                    .foregroundStyle(PorticoTheme.textTertiary)
                     .lineLimit(2)
                     .textSelection(.enabled)
 
-                if !item.inferred_params.isEmpty {
-                    HStack(spacing: 5) {
+                HStack(spacing: 6) {
+                    if !item.inferred_params.isEmpty {
                         ForEach(item.inferred_params, id: \.name) { p in
                             Text("{{\(p.name)}}")
                                 .font(.system(size: 10, design: .monospaced))
@@ -104,6 +112,35 @@ struct CommandSuggestionsBannerView: View {
                                 .background(PorticoTheme.subBg, in: Capsule())
                         }
                     }
+                    if !item.sample_commands.isEmpty {
+                        Button {
+                            if expandedSampleIds.contains(item.id) {
+                                expandedSampleIds.remove(item.id)
+                            } else {
+                                expandedSampleIds.insert(item.id)
+                            }
+                        } label: {
+                            Text(expandedSampleIds.contains(item.id)
+                                 ? "收起执行样本"
+                                 : "查看样本 (\(item.sample_commands.count))")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(PorticoTheme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if expandedSampleIds.contains(item.id), !item.sample_commands.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(item.sample_commands.prefix(3).enumerated()), id: \.offset) { _, sample in
+                            Text("• \(sample)")
+                                .font(PorticoTheme.monoSmall)
+                                .foregroundStyle(PorticoTheme.textTertiary)
+                                .lineLimit(1)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(.top, 2)
                 }
             }
 
@@ -180,11 +217,7 @@ private struct SuggestionAcceptSheet: View {
         self.store = store
         self.suggestion = suggestion
         _name = State(initialValue: suggestion.suggested_name)
-        let host = suggestion.host_name ?? suggestion.os_family
-        let desc = suggestion.prevented_retries > 0
-            ? "固化自 \(host)（成功 \(suggestion.success_count) 次 · 曾重试 \(suggestion.prevented_retries) 次）"
-            : "固化自 \(host)（成功 \(suggestion.success_count) 次）"
-        _description = State(initialValue: desc)
+        _description = State(initialValue: CommandSuggestionsBannerView.initialAcceptDescription(for: suggestion))
         _riskLevel = State(initialValue: suggestion.inferred_risk == "high_risk" ? "high_risk" : "controlled")
         _template = State(initialValue: suggestion.skeleton_template)
         var initialTags = [suggestion.os_family]
@@ -394,6 +427,26 @@ private struct SuggestionScriptExportSheet: View {
 }
 
 extension CommandSuggestionsBannerView {
+    /// Returns the human-readable purpose text for a suggestion when non-empty.
+    static func resolvedDescription(for suggestion: CommandSuggestionModel) -> String? {
+        guard let raw = suggestion.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        return raw
+    }
+
+    /// Prefills the accept dialog's description field with the distilled purpose, falling back
+    /// to host/count metadata only for legacy suggestions without a semantic description.
+    static func initialAcceptDescription(for suggestion: CommandSuggestionModel) -> String {
+        if let purpose = resolvedDescription(for: suggestion) {
+            return purpose
+        }
+        let host = suggestion.host_name ?? suggestion.os_family
+        return suggestion.prevented_retries > 0
+            ? "固化自 \(host)（成功 \(suggestion.success_count) 次 · 曾重试 \(suggestion.prevented_retries) 次）"
+            : "固化自 \(host)（成功 \(suggestion.success_count) 次）"
+    }
+
     /// Synchronizes parameter specs with `{{param}}` placeholders in an edited command template,
     /// preserving existing defaults/descriptions while ignoring Go/Docker templates like `{{.Names}}`.
     static func syncDetectedParams(

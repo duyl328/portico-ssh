@@ -14,8 +14,13 @@ echo "==> [3/4] Running real porticod + portico CLI + MCP stdio E2E self-test...
 python3 "$ROOT_DIR/apps/linux/scripts/e2e_self_test.py"
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  echo "==> [4/4] Running macOS SwiftUI state, page, & protocol tests..."
-  (cd "$ROOT_DIR/apps/macos" && swift test)
+  echo "==> [4/4] Running macOS SwiftUI state, page, & live daemon IPC tests..."
+  (
+    cd "$ROOT_DIR/apps/macos" \
+      && PORTICO_REQUIRE_LIVE_DAEMON=1 \
+      PORTICOD_BIN="$ROOT_DIR/target/debug/porticod" \
+      swift test
+  )
 fi
 
 echo "==> All verification checks passed."

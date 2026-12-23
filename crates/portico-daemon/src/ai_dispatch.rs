@@ -630,6 +630,7 @@ async fn execute_controlled(
                             host_name: host.name.clone(),
                             workspace: req.workspace.clone().or(req.cwd.clone()),
                             raw_command: req.command.clone(),
+                            task: req.task.clone(),
                         },
                     )
                     .await;

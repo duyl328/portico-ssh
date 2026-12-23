@@ -210,6 +210,7 @@ struct ContainersView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("portico-page-containers")
         .onAppear {
             Task { await store.probeContainerHosts(silent: true) }
         }

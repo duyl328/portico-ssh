@@ -71,10 +71,56 @@ struct InferredParamSpecModel: Codable, Equatable, Hashable {
     }
 }
 
+enum AiCommandPurposeFormatter {
+    static func isBoilerplate(_ desc: String?) -> Bool {
+        let trimmed = (desc ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty
+            || trimmed.hasPrefix("自动沉淀")
+            || trimmed.hasPrefix("固化自 ")
+            || trimmed.hasPrefix("收藏自 ")
+            || trimmed.hasPrefix("自动收藏自 ")
+            || trimmed == "AI 收藏的常用命令"
+    }
+
+    static func resolve(command: String, explicit: String? = nil) -> String {
+        if let exp = explicit?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !exp.isEmpty,
+           !isBoilerplate(exp)
+        {
+            return exp
+        }
+        let lower = command.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.contains("nvidia-smi") { return "检查 NVIDIA GPU 负载、温度与显存" }
+        if lower.contains("docker compose up") { return "启动/更新 Docker Compose 服务" }
+        if lower.contains("docker compose restart") { return "重启 Docker Compose 服务" }
+        if lower.contains("docker compose logs") { return "查看 Docker Compose 服务日志" }
+        if lower.contains("docker ps") { return "查看 Docker 容器运行状态" }
+        if lower.contains("docker logs") { return "查看 Docker 容器日志" }
+        if lower.contains("systemctl restart") { return "重启 systemd 服务" }
+        if lower.contains("systemctl status") { return "查看 systemd 服务状态" }
+        if lower.contains("journalctl") { return "查看系统服务日志" }
+        if lower.contains("cargo test") { return "运行 Rust 单元测试" }
+        if lower.contains("cargo build") { return "编译 Rust 项目" }
+        if lower.contains("dotnet test") { return "编译并运行 .NET 测试" }
+        if lower.contains("dotnet build") { return "编译 .NET 项目" }
+        if lower.contains("swift test") { return "编译并运行 Swift 测试" }
+        if lower.contains("swift build") { return "编译 Swift 项目" }
+        if lower.contains("df ") && lower.contains("free ") { return "检查磁盘空间与内存使用" }
+        if lower.hasPrefix("df ") || lower == "df" { return "检查磁盘空间使用率" }
+        if lower.hasPrefix("free ") || lower == "free" { return "检查系统内存占用" }
+        if lower.contains("git status") { return "查看 Git 工作区状态" }
+        if lower.contains("git diff") { return "查看 Git 代码变更差异" }
+        if lower.contains("git log") { return "查看 Git 提交历史" }
+        let firstTok = command.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? "command"
+        return "执行远程命令（\(firstTok)）"
+    }
+}
+
 struct CommandSuggestionModel: Codable, Equatable, Identifiable {
     let id: String
     let skeleton_hash: String
     let suggested_name: String
+    let description: String?
     let host_id: String?
     let host_name: String?
     let os_family: String

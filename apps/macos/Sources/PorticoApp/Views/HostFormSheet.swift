@@ -178,6 +178,7 @@ struct HostFormSheet: View {
         }
         .background(PorticoTheme.modalBg)
         .frame(width: 540, height: computedHeight)
+        .accessibilityIdentifier("portico-sheet-host-form")
         .animation(.easeOut(duration: 0.18), value: endpoints.count)
         .animation(.easeOut(duration: 0.18), value: showOrganizationSection)
         .animation(.easeOut(duration: 0.18), value: showAdvancedSection)
@@ -677,11 +678,13 @@ struct HostFormSheet: View {
             HStack(spacing: 8) {
                 Button("取消") { dismiss() }
                     .buttonStyle(TahoeSecondaryButtonStyle())
+                    .accessibilityIdentifier("portico-host-form-cancel")
 
                 Button(submitting ? "保存中..." : (isEditing ? "保存更改" : "添加主机")) {
                     submit()
                 }
                 .buttonStyle(TahoePrimaryButtonStyle())
+                .accessibilityIdentifier("portico-host-form-save")
                 .disabled(!canSubmit)
                 .opacity(canSubmit ? 1 : 0.45)
             }

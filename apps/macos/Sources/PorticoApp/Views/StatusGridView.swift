@@ -14,6 +14,7 @@ struct StatusGridView: View {
 
     var body: some View {
         overviewGridView
+            .accessibilityIdentifier("portico-page-status")
             .task {
                 await store.refreshHostSecurityMetadata()
             }
@@ -82,6 +83,7 @@ struct StatusGridView: View {
                                         Task { await store.removeHost(host) }
                                     }
                                 )
+                                .accessibilityIdentifier("portico-host-card-\(host.name)")
                             }
                         }
                         .padding(.horizontal, 24)
@@ -130,6 +132,7 @@ struct StatusGridView: View {
                                     },
                                     onRemove: { Task { await store.removeHost(host) } }
                                 )
+                                .accessibilityIdentifier("portico-host-row-\(host.name)")
                             }
                         }
                         .porticoCard(cornerRadius: 14, padding: 0)

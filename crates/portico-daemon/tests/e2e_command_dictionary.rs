@@ -263,6 +263,7 @@ async fn self_evolving_command_dictionary_e2e_dual_track_friction_and_inspect() 
     assert_eq!(cmds.len(), 1, "only Track-A read-only command may auto-promote: {cmds:?}");
     assert_eq!(cmds[0].risk_level, RiskLevel::ReadOnly);
     assert_eq!(cmds[0].command_template, "systemctl status {{service}}");
+    assert_eq!(cmds[0].description, "查看 systemd 服务 {{service}} 运行状态");
     assert_eq!(cmds[0].params.len(), 1);
     assert_eq!(cmds[0].params[0].name, "service");
 
@@ -278,9 +279,11 @@ async fn self_evolving_command_dictionary_e2e_dual_track_friction_and_inspect() 
         serde_json::from_value(sug_resp.result.unwrap()).unwrap();
     assert_eq!(suggestions.len(), 2, "expected 2 Track-B suggestions: {suggestions:?}");
     assert_eq!(suggestions[0].skeleton_template, "cargo build --profile {{config}}");
+    assert_eq!(suggestions[0].description, "使用 {{config}} 配置编译 Rust 项目");
     assert_eq!(suggestions[0].prevented_retries, 2);
     assert!(suggestions[0].friction_score > suggestions[1].friction_score);
     assert_eq!(suggestions[1].skeleton_template, "docker restart {{service}}");
+    assert_eq!(suggestions[1].description, "重启 Docker 容器 {{service}}");
     assert_eq!(suggestions[1].success_count, 2);
     assert_eq!(suggestions[1].prevented_retries, 0);
 
@@ -408,6 +411,7 @@ async fn self_evolving_command_dictionary_e2e_dual_track_friction_and_inspect() 
         json!({
             "host": "gpu-linux",
             "command": "swift build --configuration release && echo SLOW_BUILD_OK",
+            "task": "编译 macOS Release 客户端",
             "auto_async": true,
             "sample_secs": 1,
             "_ai_session_id": "sess-async",
@@ -442,6 +446,7 @@ async fn self_evolving_command_dictionary_e2e_dual_track_friction_and_inspect() 
         "auto_async promoted build must surface in pending suggestions: {async_suggestions:?}"
     );
     assert_eq!(async_suggestions[0].prevented_retries, 1);
+    assert_eq!(async_suggestions[0].description, "编译 macOS Release 客户端");
     assert!(async_suggestions[0].skeleton_template.contains("swift build --configuration {{config}}"));
 
     // Verify SAFETY LOCK still holds: async build NEVER silently entered atomic_commands

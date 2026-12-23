@@ -67,6 +67,7 @@ struct AiActivitySheet: View {
             maxHeight: isEmbeddedPage ? .infinity : 560
         )
         .background(isEmbeddedPage ? PorticoTheme.workspaceBg : PorticoTheme.modalBg)
+        .accessibilityIdentifier("portico-page-ai")
         .task {
             await store.pollPendingApprovals()
             await store.refreshDetectedAgents()
@@ -417,7 +418,10 @@ struct AiActivitySheet: View {
                                     Task {
                                         _ = await store.saveAtomicCommand(
                                             name: autoName,
-                                            description: "自动收藏自 \(item.source) @ \(item.host ?? "主机")",
+                                            description: AiCommandPurposeFormatter.resolve(
+                                                command: item.command,
+                                                explicit: item.cleanTask
+                                            ),
                                             riskLevel: item.risk,
                                             template: item.command,
                                             params: [],

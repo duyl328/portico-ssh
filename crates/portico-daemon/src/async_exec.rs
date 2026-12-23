@@ -34,6 +34,7 @@ pub(crate) struct AsyncDistillMeta {
     pub host_name: String,
     pub workspace: Option<String>,
     pub raw_command: String,
+    pub task: Option<String>,
 }
 
 struct AsyncJobEntry {
@@ -299,6 +300,7 @@ async fn handle_start(
         host_name: host.name.clone(),
         workspace: req.workspace.clone().or(req.cwd.clone()),
         raw_command: req.command.clone(),
+        task: req.task.clone(),
     });
     let (job_id, _done) = spawn_streaming_job_inner(
         state,
@@ -400,6 +402,7 @@ pub(crate) async fn arm_job_for_distill(
             Some(&m.host_name),
             m.workspace.as_deref(),
             &m.raw_command,
+            m.task.as_deref(),
             succeeded,
             code,
             &err_text,
@@ -625,6 +628,7 @@ async fn spawn_streaming_job_inner(
                 Some(&meta.host_name),
                 meta.workspace.as_deref(),
                 &meta.raw_command,
+                meta.task.as_deref(),
                 succeeded,
                 code,
                 &err_text,

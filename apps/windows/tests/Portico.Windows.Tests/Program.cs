@@ -736,6 +736,7 @@ await RunTest("CommandSuggestionItem JSON roundtrip & MetricsSummary formatting"
       "id": "11111111-1111-1111-1111-111111111111",
       "skeleton_hash": "abcd1234ef567890",
       "suggested_name": "cmd-dotnet-build",
+      "description": "以 {{config}} 配置构建 .NET 项目（{{path}}）",
       "host_name": "主 windows",
       "os_family": "windows",
       "skeleton_template": "dotnet build {{path}} -c {{config}}",
@@ -755,6 +756,7 @@ await RunTest("CommandSuggestionItem JSON roundtrip & MetricsSummary formatting"
     """;
     var item = JsonSerializer.Deserialize<CommandSuggestionItem>(json, PorticoJson.Options)!;
     Assert(item.SuggestedName == "cmd-dotnet-build", "suggestion name");
+    Assert(item.Description == "以 {{config}} 配置构建 .NET 项目（{{path}}）", "suggestion description");
     Assert(item.InferredParams.Count == 2, "suggestion inferred params");
     Assert(item.MetricsSummary == "在 主 windows 成功 4 次 · 曾重试 3 次", $"unexpected summary: {item.MetricsSummary}");
     return Task.CompletedTask;

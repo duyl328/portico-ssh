@@ -769,7 +769,7 @@ public partial class AiCenterView : UserControl
             {
                 ["name"] = dlg.Value.Trim(),
                 ["command_template"] = ev.Command,
-                ["description"] = $"收藏自 AI 实时调用 ({ev.Source})",
+                ["description"] = CommandSuggestionItem.ResolveCommandPurpose(ev.Command, ev.Task),
                 ["risk_level"] = "read_only",
                 ["target_tags"] = new[] { "ai" }
             });

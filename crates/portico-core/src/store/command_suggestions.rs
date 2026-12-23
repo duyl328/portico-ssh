@@ -19,6 +19,8 @@ const MAX_PARAM_SAMPLES: usize = 5;
 pub struct UpsertSuggestionInput {
     pub skeleton_hash: String,
     pub suggested_name: String,
+    pub description: String,
+    pub description_from_task: bool,
     pub host_id: Option<Uuid>,
     pub host_name: Option<String>,
     pub os_family: String,
@@ -144,6 +146,11 @@ impl CommandStore {
             if existing.workspace.is_none() {
                 existing.workspace = input.workspace;
             }
+            if !input.description.trim().is_empty()
+                && (input.description_from_task || existing.description.trim().is_empty())
+            {
+                existing.description = input.description.trim().to_string();
+            }
             merge_inferred_params(&mut existing.inferred_params, &input.inferred_params);
             push_bounded_sample(&mut existing.sample_commands, &input.sample_command, MAX_SAMPLE_COMMANDS);
             existing.last_seen_at = now;
@@ -165,6 +172,7 @@ impl CommandStore {
             id: Uuid::new_v4(),
             skeleton_hash: input.skeleton_hash,
             suggested_name: input.suggested_name,
+            description: input.description.trim().to_string(),
             host_id: input.host_id,
             host_name: input.host_name,
             os_family: input.os_family,
@@ -254,6 +262,10 @@ impl CommandStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
+            .or_else(|| {
+                let d = snap.description.trim();
+                if d.is_empty() { None } else { Some(d.to_string()) }
+            })
             .unwrap_or_else(|| {
                 let host_label = snap.host_name.as_deref().unwrap_or(&snap.os_family);
                 if snap.prevented_retries > 0 {
@@ -388,6 +400,7 @@ impl CommandStore {
         params: Vec<ParamSpec>,
         target_tags: Vec<String>,
         description: String,
+        prefer_replace_description: bool,
     ) -> CoreResult<AtomicCommand> {
         if let Some(existing) = self
             .doc
@@ -395,7 +408,11 @@ impl CommandStore {
             .iter_mut()
             .find(|c| normalize_ws(&c.command_template) == normalize_ws(skeleton_template))
         {
-            if existing.description.starts_with("自动沉淀") {
+            if !description.trim().is_empty()
+                && (prefer_replace_description
+                    || existing.description.trim().is_empty()
+                    || existing.description.starts_with("自动沉淀"))
+            {
                 existing.description = description;
             }
             if existing.params.is_empty() && !params.is_empty() {
