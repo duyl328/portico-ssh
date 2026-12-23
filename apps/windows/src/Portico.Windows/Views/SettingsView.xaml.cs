@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
@@ -243,10 +244,23 @@ public partial class SettingsView : UserControl
 
     private async Task RefreshLogsAsync()
     {
+        if (_telemetry is not null)
+        {
+            try
+            {
+                _logs = await _telemetry.ReadMergedLogsAsync(200);
+                RenderLogs();
+            }
+            catch (Exception ex)
+            {
+                _telemetry.Logger.Warn("ui", "settings.refresh_logs_failed", ex.Message);
+            }
+            return;
+        }
         if (_client is null) return;
         try
         {
-            _logs = await _client.CallAsync<List<TelemetryLogEntryModel>>("telemetry.logs", new Dictionary<string, object?> { ["limit"] = 40 });
+            _logs = await _client.CallAsync<List<TelemetryLogEntryModel>>("telemetry.logs", new Dictionary<string, object?> { ["limit"] = 200 });
             RenderLogs();
         }
         catch { }
@@ -254,53 +268,143 @@ public partial class SettingsView : UserControl
 
     private void RenderLogs()
     {
+        if (LogsPanel is null) return;
         LogsPanel.Children.Clear();
-        bool onlyErr = ChkOnlyErrors.IsChecked == true;
-        var items = onlyErr
-            ? _logs.Where(l => l.Level.Equals("error", StringComparison.OrdinalIgnoreCase) || l.Level.Equals("warn", StringComparison.OrdinalIgnoreCase)).ToList()
-            : _logs;
+
+        string filterTag = (LogFilterCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
+        var items = filterTag switch
+        {
+            "gui" => _logs.Where(IsClientGuiEntry).ToList(),
+            "daemon" => _logs.Where(l => !IsClientGuiEntry(l)).ToList(),
+            "warn_error" => _logs.Where(l =>
+                l.Level.Equals("error", StringComparison.OrdinalIgnoreCase)
+                || l.Level.Equals("warn", StringComparison.OrdinalIgnoreCase)).ToList(),
+            _ => _logs
+        };
+
         if (items.Count == 0)
         {
+            string emptyMsg = filterTag switch
+            {
+                "gui" => "暂无客户端 GUI 运行日志。",
+                "daemon" => "暂无守护进程运行日志。",
+                "warn_error" => "今日暂无告警或错误记录。",
+                _ => "暂无运行日志。"
+            };
             LogsPanel.Children.Add(new TextBlock
             {
-                Text = onlyErr ? "今日暂无告警或错误记录。" : "暂无运行日志。",
-                FontSize = 12, Foreground = (Brush)FindResource("TextMutedBrush")
+                Text = emptyMsg,
+                FontSize = 12,
+                Foreground = (Brush)FindResource("TextMutedBrush")
             });
             return;
         }
-        foreach (var l in items.Take(20))
+
+        var monoFont = (FontFamily)FindResource("MonoFont");
+        foreach (var l in items.Take(200))
         {
-            var dp = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            bool isGui = IsClientGuiEntry(l);
+            var dp = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+
             if (l.DurationMs is not null)
             {
                 var d = new TextBlock
                 {
-                    Text = $"{l.DurationMs}ms", FontFamily = (FontFamily)FindResource("MonoFont"), FontSize = 10,
+                    Text = $"{l.DurationMs}ms",
+                    FontFamily = monoFont,
+                    FontSize = 10,
+                    Margin = new Thickness(8, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
                     Foreground = (Brush)FindResource("TextMutedBrush")
                 };
                 DockPanel.SetDock(d, Dock.Right);
                 dp.Children.Add(d);
             }
+
+            var timeBlock = new TextBlock
+            {
+                Text = FormatLogTime(l.Ts),
+                Width = 56,
+                FontFamily = monoFont,
+                FontSize = 10,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (Brush)FindResource("TextMutedBrush")
+            };
+            DockPanel.SetDock(timeBlock, Dock.Left);
+            dp.Children.Add(timeBlock);
+
             string lvlKey = l.Level.Equals("error", StringComparison.OrdinalIgnoreCase) ? "DangerBrush"
                 : l.Level.Equals("warn", StringComparison.OrdinalIgnoreCase) ? "WarningBrush" : "TextMutedBrush";
             var lvl = new TextBlock
             {
-                Text = l.Level.ToUpperInvariant(), Width = 44, FontFamily = (FontFamily)FindResource("MonoFont"),
-                FontSize = 10, FontWeight = FontWeights.Bold, Foreground = (Brush)FindResource(lvlKey)
+                Text = l.Level.ToUpperInvariant(),
+                Width = 42,
+                FontFamily = monoFont,
+                FontSize = 10,
+                FontWeight = FontWeights.Bold,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (Brush)FindResource(lvlKey)
             };
             DockPanel.SetDock(lvl, Dock.Left);
             dp.Children.Add(lvl);
 
-            string hostPart = string.IsNullOrWhiteSpace(l.Host) ? "" : $" @{l.Host}";
-            string detailPart = string.IsNullOrWhiteSpace(l.Detail) ? "" : $" — {l.Detail}";
-            dp.Children.Add(new TextBlock
+            var sourceBadge = new Border
             {
-                Text = $"{l.Category}.{l.Event}{hostPart}{detailPart}",
-                FontFamily = (FontFamily)FindResource("MonoFont"), FontSize = 10.5,
-                Foreground = (Brush)FindResource("TextSecondaryBrush"), TextTrimming = TextTrimming.CharacterEllipsis
-            });
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1, 5, 1),
+                Margin = new Thickness(0, 0, 7, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = (Brush)FindResource(isGui ? "AccentSoftBrush" : "SurfaceSelectedBrush"),
+                Child = new TextBlock
+                {
+                    Text = isGui ? "GUI" : "Daemon",
+                    FontFamily = monoFont,
+                    FontSize = 9.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = (Brush)FindResource(isGui ? "AccentBrush" : "TextSecondaryBrush")
+                }
+            };
+            DockPanel.SetDock(sourceBadge, Dock.Left);
+            dp.Children.Add(sourceBadge);
+
+            string hostPart = string.IsNullOrWhiteSpace(l.Host) ? "" : $" @{l.Host}";
+            string codePart = string.IsNullOrWhiteSpace(l.ErrorCode) ? "" : $" [{l.ErrorCode}]";
+            string detailPart = string.IsNullOrWhiteSpace(l.Detail) ? "" : $" — {l.Detail}";
+            var msgBlock = new TextBlock
+            {
+                Text = $"{l.Category}.{l.Event}{hostPart}{codePart}{detailPart}",
+                FontFamily = monoFont,
+                FontSize = 10.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (Brush)FindResource("TextSecondaryBrush"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            dp.Children.Add(msgBlock);
+
+            string fullTip =
+                $"{l.Ts}  [{l.Level.ToUpperInvariant()}]  {(isGui ? "GUI" : "Daemon")} ({l.Source ?? "porticod"})\n"
+                + $"Event: {l.Category}.{l.Event}"
+                + (string.IsNullOrWhiteSpace(l.Host) ? "" : $"\nHost: {l.Host}")
+                + (string.IsNullOrWhiteSpace(l.ErrorCode) ? "" : $"\nCode: {l.ErrorCode}")
+                + (l.DurationMs is null ? "" : $"\nDuration: {l.DurationMs}ms")
+                + (string.IsNullOrWhiteSpace(l.Detail) ? "" : $"\nDetail: {l.Detail}");
+            dp.ToolTip = fullTip;
+
             LogsPanel.Children.Add(dp);
         }
+    }
+
+    private static bool IsClientGuiEntry(TelemetryLogEntryModel entry)
+        => string.Equals(entry.Source, "windows-wpf", StringComparison.OrdinalIgnoreCase);
+
+    private static string FormatLogTime(string? ts)
+    {
+        if (!string.IsNullOrWhiteSpace(ts)
+            && DateTimeOffset.TryParse(ts, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto))
+        {
+            return dto.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        }
+        return "--:--:--";
     }
 
     private void OnAppearanceChecked(object sender, RoutedEventArgs e)
@@ -460,11 +564,21 @@ public partial class SettingsView : UserControl
         BtnExportDiag.IsEnabled = false;
         try
         {
-            string? path = await _telemetry.ExportDiagnosticBundleAsync(DiagNoteBox.Text);
+            var result = await _telemetry.ExportDiagnosticBundleAsync(DiagNoteBox.Text);
             DiagNoteBox.Clear();
-            ToastRequested?.Invoke(string.IsNullOrWhiteSpace(path) ? "已导出脱敏诊断包" : $"已导出诊断包：{System.IO.Path.GetFileName(path)}");
+            string fileName = string.IsNullOrWhiteSpace(result.OutputPath)
+                ? "portico-diag.zip"
+                : System.IO.Path.GetFileName(result.OutputPath);
+            string sizeText = DisplayFormatters.FormatBytes(result.BytesWritten);
+            string filesText = result.FilesIncluded is > 0 ? $" · {result.FilesIncluded} 个文件" : "";
+            string fallbackTag = result.IsOfflineFallback ? "（守护进程离线，已用本地兜底打包）" : "";
+            ToastRequested?.Invoke($"已导出诊断包：{fileName}（{sizeText}{filesText}）{fallbackTag}");
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"导出诊断包失败: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            _telemetry.Logger.Exception("ui", "settings.export_diag_failed", ex);
+            ToastRequested?.Invoke($"导出诊断包失败: {ex.Message}");
+        }
         finally { BtnExportDiag.IsEnabled = true; }
     }
 
@@ -474,10 +588,16 @@ public partial class SettingsView : UserControl
         string dir = System.IO.Path.Combine(_client.DataDir, "logs");
         Directory.CreateDirectory(dir);
         try { Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true }); }
-        catch { }
+        catch (Exception ex) { _telemetry?.Logger.Warn("ui", "settings.open_logs_folder_failed", ex.Message); }
     }
 
     private void OnOpenVaultClick(object sender, RoutedEventArgs e) => OpenVaultRequested?.Invoke();
-    private void OnLogFilterChanged(object sender, RoutedEventArgs e) => RenderLogs();
+
+    private void OnLogFilterComboChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || _suppress || LogsPanel is null) return;
+        RenderLogs();
+    }
+
     private async void OnRefreshLogsClick(object sender, RoutedEventArgs e) => await RefreshLogsAsync();
 }

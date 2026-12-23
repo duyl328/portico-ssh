@@ -131,7 +131,16 @@ final class LocalFileEditWatcher {
 
     init(directoryURL: URL, onChange: @escaping @Sendable () -> Void) {
         let dirFd = open(directoryURL.path, O_EVTONLY)
-        guard dirFd >= 0 else { return }
+        guard dirFd >= 0 else {
+            let errNum = errno
+            ClientLogger.shared.error(
+                "watcher",
+                "fs_watcher.open_failed",
+                detail: "dir=\(directoryURL.lastPathComponent) errno=\(errNum)",
+                errorCode: "errno_\(errNum)"
+            )
+            return
+        }
         self.fd = dirFd
 
         let src = DispatchSource.makeFileSystemObjectSource(

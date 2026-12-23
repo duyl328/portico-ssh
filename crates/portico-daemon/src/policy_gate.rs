@@ -488,6 +488,13 @@ impl PolicyGate {
 
         // 1. Hard Policy Deny -> immediate block without creating an approval record.
         if decision.effect == PolicyEffect::Deny {
+            tracing::warn!(
+                host = %req.host.name,
+                source = req.source.as_deref().unwrap_or("-"),
+                risk = ?decision.effective_risk,
+                reason = %decision.reason,
+                "policy_gate denied request"
+            );
             state.telemetry.record_approval_outcome("rejected");
             return Ok(GateOutcome::Denied { decision });
         }
@@ -561,6 +568,15 @@ impl PolicyGate {
             )
             .await;
         state.telemetry.record_approval_outcome("pending");
+        tracing::info!(
+            approval_id = %raw_rec.id,
+            host = %req.host.name,
+            source = req.source.as_deref().unwrap_or("-"),
+            risk = ?decision.effective_risk,
+            effect = ?decision.effect,
+            needs_sudo,
+            "policy_gate created pending approval"
+        );
 
         // Headless no-watcher safety floor (re-verified right before spawning any countdown).
         let live_watchers = self.active_watcher_count().await;

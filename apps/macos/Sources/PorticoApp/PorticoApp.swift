@@ -23,6 +23,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ClientLogger.shared.info(
+            "lifecycle",
+            "app.launch",
+            detail: "mode=\(launchesAgentOnly ? "agent-only" : "normal")"
+        )
         PorticoAppIconLoader.applyIfNeeded()
         if let store {
             MainActor.assumeIsolated {
@@ -68,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.showOrCreateMainWindow()
             },
             hideWorkbench: { [weak self] in
+                ClientLogger.shared.info("lifecycle", "window.hide", detail: "trigger=menubar_accessory")
                 MenuBarAgentController.shared.enterAccessoryMode(hiding: self?.mainWindow)
             }
         )
@@ -79,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     func showOrCreateMainWindow() {
         if let existing = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeKey && !($0 is NSPanel) }) {
+            ClientLogger.shared.info("lifecycle", "window.open", detail: "reused=true")
             mainWindow = existing
             if existing.isMiniaturized {
                 existing.deminiaturize(nil)
@@ -87,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         guard let store, let primaryNav else { return }
+        ClientLogger.shared.info("lifecycle", "window.open", detail: "reused=false")
         let rootView = MainView(store: store, nav: primaryNav)
             .preferredColorScheme(store.appearanceMode.colorScheme)
             .background(
@@ -188,7 +196,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        ClientLogger.shared.info("lifecycle", "app.terminate")
         onTerminate?()
+        ClientLogger.shared.flush()
     }
 }
 
@@ -340,6 +350,7 @@ struct NornWindowConfigurator: NSViewRepresentable {
             guard hideOnClosePreference else { return true }
             let hideOnClose = UserDefaults.standard.object(forKey: "portico.hideWindowOnClose") as? Bool ?? true
             if hideOnClose {
+                ClientLogger.shared.info("lifecycle", "window.hide", detail: "trigger=close_button")
                 sender.orderOut(nil)
                 MainActor.assumeIsolated {
                     MenuBarAgentController.shared.syncActivationPolicyAfterWindowChange(excluding: sender)
@@ -414,6 +425,13 @@ struct PorticoApp: App {
         let nav = WindowNavigationState(isPrimaryWindow: true)
         _store = StateObject(wrappedValue: sharedStore)
         _primaryNav = StateObject(wrappedValue: nav)
+        // Configure local structured diagnostics & crash capture before any lifecycle or IPC call.
+        ClientLogger.shared.configure(dataDir: sharedStore.client.dataDir)
+        let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        if !isRunningTests {
+            ClientLogger.shared.installCrashHandlers()
+        }
+        ClientLogger.shared.recordEnvironmentSnapshot()
         // Hand store/nav references to AppDelegate before applicationDidFinishLaunching runs
         // so `--agent-only` launches can bootstrap daemon polling and menu bar state without a window.
         appDelegate.bind(store: sharedStore, primaryNav: nav)

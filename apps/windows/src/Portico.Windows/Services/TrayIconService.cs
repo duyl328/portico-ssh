@@ -34,18 +34,24 @@ public sealed class TrayIconService : IDisposable
     private Action? _onOpenRequested;
     private Action? _onQuickJumpRequested;
     private Action? _onExitRequested;
+    private ClientLogger? _logger;
 
     public bool IsAttached => _added;
 
-    public void Attach(Window owner, Action onOpenRequested, Action onQuickJumpRequested, Action onExitRequested)
+    public void Attach(Window owner, Action onOpenRequested, Action onQuickJumpRequested, Action onExitRequested, ClientLogger? logger = null)
     {
         if (_added) return;
+        _logger = logger;
         _onOpenRequested = onOpenRequested;
         _onQuickJumpRequested = onQuickJumpRequested;
         _onExitRequested = onExitRequested;
 
         _hwnd = new WindowInteropHelper(owner).Handle;
-        if (_hwnd == IntPtr.Zero) return;
+        if (_hwnd == IntPtr.Zero)
+        {
+            _logger?.Warn("tray", "attach.no_hwnd", "MainWindow HWND is zero; tray icon skipped");
+            return;
+        }
 
         _hwndSource = HwndSource.FromHwnd(_hwnd);
         _hwndSource?.AddHook(WndProc);
@@ -55,13 +61,18 @@ public sealed class TrayIconService : IDisposable
 
         var data = CreateNotifyIconData("Portico — SSH Control Plane");
         _added = Shell_NotifyIconW(NimAdd, ref data);
+        if (_added)
+            _logger?.Info("tray", "attached", "System tray icon registered");
+        else
+            _logger?.Warn("tray", "attach.failed", $"Shell_NotifyIconW(NIM_ADD) failed win32_err={Marshal.GetLastWin32Error()}");
     }
 
     public void UpdateTooltip(string tip)
     {
         if (!_added || _hwnd == IntPtr.Zero) return;
         var data = CreateNotifyIconData(tip);
-        Shell_NotifyIconW(NimModify, ref data);
+        if (!Shell_NotifyIconW(NimModify, ref data))
+            _logger?.Debug("tray", "tooltip_update_failed", $"win32_err={Marshal.GetLastWin32Error()}");
     }
 
     private ContextMenu BuildMenu()
@@ -171,7 +182,7 @@ public sealed class TrayIconService : IDisposable
         public IntPtr hBalloonIcon;
     }
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool Shell_NotifyIconW(uint dwMessage, ref NotifyIconData lpData);
 

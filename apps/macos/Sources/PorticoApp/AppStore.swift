@@ -588,6 +588,12 @@ final class AppStore: ObservableObject {
                 durationMs: bootMs
             )
         } catch {
+            ClientLogger.shared.error(
+                "lifecycle",
+                "app.bootstrap_failed",
+                detail: error.localizedDescription,
+                errorCode: "bootstrap_failed"
+            )
             errorMessage = error.localizedDescription
         }
     }
@@ -613,17 +619,28 @@ final class AppStore: ObservableObject {
         }
 
         if !st.initialized {
-            guard let deviceKey = LocalDeviceKeyStore.loadOrCreateKey(dataDir: client.dataDir) else { return }
-            if let newStatus: VaultStatus = try? await client.call("vault.init", params: ["passphrase": deviceKey]) {
+            guard let deviceKey = LocalDeviceKeyStore.loadOrCreateKey(dataDir: client.dataDir) else {
+                ClientLogger.shared.warn("auth", "vault.device_key_unavailable", detail: "phase=init")
+                return
+            }
+            do {
+                let newStatus: VaultStatus = try await client.call("vault.init", params: ["passphrase": deviceKey])
                 self.vaultStatus = newStatus
                 self.vaultAutoManaged = true
                 self.vaultSecrets = (try? await client.call("vault.list")) ?? []
+                ClientLogger.shared.info("auth", "vault.auto_init_ok", detail: "secrets=\(self.vaultSecrets.count)")
+            } catch {
+                ClientLogger.shared.error("auth", "vault.auto_init_failed", detail: error.localizedDescription)
             }
         } else if let deviceKey = LocalDeviceKeyStore.loadExistingKey(dataDir: client.dataDir) {
-            if let newStatus: VaultStatus = try? await client.call("vault.unlock", params: ["passphrase": deviceKey]) {
+            do {
+                let newStatus: VaultStatus = try await client.call("vault.unlock", params: ["passphrase": deviceKey])
                 self.vaultStatus = newStatus
                 self.vaultAutoManaged = true
                 self.vaultSecrets = (try? await client.call("vault.list")) ?? []
+                ClientLogger.shared.info("auth", "vault.auto_unlock_ok", detail: "secrets=\(self.vaultSecrets.count)")
+            } catch {
+                ClientLogger.shared.error("auth", "vault.auto_unlock_failed", detail: error.localizedDescription)
             }
         }
 
@@ -862,6 +879,12 @@ final class AppStore: ObservableObject {
                 promptIfNeeded: promptAuthIfNeeded
             )
         } catch {
+            ClientLogger.shared.warn(
+                "ipc",
+                "host.probe_failed",
+                detail: "silent=\(silent) error=\(error.localizedDescription)",
+                host: host.name
+            )
             if !silent {
                 errorMessage = error.localizedDescription
             }
@@ -1101,7 +1124,20 @@ final class AppStore: ObservableObject {
                 session.focus()
             }
             showToast("已连接 \(plan.host_name)（\(plan.endpoint.label) · \(plan.endpoint.rtt_ms ?? 0)ms）")
+            ClientLogger.shared.info(
+                "terminal",
+                "terminal.launch",
+                detail: "endpoint=\(plan.endpoint.label) docked=\(docked) hasCmd=\(remoteCommand != nil)",
+                host: host.name,
+                durationMs: UInt64(plan.endpoint.rtt_ms ?? 0)
+            )
         } catch {
+            ClientLogger.shared.error(
+                "terminal",
+                "terminal.launch_failed",
+                detail: error.localizedDescription,
+                host: host.name
+            )
             errorMessage = error.localizedDescription
         }
     }
@@ -1319,13 +1355,31 @@ final class AppStore: ObservableObject {
             // Briefly wait 350ms to catch immediate port-in-use or ExitOnForwardFailure errors
             try? await Task.sleep(nanoseconds: 350_000_000)
             if case .failed(let msg) = managed.state {
+                ClientLogger.shared.error(
+                    "tunnel",
+                    "tunnel.start_failed",
+                    detail: "mode=\(mode.rawValue) route=\(managed.routeSummary) error=\(msg)",
+                    host: sourceHost.name
+                )
                 stopPortForward(managed.id)
                 return msg
             }
             managed.state = .running
+            ClientLogger.shared.info(
+                "tunnel",
+                "tunnel.started",
+                detail: "mode=\(mode.rawValue) route=\(managed.routeSummary)",
+                host: sourceHost.name
+            )
             showToast("端口映射已启动：\(managed.accessUrl)")
             return nil
         } catch {
+            ClientLogger.shared.error(
+                "tunnel",
+                "tunnel.start_failed",
+                detail: "mode=\(mode.rawValue) error=\(error.localizedDescription)",
+                host: sourceHost.name
+            )
             return error.localizedDescription
         }
     }
@@ -1334,6 +1388,12 @@ final class AppStore: ObservableObject {
         guard let idx = portForwards.firstIndex(where: { $0.id == id }) else { return }
         let removed = portForwards.remove(at: idx)
         removed.terminate()
+        ClientLogger.shared.info(
+            "tunnel",
+            "tunnel.stopped",
+            detail: "route=\(removed.routeSummary)",
+            host: removed.sourceHost.name
+        )
         showToast("已停止端口映射 \(removed.routeSummary)")
     }
 
@@ -1514,8 +1574,15 @@ final class AppStore: ObservableObject {
                 socketPath: client.socketPath
             )
             session.focus()
+            ClientLogger.shared.info("terminal", "terminal.reconnect", host: session.host.name)
             showToast("已重新连接 \(session.host.name)")
         } catch {
+            ClientLogger.shared.error(
+                "terminal",
+                "terminal.reconnect_failed",
+                detail: error.localizedDescription,
+                host: session.host.name
+            )
             errorMessage = error.localizedDescription
         }
     }

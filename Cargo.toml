@@ -22,6 +22,7 @@ chacha20poly1305 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 directories = "6.0"
+flate2 = "1.1"
 rand = "0.8"
 russh = { version = "0.66", default-features = false, features = [
     "flate2",

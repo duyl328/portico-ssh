@@ -1,7 +1,10 @@
 using System.IO;
+using System.Text.Json;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Portico.Windows.Models;
 using Portico.Windows.QA;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
@@ -11,6 +14,7 @@ namespace Portico.Windows;
 
 public partial class App : Application
 {
+    private ClientLogger? _logger;
     private TelemetryTracker? _telemetry;
 
     protected override void OnStartup(StartupEventArgs e)
@@ -43,18 +47,41 @@ public partial class App : Application
         }
 
         var client = new DaemonClient();
-        var prefs = UiPreferencesStore.Load(client.DataDir);
-        ThemeManager.ApplyPreference(prefs.Appearance, this);
+        _logger = new ClientLogger(client.DataDir, client.PipeEndpoint);
+        client.AttachLogger(_logger);
+        _telemetry = new TelemetryTracker(client, _logger);
 
-        _telemetry = new TelemetryTracker(client);
-        DispatcherUnhandledException += (_, args) => _telemetry?.RecordCrash(args.Exception);
+        DispatcherUnhandledException += (_, args) =>
+            _telemetry?.RecordCrash(args.Exception, "DispatcherUnhandledException");
+
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
             if (args.ExceptionObject is Exception ex)
-                _telemetry?.RecordCrash(ex);
+                _telemetry?.RecordCrash(ex, args.IsTerminating ? "AppDomain.UnhandledException.Terminating" : "AppDomain.UnhandledException");
         };
 
-        var mainWindow = new MainWindow(client, prefs);
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            _telemetry?.RecordCrash(args.Exception, "TaskScheduler.UnobservedTaskException");
+            args.SetObserved();
+        };
+
+        Exit += (_, exitArgs) =>
+            _logger?.Info("lifecycle", "app.exit", $"exit_code={exitArgs.ApplicationExitCode}");
+
+        string argsSummary = e.Args.Length == 0 ? "(none)" : string.Join(" ", e.Args);
+        string envSummary = "";
+        try
+        {
+            envSummary = JsonSerializer.Serialize(_logger.CollectEnvironmentSnapshot(), PorticoJson.Options);
+        }
+        catch { }
+        _logger.Info("lifecycle", "app.startup", $"args=[{argsSummary}] env={envSummary}");
+
+        var prefs = UiPreferencesStore.Load(client.DataDir);
+        ThemeManager.ApplyPreference(prefs.Appearance, this);
+
+        var mainWindow = new MainWindow(client, prefs, offlineDemoMode: false, telemetry: _telemetry);
         MainWindow = mainWindow;
         mainWindow.Show();
     }

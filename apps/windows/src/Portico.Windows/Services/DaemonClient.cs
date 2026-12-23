@@ -28,17 +28,31 @@ public sealed class DaemonClient
 
     private long _nextId;
     private Process? _spawnedProcess;
+    private const long SlowRpcThresholdMs = 1000;
+    private static readonly HashSet<string> NoisyPollingMethods = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "daemon.status",
+        "ai.approvals",
+        "ai.activity",
+        "transfer.list",
+        "telemetry.event",
+        "telemetry.logs"
+    };
 
     public string DataDir { get; }
     public string PipeEndpoint { get; }
     public TimeSpan DefaultTimeout { get; }
+    public ClientLogger? Logger { get; private set; }
 
-    public DaemonClient(string? dataDir = null, string? pipeEndpoint = null, TimeSpan? timeout = null)
+    public DaemonClient(string? dataDir = null, string? pipeEndpoint = null, TimeSpan? timeout = null, ClientLogger? logger = null)
     {
         DataDir = string.IsNullOrWhiteSpace(dataDir) ? ResolveDefaultDataDir() : dataDir;
         PipeEndpoint = string.IsNullOrWhiteSpace(pipeEndpoint) ? ResolveDefaultPipeEndpoint(DataDir) : pipeEndpoint;
         DefaultTimeout = timeout ?? TimeSpan.FromSeconds(25);
+        Logger = logger;
     }
+
+    public void AttachLogger(ClientLogger? logger) => Logger = logger;
 
     /// <summary>
     /// Matches Rust `directories::ProjectDirs::from("io", "portico", "portico").data_local_dir()` on Windows:
@@ -182,26 +196,35 @@ public sealed class DaemonClient
 
                 if (ShouldRestartDaemon(running, binMtime, procStart))
                 {
-                    try { await CallRawAsync("daemon.stop", null, TimeSpan.FromSeconds(2), ct); } catch { }
+                    Logger?.Info("ipc", "daemon.restart_requested",
+                        $"pid={running.Pid} version={running.Version} binary={binary} bin_mtime={binMtime:O} proc_start={procStart:O}");
+                    try { await CallRawAsync("daemon.stop", null, TimeSpan.FromSeconds(2), ct); }
+                    catch (Exception stopEx)
+                    {
+                        Logger?.Warn("ipc", "daemon.stop_failed", $"pid={running.Pid} err={stopEx.Message}");
+                    }
                     await Task.Delay(350, ct);
                 }
                 else
                 {
+                    Logger?.Debug("ipc", "daemon.already_running", $"pid={running.Pid} version={running.Version}");
                     return running;
                 }
             }
             else
             {
+                Logger?.Debug("ipc", "daemon.already_running", $"pid={running.Pid} version={running.Version} (no local binary)");
                 return running;
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Not running yet — launch locally.
+            Logger?.Debug("ipc", "daemon.probe_miss", $"launching local daemon: {ex.Message}");
         }
 
         if (binary is null)
         {
+            Logger?.Error("ipc", "daemon.not_found", $"pipe={PipeEndpoint} data_dir={DataDir}", errorCode: "daemon_not_found");
             throw new DaemonException(
                 "Could not locate porticod.exe. Build with `cargo build --release -p portico-daemon -p portico-cli` or run apps/windows/scripts/install.ps1.",
                 "daemon_not_found");
@@ -223,15 +246,32 @@ public sealed class DaemonClient
         psi.ArgumentList.Add("--socket");
         psi.ArgumentList.Add(PipeEndpoint);
 
+        var spawnSw = Stopwatch.StartNew();
         _spawnedProcess = Process.Start(psi);
+        Logger?.Info("ipc", "daemon.spawn", $"binary={binary} pid={_spawnedProcess?.Id} pipe={PipeEndpoint}");
 
         var deadline = DateTime.UtcNow + (waitBudget ?? TimeSpan.FromSeconds(6));
         Exception? lastErr = null;
         while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
         {
+            if (_spawnedProcess is not null && _spawnedProcess.HasExited)
+            {
+                int exitCode = _spawnedProcess.ExitCode;
+                Logger?.Error("ipc", "daemon.exited_early",
+                    $"binary={binary} exit_code={exitCode}",
+                    durationMs: spawnSw.ElapsedMilliseconds,
+                    errorCode: "daemon_exited_early");
+                throw new DaemonException(
+                    $"porticod.exe exited prematurely with code {exitCode}",
+                    "daemon_exited_early");
+            }
             try
             {
-                return await CallAsync<DaemonStatus>("daemon.status", null, TimeSpan.FromSeconds(1.5), ct);
+                var ready = await CallAsync<DaemonStatus>("daemon.status", null, TimeSpan.FromSeconds(1.5), ct);
+                Logger?.Info("ipc", "daemon.ready",
+                    $"pid={ready.Pid} version={ready.Version} hosts={ready.HostCount}",
+                    durationMs: spawnSw.ElapsedMilliseconds);
+                return ready;
             }
             catch (Exception ex)
             {
@@ -240,6 +280,10 @@ public sealed class DaemonClient
             }
         }
 
+        Logger?.Error("ipc", "daemon.start_timeout",
+            $"pipe={PipeEndpoint} last_err={lastErr?.Message}",
+            durationMs: spawnSw.ElapsedMilliseconds,
+            errorCode: "daemon_start_timeout");
         throw new DaemonException(
             $"Timed out waiting for porticod.exe at {PipeEndpoint}: {lastErr?.Message}",
             "daemon_start_timeout");
@@ -264,6 +308,9 @@ public sealed class DaemonClient
         TimeSpan? timeout = null,
         CancellationToken ct = default)
     {
+        var sw = Stopwatch.StartNew();
+        bool isTelemetryEvent = string.Equals(method, "telemetry.event", StringComparison.OrdinalIgnoreCase);
+
         long reqId = Interlocked.Increment(ref _nextId);
         var payloadObj = new Dictionary<string, object?>
         {
@@ -288,16 +335,44 @@ public sealed class DaemonClient
         }
         catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException)
         {
+            if (!isTelemetryEvent)
+            {
+                if (string.Equals(method, "daemon.status", StringComparison.OrdinalIgnoreCase))
+                    Logger?.Debug("ipc", "pipe.connect_failed", $"method={method} pipe={PipeEndpoint} err={ex.Message}", durationMs: sw.ElapsedMilliseconds);
+                else
+                    Logger?.Error("ipc", "pipe.connect_failed", $"method={method} pipe={PipeEndpoint} err={ex.Message}", durationMs: sw.ElapsedMilliseconds, errorCode: "connect_failed");
+            }
             throw new DaemonException($"Cannot reach porticod at {PipeEndpoint}: {ex.Message}", "connect_failed");
         }
 
-        await pipe.WriteAsync(requestBytes, linkedCts.Token);
-        await pipe.FlushAsync(linkedCts.Token);
+        string? line;
+        try
+        {
+            await pipe.WriteAsync(requestBytes, linkedCts.Token);
+            await pipe.FlushAsync(linkedCts.Token);
 
-        using var reader = new StreamReader(pipe, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false, bufferSize: 16384, leaveOpen: true);
-        string? line = await reader.ReadLineAsync(linkedCts.Token);
+            using var reader = new StreamReader(pipe, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false, bufferSize: 16384, leaveOpen: true);
+            line = await reader.ReadLineAsync(linkedCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            if (!isTelemetryEvent)
+                Logger?.Error("ipc", "rpc.timeout", $"method={method} req_id={reqId} timeout_ms={(long)effectiveTimeout.TotalMilliseconds}", durationMs: sw.ElapsedMilliseconds, errorCode: "rpc_timeout");
+            throw new DaemonException($"RPC '{method}' timed out after {(long)effectiveTimeout.TotalMilliseconds}ms", "rpc_timeout");
+        }
+        catch (IOException ex)
+        {
+            if (!isTelemetryEvent)
+                Logger?.Error("ipc", "pipe.io_error", $"method={method} req_id={reqId} err={ex.Message}", durationMs: sw.ElapsedMilliseconds, errorCode: "pipe_io_error");
+            throw new DaemonException($"IPC I/O error on '{method}': {ex.Message}", "pipe_io_error");
+        }
+
         if (string.IsNullOrWhiteSpace(line))
+        {
+            if (!isTelemetryEvent)
+                Logger?.Error("ipc", "rpc.empty_response", $"method={method} req_id={reqId}", durationMs: sw.ElapsedMilliseconds, errorCode: "empty_response");
             throw new DaemonException($"Empty response from porticod for '{method}'", "empty_response");
+        }
 
         JsonNode? root;
         try
@@ -306,6 +381,8 @@ public sealed class DaemonClient
         }
         catch (JsonException ex)
         {
+            if (!isTelemetryEvent)
+                Logger?.Error("ipc", "rpc.invalid_json", $"method={method} req_id={reqId} err={ex.Message}", durationMs: sw.ElapsedMilliseconds, errorCode: "invalid_json");
             throw new DaemonException($"Invalid JSON from porticod: {ex.Message}", "invalid_json");
         }
 
@@ -314,8 +391,16 @@ public sealed class DaemonClient
         {
             string code = errorNode["code"]?.GetValue<string>() ?? "daemon_error";
             string msg = errorNode["message"]?.GetValue<string>() ?? "Unknown daemon error";
+            if (!isTelemetryEvent)
+                Logger?.Warn("ipc", "rpc.error", $"method={method} code={code} msg={msg}", durationMs: sw.ElapsedMilliseconds, errorCode: code);
             throw new DaemonException(msg, code);
         }
+
+        long elapsedMs = sw.ElapsedMilliseconds;
+        if (elapsedMs >= SlowRpcThresholdMs)
+            Logger?.Warn("ipc", "rpc.slow", $"method={method} req_id={reqId}", durationMs: elapsedMs);
+        else if (!NoisyPollingMethods.Contains(method))
+            Logger?.Debug("ipc", "rpc.ok", $"method={method} req_id={reqId}", durationMs: elapsedMs);
 
         return root?["result"];
     }

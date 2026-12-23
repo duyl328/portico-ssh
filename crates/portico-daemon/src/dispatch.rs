@@ -50,6 +50,28 @@ pub async fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcRes
 
     match res {
         Ok(value) => {
+            if !matches!(
+                req.method.as_str(),
+                "daemon.status"
+                    | "host.list"
+                    | "host.snapshots"
+                    | "approval.list"
+                    | "tunnel.list"
+                    | "transfer.list"
+                    | "docker.list"
+                    | "ai.session_heartbeat"
+                    | "telemetry.logs"
+                    | "telemetry.stats"
+                    | "telemetry.event"
+            ) {
+                tracing::debug!(
+                    method = %req.method,
+                    duration_ms,
+                    host = host_hint.as_deref().unwrap_or("-"),
+                    source = source_hint.as_deref().unwrap_or("-"),
+                    "rpc ok"
+                );
+            }
             state.telemetry.record_rpc(
                 &req.method,
                 duration_ms,
@@ -63,6 +85,16 @@ pub async fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcRes
         Err(err) => {
             let code = error_code(&err);
             let msg = err.to_string();
+            let safe_msg = portico_core::telemetry::sanitize_detail(&msg);
+            tracing::warn!(
+                method = %req.method,
+                duration_ms,
+                host = host_hint.as_deref().unwrap_or("-"),
+                source = source_hint.as_deref().unwrap_or("-"),
+                error_code = code,
+                error = %safe_msg,
+                "rpc failed"
+            );
             state.telemetry.record_rpc(
                 &req.method,
                 duration_ms,

@@ -451,10 +451,11 @@ public static class OffscreenRenderer
 
         var logs = new List<TelemetryLogEntryModel>
         {
-            new() { Level = "info", Category = "rpc", Event = "host.probe_all", DurationMs = 148, Detail = "3/4 online" },
-            new() { Level = "warn", Category = "ssh", Event = "fingerprint_mismatch", Host = "mt6000-home", Detail = "Same LAN IP 192.168.8.1 different device" },
-            new() { Level = "info", Category = "sftp", Event = "transfer.cross_host", Host = "5090-gpu-lab", DurationMs = 312, Detail = "Direct stream 28.4 MiB/s" },
-            new() { Level = "info", Category = "ai", Event = "approval.queued", Host = "5090-gpu-lab", Detail = "L3 fuse intercepted sudo command" }
+            new() { Ts = "2026-12-23T06:45:10.120Z", Level = "info", Source = "windows-wpf", Category = "webview", Event = "webview2.initialized", DurationMs = 186, Detail = "runtime=131.0.2903.40" },
+            new() { Ts = "2026-12-23T06:45:08.500Z", Level = "info", Source = "porticod", Category = "rpc", Event = "host.probe_all", DurationMs = 148, Detail = "3/4 online" },
+            new() { Ts = "2026-12-23T06:44:52.004Z", Level = "warn", Source = "porticod", Category = "ssh", Event = "fingerprint_mismatch", Host = "mt6000-home", Detail = "Same LAN IP 192.168.8.1 different device" },
+            new() { Ts = "2026-12-23T06:44:30.221Z", Level = "info", Source = "porticod", Category = "sftp", Event = "transfer.cross_host", Host = "5090-gpu-lab", DurationMs = 312, Detail = "Direct stream 28.4 MiB/s" },
+            new() { Ts = "2026-12-23T06:44:12.089Z", Level = "info", Source = "windows-wpf", Category = "terminal", Event = "conpty.spawn", Host = "5090-gpu-lab", Detail = "session=a1b2c3d4 cols=120 rows=34" }
         };
 
         string dockerInspect = """

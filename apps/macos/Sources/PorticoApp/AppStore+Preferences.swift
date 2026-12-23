@@ -28,13 +28,29 @@ extension AppStore {
             GlobalHotkeyManager.toggleMainWindow(preferredWindow: self?.mainWindowProvider?())
         }
         globalHotkeyRegistered = !globalHotkeyEnabled || ok
+        if globalHotkeyEnabled && !ok {
+            ClientLogger.shared.warn(
+                "hotkey",
+                "hotkey.sync_failed",
+                detail: "spec=\(globalHotkeySpec.displayLabel)"
+            )
+        }
     }
 
     func installSystemObserversIfNeeded() {
         guard !systemObserversInstalled else { return }
         systemObserversInstalled = true
 
-        // 1. Recover SSH session pool & managed port forwards smoothly after macOS sleep/wake
+        // 1. Track macOS sleep & recover SSH session pool + managed port forwards after wake
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            ClientLogger.shared.info("lifecycle", "system.will_sleep")
+            ClientLogger.shared.flush()
+        }
+
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
@@ -191,6 +207,11 @@ extension AppStore {
     }
 
     func handleSystemDidWake() async {
+        ClientLogger.shared.info(
+            "lifecycle",
+            "system.did_wake",
+            detail: "activeForwards=\(portForwards.count) savedRules=\(savedPortForwardRules.count)"
+        )
         // Evict stale pooled SSH connections immediately so probes don't hang on dead sockets
         let _: SimpleOkResult? = try? await client.call("daemon.reset_pool")
 

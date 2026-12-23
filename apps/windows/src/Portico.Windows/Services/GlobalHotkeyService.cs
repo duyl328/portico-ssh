@@ -29,16 +29,21 @@ public sealed class GlobalHotkeyService : IDisposable
     private HwndSource? _source;
     private IntPtr _hwnd;
     private Action? _callback;
+    private ClientLogger? _logger;
     private bool _registered;
 
     public bool IsRegistered => _registered;
 
-    public void Attach(Window window, Action onTriggered)
+    public void Attach(Window window, Action onTriggered, ClientLogger? logger = null)
     {
+        _logger = logger;
         _callback = onTriggered;
         _hwnd = new WindowInteropHelper(window).Handle;
         if (_hwnd == IntPtr.Zero)
+        {
+            _logger?.Warn("hotkey", "attach.no_hwnd", "MainWindow HWND is zero; global hotkey disabled");
             return;
+        }
         _source = HwndSource.FromHwnd(_hwnd);
         _source?.AddHook(WndProc);
     }
@@ -51,6 +56,10 @@ public sealed class GlobalHotkeyService : IDisposable
 
         var (mods, vk) = ParsePreset(preset);
         _registered = RegisterHotKey(_hwnd, HotkeyId, mods | ModNoRepeat, vk);
+        if (_registered)
+            _logger?.Info("hotkey", "registered", $"preset={preset}");
+        else
+            _logger?.Warn("hotkey", "register_failed", $"preset={preset} win32_err={Marshal.GetLastWin32Error()}");
         return _registered;
     }
 

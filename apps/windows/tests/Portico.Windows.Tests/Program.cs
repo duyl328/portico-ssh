@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Compression;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
@@ -483,6 +484,105 @@ await RunTest("HostServicesReport decodes Rust JSON and filters starting/active/
     Assert(active.Count == 2 && active[0].Name == "ai-worker.service", "active filter hides system");
     var autostart = report.Filter("autostart", includeSystem: false);
     Assert(autostart.Count == 3 && autostart[2].IsAutoStartInactive, "autostart filter + inactive flag");
+    return Task.CompletedTask;
+});
+
+await RunTest("ClientLogger.Sanitize scrubs PEM keys, passwords, tokens, OTP, SSH keys and keeps UTF-8", () =>
+{
+    string pemInput = "before\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----\nafter";
+    string pemOut = ClientLogger.Sanitize(pemInput);
+    Assert(!pemOut.Contains("b3BlbnNzaC1rZXktdjE"), "PEM private key body must be redacted");
+    Assert(pemOut.Contains("[REDACTED_PRIVATE_KEY]") && pemOut.Contains("before") && pemOut.Contains("after"), "PEM placeholder & surrounding context");
+
+    string secretsInput =
+        "中文诊断日志：password=MyS3cret! passwd='abc' sudo_password=rootpwd123 "
+        + "{\"passphrase\":\"vault-pass-99\",\"api_key\":\"sk-live-987654321\",\"otp\":123456,\"totp\":\"654321\"} "
+        + "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig "
+        + "key=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl user@box";
+    string clean = ClientLogger.Sanitize(secretsInput);
+    Assert(clean.Contains("中文诊断日志"), "Chinese UTF-8 must be preserved");
+    Assert(!clean.Contains("MyS3cret!"), "password must be scrubbed");
+    Assert(!clean.Contains("rootpwd123"), "sudo_password must be scrubbed");
+    Assert(!clean.Contains("vault-pass-99"), "JSON passphrase must be scrubbed");
+    Assert(!clean.Contains("sk-live-987654321"), "JSON api_key must be scrubbed");
+    Assert(!clean.Contains("123456"), "JSON numeric otp must be scrubbed");
+    Assert(!clean.Contains("654321"), "JSON totp must be scrubbed");
+    Assert(!clean.Contains("eyJhbGciOiJIUzI1NiJ9"), "Bearer token must be scrubbed");
+    Assert(!clean.Contains("AAAAC3NzaC1lZDI1NTE5"), "ssh-ed25519 key blob must be scrubbed");
+
+    string truncated = ClientLogger.Sanitize(new string('A', 200), maxLen: 40);
+    Assert(truncated.Length == 40 && truncated.EndsWith("..."), $"expected 40-char truncated string, got {truncated.Length}");
+    return Task.CompletedTask;
+});
+
+await RunTest("ClientLogger JSONL rolling write, readback, pruning, crash log & ExportOfflineZipFallback", () =>
+{
+    string tmpDir = Path.Combine(Path.GetTempPath(), $"portico-logger-test-{Guid.NewGuid():N}");
+    try
+    {
+        string logsDir = Path.Combine(tmpDir, "logs");
+        Directory.CreateDirectory(logsDir);
+        string expiredLog = Path.Combine(logsDir, "windows-gui-2020-01-01.jsonl");
+        File.WriteAllText(expiredLog, "{\"ts\":\"2020-01-01T00:00:00Z\",\"level\":\"info\",\"category\":\"ui\",\"event\":\"old\"}\n");
+
+        var logger = new ClientLogger(tmpDir, @"\\.\pipe\portico-test");
+        Assert(!File.Exists(expiredLog), "14-day retention must prune expired windows-gui log on init");
+
+        logger.Info("lifecycle", "startup", "中文启动完成", host: "win11-dev");
+        logger.Warn("ipc", "rpc.slow", "method=host.probe_all password=LeakCheck1", durationMs: 1450);
+        logger.Exception("sftp", "upload.failed", new InvalidOperationException("token=SecretTok999 failed"), host: "5090-gpu-lab");
+
+        var entries = logger.ReadRecentLocalLogs(50);
+        Assert(entries.Count == 3, $"expected 3 local JSONL entries, got {entries.Count}");
+        Assert(entries.All(e => e.Source == "windows-wpf"), "all local entries must carry source=windows-wpf");
+        Assert(entries.Any(e => e.Category == "lifecycle" && e.Detail == "中文启动完成"), "Chinese UTF-8 JSONL roundtrip");
+        Assert(entries.All(e => !(e.Detail?.Contains("LeakCheck1") ?? false)), "JSONL must not persist password");
+        Assert(entries.All(e => !(e.Detail?.Contains("SecretTok999") ?? false)), "JSONL must not persist token");
+        Assert(entries.Any(e => e.Category == "sftp" && e.ErrorCode == nameof(InvalidOperationException)), "Exception error_code recorded");
+
+        // Seed daemon log & crash log with sensitive content to verify offline ZIP scrubbing
+        string daemonLog = Path.Combine(logsDir, $"porticod-{DateTime.UtcNow:yyyy-MM-dd}.jsonl");
+        File.WriteAllText(daemonLog,
+            "{\"ts\":\"2026-12-23T06:00:00Z\",\"level\":\"error\",\"category\":\"ssh\",\"event\":\"auth_fail\",\"detail\":\"sudo_password=UltraSecret99\"}\n");
+        logger.AppendCrashReport(new Exception("crash with passphrase=VaultCrashPwd"), "TaskScheduler.UnobservedTaskException");
+
+        string crashFile = Path.Combine(logsDir, "windows-gui-crashes.log");
+        Assert(File.Exists(crashFile), "windows-gui-crashes.log must exist");
+        string crashText = File.ReadAllText(crashFile);
+        Assert(crashText.Contains("TaskScheduler.UnobservedTaskException") && !crashText.Contains("VaultCrashPwd"),
+            "crash log must record origin and scrub secrets");
+
+        var zipRes = logger.ExportOfflineZipFallback("用户反馈 Bearer SuperSecretBearerToken");
+        Assert(zipRes.IsOfflineFallback && zipRes.Format == "zip", "offline fallback metadata");
+        Assert(File.Exists(zipRes.OutputPath) && zipRes.BytesWritten > 0, "offline ZIP file created");
+        Assert((zipRes.FilesIncluded ?? 0) >= 4, $"expected >=4 files in ZIP, got {zipRes.FilesIncluded}");
+
+        using var archive = ZipFile.OpenRead(zipRes.OutputPath);
+        var names = archive.Entries.Select(e => e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert(names.Contains("client_env.json"), "ZIP must contain client_env.json");
+        Assert(names.Contains("user_note.txt"), "ZIP must contain user_note.txt");
+        Assert(names.Any(n => n.StartsWith("logs/windows-gui-", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)),
+            "ZIP must contain windows-gui JSONL");
+        Assert(names.Contains("logs/windows-gui-crashes.log"), "ZIP must contain windows-gui-crashes.log");
+        Assert(names.Any(n => n.StartsWith("logs/porticod-", StringComparison.OrdinalIgnoreCase)), "ZIP must contain porticod JSONL");
+
+        foreach (var entry in archive.Entries)
+        {
+            using var sr = new StreamReader(entry.Open(), Encoding.UTF8);
+            string body = sr.ReadToEnd();
+            Assert(!body.Contains("UltraSecret99"), $"secret leaked in {entry.FullName}");
+            Assert(!body.Contains("SuperSecretBearerToken"), $"bearer leaked in {entry.FullName}");
+            Assert(!body.Contains("VaultCrashPwd"), $"crash secret leaked in {entry.FullName}");
+            Assert(!body.Contains("LeakCheck1"), $"password leaked in {entry.FullName}");
+            if (entry.FullName == "user_note.txt")
+                Assert(body.Contains("用户反馈"), "user_note.txt must preserve Chinese note");
+        }
+    }
+    finally
+    {
+        if (Directory.Exists(tmpDir))
+            Directory.Delete(tmpDir, recursive: true);
+    }
     return Task.CompletedTask;
 });
 

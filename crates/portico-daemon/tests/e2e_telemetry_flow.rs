@@ -51,6 +51,8 @@ async fn daemon_records_daily_stats_errors_client_events_and_exports_diag() {
     let client_ev = TelemetryEventInput {
         kind: "cold_start".into(),
         name: Some("macos".into()),
+        level: None,
+        host: None,
         duration_ms: Some(145),
         source: Some("macos-app".into()),
         detail: None,
@@ -90,10 +92,29 @@ async fn daemon_records_daily_stats_errors_client_events_and_exports_diag() {
     .await;
     let exp: DiagExportResult = serde_json::from_value(exp_resp.result.unwrap()).unwrap();
     assert_eq!(exp.days_included, 1);
+    assert_eq!(exp.format.as_deref(), Some("json"));
     assert!(diag_out.is_file());
 
+    let zip_resp = rpc(
+        &sock,
+        8,
+        "telemetry.export_diag",
+        json!({
+            "days": 7,
+            "format": "zip",
+            "user_note": "e2e zip check password=secret",
+            "client_env": { "os": "test", "dpi": 2.0 }
+        }),
+    )
+    .await;
+    let zip_exp: DiagExportResult = serde_json::from_value(zip_resp.result.unwrap()).unwrap();
+    assert_eq!(zip_exp.format.as_deref(), Some("zip"));
+    assert!(zip_exp.output_path.ends_with(".zip"));
+    assert!(zip_exp.files_included >= 3);
+    assert!(std::path::Path::new(&zip_exp.output_path).is_file());
+
     // 4. Clean shutdown flushes stats to disk so offline CLI can read them.
-    let _ = rpc(&sock, 8, "daemon.stop", json!({})).await;
+    let _ = rpc(&sock, 9, "daemon.stop", json!({})).await;
     task.await.unwrap();
 
     let offline = portico_core::telemetry::load_offline_summary(

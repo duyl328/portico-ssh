@@ -70,10 +70,19 @@ final class DaemonClient {
     }
 
     func ensureRunning() async throws {
-        if let status = try? await call("daemon.status", params: [String: String]()) as DaemonStatus {
-            if !shouldRestartStaleDaemon(status: status) {
+        if let status: DaemonStatus = try? await callInternal(
+            "daemon.status",
+            params: [String: String](),
+            suppressErrorLog: true
+        ) {
+            guard let restartReason = staleDaemonRestartReason(status: status) else {
                 return
             }
+            ClientLogger.shared.warn(
+                "ipc",
+                "daemon.restart_stale",
+                detail: "pid=\(status.pid) reason=\(restartReason)"
+            )
             // Restart outdated/re-signed daemon so the child process inherits the active
             // Portico.app bundle signature and macOS Local Network privacy authorization.
             if status.pid > 1 {
@@ -89,15 +98,38 @@ final class DaemonClient {
         }
 
         guard let bin = locateDaemonBinary() else {
+            ClientLogger.shared.error(
+                "ipc",
+                "daemon.start_failed",
+                detail: "reason=binary_not_found",
+                errorCode: "daemon_binary_not_found"
+            )
             throw DaemonError.daemonBinaryNotFound
         }
 
+        let startNs = DispatchTime.now().uptimeNanoseconds
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: bin)
         proc.arguments = ["--data-dir", dataDir, "--socket", socketPath]
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
-        try proc.run()
+        do {
+            try proc.run()
+        } catch {
+            ClientLogger.shared.error(
+                "ipc",
+                "daemon.start_failed",
+                detail: "bin=\(bin) error=\(error.localizedDescription)",
+                errorCode: "daemon_spawn_failed"
+            )
+            throw error
+        }
+
+        ClientLogger.shared.info(
+            "ipc",
+            "daemon.spawn",
+            detail: "bin=\(bin) pid=\(proc.processIdentifier)"
+        )
 
         lock.withLock {
             self.managedProcess = proc
@@ -105,29 +137,46 @@ final class DaemonClient {
 
         for _ in 0..<40 {
             try await Task.sleep(nanoseconds: 50_000_000)
-            if (try? await call("daemon.status", params: [String: String]()) as DaemonStatus) != nil {
+            if (try? await callInternal(
+                "daemon.status",
+                params: [String: String](),
+                suppressErrorLog: true
+            ) as DaemonStatus) != nil {
+                let elapsedMs = (DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000
+                ClientLogger.shared.info(
+                    "ipc",
+                    "daemon.ready",
+                    detail: "pid=\(proc.processIdentifier)",
+                    durationMs: elapsedMs
+                )
                 return
             }
         }
+        let elapsedMs = (DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000
+        ClientLogger.shared.error(
+            "ipc",
+            "daemon.start_failed",
+            detail: "reason=connect_timeout socket=\(socketPath) pid=\(proc.processIdentifier)",
+            durationMs: elapsedMs,
+            errorCode: "connect_failed"
+        )
         throw DaemonError.connectFailed(socketPath)
     }
 
-    private func shouldRestartStaleDaemon(status: DaemonStatus) -> Bool {
+    private func staleDaemonRestartReason(status: DaemonStatus) -> String? {
         // Require modern protocol capabilities so older daemons from other worktrees are cleanly upgraded.
-        if !status.supports("ai_async_exec")
-            || !status.supports("sftp_pipelined")
-            || !status.supports("host_services")
-            || !status.supports("host_services_ops")
-        {
-            return true
+        let requiredCaps = ["ai_async_exec", "sftp_pipelined", "host_services", "host_services_ops"]
+        let missingCaps = requiredCaps.filter { !status.supports($0) }
+        if !missingCaps.isEmpty {
+            return "missing_capabilities:\(missingCaps.joined(separator: ","))"
         }
         // Never kill a healthy daemon that currently owns in-flight async jobs or active transfers,
         // otherwise in-memory async exec handles and output buffers would be wiped mid-session.
         if status.hasActiveBackgroundWork {
-            return false
+            return nil
         }
         guard let startedAt = Self.parseIso8601(status.started_at) else {
-            return false
+            return nil
         }
         let fm = FileManager.default
         var candidatePaths: [String] = []
@@ -142,10 +191,11 @@ final class DaemonClient {
                let mtime = attrs[.modificationDate] as? Date,
                mtime.timeIntervalSince(startedAt) > 1.5
             {
-                return true
+                let name = URL(fileURLWithPath: path).lastPathComponent
+                return "binary_newer_than_daemon:\(name)"
             }
         }
-        return false
+        return nil
     }
 
     private static func parseIso8601(_ raw: String) -> Date? {
@@ -170,6 +220,15 @@ final class DaemonClient {
     }
 
     func call<R: Decodable>(_ method: String, params: [String: Any] = [:]) async throws -> R {
+        try await callInternal(method, params: params, suppressErrorLog: false)
+    }
+
+    private func callInternal<R: Decodable>(
+        _ method: String,
+        params: [String: Any],
+        suppressErrorLog: Bool
+    ) async throws -> R {
+        let startNs = DispatchTime.now().uptimeNanoseconds
         let reqId = nextRequestId()
         let payloadDict: [String: Any] = [
             "id": reqId,
@@ -180,26 +239,100 @@ final class DaemonClient {
         reqData.append(0x0A) // newline delimiter
 
         let sockPath = self.socketPath
-        let responseData = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    let data = try Self.exchangeUnixSocket(path: sockPath, requestData: reqData)
-                    cont.resume(returning: data)
-                } catch {
-                    cont.resume(throwing: error)
+        let responseData: Data
+        do {
+            responseData = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        let data = try Self.exchangeUnixSocket(path: sockPath, requestData: reqData)
+                        cont.resume(returning: data)
+                    } catch {
+                        cont.resume(throwing: error)
+                    }
                 }
             }
+        } catch {
+            let durationMs = (DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000
+            if !suppressErrorLog && method != "telemetry.event" {
+                ClientLogger.shared.error(
+                    "ipc",
+                    "socket.error",
+                    detail: "method=\(method) error=\(error.localizedDescription)",
+                    durationMs: durationMs,
+                    errorCode: Self.errorCode(for: error)
+                )
+            }
+            throw error
         }
 
+        let durationMs = (DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000
         let decoder = JSONDecoder()
-        let envelope = try decoder.decode(IpcEnvelope<R>.self, from: responseData)
+        let envelope: IpcEnvelope<R>
+        do {
+            envelope = try decoder.decode(IpcEnvelope<R>.self, from: responseData)
+        } catch {
+            if !suppressErrorLog && method != "telemetry.event" {
+                ClientLogger.shared.error(
+                    "ipc",
+                    "rpc.decode_error",
+                    detail: "method=\(method) error=\(error.localizedDescription)",
+                    durationMs: durationMs,
+                    errorCode: "decode_error"
+                )
+            }
+            throw error
+        }
+
         if let err = envelope.error {
+            if !suppressErrorLog && method != "telemetry.event" {
+                ClientLogger.shared.error(
+                    "ipc",
+                    "rpc.error",
+                    detail: "method=\(method) message=\(err.message)",
+                    durationMs: durationMs,
+                    errorCode: err.code
+                )
+            }
             throw DaemonError.rpcError(code: err.code, message: err.message)
         }
         guard let result = envelope.result else {
+            if !suppressErrorLog && method != "telemetry.event" {
+                ClientLogger.shared.error(
+                    "ipc",
+                    "rpc.error",
+                    detail: "method=\(method) message=missing_result",
+                    durationMs: durationMs,
+                    errorCode: "invalid_response"
+                )
+            }
             throw DaemonError.invalidResponse
         }
+
+        if durationMs > 1000 {
+            ClientLogger.shared.warn(
+                "ipc",
+                "rpc.slow",
+                detail: "method=\(method)",
+                durationMs: durationMs
+            )
+        }
         return result
+    }
+
+    private static func errorCode(for error: Error) -> String {
+        guard let daemonErr = error as? DaemonError else {
+            return "ipc_error"
+        }
+        switch daemonErr {
+        case .socketCreateFailed: return "socket_create_failed"
+        case .socketPathTooLong: return "socket_path_too_long"
+        case .connectFailed: return "connect_failed"
+        case .writeFailed: return "write_failed"
+        case .readFailed: return "read_failed"
+        case .rpcError(let code, _): return code
+        case .invalidResponse: return "invalid_response"
+        case .daemonBinaryNotFound: return "daemon_binary_not_found"
+        }
     }
 
     private func nextRequestId() -> UInt64 {

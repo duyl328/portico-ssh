@@ -74,8 +74,16 @@ extension AppStore {
             await refreshSecurityPolicySnapshot()
             startApprovalPolling()
             startWatcherHeartbeatLoop(kind: "macos-menubar", ttlSecs: 15)
+            installSystemObserversIfNeeded()
+            ClientLogger.shared.info("lifecycle", "agent_only.bootstrap_ok", detail: "hosts=\(hosts.count)")
         } catch {
             state.agentOnlyBootstrapped = false
+            ClientLogger.shared.error(
+                "lifecycle",
+                "agent_only.bootstrap_failed",
+                detail: error.localizedDescription,
+                errorCode: "bootstrap_failed"
+            )
             errorMessage = error.localizedDescription
         }
     }
@@ -481,28 +489,39 @@ extension AppStore {
     ) async -> WatcherHeartbeatResponse? {
         let state = securityPolicyState
         let pid = UInt32(max(0, ProcessInfo.processInfo.processIdentifier))
-        guard let res: WatcherHeartbeatResponse = try? await callSecurityRpc(
-            "approval.watcher_heartbeat",
-            params: [
-                "watcher_id": state.watcherId,
-                "kind": kind,
-                "pid": pid,
-                "ttl_secs": ttlSecs
-            ]
-        ) else {
+        do {
+            let res: WatcherHeartbeatResponse = try await callSecurityRpc(
+                "approval.watcher_heartbeat",
+                params: [
+                    "watcher_id": state.watcherId,
+                    "kind": kind,
+                    "pid": pid,
+                    "ttl_secs": ttlSecs
+                ]
+            )
+            state.lastWatcherHeartbeatAt = Date()
+            let prevWatchers = state.watcherStatus?.watchers ?? []
+            let nextStatus = WatcherStatusResponse(
+                active_watchers: res.active_watchers,
+                watchers: prevWatchers
+            )
+            if nextStatus != state.watcherStatus {
+                state.watcherStatus = nextStatus
+                notifySecurityPolicyChanged()
+            }
+            return res
+        } catch {
+            // Log watcher heartbeat failure only when transitioning from previously healthy state to avoid spam.
+            if state.lastWatcherHeartbeatAt != nil {
+                state.lastWatcherHeartbeatAt = nil
+                ClientLogger.shared.warn(
+                    "watcher",
+                    "watcher.heartbeat_failed",
+                    detail: "watcher_id=\(state.watcherId) error=\(error.localizedDescription)"
+                )
+            }
             return nil
         }
-        state.lastWatcherHeartbeatAt = Date()
-        let prevWatchers = state.watcherStatus?.watchers ?? []
-        let nextStatus = WatcherStatusResponse(
-            active_watchers: res.active_watchers,
-            watchers: prevWatchers
-        )
-        if nextStatus != state.watcherStatus {
-            state.watcherStatus = nextStatus
-            notifySecurityPolicyChanged()
-        }
-        return res
     }
 
     func unregisterWatcher() async {

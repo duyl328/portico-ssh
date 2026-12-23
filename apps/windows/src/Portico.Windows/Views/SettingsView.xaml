@@ -261,10 +261,15 @@
                 <StackPanel>
                     <DockPanel Margin="0,0,0,12">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <CheckBox x:Name="ChkVerbose" Content="详细日志" VerticalAlignment="Center" Margin="0,0,12,0"
+                            <CheckBox x:Name="ChkVerbose" Content="详细日志" VerticalAlignment="Center" Margin="0,0,10,0"
                                       Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Checked="OnVerboseChanged" Unchecked="OnVerboseChanged"/>
-                            <CheckBox x:Name="ChkOnlyErrors" Content="仅告警/错误" VerticalAlignment="Center" Margin="0,0,12,0"
-                                      Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Checked="OnLogFilterChanged" Unchecked="OnLogFilterChanged"/>
+                            <ComboBox x:Name="LogFilterCombo" Width="128" Height="28" Padding="8,2" FontSize="11.5"
+                                      VerticalContentAlignment="Center" Margin="0,0,8,0" SelectionChanged="OnLogFilterComboChanged">
+                                <ComboBoxItem Content="全部" Tag="all" IsSelected="True"/>
+                                <ComboBoxItem Content="客户端 GUI" Tag="gui"/>
+                                <ComboBoxItem Content="守护进程" Tag="daemon"/>
+                                <ComboBoxItem Content="仅告警/错误" Tag="warn_error"/>
+                            </ComboBox>
                             <Button Content="刷新" Style="{StaticResource SecondaryButton}" Height="28" Padding="10,3" FontSize="12" Margin="0,0,6,0" Click="OnRefreshLogsClick"/>
                             <Button Content="打开目录" Style="{StaticResource SecondaryButton}" Height="28" Padding="10,3" FontSize="12" Click="OnOpenLogsFolderClick"/>
                         </StackPanel>
@@ -281,10 +286,10 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBox x:Name="DiagNoteBox" Grid.Column="0" Height="32" Padding="10,4" VerticalContentAlignment="Center" Style="{StaticResource ModernTextBox}" ToolTip="可选问题描述（将随脱敏诊断包一同导出）"/>
-                        <Button x:Name="BtnExportDiag" Grid.Column="2" Content="导出脱敏诊断包" Height="32" Padding="12,4" Style="{StaticResource PrimaryButton}" Click="OnExportDiagClick"/>
+                        <Button x:Name="BtnExportDiag" Grid.Column="2" Content="导出完整诊断包 (Zip)" Height="32" Padding="12,4" Style="{StaticResource PrimaryButton}" Click="OnExportDiagClick"/>
                     </Grid>
 
-                    <Border CornerRadius="8" Background="{DynamicResource SurfaceAltBgBrush}" Padding="12,10" MaxHeight="190">
+                    <Border CornerRadius="8" Background="{DynamicResource SurfaceAltBgBrush}" Padding="12,10" MaxHeight="280">
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <StackPanel x:Name="LogsPanel"/>
                         </ScrollViewer>

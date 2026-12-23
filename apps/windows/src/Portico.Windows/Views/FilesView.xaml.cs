@@ -15,6 +15,7 @@ public partial class FilesView : UserControl
 {
     private DaemonClient? _client;
     private LocalEditWatcher? _watcher;
+    private ClientLogger? _logger;
     private HostItem? _host;
     private List<HostItem> _allHosts = new();
     private string _currentPath = ".";
@@ -56,10 +57,11 @@ public partial class FilesView : UserControl
         UpdateNavButtons();
     }
 
-    public void Attach(DaemonClient client, LocalEditWatcher watcher)
+    public void Attach(DaemonClient client, LocalEditWatcher watcher, ClientLogger? logger = null)
     {
         _client = client;
         _watcher = watcher;
+        _logger = logger ?? client.Logger;
     }
 
     public void SetHost(HostItem? host, List<HostItem>? allHosts = null)
@@ -138,6 +140,7 @@ public partial class FilesView : UserControl
         }
         catch (Exception ex)
         {
+            _logger?.Exception("sftp", "list.failed", ex, host: _host.Name, context: $"path={_currentPath}");
             ToastRequested?.Invoke($"读取远端目录失败: {ex.Message}");
         }
     }
@@ -150,7 +153,10 @@ public partial class FilesView : UserControl
             _jobs = await _client.CallAsync<List<TransferJob>>("transfer.list");
             RenderTransfers();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _logger?.Debug("sftp", "transfers.refresh_failed", ex.Message, host: _host?.Name);
+        }
     }
 
     private async Task NavigateToAsync(string targetPath, bool recordHistory = true)
@@ -403,6 +409,6 @@ public partial class FilesView : UserControl
     {
         if (_client is null) return;
         try { await _client.CallRawAsync("transfer.clear_finished"); await RefreshTransfersAsync(); }
-        catch { }
+        catch (Exception ex) { _logger?.Warn("sftp", "transfers.clear_failed", ex.Message, host: _host?.Name); }
     }
 }

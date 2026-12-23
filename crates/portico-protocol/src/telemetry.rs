@@ -198,13 +198,17 @@ pub struct TelemetryLogEntry {
     pub detail: Option<String>,
 }
 
-/// Lightweight client-side telemetry event (e.g. macOS cold start or UI error) sent via `telemetry.event`.
+/// Lightweight client-side telemetry event (e.g. macOS/Windows cold start, UI error, lifecycle) sent via `telemetry.event`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelemetryEventInput {
-    /// Event kind: "cold_start", "ui_error", "feature", etc.
+    /// Event kind: "cold_start", "ui_error", "ipc_error", "crash", "ui_action", "feature", etc.
     pub kind: String,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
+    pub level: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
     #[serde(default)]
     pub duration_ms: Option<u64>,
     #[serde(default)]
@@ -255,4 +259,8 @@ pub struct DiagExportResult {
     #[serde(default)]
     pub recent_errors_included: usize,
     pub bytes_written: u64,
+    #[serde(default)]
+    pub files_included: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
 }

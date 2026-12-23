@@ -32,16 +32,18 @@ public sealed class LocalEditWatcher : IDisposable
 
     private readonly DaemonClient _client;
     private readonly Action<string> _onStatus;
+    private readonly ClientLogger? _logger;
     private readonly ConcurrentDictionary<string, WatchedEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
 
     public Func<WatchedEntry, RemoteFileEntry, RemoteConflictResolution>? ConflictResolver { get; set; }
     public event Action<int>? ActiveCountChanged;
     public int ActiveCount => _entries.Count;
 
-    public LocalEditWatcher(DaemonClient client, Action<string> onStatus)
+    public LocalEditWatcher(DaemonClient client, Action<string> onStatus, ClientLogger? logger = null)
     {
         _client = client;
         _onStatus = onStatus;
+        _logger = logger ?? client.Logger;
     }
 
     public IReadOnlyList<WatchedEntry> GetTrackedEntries() => _entries.Values.ToList();
@@ -62,6 +64,7 @@ public sealed class LocalEditWatcher : IDisposable
             ? remoteDir.TrimEnd('/') + "/" + Path.GetFileName(localPath)
             : remotePath;
         _entries[localPath] = new WatchedEntry(hostId, fullRemote, remoteDir, localPath, mtime, sha, baselineRemoteMod, baselineRemoteSize);
+        _logger?.Debug("watcher", "file.tracked", $"remote={fullRemote}", host: hostId);
         ActiveCountChanged?.Invoke(_entries.Count);
     }
 
@@ -106,6 +109,9 @@ public sealed class LocalEditWatcher : IDisposable
                 if (conflict && remoteStat is not null && ConflictResolver is not null)
                 {
                     var resolution = ConflictResolver(entry, remoteStat);
+                    _logger?.Warn("watcher", "sync.conflict",
+                        $"remote={entry.RemotePath} resolution={resolution} baseline_size={entry.BaselineRemoteSize} remote_size={remoteStat.Size}",
+                        host: entry.HostId);
                     if (resolution == RemoteConflictResolution.Abort)
                     {
                         _onStatus($"已放弃回传冲突文件 {Path.GetFileName(entry.LocalPath)}");
@@ -121,7 +127,10 @@ public sealed class LocalEditWatcher : IDisposable
                     }
                 }
             }
-            catch { /* Proceed with upload if remote stat failed transiently */ }
+            catch (Exception statEx)
+            {
+                _logger?.Warn("watcher", "sync.stat_failed", $"remote={entry.RemotePath} err={statEx.Message}", host: entry.HostId);
+            }
 
             try
             {
@@ -143,11 +152,16 @@ public sealed class LocalEditWatcher : IDisposable
                     if (updated is not null && _entries.TryGetValue(kv.Key, out var cur))
                         _entries[kv.Key] = cur with { BaselineRemoteModifiedAt = updated.ModifiedAt, BaselineRemoteSize = updated.Size };
                 }
-                catch { }
+                catch (Exception postStatEx)
+                {
+                    _logger?.Debug("watcher", "sync.post_stat_failed", $"remote={entry.RemotePath} err={postStatEx.Message}", host: entry.HostId);
+                }
+                _logger?.Info("watcher", "sync.uploaded", $"file={Path.GetFileName(uploadLocalPath)} remote_dir={entry.RemoteDir}", host: entry.HostId);
                 _onStatus($"已自动同步 {Path.GetFileName(uploadLocalPath)} 回传至远端");
             }
             catch (Exception ex)
             {
+                _logger?.Exception("watcher", "sync.upload_failed", ex, host: entry.HostId, context: $"remote={entry.RemotePath}");
                 _onStatus($"自动回传失败 ({Path.GetFileName(entry.LocalPath)}): {ex.Message}");
             }
         }

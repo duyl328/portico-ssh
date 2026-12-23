@@ -72,6 +72,7 @@ pub struct DaemonState {
     in_flight_rpcs: Arc<AtomicUsize>,
     in_flight_execs: Arc<AtomicUsize>,
     shutdown_tx: watch::Sender<bool>,
+    trace_reloader: std::sync::Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>,
 }
 
 pub struct InFlightCallGuard {
@@ -139,6 +140,7 @@ impl DaemonState {
             in_flight_rpcs: Arc::new(AtomicUsize::new(0)),
             in_flight_execs: Arc::new(AtomicUsize::new(0)),
             shutdown_tx,
+            trace_reloader: std::sync::Mutex::new(None),
         });
         Ok((state, shutdown_rx))
     }
@@ -167,6 +169,20 @@ impl DaemonState {
 
     pub fn request_shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
+    }
+
+    pub fn set_trace_reloader(&self, reloader: Arc<dyn Fn(bool) + Send + Sync>) {
+        if let Ok(mut slot) = self.trace_reloader.lock() {
+            *slot = Some(reloader);
+        }
+    }
+
+    pub fn apply_trace_verbosity(&self, verbose: bool) {
+        if let Ok(slot) = self.trace_reloader.lock() {
+            if let Some(ref f) = *slot {
+                f(verbose);
+            }
+        }
     }
 
     pub fn track_rpc_call(&self, method: &str) -> InFlightCallGuard {

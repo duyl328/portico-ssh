@@ -9,21 +9,28 @@ namespace Portico.Windows.Services;
 public sealed class PowerLifecycleService : IDisposable
 {
     private Action? _onResume;
+    private ClientLogger? _logger;
     private bool _subscribed;
 
-    public void Start(Action onResume)
+    public void Start(Action onResume, ClientLogger? logger = null)
     {
         if (_subscribed)
             return;
         _onResume = onResume;
+        _logger = logger;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         _subscribed = true;
     }
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
-        if (e.Mode == PowerModes.Resume)
+        if (e.Mode == PowerModes.Suspend)
         {
+            _logger?.Info("lifecycle", "power.suspend", "System entering sleep/suspend");
+        }
+        else if (e.Mode == PowerModes.Resume)
+        {
+            _logger?.Info("lifecycle", "power.resume", "System resumed from sleep");
             _onResume?.Invoke();
         }
     }

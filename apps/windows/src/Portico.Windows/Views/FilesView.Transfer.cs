@@ -154,7 +154,11 @@ public partial class FilesView
                         File.Move(downloaded, renameAfter, overwrite: true);
                 }
             }
-            catch (Exception ex) { ToastRequested?.Invoke($"下载 {entry.Name} 失败: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                _logger?.Exception("sftp", "download.failed", ex, host: _host.Name, context: $"remote={entry.Path}");
+                ToastRequested?.Invoke($"下载 {entry.Name} 失败: {ex.Message}");
+            }
         }
         if (ok > 0)
         {
@@ -165,7 +169,10 @@ public partial class FilesView
                 if (File.Exists(revealTarget) || Directory.Exists(revealTarget))
                     Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{revealTarget}\"") { UseShellExecute = true });
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _logger?.Warn("ui", "explorer.reveal_failed", ex.Message);
+            }
         }
         await RefreshTransfersAsync();
     }
@@ -211,7 +218,11 @@ public partial class FilesView
             ToastRequested?.Invoke($"已打开 {entry.Name}（保存将自动冲突检查并同步回传）");
             await RefreshTransfersAsync();
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"下载打开失败: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            _logger?.Exception("sftp", "download_open.failed", ex, host: _host.Name, context: $"remote={entry.Path}");
+            ToastRequested?.Invoke($"下载打开失败: {ex.Message}");
+        }
     }
 
     private async Task CrossHostTransferAsync(RemoteFileEntry entry)
@@ -226,7 +237,11 @@ public partial class FilesView
             ToastRequested?.Invoke($"已发起跨机传输 {entry.Name} → {dlg.SelectedTarget.Name}");
             await RefreshTransfersAsync();
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"跨机传输失败: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            _logger?.Exception("sftp", "cross_host.failed", ex, host: _host.Name, context: $"target={dlg.SelectedTarget.Name} path={entry.Path}");
+            ToastRequested?.Invoke($"跨机传输失败: {ex.Message}");
+        }
     }
 
     private async Task UploadPathsAsync(string[] files, string? targetDir = null)
@@ -236,7 +251,11 @@ public partial class FilesView
         foreach (string file in files)
         {
             try { await _client.CallRawAsync("transfer.upload", new Dictionary<string, object?> { ["host"] = _host.Id, ["local_path"] = file, ["remote_dir"] = dest }); }
-            catch (Exception ex) { ToastRequested?.Invoke($"上传失败: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                _logger?.Exception("sftp", "upload.failed", ex, host: _host.Name, context: $"file={Path.GetFileName(file)} dest={dest}");
+                ToastRequested?.Invoke($"上传失败: {ex.Message}");
+            }
         }
         _transferDrawerOpen = true;
         ToastRequested?.Invoke($"已提交 {files.Length} 个上传任务 → {dest}");

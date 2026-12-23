@@ -23,6 +23,8 @@ public sealed class ConPtySession : IDisposable
     private IntPtr _processHandle = IntPtr.Zero;
     private IntPtr _threadHandle = IntPtr.Zero;
     private CancellationTokenSource? _readCts;
+    private readonly ClientLogger? _logger;
+    private bool _writeErrorLogged;
     private bool _disposed;
 
     public string SessionId { get; } = Guid.NewGuid().ToString("N")[..8];
@@ -35,11 +37,12 @@ public sealed class ConPtySession : IDisposable
     public event Action<byte[]>? RawOutputReceived;
     public event Action<int>? Exited;
 
-    public ConPtySession(string hostId, string hostName, string subtitle)
+    public ConPtySession(string hostId, string hostName, string subtitle, ClientLogger? logger = null)
     {
         HostId = hostId;
         HostName = hostName;
         Subtitle = subtitle;
+        _logger = logger;
     }
 
     public static bool IsConPtyAvailable()
@@ -80,7 +83,18 @@ public sealed class ConPtySession : IDisposable
             env["DISPLAY"] = "portico:0";
         }
 
-        StartProcessInConPty(cmdLine, env, cols, rows);
+        _logger?.Info("terminal", "conpty.spawn",
+            $"session={SessionId} endpoint={plan.Endpoint.Label} cols={cols} rows={rows} agent={!string.IsNullOrWhiteSpace(plan.AgentSocket)} askpass={!string.IsNullOrWhiteSpace(plan.AskpassToken)}",
+            host: HostName);
+        try
+        {
+            StartProcessInConPty(cmdLine, env, cols, rows);
+        }
+        catch (Exception ex)
+        {
+            _logger?.Exception("terminal", "conpty.spawn_failed", ex, host: HostName, context: $"session={SessionId} cols={cols} rows={rows}");
+            throw;
+        }
     }
 
     private void StartProcessInConPty(string commandLine, Dictionary<string, string> environment, short cols, short rows)
@@ -184,9 +198,10 @@ public sealed class ConPtySession : IDisposable
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Pipe closed on exit.
+                if (!ct.IsCancellationRequested && !_disposed)
+                    _logger?.Debug("terminal", "conpty.read_ended", $"session={SessionId} err={ex.Message}", host: HostName);
             }
             finally
             {
@@ -194,6 +209,10 @@ public sealed class ConPtySession : IDisposable
                 uint exitCode = 0;
                 if (_processHandle != IntPtr.Zero)
                     GetExitCodeProcess(_processHandle, out exitCode);
+                if (exitCode == 0 || _disposed)
+                    _logger?.Info("terminal", "conpty.exited", $"session={SessionId} exit_code={exitCode} disposed={_disposed}", host: HostName);
+                else
+                    _logger?.Warn("terminal", "conpty.exited_nonzero", $"session={SessionId} exit_code={exitCode}", host: HostName);
                 Exited?.Invoke((int)exitCode);
             }
         }, ct);
@@ -204,13 +223,23 @@ public sealed class ConPtySession : IDisposable
         if (!IsRunning || _inWrite is null || _inWrite.IsInvalid)
             return;
         byte[] bytes = Encoding.UTF8.GetBytes(text);
-        WriteFile(_inWrite, bytes, (uint)bytes.Length, out _, IntPtr.Zero);
+        if (!WriteFile(_inWrite, bytes, (uint)bytes.Length, out _, IntPtr.Zero) && !_writeErrorLogged)
+        {
+            _writeErrorLogged = true;
+            _logger?.Warn("terminal", "conpty.write_failed",
+                $"session={SessionId} win32_err={Marshal.GetLastWin32Error()}", host: HostName);
+        }
     }
 
     public void Resize(short cols, short rows)
     {
         if (_hpc != IntPtr.Zero && cols > 10 && rows > 4)
-            ResizePseudoConsole(_hpc, new Coord(cols, rows));
+        {
+            int hr = ResizePseudoConsole(_hpc, new Coord(cols, rows));
+            if (hr != 0)
+                _logger?.Warn("terminal", "conpty.resize_failed",
+                    $"session={SessionId} cols={cols} rows={rows} hr=0x{hr:X8}", host: HostName);
+        }
     }
 
     public void Dispose()

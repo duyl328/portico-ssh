@@ -156,9 +156,21 @@ extension AppStore {
             await reloadAll()
             let updatedHost = hosts.first(where: { $0.id == host.id }) ?? host
             await probeHost(updatedHost)
+            ClientLogger.shared.info(
+                "auth",
+                "upgrade_dedicated_key.ok",
+                detail: "secret=\(res.secret_name)",
+                host: host.name
+            )
             showToast("已为「\(host.name)」生成并绑定 Portico 专属密钥「\(res.secret_name)」")
             return (true, nil)
         } catch {
+            ClientLogger.shared.error(
+                "auth",
+                "upgrade_dedicated_key.failed",
+                detail: error.localizedDescription,
+                host: host.name
+            )
             return (false, error.localizedDescription)
         }
     }
@@ -211,6 +223,12 @@ extension AppStore {
                 await reloadAll()
                 let updatedHost = hosts.first(where: { $0.id == host.id }) ?? host
                 await probeHost(updatedHost)
+                ClientLogger.shared.info(
+                    "auth",
+                    "agent_auth.ok",
+                    detail: "source=\(res.matched_source ?? "agent") enrolled=\(res.enrolled_secret_name != nil)",
+                    host: host.name
+                )
 
                 if let enrolledName = res.enrolled_secret_name, !enrolledName.isEmpty {
                     showToast("已通过 1Password 授权并注入专属免密密钥「\(enrolledName)」")
@@ -222,6 +240,12 @@ extension AppStore {
                 return (true, nil)
             }
 
+            ClientLogger.shared.warn(
+                "auth",
+                "agent_auth.unmatched",
+                detail: res.guidance?.summary ?? res.error ?? "agent_unmatched",
+                host: host.name
+            )
             if let guidance = res.guidance {
                 if let current = authGuideContext, current.host.id == host.id {
                     authGuideContext = AuthGuideContext(host: current.host, guidance: guidance)
@@ -230,6 +254,12 @@ extension AppStore {
             }
             return (false, res.error ?? "未能在外部 SSH Agent 中完成授权，请确认已在 1Password 同意请求。")
         } catch {
+            ClientLogger.shared.error(
+                "auth",
+                "agent_auth.failed",
+                detail: error.localizedDescription,
+                host: host.name
+            )
             return (false, error.localizedDescription)
         }
     }
@@ -265,6 +295,12 @@ extension AppStore {
             await reloadAll()
             let updatedHost = hosts.first(where: { $0.id == host.id }) ?? host
             await probeHost(updatedHost)
+            ClientLogger.shared.info(
+                "auth",
+                "password_auth.ok",
+                detail: "save_mode=\(res.save_mode) verified=\(res.verified)",
+                host: host.name
+            )
 
             if res.save_mode == "enroll_key" {
                 showToast("已验证并自动生成免密密钥「\(res.secret_name)」")
@@ -273,6 +309,12 @@ extension AppStore {
             }
             return (true, nil)
         } catch {
+            ClientLogger.shared.error(
+                "auth",
+                "password_auth.failed",
+                detail: error.localizedDescription,
+                host: host.name
+            )
             return (false, error.localizedDescription)
         }
     }

@@ -912,10 +912,14 @@ struct TelemetryLogEntryModel: Codable, Identifiable, Equatable {
     let error_code: String?
     let detail: String?
 
-    var id: String { "\(ts)-\(category)-\(event)-\(detail ?? "")" }
+    var id: String { "\(ts)-\(source ?? "")-\(category)-\(event)-\(detail ?? "")" }
 
     var isError: Bool { level.lowercased() == "error" }
     var isWarn: Bool { level.lowercased() == "warn" }
+    var isClientSource: Bool {
+        let s = (source ?? "").lowercased()
+        return s == "macos-app" || s == "macos-gui" || s == "windows-app" || s == "client"
+    }
 }
 
 struct DiagExportResultModel: Codable, Equatable {
@@ -924,6 +928,26 @@ struct DiagExportResultModel: Codable, Equatable {
     let log_entries_included: Int
     let recent_errors_included: Int?
     let bytes_written: UInt64
+    let files_included: Int?
+    let format: String?
+
+    init(
+        output_path: String,
+        days_included: Int,
+        log_entries_included: Int,
+        recent_errors_included: Int? = nil,
+        bytes_written: UInt64,
+        files_included: Int? = nil,
+        format: String? = nil
+    ) {
+        self.output_path = output_path
+        self.days_included = days_included
+        self.log_entries_included = log_entries_included
+        self.recent_errors_included = recent_errors_included
+        self.bytes_written = bytes_written
+        self.files_included = files_included
+        self.format = format
+    }
 }
 
 struct ApprovalHandoverResultModel: Codable, Equatable {

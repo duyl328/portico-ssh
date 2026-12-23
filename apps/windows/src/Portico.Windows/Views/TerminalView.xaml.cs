@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -27,6 +28,7 @@ public partial class TerminalView : UserControl
     }
 
     private DaemonClient? _client;
+    private ClientLogger? _logger;
     private HostItem? _host;
     private readonly List<TabEntry> _tabs = new();
     private string? _activeTabId;
@@ -66,7 +68,11 @@ public partial class TerminalView : UserControl
         };
     }
 
-    public void Attach(DaemonClient client) => _client = client;
+    public void Attach(DaemonClient client, ClientLogger? logger = null)
+    {
+        _client = client;
+        _logger = logger ?? client.Logger;
+    }
 
     public void SetHeadlessFallbackMode(bool headless)
     {
@@ -160,12 +166,14 @@ public partial class TerminalView : UserControl
         string assetsDir = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "Terminal");
         if (!File.Exists(System.IO.Path.Combine(assetsDir, "terminal.html")))
         {
+            _logger?.Warn("webview", "webview2.assets_missing", $"assets_dir={assetsDir}");
             _webViewFailed = true;
             UpdateSurfaceVisibility();
             return;
         }
 
         _webViewInitStarted = true;
+        var sw = Stopwatch.StartNew();
         try
         {
             var palette = TerminalPalettes.Resolve(_terminalThemeId, ThemeManager.Current);
@@ -196,14 +204,45 @@ public partial class TerminalView : UserControl
                 assetsDir,
                 CoreWebView2HostResourceAccessKind.Allow);
 
+            wv.CoreWebView2.ProcessFailed += OnWebViewProcessFailed;
+            wv.CoreWebView2.NavigationCompleted += (_, navArgs) =>
+            {
+                if (!navArgs.IsSuccess)
+                    _logger?.Error("webview", "webview2.navigation_failed", $"web_error={navArgs.WebErrorStatus}");
+                else
+                    _logger?.Debug("webview", "webview2.navigation_ok", $"nav_id={navArgs.NavigationId}", durationMs: sw.ElapsedMilliseconds);
+            };
             wv.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
             wv.CoreWebView2.Navigate("https://portico.local/terminal.html");
+            _logger?.Info("webview", "webview2.initialized",
+                $"runtime={env.BrowserVersionString} user_data={userDataDir}",
+                durationMs: sw.ElapsedMilliseconds);
         }
-        catch
+        catch (Exception ex)
         {
+            _logger?.Exception("webview", "webview2.init_failed", ex, context: $"elapsed_ms={sw.ElapsedMilliseconds}");
             _webViewFailed = true;
             _webViewReady = false;
             UpdateSurfaceVisibility();
+        }
+    }
+
+    private void OnWebViewProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        _logger?.Error("webview", "webview2.process_failed",
+            $"kind={e.ProcessFailedKind} reason={e.Reason} exit_code={e.ExitCode}",
+            errorCode: e.ProcessFailedKind.ToString());
+        if (e.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited
+            or CoreWebView2ProcessFailedKind.RenderProcessExited
+            or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                _webViewReady = false;
+                _webViewFailed = true;
+                UpdateSurfaceVisibility();
+                ToastRequested?.Invoke($"终端渲染进程异常 ({e.ProcessFailedKind})，已切换至备用文本模式");
+            });
         }
     }
 
@@ -221,6 +260,7 @@ public partial class TerminalView : UserControl
                     _webViewReady = true;
                     _termCols = (short)Math.Clamp(msg?["cols"]?.GetValue<int>() ?? 120, 20, 400);
                     _termRows = (short)Math.Clamp(msg?["rows"]?.GetValue<int>() ?? 32, 6, 150);
+                    _logger?.Info("webview", "xterm.ready", $"cols={_termCols} rows={_termRows}");
                     ApplyTerminalAppearance(_terminalThemeId, _terminalFontSize);
                     UpdateSurfaceVisibility();
                     SyncActiveTabOutput();
@@ -242,9 +282,19 @@ public partial class TerminalView : UserControl
                     _termRows = (short)Math.Clamp(msg?["rows"]?.GetValue<int>() ?? _termRows, 6, 150);
                     ResizeActivePty(_termCols, _termRows);
                     break;
+
+                case "js_error":
+                    string jsMsg = msg?["message"]?.GetValue<string>() ?? "unknown js error";
+                    string jsSrc = msg?["source"]?.GetValue<string>() ?? "";
+                    int jsLine = msg?["line"]?.GetValue<int>() ?? 0;
+                    _logger?.Error("webview", "xterm.js_error", $"{jsMsg} ({jsSrc}:{jsLine})");
+                    break;
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _logger?.Warn("webview", "webmessage.parse_error", ex.Message);
+        }
     }
 
     private void ResizeActivePty(short cols, short rows)
@@ -258,7 +308,7 @@ public partial class TerminalView : UserControl
         if (_webViewReady && _webView?.CoreWebView2 is not null)
         {
             try { _webView.CoreWebView2.PostWebMessageAsJson(jsonMessage); }
-            catch { }
+            catch (Exception ex) { _logger?.Debug("webview", "post_message_failed", ex.Message); }
         }
     }
 
@@ -297,7 +347,7 @@ public partial class TerminalView : UserControl
             var plan = await _client.CallAsync<ConnectPlan>("host.connect_plan", payload, TimeSpan.FromSeconds(20));
             string porticoBin = ResolvePorticoCliPath();
 
-            var pty = new ConPtySession(host.Id, host.Name, $"{plan.Endpoint.Label} {plan.Endpoint.RttMs}ms");
+            var pty = new ConPtySession(host.Id, host.Name, $"{plan.Endpoint.Label} {plan.Endpoint.RttMs}ms", _logger);
             var entry = new TabEntry
             {
                 Id = pty.SessionId,
@@ -371,6 +421,7 @@ public partial class TerminalView : UserControl
         }
         catch (Exception ex)
         {
+            _logger?.Exception("terminal", "session.start_failed", ex, host: host.Name);
             ToastRequested?.Invoke($"ConPTY 启动失败: {ex.Message}");
             return null;
         }
@@ -400,10 +451,12 @@ public partial class TerminalView : UserControl
 
             JsonNode? res = await _client.CallRawAsync("host.launch_terminal", payload);
             string used = res?["terminal_used"]?.GetValue<string>() ?? "Windows Terminal";
+            _logger?.Info("terminal", "external.launched", $"terminal={used}", host: _host.Name);
             ToastRequested?.Invoke($"已在 {used} 打开 {_host.Name}");
         }
         catch (Exception ex)
         {
+            _logger?.Exception("terminal", "external.launch_failed", ex, host: _host.Name);
             ToastRequested?.Invoke($"拉起外部终端失败: {ex.Message}");
         }
     }
@@ -592,6 +645,7 @@ public partial class TerminalView : UserControl
         }
         catch (Exception ex)
         {
+            _logger?.Exception("terminal", "quick_exec.failed", ex, host: _host.Name);
             OutputBox.AppendText($"[error] {ex.Message}\r\n");
         }
         finally

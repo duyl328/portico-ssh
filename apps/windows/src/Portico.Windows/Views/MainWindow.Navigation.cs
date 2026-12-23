@@ -20,6 +20,8 @@ public partial class MainWindow
             _dockedTerminalOpen = false;
         }
         _activeSection = section;
+        if (!_offlineDemoMode)
+            _telemetry.Logger.Debug("ui", "nav.section", $"section={section}");
         UpdateShellState();
 
         if (!_offlineDemoMode)
@@ -37,6 +39,11 @@ public partial class MainWindow
         _activeSection = "status";
         _inspectingHostId = hostId;
         _hostDetailTab = detailTab;
+        if (!_offlineDemoMode)
+        {
+            string? hostName = _hosts.FirstOrDefault(h => h.Id == hostId)?.Name ?? hostId;
+            _telemetry.Logger.Debug("ui", "nav.host_detail", $"tab={detailTab}", host: hostName);
+        }
         SyncAllViews();
         UpdateShellState();
 
@@ -58,6 +65,8 @@ public partial class MainWindow
     {
         _terminalView.SelectSession(sessionId);
         _fullScreenTerminalId = sessionId;
+        if (!_offlineDemoMode)
+            _telemetry.Logger.Debug("ui", "nav.fullscreen_terminal", $"session={sessionId}", host: _terminalView.ActiveSessionTitle);
         UpdateShellState();
     }
 

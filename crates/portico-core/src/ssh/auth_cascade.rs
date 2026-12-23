@@ -142,9 +142,25 @@ pub async fn connect_ssh_with_cascade_in_pool_with_kbi(
     let (mut handle, mut observed) = match open_fresh().await {
         Ok(pair) => {
             handshakes_used += 1;
+            tracing::debug!(
+                host = %host.name,
+                address = %address,
+                port,
+                is_auto = plan.host_is_auto,
+                vault_keys = plan.vault_keys.len(),
+                local_keys = plan.local_keys.len(),
+                "ssh auth cascade handshake opened"
+            );
             pair
         }
         Err(err) => {
+            tracing::warn!(
+                host = %host.name,
+                address = %address,
+                port,
+                error = %crate::telemetry::sanitize_detail(&err.to_string()),
+                "ssh auth cascade initial handshake failed"
+            );
             return CascadeOutcome::Failed(CascadeFailure {
                 guidance: build_guidance(plan, Vec::new(), false, false),
                 error: err,
@@ -183,6 +199,7 @@ pub async fn connect_ssh_with_cascade_in_pool_with_kbi(
                 .await
                 {
                     ExplicitAuthOutcome::Success => {
+                        tracing::info!(host = %host.name, tier = "explicit", label = %label, "ssh auth succeeded");
                         return CascadeOutcome::Authenticated(AuthenticatedCascade {
                             handle,
                             fingerprint: read_observed_fp(&observed),
@@ -191,6 +208,7 @@ pub async fn connect_ssh_with_cascade_in_pool_with_kbi(
                         });
                     }
                     ExplicitAuthOutcome::Failure { remaining_methods } => {
+                        tracing::debug!(host = %host.name, tier = "explicit", label = %label, "ssh explicit auth rejected, continuing cascade");
                         saw_methods = true;
                         remote_allows_password |= methods_allow_password(&remaining_methods);
                     }
@@ -250,6 +268,7 @@ pub async fn connect_ssh_with_cascade_in_pool_with_kbi(
             )
             .await
             {
+                tracing::info!(host = %host.name, tier = "vault", key_name = %candidate.name, "ssh auth succeeded");
                 return CascadeOutcome::Authenticated(AuthenticatedCascade {
                     handle,
                     fingerprint: read_observed_fp(&observed),
@@ -286,6 +305,7 @@ pub async fn connect_ssh_with_cascade_in_pool_with_kbi(
             )
             .await
             {
+                tracing::info!(host = %host.name, tier = "local_key", key_path = %candidate.path, "ssh auth succeeded");
                 return CascadeOutcome::Authenticated(AuthenticatedCascade {
                     handle,
                     fingerprint: read_observed_fp(&observed),

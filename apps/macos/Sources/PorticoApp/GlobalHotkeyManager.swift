@@ -218,6 +218,14 @@ final class GlobalHotkeyManager {
             0,
             &hotKeyRef
         )
+        if status != noErr {
+            ClientLogger.shared.warn(
+                "hotkey",
+                "hotkey.register_failed",
+                detail: "spec=\(spec.displayLabel) status=\(status)",
+                errorCode: "carbon_\(status)"
+            )
+        }
         return status == noErr
     }
 
@@ -255,7 +263,7 @@ final class GlobalHotkeyManager {
             return noErr
         }
 
-        InstallEventHandler(
+        let installStatus = InstallEventHandler(
             GetApplicationEventTarget(),
             callback,
             1,
@@ -263,6 +271,14 @@ final class GlobalHotkeyManager {
             nil,
             &eventHandlerRef
         )
+        if installStatus != noErr {
+            ClientLogger.shared.warn(
+                "hotkey",
+                "hotkey.handler_install_failed",
+                detail: "status=\(installStatus)",
+                errorCode: "carbon_\(installStatus)"
+            )
+        }
     }
 
     private func handleTriggered() {

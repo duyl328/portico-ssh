@@ -280,14 +280,30 @@ enum LocalNetworkHelper {
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = errPipe
 
+        let hostName = plan.host_name
         proc.terminationHandler = { terminated in
             let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
             let errText = String(data: errData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if terminated.terminationStatus != 0 {
+                ClientLogger.shared.warn(
+                    "tunnel",
+                    "ssh_tunnel.exited",
+                    detail: "flag=\(forwardFlag) spec=\(forwardSpec) exit=\(terminated.terminationStatus) stderr=\(errText)",
+                    host: hostName,
+                    errorCode: "tunnel_exit_\(terminated.terminationStatus)"
+                )
+            }
             onExit(terminated.terminationStatus, errText)
         }
 
         try proc.run()
+        ClientLogger.shared.info(
+            "tunnel",
+            "ssh_tunnel.spawn",
+            detail: "flag=\(forwardFlag) spec=\(forwardSpec) pid=\(proc.processIdentifier)",
+            host: hostName
+        )
         return proc
     }
 }

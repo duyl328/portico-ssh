@@ -73,6 +73,20 @@
         }
       }
 
+      window.addEventListener('error', ev => {
+        postToHost({
+          type: 'js_error',
+          message: ev.message || 'script error',
+          source: ev.filename || '',
+          line: ev.lineno || 0
+        });
+      });
+
+      window.addEventListener('unhandledrejection', ev => {
+        const reason = ev.reason ? (ev.reason.message || String(ev.reason)) : 'unhandled rejection';
+        postToHost({ type: 'js_error', message: reason, source: 'promise', line: 0 });
+      });
+
       function decodeBase64ToBytes(b64) {
         if (!b64) return new Uint8Array(0);
         const bin = atob(b64);

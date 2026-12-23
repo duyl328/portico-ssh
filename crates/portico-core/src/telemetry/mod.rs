@@ -1,19 +1,32 @@
+pub mod diag_bundle;
+pub mod file_tracing;
+pub mod sanitize;
+mod storage;
+
 use std::collections::{HashMap, VecDeque};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use chrono::{Duration, Local, NaiveDate, Utc};
+use chrono::{Duration, Local, Utc};
 use portico_protocol::{
-    DailyStats, DiagExportResult, PROTOCOL_VERSION, SshPoolStats, StatsSummaryReport,
-    TelemetryConfig, TelemetryEventInput, TelemetryLogEntry,
+    DailyStats, DiagExportResult, SshPoolStats, StatsSummaryReport, TelemetryConfig,
+    TelemetryEventInput, TelemetryLogEntry,
 };
-use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::paths::atomic_write_file;
 use crate::{CoreError, CoreResult};
+
+pub use diag_bundle::DiagExportOptions;
+pub use file_tracing::{DailyRotatingFileWriter, install_panic_hook};
+pub use sanitize::{sanitize_detail, sanitize_multiline_log};
+pub use storage::{current_process_rss_mb, load_offline_summary, read_logs_from_dir};
+
+use storage::{
+    aggregate_days, append_log_entry, compute_p50_p95, load_day_file, load_recent_days,
+    load_telemetry_config, prune_dir_by_date, today_date_string, write_day_file,
+};
 
 const MAX_SAMPLES_PER_METHOD: usize = 256;
 const SLOW_RPC_THRESHOLD_MS: u64 = 1_000;
@@ -65,8 +78,7 @@ fn is_remote_agent_method(method: &str) -> bool {
             "host.inspect" | "host.service" | "cmd.run" | "tunnel.open" | "tunnel.list" | "tunnel.close"
         )
 }
-const LOG_CHANNEL_CAPACITY: usize = 512;
-const MAX_DAILY_LOG_BYTES: u64 = 10 * 1024 * 1024; // 10 MiB per day cap
+const LOG_CHANNEL_CAPACITY: usize = 2048;
 const LOG_RETENTION_DAYS: i64 = 14;
 const STATS_RETENTION_DAYS: i64 = 30;
 
@@ -500,13 +512,20 @@ impl TelemetryHub {
         }
 
         if is_err_kind || kind == "cold_start" || verbose_enabled {
+            let level = input
+                .level
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_else(|| if is_err_kind { "error".into() } else { "info".into() });
             self.emit_log(TelemetryLogEntry {
                 ts: Utc::now(),
-                level: if is_err_kind { "error" } else { "info" }.into(),
+                level,
                 category: "client".into(),
                 event: input.name.unwrap_or(kind),
                 duration_ms: input.duration_ms,
-                host: None,
+                host: input.host.filter(|h| !h.is_empty()),
                 source: input.source,
                 error_code: if is_err_kind {
                     Some("client_error".into())
@@ -599,8 +618,24 @@ impl TelemetryHub {
         active_tunnels: usize,
         user_note: Option<String>,
     ) -> CoreResult<DiagExportResult> {
-        let summary = self.build_summary(days, true, live_pool, active_tunnels)?;
-        let recent_logs = self.read_recent_logs(None, None, 300);
+        self.export_diag_bundle_with_options(DiagExportOptions {
+            output_path,
+            days,
+            daemon_version: daemon_version.to_string(),
+            live_pool,
+            active_tunnels,
+            user_note,
+            format: None,
+            client_env: None,
+        })
+    }
+
+    pub fn export_diag_bundle_with_options(
+        &self,
+        opts: DiagExportOptions,
+    ) -> CoreResult<DiagExportResult> {
+        let summary = self.build_summary(opts.days, true, opts.live_pool.clone(), opts.active_tunnels)?;
+        let recent_logs = self.read_recent_logs(None, None, 1000);
         let recent_errors: Vec<TelemetryLogEntry> = recent_logs
             .iter()
             .filter(|e| {
@@ -608,48 +643,33 @@ impl TelemetryHub {
             })
             .cloned()
             .rev()
-            .take(50)
+            .take(200)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
             .collect();
         let cfg = self.config();
-        let sanitized_note = user_note
-            .map(|n| sanitize_detail(&n))
-            .filter(|n| !n.is_empty());
 
-        let target = output_path.unwrap_or_else(|| {
-            let stamp = Local::now().format("%Y%m%d-%H%M%S");
-            self.stats_dir
-                .parent()
-                .unwrap_or(&self.stats_dir)
-                .join(format!("portico-diag-{stamp}.json"))
-        });
-
-        let payload = json!({
-            "schema": "portico.diag.v2",
-            "exported_at": Utc::now(),
-            "daemon_version": daemon_version,
-            "protocol_version": PROTOCOL_VERSION,
-            "os": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "verbose_logging": cfg.verbose_logging,
-            "user_note": sanitized_note,
-            "privacy_note": "Sanitized local telemetry only; contains no private keys, passwords, tokens, or file contents.",
-            "recent_errors": recent_errors,
-            "summary": summary,
-            "recent_logs": recent_logs,
-        });
-        let bytes = serde_json::to_vec_pretty(&payload)?;
-        atomic_write_file(&target, &bytes, true)?;
-
-        Ok(DiagExportResult {
-            output_path: target.to_string_lossy().to_string(),
-            days_included: summary.days.len(),
-            log_entries_included: recent_logs.len(),
-            recent_errors_included: recent_errors.len(),
-            bytes_written: bytes.len() as u64,
-        })
+        if diag_bundle::should_use_json_format(opts.format.as_deref(), opts.output_path.as_deref()) {
+            diag_bundle::write_diag_json(
+                &self.stats_dir,
+                &summary,
+                &recent_logs,
+                &recent_errors,
+                cfg.verbose_logging,
+                &opts,
+            )
+        } else {
+            diag_bundle::write_diag_zip(
+                &self.stats_dir,
+                &self.logs_dir,
+                &summary,
+                &recent_logs,
+                &recent_errors,
+                cfg.verbose_logging,
+                &opts,
+            )
+        }
     }
 
     pub fn clear_all(&self) -> CoreResult<()> {
@@ -685,318 +705,14 @@ impl TelemetryHub {
 
     fn prune_old_files(&self) -> CoreResult<()> {
         let today = Local::now().date_naive();
+        let log_cutoff = today - Duration::days(LOG_RETENTION_DAYS);
         prune_dir_by_date(&self.stats_dir, "", ".json", today - Duration::days(STATS_RETENTION_DAYS));
-        prune_dir_by_date(
-            &self.logs_dir,
-            "porticod-",
-            ".jsonl",
-            today - Duration::days(LOG_RETENTION_DAYS),
-        );
+        prune_dir_by_date(&self.logs_dir, "porticod-", ".jsonl", log_cutoff);
+        prune_dir_by_date(&self.logs_dir, "porticod-trace-", ".log", log_cutoff);
+        prune_dir_by_date(&self.logs_dir, "macos-gui-", ".jsonl", log_cutoff);
+        prune_dir_by_date(&self.logs_dir, "windows-gui-", ".jsonl", log_cutoff);
         Ok(())
     }
-}
-
-/// Offline helper so `portico stats` works even when `porticod` is stopped.
-pub fn load_offline_summary(stats_dir: &Path, logs_dir: &Path, days: usize) -> StatsSummaryReport {
-    let clamped = days.clamp(1, 30);
-    let loaded = load_recent_days(stats_dir, clamped);
-    let aggregate = aggregate_days(&loaded);
-    StatsSummaryReport {
-        days_requested: clamped,
-        daemon_online: false,
-        live_rss_mb: 0,
-        active_tunnels: 0,
-        live_pool: aggregate.ssh_pool.clone(),
-        aggregate,
-        days: loaded,
-        stats_dir: stats_dir.to_string_lossy().to_string(),
-        logs_dir: logs_dir.to_string_lossy().to_string(),
-    }
-}
-
-pub fn read_logs_from_dir(
-    logs_dir: &Path,
-    date: Option<&str>,
-    level_filter: Option<&str>,
-    limit: usize,
-) -> Vec<TelemetryLogEntry> {
-    let target_date = date
-        .map(str::to_string)
-        .unwrap_or_else(today_date_string);
-    let path = logs_dir.join(format!("porticod-{target_date}.jsonl"));
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let level_needle = level_filter.map(|l| l.to_ascii_lowercase());
-    let mut matched: Vec<TelemetryLogEntry> = raw
-        .lines()
-        .filter_map(|l| serde_json::from_str::<TelemetryLogEntry>(l).ok())
-        .filter(|e| {
-            level_needle
-                .as_deref()
-                .map(|want| e.level.eq_ignore_ascii_case(want))
-                .unwrap_or(true)
-        })
-        .collect();
-    let max = limit.clamp(1, 500);
-    if matched.len() > max {
-        matched = matched.split_off(matched.len() - max);
-    }
-    matched
-}
-
-/// Strips potential secrets (private key blocks, passwords, tokens) before persisting any log detail.
-pub fn sanitize_detail(input: &str) -> String {
-    let trimmed = input.trim();
-    if trimmed.contains("PRIVATE KEY") {
-        return "[redacted private key material]".into();
-    }
-    let mut out = String::with_capacity(trimmed.len().min(220));
-    for tok in trimmed.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        let lower = tok.to_ascii_lowercase();
-        if let Some((k, _)) = tok.split_once('=') {
-            let kl = k.to_ascii_lowercase();
-            if kl.contains("pass") || kl.contains("token") || kl.contains("secret") || kl.contains("key") {
-                out.push_str(&format!("{k}=[REDACTED]"));
-                continue;
-            }
-        }
-        if lower.starts_with("bearer") || lower.starts_with("ssh-ed25519") || lower.starts_with("ssh-rsa") {
-            out.push_str("[REDACTED]");
-            continue;
-        }
-        out.push_str(tok);
-        if out.len() >= 210 {
-            let mut end = 210.min(out.len());
-            while end > 0 && !out.is_char_boundary(end) {
-                end -= 1;
-            }
-            out.truncate(end);
-            out.push('…');
-            break;
-        }
-    }
-    out
-}
-
-pub fn current_process_rss_mb() -> u64 {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(status) = fs::read_to_string("/proc/self/status") {
-            for line in status.lines() {
-                if let Some(rest) = line.strip_prefix("VmRSS:") {
-                    if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
-                        return kb / 1024;
-                    }
-                }
-            }
-        }
-        0
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let pid = std::process::id().to_string();
-        std::process::Command::new("ps")
-            .args(["-o", "rss=", "-p", &pid])
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|kb| kb / 1024)
-            .unwrap_or(0)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let pid = std::process::id();
-        let output = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok();
-        if let Some(o) = output {
-            let text = String::from_utf8_lossy(&o.stdout);
-            return parse_tasklist_csv_rss_mb(&text);
-        }
-        0
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    {
-        0
-    }
-}
-
-#[allow(dead_code)]
-fn parse_tasklist_csv_rss_mb(text: &str) -> u64 {
-    // CSV fields are quoted (`"porticod.exe","1234","Console","1","42,560 K"`),
-    // and the memory field itself contains thousands-separator commas — split on `","`!
-    if let Some(line) = text.lines().find(|l| !l.trim().is_empty()) {
-        let last_col = line.rsplit("\",\"").next().unwrap_or(line);
-        let digits: String = last_col.chars().filter(|c| c.is_ascii_digit()).collect();
-        if let Ok(kb) = digits.parse::<u64>() {
-            return kb / 1024;
-        }
-    }
-    0
-}
-
-fn today_date_string() -> String {
-    Local::now().format("%Y-%m-%d").to_string()
-}
-
-fn load_day_file(stats_dir: &Path, date: &str) -> Option<DailyStats> {
-    let path = stats_dir.join(format!("{date}.json"));
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
-}
-
-fn write_day_file(stats_dir: &Path, stats: &DailyStats) -> CoreResult<()> {
-    let path = stats_dir.join(format!("{}.json", stats.date));
-    let bytes = serde_json::to_vec_pretty(stats)?;
-    atomic_write_file(&path, &bytes, true)
-}
-
-fn load_recent_days(stats_dir: &Path, days: usize) -> Vec<DailyStats> {
-    let today = Local::now().date_naive();
-    let mut out = Vec::new();
-    for offset in (0..days).rev() {
-        let d = (today - Duration::days(offset as i64))
-            .format("%Y-%m-%d")
-            .to_string();
-        if let Some(day) = load_day_file(stats_dir, &d) {
-            out.push(day);
-        }
-    }
-    out
-}
-
-fn aggregate_days(days: &[DailyStats]) -> DailyStats {
-    let label = match (days.first(), days.last()) {
-        (Some(a), Some(b)) if a.date != b.date => format!("{}..{}", a.date, b.date),
-        (Some(a), _) => a.date.clone(),
-        _ => today_date_string(),
-    };
-    let mut agg = DailyStats::new(label);
-    for d in days {
-        agg.daemon_starts += d.daemon_starts;
-        agg.peak_rss_mb = agg.peak_rss_mb.max(d.peak_rss_mb);
-        agg.dropped_events += d.dropped_events;
-        agg.total_rpc_calls += d.total_rpc_calls;
-        agg.total_rpc_errors += d.total_rpc_errors;
-        agg.slow_rpc_calls += d.slow_rpc_calls;
-        for (k, v) in &d.methods {
-            let entry = agg.methods.entry(k.clone()).or_default();
-            entry.calls += v.calls;
-            entry.errors += v.errors;
-            entry.latency.merge_from(&v.latency);
-        }
-        for (k, v) in &d.errors_by_code {
-            *agg.errors_by_code.entry(k.clone()).or_insert(0) += *v;
-        }
-        for (k, v) in &d.hosts {
-            let entry = agg.hosts.entry(k.clone()).or_default();
-            entry.probes += v.probes;
-            entry.probe_errors += v.probe_errors;
-            entry.probe_total_ms += v.probe_total_ms;
-            entry.max_probe_ms = entry.max_probe_ms.max(v.max_probe_ms);
-            entry.execs += v.execs;
-            entry.exec_errors += v.exec_errors;
-            entry.connects += v.connects;
-            if v.last_error.is_some() {
-                entry.last_error = v.last_error.clone();
-            }
-        }
-        agg.ssh_pool.reuse_hits += d.ssh_pool.reuse_hits;
-        agg.ssh_pool.new_handshakes += d.ssh_pool.new_handshakes;
-        agg.ssh_pool.reconnects += d.ssh_pool.reconnects;
-        agg.ssh_pool.active_sessions = d.ssh_pool.active_sessions;
-
-        for (k, v) in &d.ai.calls_by_source {
-            *agg.ai.calls_by_source.entry(k.clone()).or_insert(0) += *v;
-        }
-        agg.ai.compactions += d.ai.compactions;
-        agg.ai.raw_bytes += d.ai.raw_bytes;
-        agg.ai.compacted_bytes += d.ai.compacted_bytes;
-        agg.ai.saved_bytes += d.ai.saved_bytes;
-        agg.ai.estimated_tokens_saved += d.ai.estimated_tokens_saved;
-        agg.ai.spikes_detected += d.ai.spikes_detected;
-        agg.ai.output_pages_read += d.ai.output_pages_read;
-        agg.ai.approvals_pending += d.ai.approvals_pending;
-        agg.ai.approvals_approved += d.ai.approvals_approved;
-        agg.ai.approvals_rejected += d.ai.approvals_rejected;
-
-        agg.client.cold_starts += d.client.cold_starts;
-        agg.client.cold_start_total_ms += d.client.cold_start_total_ms;
-        agg.client.max_cold_start_ms = agg.client.max_cold_start_ms.max(d.client.max_cold_start_ms);
-        agg.client.ui_errors += d.client.ui_errors;
-        for (k, v) in &d.client.custom_events {
-            *agg.client.custom_events.entry(k.clone()).or_insert(0) += *v;
-        }
-    }
-    let total_ssh = agg.ssh_pool.reuse_hits + agg.ssh_pool.new_handshakes;
-    agg.ssh_pool.hit_rate_pct = if total_ssh == 0 {
-        0.0
-    } else {
-        ((agg.ssh_pool.reuse_hits as f64 / total_ssh as f64) * 1000.0).round() as f32 / 10.0
-    };
-    agg
-}
-
-fn append_log_entry(logs_dir: &Path, entry: &TelemetryLogEntry) -> CoreResult<()> {
-    let date = Local::now().format("%Y-%m-%d").to_string();
-    let path = logs_dir.join(format!("porticod-{date}.jsonl"));
-    if let Ok(meta) = fs::metadata(&path) {
-        if meta.len() >= MAX_DAILY_LOG_BYTES {
-            return Ok(());
-        }
-    }
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-    let line = serde_json::to_string(entry)?;
-    writeln!(file, "{line}")?;
-    Ok(())
-}
-
-fn prune_dir_by_date(dir: &Path, prefix: &str, suffix: &str, cutoff: NaiveDate) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        let Some(rest) = name_str.strip_prefix(prefix).and_then(|s| s.strip_suffix(suffix)) else {
-            continue;
-        };
-        if let Ok(file_date) = NaiveDate::parse_from_str(rest, "%Y-%m-%d") {
-            if file_date < cutoff {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-    }
-}
-
-fn compute_p50_p95(samples: &VecDeque<u64>) -> (u64, u64) {
-    if samples.is_empty() {
-        return (0, 0);
-    }
-    let mut sorted: Vec<u64> = samples.iter().copied().collect();
-    sorted.sort_unstable();
-    let n = sorted.len();
-    let p50 = sorted[(n - 1) * 50 / 100];
-    let p95 = sorted[(n - 1) * 95 / 100];
-    (p50, p95)
-}
-
-fn load_telemetry_config(path: &Path) -> TelemetryConfig {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<TelemetryConfig>(&raw).ok())
-        .unwrap_or_default()
 }
 
 fn is_noisy_poll_method(method: &str) -> bool {
@@ -1046,6 +762,8 @@ mod tests {
         hub.record_client_event(TelemetryEventInput {
             kind: "cold_start".into(),
             name: None,
+            level: None,
+            host: None,
             duration_ms: Some(180),
             source: Some("macos".into()),
             detail: None,
@@ -1090,7 +808,7 @@ mod tests {
         assert!(!detail.contains("abc123"));
         assert!(detail.contains("password=[REDACTED]"));
 
-        // Verify diagnostic export creates a valid JSON bundle with recent_errors + user_note.
+        // Verify diagnostic export creates a valid JSON bundle when .json path is specified.
         let out_file = dir.path().join("diag.json");
         let exp = hub2
             .export_diag_bundle(
@@ -1104,11 +822,41 @@ mod tests {
             .unwrap();
         assert_eq!(exp.days_included, 1);
         assert!(exp.recent_errors_included >= 1);
+        assert_eq!(exp.format.as_deref(), Some("json"));
         assert!(out_file.exists());
         let bundle_raw = fs::read_to_string(&out_file).unwrap();
         assert!(bundle_raw.contains("\"schema\": \"portico.diag.v2\""));
         assert!(bundle_raw.contains("\"recent_errors\""));
         assert!(!bundle_raw.contains("leak"));
+
+        // Verify default diagnostic export creates a valid ZIP bundle including trace & client logs.
+        fs::write(
+            logs_dir.join(format!("porticod-trace-{}.log", today_date_string())),
+            "2026-12-23 DEBUG auth step password=supersecret\n",
+        )
+        .unwrap();
+        fs::write(
+            logs_dir.join("windows-gui-crashes.log"),
+            "=== crash ===\ntoken=should-not-leak\n",
+        )
+        .unwrap();
+        let zip_exp = hub2
+            .export_diag_bundle_with_options(DiagExportOptions {
+                output_path: None,
+                days: 7,
+                daemon_version: "0.1.0".into(),
+                live_pool: SshPoolStats::default(),
+                active_tunnels: 0,
+                user_note: Some("zip test note".into()),
+                format: Some("zip".into()),
+                client_env: Some(serde_json::json!({ "client": "test", "dpi": 1.5 })),
+            })
+            .unwrap();
+        assert_eq!(zip_exp.format.as_deref(), Some("zip"));
+        assert!(zip_exp.output_path.ends_with(".zip"));
+        assert!(zip_exp.files_included >= 5);
+        let zip_bytes = fs::read(&zip_exp.output_path).unwrap();
+        assert_eq!(&zip_bytes[0..4], b"PK\x03\x04");
 
         // Verify verbose_logging config toggle persists across reloads.
         assert!(hub2.config().verbose_logging);
@@ -1126,10 +874,10 @@ mod tests {
         assert_eq!(s, "[redacted private key material]");
 
         // Regression test: truncating multi-byte Chinese UTF-8 text must never panic on char boundary!
-        let long_zh = "连接主 windows 失败：".repeat(30);
+        let long_zh = "连接主 windows 失败：".repeat(300);
         let truncated = sanitize_detail(&long_zh);
         assert!(truncated.ends_with('…'));
-        assert!(truncated.len() <= 216);
+        assert!(truncated.len() <= sanitize::MAX_DETAIL_BYTES + 4);
     }
 
     #[test]
@@ -1145,10 +893,10 @@ mod tests {
     #[test]
     fn parses_windows_tasklist_csv_including_lossy_non_utf8_locale() {
         let en = "\"porticod.exe\",\"1234\",\"Console\",\"1\",\"42,560 K\"\r\n";
-        assert_eq!(parse_tasklist_csv_rss_mb(en), 41);
+        assert_eq!(storage::parse_tasklist_csv_rss_mb(en), 41);
 
         // Simulated GBK replacement characters in Chinese locale ("控制台" decoded via lossy UTF-8).
         let zh_lossy = "\"porticod.exe\",\"1234\",\"\u{FFFD}\u{FFFD}\u{FFFD}\",\"1\",\"102,400 K\"\r\n";
-        assert_eq!(parse_tasklist_csv_rss_mb(zh_lossy), 100);
+        assert_eq!(storage::parse_tasklist_csv_rss_mb(zh_lossy), 100);
     }
 }

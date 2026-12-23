@@ -404,6 +404,12 @@ final class RemoteFilesCoordinator: ObservableObject {
                 }
                 return canonical
             } catch {
+                ClientLogger.shared.warn(
+                    "sftp",
+                    "sftp.list_failed",
+                    detail: "path=\(keyPath) silent=\(silent) error=\(error.localizedDescription)",
+                    host: host.name
+                )
                 if !silent {
                     directoryErrors[key] = error.localizedDescription
                 }
@@ -759,6 +765,12 @@ final class RemoteFilesCoordinator: ObservableObject {
                 started += 1
             } catch {
                 lastErr = error.localizedDescription
+                ClientLogger.shared.error(
+                    "sftp",
+                    "transfer.upload_enqueue_failed",
+                    detail: "file=\(url.lastPathComponent) dir=\(normDir) error=\(error.localizedDescription)",
+                    host: targetHost.name
+                )
             }
         }
         if started > 0 {
@@ -791,6 +803,12 @@ final class RemoteFilesCoordinator: ObservableObject {
                 started += 1
             } catch {
                 lastErr = error.localizedDescription
+                ClientLogger.shared.error(
+                    "sftp",
+                    "transfer.download_enqueue_failed",
+                    detail: "path=\(entry.path) error=\(error.localizedDescription)",
+                    host: host.name
+                )
             }
         }
         if started > 0 {
@@ -841,6 +859,12 @@ final class RemoteFilesCoordinator: ObservableObject {
                     ? "已在 \(targetHost.name) 内移动 \(summary) → \(normTarget)"
                     : "已在 \(targetHost.name) 内复制 \(summary)"
             } catch {
+                ClientLogger.shared.error(
+                    "sftp",
+                    "transfer.same_host_failed",
+                    detail: "op=\(wireOp) target=\(normTarget) error=\(error.localizedDescription)",
+                    host: targetHost.name
+                )
                 return "同机操作失败：\(error.localizedDescription)"
             }
         }
@@ -1060,6 +1084,12 @@ final class RemoteFilesCoordinator: ObservableObject {
             let mtimeChanged = abs(remoteNow.modifiedAt.timeIntervalSince(session.baselineModifiedAt)) > 1.5
             let sizeChanged = remoteNow.sizeBytes != session.baselineSizeBytes
             if mtimeChanged || sizeChanged {
+                ClientLogger.shared.warn(
+                    "watcher",
+                    "local_edit.conflict_detected",
+                    detail: "path=\(session.remotePath) baselineSize=\(session.baselineSizeBytes) remoteSize=\(remoteNow.sizeBytes)",
+                    host: session.hostName
+                )
                 pendingConflict = RemoteEditConflict(
                     session: session,
                     remoteLatestModifiedAt: remoteNow.modifiedAt,
@@ -1093,8 +1123,20 @@ final class RemoteFilesCoordinator: ObservableObject {
                 activeEdits[idx].baselineSizeBytes = updated.sizeBytes
             }
             _ = await loadDirectory(host: host, path: parentRemotePath(session.remotePath), client: client, force: true)
+            ClientLogger.shared.info(
+                "watcher",
+                "local_edit.upload_ok",
+                detail: "path=\(session.remotePath)",
+                host: session.hostName
+            )
             lastAutoSyncToast = "已自动回传「\(session.fileName)」→ \(session.hostName)"
         } catch {
+            ClientLogger.shared.error(
+                "watcher",
+                "local_edit.upload_failed",
+                detail: "path=\(session.remotePath) error=\(error.localizedDescription)",
+                host: session.hostName
+            )
             lastAutoSyncToast = "回传「\(session.fileName)」失败：\(error.localizedDescription)"
         }
     }
@@ -1130,8 +1172,20 @@ final class RemoteFilesCoordinator: ObservableObject {
                     activeEdits[idx].baselineSizeBytes = updated.sizeBytes
                 }
                 if let host { _ = await loadDirectory(host: host, path: remoteDir, client: client, force: true) }
+                ClientLogger.shared.info(
+                    "watcher",
+                    "local_edit.conflict_resolved",
+                    detail: "decision=overwrite path=\(session.remotePath)",
+                    host: session.hostName
+                )
                 return "已覆盖远端「\(session.fileName)」并刷新基线"
             } catch {
+                ClientLogger.shared.error(
+                    "watcher",
+                    "local_edit.conflict_resolve_failed",
+                    detail: "decision=overwrite path=\(session.remotePath) error=\(error.localizedDescription)",
+                    host: session.hostName
+                )
                 return "覆盖上传失败：\(error.localizedDescription)"
             }
 
@@ -1155,8 +1209,20 @@ final class RemoteFilesCoordinator: ObservableObject {
                     activeEdits[idx].lastSyncedHash = newHash
                 }
                 if let host { _ = await loadDirectory(host: host, path: remoteDir, client: client, force: true) }
+                ClientLogger.shared.info(
+                    "watcher",
+                    "local_edit.conflict_resolved",
+                    detail: "decision=save_as_copy copy=\(copyName)",
+                    host: session.hostName
+                )
                 return "已另存为远端副本「\(copyName)」"
             } catch {
+                ClientLogger.shared.error(
+                    "watcher",
+                    "local_edit.conflict_resolve_failed",
+                    detail: "decision=save_as_copy path=\(session.remotePath) error=\(error.localizedDescription)",
+                    host: session.hostName
+                )
                 return "另存副本失败：\(error.localizedDescription)"
             }
 

@@ -128,7 +128,11 @@ public partial class FilesView
             }
             await RefreshAsync();
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"同机{(op == "move" ? "移动" : "复制")}失败: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            _logger?.Exception("sftp", $"same_host.{op}.failed", ex, host: _host.Name, context: $"dest={dest} count={_remoteClipboardPaths.Count}");
+            ToastRequested?.Invoke($"同机{(op == "move" ? "移动" : "复制")}失败: {ex.Message}");
+        }
     }
 
     private async Task StatEntryAsync(RemoteFileEntry entry)
@@ -303,7 +307,11 @@ public partial class FilesView
             ToastRequested?.Invoke($"已删除 {desc}");
             await RefreshAsync();
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"删除失败: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            _logger?.Exception("sftp", "delete.failed", ex, host: _host.Name, context: $"count={entries.Count}");
+            ToastRequested?.Invoke($"删除失败: {ex.Message}");
+        }
     }
 
     private async Task HandleShellFallbackPolicyAsync(HostItem host)
@@ -325,11 +333,15 @@ public partial class FilesView
             if (shouldInject)
             {
                 await _client.CallRawAsync("sftp.inject_helper", new Dictionary<string, object?> { ["host"] = host.Id });
+                _logger?.Info("sftp", "helper.injected", $"policy={SftpMissingPolicy}", host: host.Name);
                 ToastRequested?.Invoke($"已为「{host.Name}」注入轻量 SFTP Helper");
                 await RefreshAsync();
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _logger?.Warn("sftp", "helper.policy_check_failed", ex.Message, host: host.Name);
+        }
     }
 
     private async void OnNewFileClick(object sender, RoutedEventArgs e)

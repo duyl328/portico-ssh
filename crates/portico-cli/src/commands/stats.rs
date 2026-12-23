@@ -170,8 +170,10 @@ pub async fn run_diag(args: DiagArgs, paths: &AppPaths, json_out: bool) -> CliRe
                 print_json(&result)?;
             } else {
                 println!(
-                    "Diagnostic bundle exported to: {}\n  days={}, recent_errors={}, log_entries={}, size={} B",
+                    "Diagnostic bundle exported to: {}\n  format={}, files={}, days={}, recent_errors={}, log_entries={}, size={} B",
                     result.output_path,
+                    result.format.as_deref().unwrap_or("zip"),
+                    result.files_included,
                     result.days_included,
                     result.recent_errors_included,
                     result.log_entries_included,

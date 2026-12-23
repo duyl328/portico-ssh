@@ -555,7 +555,21 @@ public sealed class TelemetryLogEntryModel
     [JsonPropertyName("event")] public string Event { get; set; } = "";
     [JsonPropertyName("duration_ms")] public long? DurationMs { get; set; }
     [JsonPropertyName("host")] public string? Host { get; set; }
+    [JsonPropertyName("source")] public string? Source { get; set; }
+    [JsonPropertyName("error_code")] public string? ErrorCode { get; set; }
     [JsonPropertyName("detail")] public string? Detail { get; set; }
+}
+
+public sealed class DiagExportResultModel
+{
+    [JsonPropertyName("output_path")] public string OutputPath { get; set; } = "";
+    [JsonPropertyName("days_included")] public int DaysIncluded { get; set; }
+    [JsonPropertyName("log_entries_included")] public int LogEntriesIncluded { get; set; }
+    [JsonPropertyName("recent_errors_included")] public int RecentErrorsIncluded { get; set; }
+    [JsonPropertyName("bytes_written")] public ulong BytesWritten { get; set; }
+    [JsonPropertyName("files_included")] public int? FilesIncluded { get; set; }
+    [JsonPropertyName("format")] public string? Format { get; set; }
+    [JsonIgnore] public bool IsOfflineFallback { get; set; }
 }
 
 public sealed class DetectedAgentInfo

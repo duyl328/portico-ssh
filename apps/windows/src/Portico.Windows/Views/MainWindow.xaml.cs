@@ -49,15 +49,17 @@ public partial class MainWindow : FluentWindow
     private DateTime _lastOfflineRefreshUtc = DateTime.MinValue;
     private DateTime _lastContainerRefreshUtc = DateTime.MinValue;
 
-    public MainWindow(DaemonClient client, UiPreferences? prefs = null, bool offlineDemoMode = false)
+    public MainWindow(DaemonClient client, UiPreferences? prefs = null, bool offlineDemoMode = false, TelemetryTracker? telemetry = null)
     {
         InitializeComponent();
         _client = client;
         _prefs = prefs ?? UiPreferencesStore.Load(client.DataDir);
         _offlineDemoMode = offlineDemoMode;
         _keyStore = new WindowsKeyStore(client.DataDir);
-        _telemetry = new TelemetryTracker(client);
-        _editWatcher = new LocalEditWatcher(client, msg => Dispatcher.Invoke(() => ShowToast(msg)))
+        _telemetry = telemetry ?? new TelemetryTracker(client);
+        if (_client.Logger is null)
+            _client.AttachLogger(_telemetry.Logger);
+        _editWatcher = new LocalEditWatcher(client, msg => Dispatcher.Invoke(() => ShowToast(msg)), _telemetry.Logger)
         {
             ConflictResolver = (entry, remoteStat) => Dispatcher.Invoke(() =>
             {
@@ -71,10 +73,10 @@ public partial class MainWindow : FluentWindow
             })
         };
 
-        _terminalView.Attach(client);
+        _terminalView.Attach(client, _telemetry.Logger);
         _terminalView.SetHeadlessFallbackMode(_offlineDemoMode);
         ContainersView.Attach(client);
-        FilesView.Attach(client, _editWatcher);
+        FilesView.Attach(client, _editWatcher, _telemetry.Logger);
         HostDetailView.Attach(client);
         TunnelsView.Attach(client);
         CommandsView.Attach(client);
@@ -109,14 +111,15 @@ public partial class MainWindow : FluentWindow
             IconThemeToggle.Kind = ThemeManager.Current == AppThemeMode.Dark ? "Sun" : "Moon";
             if (!_offlineDemoMode)
             {
-                _hotkeyService.Attach(this, () => GlobalHotkeyService.ToggleWindow(this));
+                _hotkeyService.Attach(this, () => GlobalHotkeyService.ToggleWindow(this), _telemetry.Logger);
                 SyncGlobalHotkey();
-                _powerService.Start(() => Dispatcher.Invoke(() => _ = HandleSystemResumeAsync()));
+                _powerService.Start(() => Dispatcher.Invoke(() => _ = HandleSystemResumeAsync()), _telemetry.Logger);
                 _trayService.Attach(
                     this,
                     onOpenRequested: () => Dispatcher.Invoke(RestoreFromTray),
                     onQuickJumpRequested: () => Dispatcher.Invoke(() => { RestoreFromTray(); OpenQuickJump(); }),
-                    onExitRequested: () => Dispatcher.Invoke(RequestExplicitExit));
+                    onExitRequested: () => Dispatcher.Invoke(RequestExplicitExit),
+                    logger: _telemetry.Logger);
 
                 await BootstrapAsync();
                 _approvalTimer.Start();
@@ -367,7 +370,10 @@ public partial class MainWindow : FluentWindow
         {
             _snackbarService.Show(title, message, appearance, new SymbolIcon(symbol), TimeSpan.FromSeconds(3.2));
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _telemetry.Logger.Debug("ui", "snackbar.show_failed", ex.Message);
+        }
 
         if (isErr)
             _telemetry.TrackError("toast.error", message);

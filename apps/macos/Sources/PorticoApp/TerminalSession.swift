@@ -123,6 +123,13 @@ final class TerminalSession: ObservableObject, Identifiable {
 
         let envArray = envMap.map { "\($0.key)=\($0.value)" }
         state = .running
+        ClientLogger.shared.info(
+            "terminal",
+            "pty.spawn",
+            detail: "endpoint=\(plan.endpoint.label) addr=\(plan.endpoint.address):\(plan.endpoint.port) askpass=\(plan.askpass_token != nil)",
+            host: host.name,
+            durationMs: UInt64(plan.endpoint.rtt_ms ?? 0)
+        )
         terminalView.startProcess(
             executable: "/usr/bin/ssh",
             args: plan.ssh_args,
@@ -156,12 +163,30 @@ final class TerminalSession: ObservableObject, Identifiable {
     func terminate() {
         onProcessExit = nil
         if terminalView.process.running {
+            ClientLogger.shared.info("terminal", "pty.terminate", host: host.name)
             terminalView.process.terminate()
         }
     }
 
     fileprivate func handleProcessTerminated(exitCode: Int32?) {
         state = .exited(exitCode)
+        let codeStr = exitCode.map(String.init) ?? "nil"
+        if let exitCode, exitCode != 0 {
+            ClientLogger.shared.warn(
+                "terminal",
+                "pty.exit",
+                detail: "exit_code=\(codeStr) endpoint=\(endpointLabel)",
+                host: host.name,
+                errorCode: "pty_nonzero_exit"
+            )
+        } else {
+            ClientLogger.shared.info(
+                "terminal",
+                "pty.exit",
+                detail: "exit_code=\(codeStr) endpoint=\(endpointLabel)",
+                host: host.name
+            )
+        }
         onProcessExit?(id, exitCode)
     }
 }

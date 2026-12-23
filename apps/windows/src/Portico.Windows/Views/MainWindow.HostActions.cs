@@ -21,8 +21,13 @@ public partial class MainWindow
                     string method = status.VaultInitialized ? "vault.unlock" : "vault.init";
                     await _client.CallRawAsync(method, new Dictionary<string, object?> { ["passphrase"] = key });
                     _vaultUnlocked = true;
+                    _telemetry.Logger.Info("lifecycle", "vault.auto_unlocked", $"method={method}");
                 }
-                catch { _vaultUnlocked = false; }
+                catch (Exception ex)
+                {
+                    _vaultUnlocked = false;
+                    _telemetry.Logger.Warn("lifecycle", "vault.auto_unlock_failed", ex.Message);
+                }
             }
             else
             {
@@ -37,6 +42,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
+            _telemetry.Logger.Exception("lifecycle", "bootstrap.failed", ex);
             ShowToast($"守护进程启动异常: {ex.Message}");
         }
     }
@@ -53,16 +59,27 @@ public partial class MainWindow
                 UpdateShellState();
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _telemetry.Logger.Warn("ipc", "snapshots.cache_load_failed", ex.Message);
+        }
     }
 
     private async Task HandleSystemResumeAsync()
     {
-        if (!_prefs.AutoReconnectOnWake) return;
-        try { await _client.CallRawAsync("daemon.reset_pool"); } catch { }
+        if (!_prefs.AutoReconnectOnWake)
+        {
+            _telemetry.Logger.Debug("lifecycle", "power.resume_skipped", "AutoReconnectOnWake is disabled");
+            return;
+        }
+        _telemetry.Logger.Info("lifecycle", "power.resume_reconnect_start", "Resetting SSH pool and reconnecting tunnels");
+        try { await _client.CallRawAsync("daemon.reset_pool"); }
+        catch (Exception ex) { _telemetry.Logger.Warn("lifecycle", "power.reset_pool_failed", ex.Message); }
         await Task.Delay(2000);
-        try { await _client.CallRawAsync("tunnel.reconnect_all", null, TimeSpan.FromSeconds(15)); } catch { }
+        try { await _client.CallRawAsync("tunnel.reconnect_all", null, TimeSpan.FromSeconds(15)); }
+        catch (Exception ex) { _telemetry.Logger.Warn("lifecycle", "power.tunnel_reconnect_failed", ex.Message); }
         await ProbeAllAsync();
+        _telemetry.Logger.Info("lifecycle", "power.resume_reconnect_done", "Wake recovery finished");
         ShowToast("休眠唤醒后已自动恢复 SSH 连接池与持久转发规则");
     }
 
@@ -76,7 +93,11 @@ public partial class MainWindow
             SyncAllViews();
             UpdateShellState();
         }
-        catch (Exception ex) { ShowToast($"加载主机列表失败: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            _telemetry.Logger.Exception("ipc", "hosts.reload_failed", ex);
+            ShowToast($"加载主机列表失败: {ex.Message}");
+        }
     }
 
     private async Task ProbeAllAsync()
@@ -88,7 +109,11 @@ public partial class MainWindow
             SyncAllViews();
             UpdateShellState();
         }
-        catch (Exception ex) { ShowToast($"探测失败: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            _telemetry.Logger.Exception("ipc", "hosts.probe_all_failed", ex);
+            ShowToast($"探测失败: {ex.Message}");
+        }
     }
 
     private async Task ProbeSingleHostAsync(string hostId, bool silent = false)
@@ -106,13 +131,20 @@ public partial class MainWindow
                     var latestHosts = await _client.CallAsync<List<HostItem>>("host.list", null, TimeSpan.FromSeconds(5));
                     if (latestHosts.Count > 0) _hosts = latestHosts;
                 }
-                catch { }
+                catch (Exception listEx)
+                {
+                    _telemetry.Logger.Debug("ipc", "hosts.sync_after_probe_failed", listEx.Message, host: snap.HostName);
+                }
             }
             SyncAllViews();
             UpdateShellState();
             if (!silent) ShowToast($"已刷新 {snap.HostName}");
         }
-        catch (Exception ex) { if (!silent) ShowToast($"刷新失败: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            _telemetry.Logger.Warn("ipc", "host.probe_failed", ex.Message, host: hostId);
+            if (!silent) ShowToast($"刷新失败: {ex.Message}");
+        }
     }
 
     private async Task ProbeEndpointsAsync(HostItem host)
@@ -218,7 +250,10 @@ public partial class MainWindow
             if (_inspectingHostId is not null && _hostDetailTab == "files")
                 await FilesView.RefreshTransfersAsync();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _telemetry.Logger.Debug("ipc", "approval.poll_failed", ex.Message);
+        }
         finally { _approvalPollInFlight = false; }
     }
 
@@ -283,7 +318,10 @@ public partial class MainWindow
                     await ProbeOnlineHostsQuietlyAsync();
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _telemetry.Logger.Debug("ipc", "auto_refresh.overview_failed", ex.Message);
+            }
             finally { _autoRefreshInFlight = false; }
         }
     }
@@ -328,7 +366,10 @@ public partial class MainWindow
                 else if (choice == ApprovalPopupChoice.Reject) await AiCenterView.DecideAsync(rec.Id, false);
                 else if (choice == ApprovalPopupChoice.Handover) await AiCenterView.HandoverAsync(rec.Id);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _telemetry.Logger.Exception("ui", "approval.popup_decision_failed", ex, host: rec.HostName, context: $"id={rec.Id} choice={choice}");
+            }
         };
         popup.Show();
     }
