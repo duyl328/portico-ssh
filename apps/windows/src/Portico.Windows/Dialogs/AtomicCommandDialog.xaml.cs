@@ -41,6 +41,23 @@ public partial class AtomicCommandDialog : FluentWindow
         };
     }
 
+    public static AtomicCommandDialog ForSuggestion(CommandSuggestionItem suggestion)
+    {
+        var draft = new AtomicCommandItem
+        {
+            Name = suggestion.SuggestedName,
+            CommandTemplate = suggestion.SkeletonTemplate,
+            Description = $"固化自 {suggestion.DisplayHost}（成功 {suggestion.SuccessCount} 次{(suggestion.PreventedRetries > 0 ? $" · 曾重试 {suggestion.PreventedRetries} 次" : "")}）",
+            RiskLevel = string.Equals(suggestion.InferredRisk, "high_risk", StringComparison.OrdinalIgnoreCase)
+                ? "high_risk"
+                : "controlled"
+        };
+        var dlg = new AtomicCommandDialog(draft);
+        dlg.DlgTitleBar.Title = "确认固化为原子指令";
+        dlg.BtnSave.Content = "确认入库";
+        return dlg;
+    }
+
     private void OnSaveClick(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(CommandName))

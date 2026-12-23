@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, Utc};
-use portico_core::ai::{AiActivityTracker, ApprovalQueue, OutputBufferStore};
+use portico_core::ai::{AiActivityTracker, ApprovalQueue, FrictionRadar, OutputBufferStore};
 use portico_core::paths::atomic_write_file;
 use portico_core::ssh::{
     AskpassStore, BoxFuture, IsolatedAgentRegistry, JumpHop, JumpResolver, KbiChallengeBroker,
@@ -17,7 +17,7 @@ use portico_protocol::{
     AiApprovalMode, AiApprovalPolicyConfig, DAEMON_CAPABILITIES, DaemonStatus, Host, HostId,
     HostSnapshot, NetworkPolicy, PROTOCOL_VERSION,
 };
-use tokio::sync::{RwLock, watch};
+use tokio::sync::{Mutex, RwLock, watch};
 
 use crate::async_exec::AsyncJobRegistry;
 
@@ -64,6 +64,7 @@ pub struct DaemonState {
     pub approvals: ApprovalQueue,
     pub policy_gate: Arc<PolicyGate>,
     pub ai_activity: AiActivityTracker,
+    pub friction_radar: Mutex<FrictionRadar>,
     pub telemetry: Arc<TelemetryHub>,
     pub snapshots: RwLock<HashMap<HostId, HostSnapshot>>,
     pub cpu_samples: RwLock<HashMap<HostId, (u64, u64)>>,
@@ -132,6 +133,7 @@ impl DaemonState {
             approvals: ApprovalQueue::new(),
             policy_gate: Arc::new(PolicyGate::new()),
             ai_activity,
+            friction_radar: Mutex::new(FrictionRadar::new()),
             telemetry,
             snapshots: RwLock::new(HashMap::new()),
             cpu_samples: RwLock::new(HashMap::new()),

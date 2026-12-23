@@ -262,6 +262,37 @@ public static class UiAutomationTests
             assert(promptsPanel is not null && promptsPanel.Children.Count == 2,
                 $"KbiChallengeDialog must render 2 prompt rows, got {promptsPanel?.Children.Count}");
             kbiDlg.Close();
+
+            // Verify CommandSuggestionsBanner stays collapsed when empty and surfaces pending items cleanly
+            if (win.FindName("CommandsView") is CommandsView cmdView)
+            {
+                var banner = cmdView.FindName("SuggestionsBanner") as CommandSuggestionsBanner;
+                assert(banner is not null && banner.Visibility == Visibility.Collapsed,
+                    "CommandSuggestionsBanner must be Collapsed when there are no pending suggestions");
+                cmdView.LoadSuggestionsFixture([
+                    new CommandSuggestionItem
+                    {
+                        Id = "sug-1",
+                        SuggestedName = "cmd-dotnet-build",
+                        HostName = "主 windows",
+                        OsFamily = "windows",
+                        SkeletonTemplate = "dotnet build {{path}} -c {{config}}",
+                        InferredRisk = "controlled",
+                        SuccessCount = 4,
+                        PreventedRetries = 3,
+                        FrictionScore = 18,
+                        Status = "pending"
+                    }
+                ]);
+                FlushDispatcher(win);
+                assert(banner!.Visibility == Visibility.Visible && banner.PendingCount == 1,
+                    "CommandSuggestionsBanner must become Visible when pending suggestions exist");
+                var toggleBtn = banner.FindName("BtnToggleExpand") as ButtonBase;
+                assert(toggleBtn is not null, "CommandSuggestionsBanner must expose collapse toggle");
+                InvokeButtonBase(toggleBtn!);
+                FlushDispatcher(win);
+                assert(!banner.IsExpanded, "CommandSuggestionsBanner should collapse on toggle click");
+            }
         }
         finally
         {

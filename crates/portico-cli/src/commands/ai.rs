@@ -556,6 +556,7 @@ pub async fn run_remote(
                 source: source.or_else(|| Some("cli".into())),
                 task: None,
                 wait_approval_secs: if prompt || no_wait { Some(0) } else { Some(120) },
+                session_id: None,
             };
             let res: AiExecResponse = client
                 .call("exec.run", serde_json::to_value(&req)?)
@@ -631,6 +632,7 @@ pub async fn run_remote(
                 source: source.or_else(|| Some("cli".into())),
                 task: None,
                 wait_approval_secs: Some(120),
+                session_id: None,
             };
             let res: AiAsyncJobStatus = client
                 .call("exec.start", serde_json::to_value(req)?)

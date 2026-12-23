@@ -728,6 +728,37 @@ await RunTest("SecurityPolicyService preserves explicit null countdown_secs over
         $"expected explicit countdown_secs:null in RPC request, got: {capturedRequest}");
 });
 
+await RunTest("CommandSuggestionItem JSON roundtrip & MetricsSummary formatting", () =>
+{
+    string json = """
+    {
+      "id": "11111111-1111-1111-1111-111111111111",
+      "skeleton_hash": "abcd1234ef567890",
+      "suggested_name": "cmd-dotnet-build",
+      "host_name": "主 windows",
+      "os_family": "windows",
+      "skeleton_template": "dotnet build {{path}} -c {{config}}",
+      "inferred_params": [
+        { "name": "path", "description": "路径", "required": true, "default_value": "Portico.sln", "sample_values": ["Portico.sln"] },
+        { "name": "config", "description": "构建配置", "required": true, "default_value": "Release", "sample_values": ["Release"] }
+      ],
+      "inferred_risk": "controlled",
+      "success_count": 4,
+      "prevented_retries": 3,
+      "shell_friction_bonus": 5,
+      "friction_score": 18,
+      "sample_commands": ["dotnet build Portico.sln -c Release"],
+      "last_seen_at": "2026-12-23T08:00:00Z",
+      "status": "pending"
+    }
+    """;
+    var item = JsonSerializer.Deserialize<CommandSuggestionItem>(json, PorticoJson.Options)!;
+    Assert(item.SuggestedName == "cmd-dotnet-build", "suggestion name");
+    Assert(item.InferredParams.Count == 2, "suggestion inferred params");
+    Assert(item.MetricsSummary == "在 主 windows 成功 4 次 · 曾重试 3 次", $"unexpected summary: {item.MetricsSummary}");
+    return Task.CompletedTask;
+});
+
 await RunTest("WPF STA UI Automation: NavigationView left tabs hit-test & click, TitleBar toggles, HostDetail, Approval & KBI dialogs", () =>
 {
     Portico.Windows.Tests.UiAutomationTests.RunAll(Assert);

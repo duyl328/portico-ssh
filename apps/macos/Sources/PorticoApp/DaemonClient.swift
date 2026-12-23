@@ -165,7 +165,13 @@ final class DaemonClient {
 
     private func staleDaemonRestartReason(status: DaemonStatus) -> String? {
         // Require modern protocol capabilities so older daemons from other worktrees are cleanly upgraded.
-        let requiredCaps = ["ai_async_exec", "sftp_pipelined", "host_services", "host_services_ops"]
+        let requiredCaps = [
+            "ai_async_exec",
+            "sftp_pipelined",
+            "host_services",
+            "host_services_ops",
+            "command_suggestions"
+        ]
         let missingCaps = requiredCaps.filter { !status.supports($0) }
         if !missingCaps.isEmpty {
             return "missing_capabilities:\(missingCaps.joined(separator: ","))"

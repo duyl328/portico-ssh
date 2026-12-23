@@ -22,6 +22,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     "telemetry_verbose_config",
     "host_services",
     "host_services_ops",
+    "command_suggestions",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

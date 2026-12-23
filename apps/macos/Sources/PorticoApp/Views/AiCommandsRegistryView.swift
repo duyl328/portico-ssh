@@ -169,8 +169,9 @@ struct AiCommandsRegistryView: View {
     // MARK: - 1. Atomic Commands
     private var commandsList: some View {
         let recentEvents = recentAiExecEvents
+        let pendingSuggestions = store.commandSuggestions.filter { $0.status == "pending" }
         return Group {
-            if store.atomicCommands.isEmpty && recentEvents.isEmpty {
+            if store.atomicCommands.isEmpty && recentEvents.isEmpty && pendingSuggestions.isEmpty {
                 VStack(spacing: 14) {
                     emptyState(
                         icon: "command",
@@ -186,6 +187,8 @@ struct AiCommandsRegistryView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        CommandSuggestionsBannerView(store: store)
+
                         if !store.atomicCommands.isEmpty {
                             LazyVStack(alignment: .leading, spacing: 8) {
                                 Text("已收藏指令（人机共享）")

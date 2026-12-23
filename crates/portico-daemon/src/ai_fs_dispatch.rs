@@ -9,7 +9,7 @@ use portico_core::ai::remote_dev::{
 use portico_core::ai::remote_dev_win::{
     build_win_fs_list_command, build_win_fs_read_with_hash_command, build_win_service_command,
 };
-use portico_core::ai::{compact_output, compact_output_with_options};
+use portico_core::ai::{compact_output, compact_output_with_options, normalize_os_family};
 use portico_core::probe::{filter_services, probe_host_services_with_auth};
 use portico_core::ssh::resolve_host_auth;
 use portico_core::ssh::terminal::shell_quote;
@@ -158,18 +158,46 @@ pub(crate) async fn handle_ai_inspect(
         run_and_cache_probe(state, &host, true, true).await
     };
 
+    let os_resolved = snap
+        .system_info
+        .as_ref()
+        .and_then(|s| s.os_name.clone())
+        .or(host.profile.os_hint.clone());
+    let is_win = os_resolved
+        .as_deref()
+        .map(|s| s.to_ascii_lowercase().contains("windows"))
+        .unwrap_or(false)
+        || is_host_windows(state, &host).await;
+    let os_family = if is_win {
+        "windows".to_string()
+    } else {
+        normalize_os_family(os_resolved.as_deref().unwrap_or(""))
+    };
+
     let (atomic_commands, playbooks) = {
         let store = state.commands.read().await;
         let cmds = store
-            .commands_for_tags(&host.tags)
+            .commands_for_host(&host, Some(&os_family))
             .into_iter()
-            .map(|c| AiAtomicBrief {
-                name: c.name,
-                description: c.description,
-                risk: c.risk_level,
-                params: c.params.into_iter().map(|p| p.name).collect(),
+            .map(|c| {
+                let sig_parts: Vec<String> = c
+                    .params
+                    .iter()
+                    .map(|p| match p.default_value.as_deref() {
+                        Some(def) if !def.is_empty() => format!("{}=\"{}\"", p.name, def),
+                        _ => p.name.clone(),
+                    })
+                    .collect();
+                let signature = Some(format!("{}({})", c.name, sig_parts.join(", ")));
+                AiAtomicBrief {
+                    name: c.name,
+                    description: c.description,
+                    risk: c.risk_level,
+                    params: c.params.into_iter().map(|p| p.name).collect(),
+                    signature,
+                }
             })
-            .collect();
+            .collect::<Vec<_>>();
         let pbs = store
             .playbooks_for_tags(&host.tags)
             .into_iter()
@@ -250,17 +278,21 @@ pub(crate) async fn handle_ai_inspect(
         }
     }
 
-    let action_hint = snap.error.as_deref().map(build_error_hint);
-    let os_resolved = snap
-        .system_info
-        .as_ref()
-        .and_then(|s| s.os_name.clone())
-        .or(host.profile.os_hint.clone());
-    let is_win = os_resolved
-        .as_deref()
-        .map(|s| s.to_ascii_lowercase().contains("windows"))
-        .unwrap_or(false)
-        || is_host_windows(state, &host).await;
+    let action_hint = snap.error.as_deref().map(build_error_hint).or_else(|| {
+        if atomic_commands.is_empty() {
+            None
+        } else {
+            let preview: Vec<&str> = atomic_commands
+                .iter()
+                .take(4)
+                .map(|c| c.signature.as_deref().unwrap_or(c.name.as_str()))
+                .collect();
+            Some(format!(
+                "Saved atomic commands available for this host: {}. Prefer `portico_run_atomic` before composing raw shell commands.",
+                preview.join(", ")
+            ))
+        }
+    });
     let remote_shell = Some(if is_win {
         "windows-powershell (Portico compat: UTF-8/CP65001, &&/|| chaining, stdin long-scripts, cwd/env auto-handled)".into()
     } else {

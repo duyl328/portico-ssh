@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use portico_protocol::{
-    AtomicCommand, CreateAtomicCommandInput, CreatePlaybookInput, Host, Playbook, PlaybookStep,
-    PolicyEffect, PolicyRule, PolicyScope, RiskLevel,
+    AtomicCommand, CommandSuggestion, CreateAtomicCommandInput, CreatePlaybookInput, Host,
+    Playbook, PlaybookStep, PolicyEffect, PolicyRule, PolicyScope, RiskLevel,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -19,6 +19,11 @@ const fn default_command_store_version() -> u32 {
     COMMAND_STORE_VERSION
 }
 
+#[path = "command_suggestions.rs"]
+pub mod command_suggestions;
+
+pub use command_suggestions::{UpsertSuggestionInput, compute_friction_score};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CommandDocument {
     #[serde(default = "default_command_store_version")]
@@ -29,6 +34,8 @@ struct CommandDocument {
     playbooks: Vec<Playbook>,
     #[serde(default)]
     policy_rules: Vec<PolicyRule>,
+    #[serde(default)]
+    suggestions: Vec<CommandSuggestion>,
 }
 
 impl Default for CommandDocument {
@@ -38,6 +45,7 @@ impl Default for CommandDocument {
             commands: Vec::new(),
             playbooks: Vec::new(),
             policy_rules: Vec::new(),
+            suggestions: Vec::new(),
         }
     }
 }
@@ -88,6 +96,85 @@ impl CommandStore {
             })
             .cloned()
             .collect()
+    }
+
+    /// Returns atomic commands applicable to `host` and its resolved `os_family`, ordered by
+    /// specificity descending: explicit host match > tag/OS match > global/auto commands.
+    pub fn commands_for_host(&self, host: &Host, os_family: Option<&str>) -> Vec<AtomicCommand> {
+        let host_name = host.name.trim();
+        let host_alias = host.alias.as_deref().map(str::trim).unwrap_or("");
+        let os_tag = os_family.map(str::trim).filter(|s| !s.is_empty());
+
+        let mut scored: Vec<(u8, &AtomicCommand)> = self
+            .doc
+            .commands
+            .iter()
+            .filter_map(|cmd| {
+                if cmd.target_tags.is_empty() {
+                    return Some((1, cmd));
+                }
+                let mut best_score = 0u8;
+                let mut has_os_or_host_constraint = false;
+                for raw_tag in &cmd.target_tags {
+                    let tag = raw_tag.trim();
+                    if tag.is_empty() {
+                        continue;
+                    }
+                    if let Some(target_host) = tag.strip_prefix("host:") {
+                        has_os_or_host_constraint = true;
+                        let th = target_host.trim();
+                        if th.eq_ignore_ascii_case(host_name)
+                            || (!host_alias.is_empty() && th.eq_ignore_ascii_case(host_alias))
+                            || th == host.id.to_string()
+                        {
+                            best_score = best_score.max(4);
+                        }
+                        continue;
+                    }
+                    if tag.eq_ignore_ascii_case(host_name)
+                        || (!host_alias.is_empty() && tag.eq_ignore_ascii_case(host_alias))
+                    {
+                        best_score = best_score.max(4);
+                        continue;
+                    }
+                    if host.tags.iter().any(|ht| ht.eq_ignore_ascii_case(tag)) {
+                        best_score = best_score.max(3);
+                        continue;
+                    }
+                    if let Some(os) = os_tag {
+                        if matches!(
+                            tag.to_ascii_lowercase().as_str(),
+                            "windows" | "linux" | "macos" | "darwin" | "posix"
+                        ) {
+                            has_os_or_host_constraint = true;
+                            let matches_os = tag.eq_ignore_ascii_case(os)
+                                || (tag.eq_ignore_ascii_case("darwin") && os.eq_ignore_ascii_case("macos"))
+                                || (tag.eq_ignore_ascii_case("posix")
+                                    && (os.eq_ignore_ascii_case("linux") || os.eq_ignore_ascii_case("macos")));
+                            if matches_os {
+                                best_score = best_score.max(2);
+                            }
+                            continue;
+                        }
+                    }
+                    if matches!(tag.to_ascii_lowercase().as_str(), "auto" | "ai" | "global") {
+                        best_score = best_score.max(1);
+                    }
+                }
+                // If the command explicitly targets a different OS/host and only had a generic `auto` tag, don't leak it cross-OS.
+                if has_os_or_host_constraint && best_score < 2 {
+                    return None;
+                }
+                if best_score > 0 {
+                    Some((best_score, cmd))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        scored.sort_by(|(sa, a), (sb, b)| sb.cmp(sa).then_with(|| a.name.cmp(&b.name)));
+        scored.into_iter().map(|(_, c)| c.clone()).collect()
     }
 
     pub fn playbooks_for_tags(&self, host_tags: &[String]) -> Vec<Playbook> {
