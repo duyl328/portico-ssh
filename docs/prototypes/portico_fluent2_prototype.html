@@ -1,0 +1,3505 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Portico · Windows 11 Fluent 2 全量专属组件重设计原型</title>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <style>
+    /* ==========================================================================
+       Windows 11 Fluent 2 Token System (WPF-UI v4 Equivalent)
+       5-Level Locked Type Ramp + 3-Tier Ink Contrast + 3 Z-Axis Mica Layers
+       ========================================================================== */
+    :root,
+    [data-theme="light"] {
+      --bg-mica: linear-gradient(135deg, #eef2f8 0%, #e7ecf4 50%, #eceff6 100%);
+      --bg-layer: rgba(255, 255, 255, 0.64);
+      --border-layer: rgba(0, 0, 0, 0.06);
+      --bg-card: rgba(255, 255, 255, 0.86);
+      --bg-card-hover: rgba(255, 255, 255, 0.97);
+      --bg-card-inset: rgba(243, 245, 249, 0.85);
+      --border-card-top: rgba(0, 0, 0, 0.055);
+      --border-card-side: rgba(0, 0, 0, 0.058);
+      --border-card-bottom: rgba(0, 0, 0, 0.135);
+      --bg-control: rgba(255, 255, 255, 0.82);
+      --bg-control-hover: rgba(248, 249, 252, 0.98);
+      --bg-subtle: rgba(0, 0, 0, 0.038);
+      --bg-subtle-hover: rgba(0, 0, 0, 0.068);
+      --bg-input: rgba(255, 255, 255, 0.9);
+      /* 3-Tier Ink Hierarchy */
+      --text-primary: rgba(0, 0, 0, 0.895);
+      --text-secondary: rgba(0, 0, 0, 0.61);
+      --text-tertiary: rgba(0, 0, 0, 0.44);
+      /* Win11 Light Accent */
+      --accent: #005fb8;
+      --accent-hover: #00529e;
+      --accent-ink: #ffffff;
+      --accent-pill: #005fb8;
+      --accent-subtle: rgba(0, 95, 184, 0.09);
+      /* Muted Semantic Palette */
+      --ok-dot: #0f7b0f;
+      --ok-bg: rgba(15, 123, 15, 0.09);
+      --warn-dot: #9d5d00;
+      --warn-bg: rgba(252, 185, 0, 0.14);
+      --warn-border: rgba(157, 93, 0, 0.25);
+      --err-dot: #c42b1c;
+      --err-bg: rgba(196, 43, 28, 0.09);
+      --err-border: rgba(196, 43, 28, 0.24);
+      --gpu-bar: #0078d4;
+      --bg-dialog: #fbfcfe;
+      --bg-dialog-footer: #f2f4f8;
+      --overlay: rgba(0, 0, 0, 0.34);
+      --shadow-dialog: 0 24px 54px rgba(0, 0, 0, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.08);
+      --bg-terminal: #0f1117;
+      --track-bar: rgba(0, 0, 0, 0.085);
+    }
+
+    [data-theme="dark"] {
+      --bg-mica: radial-gradient(circle at 10% 8%, #202636 0%, #181b22 48%, #14161c 100%);
+      --bg-layer: rgba(31, 34, 42, 0.74);
+      --border-layer: rgba(255, 255, 255, 0.058);
+      --bg-card: rgba(255, 255, 255, 0.052);
+      --bg-card-hover: rgba(255, 255, 255, 0.078);
+      --bg-card-inset: rgba(0, 0, 0, 0.22);
+      --border-card-top: rgba(255, 255, 255, 0.105);
+      --border-card-side: rgba(255, 255, 255, 0.062);
+      --border-card-bottom: rgba(255, 255, 255, 0.05);
+      --bg-control: rgba(255, 255, 255, 0.062);
+      --bg-control-hover: rgba(255, 255, 255, 0.096);
+      --bg-subtle: rgba(255, 255, 255, 0.045);
+      --bg-subtle-hover: rgba(255, 255, 255, 0.082);
+      --bg-input: rgba(14, 16, 22, 0.56);
+      /* 3-Tier Ink Hierarchy */
+      --text-primary: #ffffff;
+      --text-secondary: rgba(255, 255, 255, 0.775);
+      --text-tertiary: rgba(255, 255, 255, 0.49);
+      /* Win11 Dark Accent */
+      --accent: #4cc2ff;
+      --accent-hover: #38b5f5;
+      --accent-ink: #001426;
+      --accent-pill: #60cdff;
+      --accent-subtle: rgba(76, 194, 255, 0.13);
+      /* Muted Semantic Palette */
+      --ok-dot: #6ccb5f;
+      --ok-bg: rgba(108, 203, 95, 0.12);
+      --warn-dot: #fce100;
+      --warn-bg: rgba(252, 225, 0, 0.10);
+      --warn-border: rgba(252, 225, 0, 0.22);
+      --err-dot: #ff99a4;
+      --err-bg: rgba(255, 153, 164, 0.11);
+      --err-border: rgba(255, 153, 164, 0.26);
+      --gpu-bar: #38bdf8;
+      --bg-dialog: #272a33;
+      --bg-dialog-footer: #1e2128;
+      --overlay: rgba(0, 0, 0, 0.58);
+      --shadow-dialog: 0 28px 64px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.085);
+      --bg-terminal: #0b0d12;
+      --track-bar: rgba(255, 255, 255, 0.095);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+      font-size: 14px;
+      line-height: 20px;
+      color: var(--text-primary);
+      background: var(--bg-mica);
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+
+    /* ==========================================================================
+       STRICT 5-LEVEL FLUENT 2 TYPE RAMP
+       ========================================================================== */
+    .f-title {
+      font-family: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      font-size: 20px;
+      line-height: 28px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--text-primary);
+    }
+    .f-subtitle {
+      font-family: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      font-size: 16px;
+      line-height: 22px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+    .f-body-strong {
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+    .f-body {
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 400;
+      color: var(--text-primary);
+    }
+    .f-caption {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 400;
+      color: var(--text-secondary);
+    }
+    .f-caption-muted {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 400;
+      color: var(--text-tertiary);
+    }
+    .f-mono {
+      font-family: "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    /* ==========================================================================
+       APP SHELL (Mica Base TitleBar + Context-Aware NavigationView + Layer 1)
+       ========================================================================== */
+    .app-window {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100vw;
+      background: var(--bg-mica);
+      user-select: none;
+    }
+
+    .titlebar {
+      height: 40px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 6px 0 12px;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .titlebar-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 190px;
+    }
+    .app-logo {
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      background: linear-gradient(135deg, #0078d4, #38bdf8);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    /* Subtle Fluent TitleBar AutoSuggestBox (Compact & integrated into Mica) */
+    .titlebar-search {
+      flex: 1;
+      max-width: 380px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 6px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-card-side);
+      color: var(--text-tertiary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .titlebar-search:hover {
+      background: var(--bg-card-hover);
+      color: var(--text-secondary);
+    }
+    .titlebar-right {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .win-controls {
+      display: flex;
+      align-items: center;
+      margin-left: 4px;
+    }
+    .win-btn {
+      width: 36px;
+      height: 28px;
+      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-secondary);
+    }
+    .win-btn:hover { background: var(--bg-subtle-hover); color: var(--text-primary); }
+
+    .shell-body {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      padding: 0 8px 8px 0;
+    }
+
+    /* NavigationView */
+    .nav-pane {
+      width: 224px;
+      display: flex;
+      flex-direction: column;
+      padding: 2px 8px 6px 8px;
+      gap: 2px;
+      flex-shrink: 0;
+      overflow-y: auto;
+      transition: width 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .nav-pane.collapsed { width: 54px; overflow-x: hidden; }
+    .nav-pane.collapsed .nav-label,
+    .nav-pane.collapsed .nav-section-bar,
+    .nav-pane.collapsed .nav-badge,
+    .nav-pane.collapsed .nav-context-block {
+      display: none;
+    }
+    .nav-pane.collapsed .nav-item {
+      justify-content: center;
+      padding: 0;
+    }
+
+    .nav-section-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 10px 3px 12px;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--text-tertiary);
+    }
+
+    .nav-item {
+      position: relative;
+      height: 34px;
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      border-radius: 6px;
+      padding: 0 10px 0 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+      font-size: 14px;
+      transition: background 0.12s, color 0.12s;
+      flex-shrink: 0;
+    }
+    .nav-item:hover {
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+    }
+    .nav-item.active {
+      background: var(--bg-subtle-hover);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+    .nav-item.active::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 9px;
+      width: 3px;
+      height: 16px;
+      border-radius: 99px;
+      background: var(--accent-pill);
+    }
+    .nav-item.compact {
+      height: 30px;
+      font-size: 12px;
+      padding: 0 10px 0 12px;
+    }
+
+    .nav-badge {
+      margin-left: auto;
+      font-size: 12px;
+      line-height: 16px;
+      padding: 1px 7px;
+      border-radius: 99px;
+      background: var(--bg-subtle-hover);
+      color: var(--text-secondary);
+      font-weight: 400;
+    }
+    .nav-badge.warn {
+      background: var(--warn-bg);
+      color: var(--warn-dot);
+      font-weight: 600;
+    }
+    .nav-spacer { flex: 1; min-height: 8px; }
+
+    /* Inset Layer-1 Workspace */
+    .workspace-layer {
+      flex: 1;
+      min-width: 0;
+      background: var(--bg-layer);
+      border: 1px solid var(--border-layer);
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      backdrop-filter: blur(20px);
+    }
+
+    .page-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px 26px 24px;
+    }
+    .page-container {
+      max-width: 1180px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* ==========================================================================
+       FLUENT 2 CONTROLS & SIGNATURE PORTICO COMPONENTS
+       ========================================================================== */
+    .f-card {
+      background: var(--bg-card);
+      border-top: 1px solid var(--border-card-top);
+      border-left: 1px solid var(--border-card-side);
+      border-right: 1px solid var(--border-card-side);
+      border-bottom: 1px solid var(--border-card-bottom);
+      border-radius: 8px;
+      transition: background 0.12s;
+    }
+    .f-card.interactive:hover { background: var(--bg-card-hover); }
+
+    .card-stack { display: flex; flex-direction: column; gap: 4px; }
+    .card-row {
+      min-height: 60px;
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .card-row-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .card-icon-box {
+      width: 34px;
+      height: 34px;
+      border-radius: 6px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .row-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .hover-tools {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      opacity: 0.18;
+      transition: opacity 0.14s;
+    }
+    .f-card:hover .hover-tools,
+    tr:hover .hover-tools { opacity: 1; }
+
+    /* Buttons */
+    .btn {
+      height: 30px;
+      padding: 0 11px;
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 400;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+      transition: background 0.12s, opacity 0.12s;
+      white-space: nowrap;
+    }
+    .btn-sm { height: 26px; padding: 0 9px; font-size: 12px; }
+    .btn-standard {
+      background: var(--bg-control);
+      color: var(--text-primary);
+      border-top: 1px solid var(--border-card-top);
+      border-left: 1px solid var(--border-card-side);
+      border-right: 1px solid var(--border-card-side);
+      border-bottom: 1px solid var(--border-card-bottom);
+    }
+    .btn-standard:hover { background: var(--bg-control-hover); }
+
+    .btn-accent {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-bottom-color: rgba(0, 0, 0, 0.18);
+      font-weight: 600;
+    }
+    .btn-accent:hover { background: var(--accent-hover); }
+
+    .btn-subtle {
+      background: transparent;
+      color: var(--text-secondary);
+      border: 1px solid transparent;
+      padding: 0 8px;
+    }
+    .btn-subtle:hover {
+      background: var(--bg-subtle-hover);
+      color: var(--text-primary);
+    }
+    .btn-icon { width: 28px; height: 28px; padding: 0; }
+    .btn-danger-solid {
+      background: #c42b1c;
+      color: #ffffff;
+      border: none;
+      font-weight: 600;
+    }
+    .btn-danger-solid:hover { opacity: 0.9; }
+
+    /* Segmented & Pivot */
+    .segmented {
+      display: inline-flex;
+      align-items: center;
+      background: var(--bg-subtle);
+      padding: 3px;
+      border-radius: 7px;
+      gap: 2px;
+      flex-wrap: wrap;
+    }
+    .seg-item {
+      height: 25px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .seg-item.active {
+      background: var(--bg-card-hover);
+      color: var(--text-primary);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+    }
+
+    .pivot-bar {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      border-bottom: 1px solid var(--border-layer);
+    }
+    .pivot-tab {
+      position: relative;
+      height: 36px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 14px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pivot-tab:hover { color: var(--text-primary); }
+    .pivot-tab.active { color: var(--text-primary); font-weight: 600; }
+    .pivot-tab.active::after {
+      content: "";
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      height: 3px;
+      border-radius: 99px 99px 0 0;
+      background: var(--accent-pill);
+    }
+
+    .infobar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-card-side);
+    }
+    .infobar.warn { background: var(--warn-bg); border-color: var(--warn-border); }
+    .infobar.err { background: var(--err-bg); border-color: var(--err-border); }
+
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .dot-ok { background: var(--ok-dot); }
+    .dot-warn { background: var(--warn-dot); }
+    .dot-err { background: var(--err-dot); }
+    .dot-muted { background: var(--text-tertiary); }
+
+    .subtle-tag {
+      font-size: 12px;
+      line-height: 16px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .subtle-tag.warn { background: var(--warn-bg); color: var(--warn-dot); font-weight: 600; }
+    .subtle-tag.err { background: var(--err-bg); color: var(--err-dot); font-weight: 600; }
+    .subtle-tag.ok { background: var(--ok-bg); color: var(--ok-dot); }
+
+    .metric-track {
+      height: 3px;
+      width: 100%;
+      border-radius: 99px;
+      background: var(--track-bar);
+      overflow: hidden;
+      margin-top: 5px;
+    }
+    .metric-fill {
+      height: 100%;
+      border-radius: 99px;
+      background: var(--accent-pill);
+      transition: width 0.25s ease;
+    }
+    .metric-fill.ok { background: var(--ok-dot); }
+    .metric-fill.warn { background: var(--warn-dot); }
+    .metric-fill.gpu { background: var(--gpu-bar); }
+
+    /* Win11 ToggleSwitch */
+    .f-switch {
+      width: 40px;
+      height: 20px;
+      border-radius: 99px;
+      border: 1px solid var(--text-tertiary);
+      background: transparent;
+      position: relative;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+      flex-shrink: 0;
+    }
+    .f-switch::after {
+      content: "";
+      position: absolute;
+      top: 3px; left: 3px;
+      width: 12px; height: 12px;
+      border-radius: 50%;
+      background: var(--text-secondary);
+      transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background 0.15s;
+    }
+    .f-switch.on { background: var(--accent); border-color: var(--accent); }
+    .f-switch.on::after { transform: translateX(20px); background: var(--accent-ink); }
+
+    .f-input, .f-select, .f-textarea {
+      width: 100%;
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: var(--bg-input);
+      color: var(--text-primary);
+      border: 1px solid var(--border-card-side);
+      border-bottom: 1.5px solid var(--text-tertiary);
+      font-family: inherit;
+      font-size: 14px;
+      outline: none;
+    }
+    .f-input, .f-select { height: 32px; padding: 0 10px; }
+    .f-input:focus, .f-select:focus, .f-textarea:focus {
+      border-bottom: 2px solid var(--accent-pill);
+    }
+
+    .f-checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+
+    /* ==========================================================================
+       LAYOUT GRIDS FOR PORTICO VIEWS
+       ========================================================================== */
+    .page-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .host-cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+      gap: 12px;
+    }
+
+    .host-row-grid {
+      display: grid;
+      grid-template-columns: minmax(215px, 1.45fr) repeat(3, minmax(78px, 0.65fr)) minmax(95px, 0.75fr) minmax(120px, 0.9fr) auto;
+      align-items: center;
+      gap: 14px;
+      padding: 12px 16px;
+      cursor: pointer;
+    }
+
+    /* Host Detail Header + Dual-Pane Split */
+    .host-context-bar {
+      padding: 12px 20px 0 20px;
+      border-bottom: 1px solid var(--border-layer);
+      background: var(--bg-card-inset);
+      flex-shrink: 0;
+    }
+    .dual-pane {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .pane-left {
+      flex: 1.08;
+      min-width: 0;
+      overflow-y: auto;
+      padding: 16px 20px 24px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .pane-right {
+      flex: 1;
+      min-width: 340px;
+      border-left: 1px solid var(--border-layer);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* SFTP Table + Right File Inspector + Bottom Cross-Host Transfer Drawer */
+    .sftp-table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    .sftp-table th {
+      text-align: left;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 400;
+      color: var(--text-tertiary);
+      border-bottom: 1px solid var(--border-layer);
+    }
+    .sftp-table td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border-layer);
+      cursor: pointer;
+    }
+    .sftp-table tr:hover td { background: var(--bg-subtle); }
+    .sftp-table tr.selected td { background: var(--accent-subtle); }
+
+    /* Terminal Cockpit */
+    .term-surface {
+      background: var(--bg-terminal);
+      color: #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      min-height: 0;
+    }
+    .term-toolbar {
+      height: 36px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: rgba(255, 255, 255, 0.03);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      flex-shrink: 0;
+    }
+    .term-output {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px;
+      font-size: 13px;
+      line-height: 19px;
+      user-select: text;
+    }
+    .term-statusbar {
+      height: 30px;
+      padding: 0 12px;
+      background: rgba(255, 255, 255, 0.03);
+      border-top: 1px solid rgba(255, 255, 255, 0.07);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      color: #94a3b8;
+      flex-shrink: 0;
+    }
+
+    /* Portico Signature AI Permission 4-Tier Pill Switcher (DEV | STG | PROD | RO) */
+    .ai-perm-bar {
+      display: inline-flex;
+      background: rgba(255, 255, 255, 0.06);
+      padding: 2px;
+      border-radius: 5px;
+      gap: 2px;
+    }
+    .ai-perm-btn {
+      border: none;
+      background: transparent;
+      color: #94a3b8;
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-family: "Cascadia Mono", monospace;
+    }
+    .ai-perm-btn.active {
+      background: rgba(252, 211, 77, 0.2);
+      color: #fcd34d;
+      font-weight: 600;
+    }
+
+    /* IA Callout */
+    .ia-note {
+      display: none;
+      padding: 9px 13px;
+      border-radius: 8px;
+      background: var(--accent-subtle);
+      border-left: 3px solid var(--accent-pill);
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--text-primary);
+    }
+    body.show-ia .ia-note { display: block; }
+
+    /* ContentDialog Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: var(--overlay);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 60;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .content-dialog {
+      width: 100%;
+      max-width: 540px;
+      max-height: 88vh;
+      background: var(--bg-dialog);
+      border-radius: 8px;
+      box-shadow: var(--shadow-dialog);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .dialog-body {
+      padding: 20px 24px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+    }
+    .dialog-footer {
+      padding: 12px 24px;
+      background: var(--bg-dialog-footer);
+      border-top: 1px solid var(--border-layer);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .toast-host {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      z-index: 90;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .toast-item {
+      padding: 9px 14px;
+      border-radius: 8px;
+      background: var(--bg-dialog);
+      box-shadow: var(--shadow-dialog);
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 13px;
+    }
+
+    @media (max-width: 960px) {
+      .host-row-grid { grid-template-columns: 1fr auto; }
+      .hide-narrow { display: none; }
+      .dual-pane { flex-direction: column; }
+      .pane-right { min-width: 0; height: 320px; border-left: none; border-top: 1px solid var(--border-layer); }
+    }
+  </style>
+</head>
+<body class="show-ia">
+  <div class="app-window">
+    <!-- ==================== 1. FLUENT 2 MICA TITLEBAR ==================== -->
+    <header class="titlebar">
+      <div class="titlebar-left">
+        <button class="btn btn-subtle btn-icon" id="btnToggleNav" title="折叠或展开导航栏">
+          <i data-lucide="panel-left" style="width:16px;height:16px"></i>
+        </button>
+        <span class="app-logo">P</span>
+        <span class="f-caption" style="color:var(--text-primary);font-weight:600">Portico</span>
+      </div>
+
+      <!-- Subtle Integrated AutoSuggestBox (Triggers 25-全局命令面板 Ctrl+K) -->
+      <button class="titlebar-search" id="btnOpenCmdPalette">
+        <span style="display:flex;align-items:center;gap:7px">
+          <i data-lucide="search" style="width:13px;height:13px"></i>
+          <span class="f-caption">搜索主机、IP、标签，或输入 &gt; 执行命令…</span>
+        </span>
+        <span class="f-caption-muted f-mono">Ctrl+K</span>
+      </button>
+
+      <div class="titlebar-right">
+        <button class="btn btn-subtle btn-sm" id="btnTopAiAlert" style="background:var(--warn-bg);color:var(--warn-dot)">
+          <span class="status-dot dot-warn"></span>
+          <span id="topAiCountText">待审批 AI (2)</span>
+        </button>
+        <button class="btn btn-subtle btn-sm" id="btnToggleIa">
+          <i data-lucide="sparkles" style="width:13px;height:13px"></i>
+          <span id="iaBtnText">隐藏设计批注</span>
+        </button>
+        <button class="btn btn-subtle btn-icon" id="btnThemeSwitch" title="切换浅色/深色主题">
+          <i data-lucide="sun-moon" style="width:15px;height:15px"></i>
+        </button>
+        <button class="btn btn-subtle btn-icon" id="btnQuickAddHost" title="添加主机">
+          <i data-lucide="plus" style="width:16px;height:16px"></i>
+        </button>
+        <div class="win-controls" aria-hidden="true">
+          <span class="win-btn"><i data-lucide="minus" style="width:14px;height:14px"></i></span>
+          <span class="win-btn"><i data-lucide="square" style="width:12px;height:12px"></i></span>
+          <span class="win-btn"><i data-lucide="x" style="width:14px;height:14px"></i></span>
+        </div>
+      </div>
+    </header>
+
+    <!-- ==================== 2. NAVIGATION VIEW + INSET WORKSPACE ==================== -->
+    <div class="shell-body">
+      <aside class="nav-pane" id="navPane">
+        <button class="nav-item active" data-route="hosts">
+          <i data-lucide="layout-grid" style="width:17px;height:17px;flex-shrink:0"></i>
+          <span class="nav-label">主机状态</span>
+        </button>
+        <button class="nav-item" data-route="docker">
+          <i data-lucide="box" style="width:17px;height:17px;flex-shrink:0"></i>
+          <span class="nav-label">Docker 容器</span>
+          <span class="nav-badge tabular" id="navDockerBadge">5</span>
+        </button>
+        <button class="nav-item" data-route="snippets">
+          <i data-lucide="code-2" style="width:17px;height:17px;flex-shrink:0"></i>
+          <span class="nav-label">指令编排</span>
+        </button>
+        <button class="nav-item" data-route="ai">
+          <i data-lucide="sparkles" style="width:17px;height:17px;flex-shrink:0"></i>
+          <span class="nav-label">AI 接入</span>
+          <span class="nav-badge warn tabular" id="navAiBadge">2</span>
+        </button>
+
+        <!-- Dynamic Context Sections from User's Screenshots: Active Sessions & Context Host Switcher -->
+        <div class="nav-context-block" id="navSessionsBlock"></div>
+        <div class="nav-context-block" id="navQuickHostsBlock"></div>
+
+        <div class="nav-spacer"></div>
+
+        <button class="nav-item" data-route="vault">
+          <i data-lucide="lock-keyhole" style="width:17px;height:17px;flex-shrink:0"></i>
+          <span class="nav-label">密钥库 Vault</span>
+          <span class="status-dot dot-ok" id="navVaultDot" style="margin-left:auto"></span>
+        </button>
+        <button class="nav-item" data-route="settings">
+          <i data-lucide="settings" style="width:17px;height:17px;flex-shrink:0"></i>
+          <span class="nav-label">设置</span>
+        </button>
+      </aside>
+
+      <main class="workspace-layer" id="workspaceRoot"></main>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="modalBackdrop">
+    <div class="content-dialog" id="modalContent" role="dialog" aria-modal="true"></div>
+  </div>
+  <div class="toast-host" id="toastHost"></div>
+
+  <script>
+    // =========================================================================
+    // FULL PORTICO STATE (100% Fidelity to all 25 Uploaded Screenshots!)
+    // =========================================================================
+    const state = {
+      theme: "dark",
+      navCollapsed: false,
+      showIa: true,
+      route: "hosts", // hosts | hostDetail | terminal | docker | snippets | ai | vault | settings
+      hostViewMode: "card", // Both Card Wall (01/02) & List (03) fully redesigned in Fluent 2
+      hostFilter: "all",
+      selectedHostId: "5090-gpu-lab",
+      // Host Detail Sub-views (04, 05, 06/07, 12)
+      hostSubView: "overview", // overview | files | tunnels
+      hostRightPane: "terminal", // services (04) | terminal (05) | hidden
+      hostRightServiceTab: "systemd", // systemd | docker
+      systemdFilter: "all",
+      systemdIncludeSys: false,
+      hostConfigExpanded: false,
+      // SFTP File Manager state (06/07)
+      selectedFileName: "docker-compose.yml",
+      sftpRecursive: true,
+      sftpShowInspector: true,
+      sftpTransfer: {
+        file: "porticod-release.tar.gz",
+        route: "5090-gpu-lab → gomami-jp",
+        pct: 72,
+        speed: "27.1 MiB/s",
+        paused: false,
+        visible: true
+      },
+      // Port Forwarding state (12)
+      newTunnelMode: "-L", // -L | -R | -D
+      allowLanBind: false,
+      persistRule: true,
+      autoRecover: true,
+      // Fullscreen Terminal Cockpit state (08)
+      activeTermHostId: "5090-gpu-lab",
+      termInspectorOpen: true,
+      termSplitDual: false,
+      // Docker Page state (09)
+      dockerFilter: "all",
+      selectedContainerId: "c2", // vllm-inference inspector open by default like screenshot 09
+      // Command Orchestration state (10)
+      snippetTab: "atomic", // atomic (3) | flow (1) | policy (3)
+      snippetTargetHost: "5090-gpu-lab",
+      snippetBatchMode: false,
+      // AI Gateway state (11, 21, 22)
+      aiTab: "live", // live | agent
+      aiFuseLevel: "L3 安全熔断（推荐）",
+      jitActive: true,
+      l2CountdownSec: 10,
+      l2CountdownPaused: false,
+      // Vault & Settings (13, 14, 15)
+      vaultLocked: false,
+      settings: {
+        appearance: "dark",
+        hotkeyEnabled: false,
+        hotkeyPreset: "Ctrl+Alt+P",
+        trayOnClose: true,
+        confirmExit: true,
+        aiFloatToast: true,
+        termPreset: "Obsidian Night",
+        termFontSize: "13",
+        extTerminal: "自动探测（优先 WT）",
+        autoRefresh: true,
+        freqDetail: "每 4 秒（默认）",
+        freqOverview: "每 15 秒（默认）",
+        freqDocker: "每 12 秒（默认）",
+        freqOffline: "每 60 秒（默认）"
+      },
+      hosts: [
+        {
+          id: "5090-gpu-lab",
+          name: "5090-gpu-lab",
+          userHost: "jimmy@192.168.8.142",
+          port: "22",
+          authMode: "密钥库托管凭证 (Vault)",
+          group: "Workstations",
+          env: "PROD",
+          aiPerm: "PROD",
+          routeLabel: "LAN",
+          latency: "14ms",
+          endpoints: [
+            { label: "LAN", host: "192.168.8.142", port: "22", rtt: "14ms", mode: "自动" },
+            { label: "Tailscale", host: "100.84.19.12", port: "22", rtt: "29ms", mode: "自动" }
+          ],
+          status: "online",
+          os: "Ubuntu 26.04.1 LTS",
+          kernel: "GNU/Linux 7.0.0-14-generic x86_64",
+          hw: "RTX 5090 32GB · 60 GiB RAM · 24C",
+          purpose: "CUDA training & Linux GTK4 build workstation",
+          cpu: 28,
+          gpu: 42,
+          gpuTemp: "54°C",
+          mem: 31,
+          memDetail: "18.4 GiB / 60.0 GiB",
+          vramDetail: "11.0G / 31.8G",
+          disk: 41,
+          diskUsed: "1.8 TiB",
+          diskFree: "2.7 TiB",
+          diskCount: 2,
+          mounts: [
+            { mount: "/", used: "570.0 GiB / 931.3 GiB", free: "可用 361.4 GiB", pct: 61 },
+            { mount: "/data", used: "1.3 TiB / 3.6 TiB", free: "可用 2.3 TiB", pct: 36 }
+          ],
+          downRate: "17.5 MB/s",
+          upRate: "4.1 MB/s",
+          totalTraffic: "累计 ↓138.0 GiB · ↑58.5 GiB",
+          uptime: "9d 12h",
+          containersRatio: "2/3",
+          containersExited: 1,
+          tags: ["rtx-5090", "ubuntu", "cuda"],
+          guardrail: "Active PyTorch training jobs run overnight — never reboot without checking nvidia-smi",
+          workspaces: [{ name: "portico-linux", path: "/home/dev/src/portico-linux" }],
+          services: [
+            { name: "docker.service", pid: "1482", desc: "Docker Application Container Engine", state: "running", boot: "开机自启" },
+            { name: "vllm-worker.service", pid: "4120", desc: "vLLM Inference Serving Daemon", state: "running", boot: "开机自启" },
+            { name: "metrics-exporter.service", pid: "—", desc: "GPU Prometheus Exporter", state: "failed", boot: "自启未运行" }
+          ],
+          remotePorts: [
+            { port: "443", proto: "tcp", proc: "docker:caddy-proxy", bind: "0.0.0.0", pid: "2210" },
+            { port: "6006", proto: "tcp", proc: "tensorboard", bind: "127.0.0.1", pid: "9812" },
+            { port: "8000", proto: "tcp", proc: "docker:vllm-inference", bind: "0.0.0.0", pid: "4120" }
+          ],
+          files: [
+            { name: "crates", perm: "drwxr-xr-x", size: "—", time: "2026-12-21 18:12", kind: "文件夹", isDir: true },
+            { name: "deploy", perm: "drwxr-xr-x", size: "—", time: "2026-12-21 02:30", kind: "文件夹", isDir: true },
+            { name: "Caddyfile", perm: "-rw-r--r--", size: "1.6 KiB", time: "2026-12-19 22:22", kind: "构建 / 服务配置", isDir: false },
+            { name: "docker-compose.yml", perm: "-rw-r--r--", size: "4.7 KiB", time: "2026-12-21 17:40", kind: "Docker 配置", isDir: false },
+            { name: "porticod-release.tar.gz", perm: "-rw-r--r--", size: "8.5 MiB", time: "2026-12-21 19:05", kind: "压缩包", isDir: false },
+            { name: "README.md", perm: "-rw-r--r--", size: "6.1 KiB", time: "2026-12-18 16:15", kind: "文档", isDir: false }
+          ]
+        },
+        {
+          id: "gomami-jp",
+          name: "gomami-jp",
+          userHost: "root@45.77.21.88",
+          port: "22",
+          authMode: "密钥库托管凭证 (Vault)",
+          group: "Servers",
+          env: "STG",
+          aiPerm: "STG",
+          routeLabel: "Public",
+          latency: "42ms",
+          endpoints: [{ label: "Public", host: "45.77.21.88", port: "22", rtt: "42ms", mode: "自动" }],
+          status: "online",
+          os: "Debian 13 Trixie",
+          kernel: "Linux 6.12-amd64",
+          hw: "4 vCPU · 8 GiB RAM · NVMe",
+          purpose: "Tokyo edge gateway & trace collector",
+          cpu: 11,
+          gpu: null,
+          mem: 55,
+          memDetail: "4.4 GiB / 8.0 GiB",
+          disk: 64,
+          diskUsed: "30 GiB",
+          diskFree: "17 GiB",
+          diskCount: 1,
+          mounts: [{ mount: "/", used: "30.0 GiB / 47.0 GiB", free: "可用 17.0 GiB", pct: 64 }],
+          downRate: "2.1 MB/s",
+          upRate: "1.8 MB/s",
+          totalTraffic: "累计 ↓83.4 GiB · ↑66.4 GiB",
+          uptime: "28d",
+          containersRatio: "1/1",
+          containersExited: 0,
+          tags: ["tokyo", "gateway"],
+          guardrail: "Edge relay gateway — restart causes 3s reconnect jitter",
+          workspaces: [{ name: "trace-gw", path: "/opt/trace-gateway" }],
+          services: [{ name: "docker.service", pid: "812", desc: "Docker Engine", state: "running", boot: "开机自启" }],
+          remotePorts: [{ port: "9443", proto: "tcp", proc: "trace-gateway", bind: "0.0.0.0", pid: "1190" }],
+          files: [{ name: "docker-compose.yml", perm: "-rw-r--r--", size: "2.1 KiB", time: "2026-12-15 09:30", kind: "Docker 配置", isDir: false }]
+        },
+        {
+          id: "win11-dev-box",
+          name: "win11-dev-box",
+          userHost: "dev@192.168.8.237",
+          port: "22",
+          authMode: "密钥库托管凭证 (Vault)",
+          group: "Workstations",
+          env: "DEV",
+          aiPerm: "DEV",
+          routeLabel: "LAN",
+          latency: "4ms",
+          endpoints: [{ label: "LAN", host: "192.168.8.237", port: "22", rtt: "4ms", mode: "自动" }],
+          status: "online",
+          os: "Windows 11 Pro 25H2",
+          kernel: "Win32 OpenSSH + ConPTY",
+          hw: "Ryzen 9 9950X · 64 GiB RAM",
+          purpose: "Windows WPF build & UI test workstation",
+          cpu: 9,
+          gpu: null,
+          mem: 63,
+          memDetail: "40.3 GiB / 64.0 GiB",
+          disk: 84,
+          diskUsed: "389 GiB",
+          diskFree: "77 GiB",
+          diskCount: 1,
+          mounts: [{ mount: "C:\\", used: "389 GiB / 466 GiB", free: "可用 77 GiB", pct: 84 }],
+          downRate: "625.0 KB/s",
+          upRate: "125.0 KB/s",
+          totalTraffic: "累计 ↓11.5 GiB · ↑4.6 GiB",
+          uptime: "3d",
+          containersRatio: "1/1",
+          containersExited: 0,
+          tags: ["windows", "wpf"],
+          guardrail: "",
+          workspaces: [{ name: "portico-wpf", path: "C:\\src\\portico" }],
+          services: [],
+          remotePorts: [{ port: "8080", proto: "tcp", proc: "dev-caddy-gateway", bind: "127.0.0.1", pid: "5520" }],
+          files: []
+        },
+        {
+          id: "mt6000-home",
+          name: "mt6000-home",
+          userHost: "root@192.168.8.1",
+          port: "22",
+          authMode: "密钥库托管凭证 (Vault)",
+          group: "Network",
+          env: "DEV",
+          aiPerm: "RO",
+          routeLabel: "LAN",
+          latency: "指纹冲突",
+          endpoints: [{ label: "LAN", host: "192.168.8.1", port: "22", rtt: "—", mode: "自动" }],
+          status: "fingerprint",
+          issueTitle: "指纹冲突",
+          issueAction: "SSH 指纹已变更 · 点击核验 →",
+          os: "OpenWrt 24.10 (GL-MT6000)",
+          hw: "MediaTek Filogic 830 · 1 GiB",
+          purpose: "Home main gateway & EasyTier/Tailscale router",
+          tags: ["openwrt", "router"]
+        },
+        {
+          id: "mt6000-office",
+          name: "mt6000-office",
+          userHost: "root@192.168.8.1",
+          port: "22",
+          authMode: "键盘交互 2FA",
+          group: "Network",
+          env: "DEV",
+          aiPerm: "RO",
+          routeLabel: "LAN",
+          latency: "待认证",
+          endpoints: [{ label: "LAN", host: "192.168.8.1", port: "22", rtt: "—", mode: "自动" }],
+          status: "auth",
+          issueTitle: "需要认证",
+          issueAction: "需要身份验证 (2FA / 密钥部署) · 点击认证 →",
+          os: "OpenWrt 24.10",
+          hw: "GL-MT6000 Office Router",
+          purpose: "Office gateway",
+          tags: ["openwrt", "office"]
+        }
+      ],
+      tunnels: [
+        { id: "t1", name: "vLLM API", mode: "-L", host: "5090-gpu-lab", spec: "127.0.0.1:8000 → 5090-gpu-lab (127.0.0.1:8000)", conns: "4 活跃连接", autoStart: true, active: true, ephemeral: false },
+        { id: "t2", name: "实验室 SOCKS5 代理", mode: "-D", host: "5090-gpu-lab", spec: "SOCKS5 127.0.0.1:1080 → 5090-gpu-lab", conns: "2 活跃连接", autoStart: true, active: true, ephemeral: false },
+        { id: "t3", name: "临时回环隧道", mode: "-L", host: "5090-gpu-lab", spec: "127.0.0.1:6006 → 5090-gpu-lab (127.0.0.1:6006)", conns: "TTL 1800s · id tun-1", autoStart: false, active: true, ephemeral: true }
+      ],
+      containers: [
+        {
+          id: "c1", host: "5090-gpu-lab", name: "caddy-proxy", image: "caddy:2.9-alpine",
+          uptime: "Up 12 days", cpu: "0.4%", mem: "38 MiB", gpuMem: "—", running: true,
+          restartPolicy: "unless-stopped", diskSize: "42 MB (virtual 118 MB)", containerId: "8f31c90a4e12b701",
+          cmd: "caddy run --config /etc/caddy/Caddyfile", workdir: "/srv", compose: "llm-serving (/srv/portico-prod)",
+          startedAt: "2026-12-10T04:10:00Z", ports: ["0.0.0.0:443 → 443/tcp"], mounts: ["RO bind /srv/portico-prod/Caddyfile → /etc/caddy/Caddyfile"]
+        },
+        {
+          id: "c2", host: "5090-gpu-lab", name: "vllm-inference", image: "vllm/vllm-openai:latest",
+          uptime: "Up 6 days", cpu: "12.4%", mem: "4.2 GiB", gpuMem: "11240 MiB", running: true,
+          restartPolicy: "unless-stopped", diskSize: "1.24GB (virtual 14.8GB)", containerId: "c1a2b3d4e5f67890abcd",
+          cmd: "python3 -m vllm.entrypoints.openai.api_server --model /models/Qwen3-32B", workdir: "/workspace", compose: "llm-serving (/srv/portico-prod)",
+          startedAt: "2026-12-15T08:12:04Z", ports: ["127.0.0.1:8000 → 8000/tcp"], mounts: ["RO bind /data/models → /models", "RW bind /srv/portico-prod/logs → /workspace/logs"]
+        },
+        {
+          id: "c3", host: "5090-gpu-lab", name: "nightly-eval", image: "pytorch/pytorch:2.6",
+          uptime: "Exited (0) 4h ago", cpu: "0.0%", mem: "0 MiB", gpuMem: "—", running: false,
+          restartPolicy: "no", diskSize: "310 MB (virtual 8.4 GB)", containerId: "e904d12a77bc3410",
+          cmd: "python3 eval_benchmark.py --suite mmlu", workdir: "/workspace", compose: "llm-serving (/srv/portico-prod)",
+          startedAt: "2026-12-22T02:00:00Z", ports: [], mounts: ["RO bind /data/models → /models"]
+        },
+        {
+          id: "c4", host: "win11-dev-box", name: "dev-caddy-gateway", image: "caddy:2",
+          uptime: "Up 3 days", cpu: "0.2%", mem: "24 MiB", gpuMem: "—", running: true,
+          restartPolicy: "always", diskSize: "18 MB", containerId: "44b19c02d8a1",
+          cmd: "caddy run", workdir: "/srv", compose: "local-dev",
+          startedAt: "2026-12-19T11:20:00Z", ports: ["127.0.0.1:8080 → 80/tcp"], mounts: []
+        },
+        {
+          id: "c5", host: "gomami-jp", name: "trace-gateway", image: "ghcr.io/portico/trace:1.4",
+          uptime: "Up 18 days", cpu: "1.1%", mem: "92 MiB", gpuMem: "—", running: true,
+          restartPolicy: "always", diskSize: "64 MB", containerId: "91ac04f8e312",
+          cmd: "/app/trace-gateway --listen :9443", workdir: "/app", compose: "trace-edge (/opt/trace-gateway)",
+          startedAt: "2026-12-04T06:45:00Z", ports: ["0.0.0.0:9443 → 9443/tcp"], mounts: ["RW bind /var/log/trace → /app/logs"]
+        }
+      ],
+      snippets: [
+        { id: "s1", name: "gpu-health", level: "L1 只读", cmd: "nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu,memory.used --format=csv", desc: "Query GPU load, temperature & VRAM" },
+        { id: "s2", name: "docker-tail", level: "L1 只读", cmd: "docker logs --tail 100 {{container}}", desc: "Tail last 100 lines of a container" },
+        { id: "s3", name: "deploy-restart", level: "L2 受控", cmd: "docker compose -f {{file}} up -d --remove-orphans", desc: "Gracefully restart stack via docker compose" }
+      ],
+      flows: [
+        { id: "f1", name: "gpu-safe-rolling-deploy", steps: "1. gpu-health 校验空闲 → 2.备份 compose → 3. deploy-restart → 4. 健康探测 :8000/health", level: "L2 受控" }
+      ],
+      policies: [
+        { id: "p1", name: "builtin:sudo-elevation", scope: "全局 PROD / STG", action: "强制拦截并要求本机内存注入 Sudo 密码（AI 零接触密码）" },
+        { id: "p2", name: "policy:stg-countdown-approve", scope: "STG 受控环境", action: "L2 容器重启允许 10s 倒计时自动放行或授予 15m JIT 窗口" },
+        { id: "p3", name: "builtin:rm-rf-block", scope: "全环境硬熔断", action: "阻断根目录、数据卷及未知路径破坏性删除指令" }
+      ],
+      aiApprovals: [
+        {
+          id: "a1",
+          host: "5090-gpu-lab",
+          env: "PROD",
+          source: "Antigravity MCP",
+          badge: "L3 高危 · 待审批",
+          isSudo: true,
+          rule: "builtin:sudo-elevation",
+          cmd: "sudo systemctl restart docker && docker system prune -f",
+          reason: "Privilege escalation (sudo) + container state mutation",
+          hint: "此命令需要 sudo 提权，请打开审批窗输入本机内存注入密码或移交终端人工执行。"
+        },
+        {
+          id: "a2",
+          host: "gomami-jp",
+          env: "STG",
+          source: "Codex CLI",
+          badge: "L2 受控 · 待审批",
+          isSudo: false,
+          rule: "STG L2 countdown auto-approve",
+          cmd: "docker restart trace-gateway",
+          reason: "STG 环境容器状态变更，支持倒计时放行或一键开启 15m JIT 免审"
+        }
+      ],
+      aiLogs: [
+        { tool: "ai.overview", target: "", ms: "38ms", detail: "3/5 online · 1 fingerprint notice", status: "成功" },
+        { tool: "ai.inspect", target: "5090-gpu-lab", ms: "21ms", detail: "RTX 5090 42% · 2/3 containers running", status: "成功" },
+        { tool: "ai.fs_patch", target: "5090-gpu-lab", ms: "64ms", detail: "Patched docker-compose.yml (+3/-1)", status: "成功" },
+        { tool: "ai.exec", target: "5090-gpu-lab", ms: "4ms", detail: "Intercepted sudo systemctl restart docker", status: "待审批" }
+      ],
+      vaultKeys: [
+        { id: "k1", name: "portico-5090-ed25519", host: "5090-gpu-lab", fp: "SHA256:9fA4kLxQ2pR8vC7eT1nW0zH5mJ3yB6dU4sE8gK2wN1o", pub: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI9fA4kLxQ2pR8vC7eT1nW portico-managed" },
+        { id: "k2", name: "portico-win11-ed25519", host: "win11-dev-box", fp: "SHA256:kP7mN2vQ8rS4tW1xY9zA3cF6hJ0lM5nB8vC1xZ4qW7e", pub: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkP7mN2vQ8rS4tW1xY9zA portico-managed" },
+        { id: "k3", name: "portico-gomami-ed25519", host: "gomami-jp", fp: "SHA256:2xR9vM4pL8nK1jH5gF3dS7aQ0wE6rT2yU9iO3pA5sD8", pub: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI2xR9vM4pL8nK1jH5gF3d portico-managed" }
+      ],
+      activeSessions: ["5090-gpu-lab", "gomami-jp"],
+      termHistory: {
+        "5090-gpu-lab": [
+          "Connected to 5090-gpu-lab via LAN (192.168.8.142:22, 14ms) · VT100 xterm.js + ConPTY",
+          "Welcome to Ubuntu 26.04.1 LTS (GNU/Linux 7.0.0-14-generic x86_64)",
+          "",
+          "jimmy@5090-gpu-lab:~/src/portico-linux$ nvidia-smi --query-gpu=name,utilization.gpu,memory.used --format=csv",
+          "NVIDIA GeForce RTX 5090, 42 %, 11240 MiB / 32607 MiB",
+          "jimmy@5090-gpu-lab:~/src/portico-linux$ docker ps --format 'table {{.Names}}\\t{{.Status}}'",
+          "NAMES            STATUS",
+          "vllm-inference   Up 6 days",
+          "caddy-proxy      Up 12 days"
+        ],
+        "gomami-jp": [
+          "Connected to gomami-jp via Public (45.77.21.88:22, 42ms) · VT100 xterm.js + ConPTY",
+          "root@gomami-jp:~# docker ps --format 'table {{.Names}}\\t{{.Status}}'",
+          "NAMES            STATUS",
+          "trace-gateway    Up 18 days"
+        ]
+      }
+    };
+
+    let countdownTimer = null;
+
+    function esc(str) {
+      return String(str == null ? "" : str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function showToast(msg) {
+      const host = document.getElementById("toastHost");
+      const el = document.createElement("div");
+      el.className = "toast-item";
+      el.innerHTML = `<span class="status-dot dot-ok"></span><span class="f-body">${esc(msg)}</span>`;
+      host.appendChild(el);
+      setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 2600);
+    }
+
+    function refreshIcons() {
+      if (window.lucide && typeof window.lucide.createIcons === "function") {
+        window.lucide.createIcons();
+      }
+    }
+
+    // =========================================================================
+    // SIDEBAR DYNAMIC SECTIONS (Preserves Active Sessions & Context Quick-Hosts!)
+    // =========================================================================
+    function renderSidebarContext() {
+      const sessEl = document.getElementById("navSessionsBlock");
+      sessEl.innerHTML = `
+        <div class="nav-section-bar">
+          <span>活跃会话 (${state.activeSessions.length})</span>
+        </div>
+        ${state.activeSessions.map(hid => {
+          const h = state.hosts.find(x => x.id === hid);
+          if (!h) return "";
+          const isCurrent = state.route === "terminal" && state.activeTermHostId === hid;
+          return `
+            <button class="nav-item compact ${isCurrent ? "active" : ""}" data-action="open-full-term" data-id="${esc(hid)}">
+              <i data-lucide="terminal-square" style="width:14px;height:14px;flex-shrink:0"></i>
+              <span class="nav-label" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(h.name)} · ${esc(h.routeLabel)}</span>
+              <span class="status-dot dot-ok" style="margin-left:auto"></span>
+            </button>
+          `;
+        }).join("")}
+      `;
+
+      // Context-Aware Quick Host Switcher: Hidden on main Hosts overview (no duplicate!),
+      // Appears automatically when drilling into Host Detail so user can 1-click switch hosts!
+      const quickEl = document.getElementById("navQuickHostsBlock");
+      if (state.route === "hostDetail") {
+        quickEl.innerHTML = `
+          <div class="nav-section-bar">
+            <span>设备快速切换 (${state.hosts.length})</span>
+            <button class="btn btn-subtle btn-icon" style="width:20px;height:20px" data-action="go-route" data-route="hosts" title="返回主机总览">
+              <i data-lucide="layout-grid" style="width:12px;height:12px"></i>
+            </button>
+          </div>
+          ${state.hosts.map(h => {
+            const selected = state.selectedHostId === h.id;
+            const online = h.status === "online";
+            return `
+              <button class="nav-item compact ${selected ? "active" : ""}" data-action="quick-switch-host" data-id="${esc(h.id)}">
+                <span class="status-dot ${online ? "dot-ok" : "dot-warn"}"></span>
+                <span class="nav-label" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(h.name)}</span>
+                <span class="f-caption-muted f-mono" style="margin-left:auto;color:${online ? "var(--ok-dot)" : "var(--warn-dot)"}">${esc(h.latency)}</span>
+              </button>
+            `;
+          }).join("")}
+        `;
+      } else {
+        quickEl.innerHTML = "";
+      }
+    }
+
+    function refreshChrome() {
+      const aiCount = state.aiApprovals.length;
+      const navAi = document.getElementById("navAiBadge");
+      const topAi = document.getElementById("btnTopAiAlert");
+      navAi.textContent = String(aiCount);
+      navAi.style.display = aiCount > 0 ? "inline-block" : "none";
+      topAi.style.display = aiCount > 0 ? "inline-flex" : "none";
+      document.getElementById("topAiCountText").textContent = `待审批 AI (${aiCount})`;
+
+      document.getElementById("navDockerBadge").textContent = String(state.containers.length);
+      document.getElementById("navVaultDot").className = "status-dot " + (state.vaultLocked ? "dot-warn" : "dot-ok");
+
+      document.querySelectorAll(".nav-item[data-route]").forEach(btn => {
+        const r = btn.getAttribute("data-route");
+        const active = (r === state.route) || (r === "hosts" && state.route === "hostDetail");
+        btn.classList.toggle("active", active);
+      });
+
+      renderSidebarContext();
+    }
+
+    // =========================================================================
+    // 1. HOSTS OVERVIEW (01/02 Card Wall + 03 List View - Zero Lost Metrics!)
+    // =========================================================================
+    function renderHostsPage() {
+      const onlineCount = state.hosts.filter(h => h.status === "online").length;
+      const authCount = state.hosts.filter(h => h.status === "auth").length;
+      const fpCount = state.hosts.filter(h => h.status === "fingerprint").length;
+
+      const filtered = state.hosts.filter(h => {
+        if (state.hostFilter === "all") return true;
+        if (state.hostFilter === "issue") return h.status !== "online";
+        if (state.hostFilter === "STG" || state.hostFilter === "PROD") return h.env === state.hostFilter;
+        return h.group === state.hostFilter;
+      });
+
+      return `
+        <div class="page-scroll">
+          <div class="page-container">
+            <div class="ia-note">
+              <strong>主机状态页（完整保留全部指标 + Fluent 2 降噪）：</strong>
+              ① 保留你原有的全部筛选维度（Network / Servers / Workstations / STG / PROD / 异常）以及每台主机的<strong>多网络入口延迟、GPU/显存、已用/可用盘、容器退出提醒、实时与累计上下行流量</strong>；
+              ② 去掉大圆环与离线空虚线圆圈，改用 <strong>Fluent 3px 细进度条 + “12px 弱灰标签 × 14px SemiBold 等宽亮值”</strong>（累计流量退为 Tertiary 弱灰不抢视线）；
+              ③ 在总览页自动隐藏左侧重复的“设备列表”，点进某台主机后左侧才动态展开“设备快速切换”。
+            </div>
+
+            <div class="page-header">
+              <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap">
+                <h1 class="f-title">主机状态</h1>
+                <span class="f-caption">${onlineCount}/${state.hosts.length} 在线 · ${authCount} 待认证 · ${fpCount} 指纹冲突</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px">
+                <div class="segmented">
+                  <button class="seg-item ${state.hostViewMode === "card" ? "active" : ""}" data-action="set-host-view" data-val="card" title="卡片视图">
+                    <i data-lucide="layout-grid" style="width:14px;height:14px"></i>卡片
+                  </button>
+                  <button class="seg-item ${state.hostViewMode === "list" ? "active" : ""}" data-action="set-host-view" data-val="list" title="列表视图">
+                    <i data-lucide="list" style="width:14px;height:14px"></i>列表
+                  </button>
+                </div>
+                <button class="btn btn-standard" data-action="toast" data-msg="已解析 ~/.ssh/config 与 1Password SSH Agent，5 台主机已同步">
+                  <i data-lucide="download" style="width:14px;height:14px"></i>导入 SSH Config
+                </button>
+              </div>
+            </div>
+
+            <!-- Unified Fluent Segmented Filter Strip -->
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <div class="segmented">
+                ${[
+                  ["all", `全部 (${state.hosts.length})`],
+                  ["Network", "Network"],
+                  ["Servers", "Servers"],
+                  ["Workstations", "Workstations"],
+                  ["STG", "STG"],
+                  ["PROD", "PROD"],
+                  ["issue", `异常/待认证 (${authCount + fpCount})`]
+                ].map(([k, label]) => `
+                  <button class="seg-item ${state.hostFilter === k ? "active" : ""}" data-action="set-host-filter" data-val="${k}">${esc(label)}</button>
+                `).join("")}
+              </div>
+            </div>
+
+            ${state.hostViewMode === "card"
+              ? `<div class="host-cards-grid">${filtered.map(renderHostCard).join("")}</div>`
+              : `<div class="card-stack">${filtered.map(renderHostListRow).join("")}</div>`}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderHostCard(h) {
+      if (h.status !== "online") {
+        return `
+          <div class="f-card interactive" style="padding:16px;display:flex;flex-direction:column;justify-content:space-between;gap:14px;cursor:pointer" data-action="open-host-issue" data-id="${esc(h.id)}">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span class="status-dot dot-warn"></span>
+                  <span class="f-body-strong">${esc(h.name)}</span>
+                  <span class="subtle-tag warn">${esc(h.issueTitle)}</span>
+                </div>
+                <div class="f-caption f-mono" style="margin-top:3px">${esc(h.userHost)}</div>
+              </div>
+              <span class="f-caption-muted">${esc(h.group)}</span>
+            </div>
+
+            <div class="infobar warn" style="padding:10px 12px">
+              <span class="f-caption" style="color:var(--text-primary)">${esc(h.os)} · ${esc(h.purpose || "")}</span>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;padding-top:8px;border-top:1px solid var(--border-layer)">
+              <span class="f-caption" style="color:var(--warn-dot);font-weight:600">${esc(h.issueAction)}</span>
+              <button class="btn btn-standard btn-sm" data-action="open-host-issue" data-id="${esc(h.id)}">立即处理</button>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="f-card interactive" style="padding:16px;display:flex;flex-direction:column;gap:13px;cursor:pointer" data-action="open-host-detail" data-id="${esc(h.id)}">
+          <!-- Row 1: Identity + Env + Route Latency + Quick SFTP/Terminal Ghost Buttons -->
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+            <div style="min-width:0">
+              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                <span class="status-dot dot-ok"></span>
+                <span class="f-body-strong">${esc(h.name)}</span>
+                <span class="subtle-tag">${esc(h.env)}</span>
+                <span class="subtle-tag ok f-mono">${esc(h.routeLabel)} ${esc(h.latency)}</span>
+              </div>
+              <div class="f-caption f-mono" style="margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                ${esc(h.userHost)}${h.gpu != null ? " · RTX 5090 32GB" : ""}
+              </div>
+            </div>
+            <div style="display:flex;gap:2px;flex-shrink:0">
+              <button class="btn btn-subtle btn-icon" data-action="jump-host-sub" data-id="${esc(h.id)}" data-sub="files" title="SFTP 文件管理">
+                <i data-lucide="folder" style="width:15px;height:15px"></i>
+              </button>
+              <button class="btn btn-subtle btn-icon" data-action="open-full-term" data-id="${esc(h.id)}" title="全屏终端工作区">
+                <i data-lucide="terminal" style="width:15px;height:15px"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- Row 2: Clean Fluent Metric Bars + Key-Value Grid (Replaces bulky Donuts!) -->
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px 16px">
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:baseline">
+                <span class="f-caption-muted">${h.gpu != null ? "CPU / GPU" : "CPU 负载"}</span>
+                <span class="f-body-strong f-mono">${h.cpu}%${h.gpu != null ? ` · ${h.gpu}%` : ""}</span>
+              </div>
+              <div class="metric-track"><div class="metric-fill" style="width:${h.cpu}%"></div></div>
+            </div>
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:baseline">
+                <span class="f-caption-muted">${h.gpu != null ? "内存 / 显存" : "内存"}</span>
+                <span class="f-body-strong f-mono">${h.mem}%</span>
+              </div>
+              <div class="metric-track"><div class="metric-fill ok" style="width:${h.mem}%"></div></div>
+            </div>
+            <div>
+              <span class="f-caption-muted">存储 (${h.diskCount}盘)</span>
+              <div class="f-body-strong f-mono" style="margin-top:1px">${esc(h.diskUsed)} <span class="f-caption-muted" style="font-weight:400">/ 余 ${esc(h.diskFree)}</span></div>
+            </div>
+            <div>
+              <span class="f-caption-muted">容器与运行</span>
+              <div style="display:flex;align-items:center;gap:6px;margin-top:1px">
+                <span class="f-body-strong f-mono">${esc(h.containersRatio)}</span>
+                ${h.containersExited > 0
+                  ? `<span class="subtle-tag warn">${h.containersExited} 退出</span>`
+                  : `<span class="f-caption-muted f-mono">${esc(h.uptime)}</span>`}
+              </div>
+            </div>
+          </div>
+
+          <!-- Row 3: Live Throughput (Primary Mono) + Cumulative Traffic (Tertiary Muted) -->
+          <div style="display:flex;justify-content:space-between;align-items:center;padding-top:9px;border-top:1px solid var(--border-layer)">
+            <span class="f-caption f-mono" style="color:var(--text-primary)">↓ ${esc(h.downRate)} · ↑ ${esc(h.upRate)}</span>
+            <span class="f-caption-muted f-mono">${esc(h.totalTraffic)}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderHostListRow(h) {
+      if (h.status !== "online") {
+        return `
+          <div class="f-card interactive host-row-grid" style="grid-template-columns: minmax(220px,1.5fr) 1fr auto" data-action="open-host-issue" data-id="${esc(h.id)}">
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="status-dot dot-warn"></span>
+              <div>
+                <div style="display:flex;align-items:center;gap:7px">
+                  <span class="f-body-strong">${esc(h.name)}</span>
+                  <span class="subtle-tag">${esc(h.env)}</span>
+                  <span class="f-caption-muted">${esc(h.group)}</span>
+                </div>
+                <div class="f-caption f-mono">${esc(h.userHost)}</div>
+              </div>
+            </div>
+            <div class="f-caption" style="color:var(--warn-dot)">${esc(h.issueAction)}</div>
+            <div class="row-actions">
+              <button class="btn btn-standard btn-sm" data-action="open-host-issue" data-id="${esc(h.id)}">${h.status === "fingerprint" ? "核验指纹" : "去认证"}</button>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="f-card interactive host-row-grid" data-action="open-host-detail" data-id="${esc(h.id)}">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0">
+            <span class="status-dot dot-ok"></span>
+            <div style="min-width:0">
+              <div style="display:flex;align-items:center;gap:7px">
+                <span class="f-body-strong">${esc(h.name)}</span>
+                <span class="subtle-tag">${esc(h.env)}</span>
+                <span class="f-caption-muted">${esc(h.group)}</span>
+              </div>
+              <div class="f-caption f-mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(h.userHost)}${h.gpu != null ? " · RTX 5090" : ""}</div>
+            </div>
+          </div>
+
+          <div class="hide-narrow">
+            <div style="display:flex;justify-content:space-between"><span class="f-caption-muted">CPU</span><span class="f-body-strong f-mono">${h.cpu}%</span></div>
+            <div class="metric-track"><div class="metric-fill" style="width:${h.cpu}%"></div></div>
+          </div>
+          <div class="hide-narrow">
+            <div style="display:flex;justify-content:space-between"><span class="f-caption-muted">内存</span><span class="f-body-strong f-mono">${h.mem}%</span></div>
+            <div class="metric-track"><div class="metric-fill ok" style="width:${h.mem}%"></div></div>
+          </div>
+          <div class="hide-narrow">
+            <div style="display:flex;justify-content:space-between"><span class="f-caption-muted">磁盘</span><span class="f-body-strong f-mono">${h.disk}%</span></div>
+            <div class="metric-track"><div class="metric-fill ${h.disk > 80 ? "warn" : ""}" style="width:${h.disk}%"></div></div>
+          </div>
+
+          <div class="hide-narrow">
+            <span class="f-caption-muted">容器</span>
+            <div style="display:flex;align-items:center;gap:5px">
+              <span class="f-body-strong f-mono">${esc(h.containersRatio)}</span>
+              ${h.containersExited > 0 ? `<span class="subtle-tag warn">${h.containersExited}退出</span>` : ""}
+            </div>
+          </div>
+
+          <div class="hide-narrow">
+            <div class="f-caption f-mono" style="color:var(--text-primary)">↓${esc(h.downRate)}</div>
+            <div class="f-caption-muted f-mono">${esc(h.routeLabel)} · ${esc(h.latency)}</div>
+          </div>
+
+          <div class="row-actions">
+            <button class="btn btn-subtle btn-icon" data-action="jump-host-sub" data-id="${esc(h.id)}" data-sub="files" title="SFTP 文件"><i data-lucide="folder" style="width:15px;height:15px"></i></button>
+            <button class="btn btn-standard btn-sm" data-action="open-full-term" data-id="${esc(h.id)}">终端</button>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 2. HOST DETAIL WORKBENCH (04 Services Split + 05 Terminal Split + 06/07 SFTP + 12 Tunnels)
+    // =========================================================================
+    function renderHostDetailPage() {
+      const h = state.hosts.find(x => x.id === state.selectedHostId) || state.hosts[0];
+      const hasFailedSvc = (h.services || []).some(s => s.state !== "running");
+
+      return `
+        <div style="display:flex;flex-direction:column;height:100%;overflow:hidden">
+          <!-- Clean Unified Host Context Bar + Fluent Pivot Sub-Views -->
+          <div class="host-context-bar">
+            <div class="page-header" style="padding-bottom:8px">
+              <div style="min-width:0">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span class="status-dot dot-ok"></span>
+                  <span class="f-title">${esc(h.name)}</span>
+                  <span class="subtle-tag">${esc(h.env)}</span>
+                  <span class="subtle-tag">${esc(h.group)}</span>
+                  ${(h.tags || []).map(t => `<span class="f-caption-muted f-mono">#${esc(t)}</span>`).join("")}
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;margin-top:2px">
+                  <span class="f-caption f-mono">${esc(h.userHost)}:${esc(h.port)} · ${esc(h.authMode)}</span>
+                  <button class="btn btn-subtle btn-icon" style="width:20px;height:20px" data-action="toast" data-msg="已复制 SSH 连接串 ${esc(h.userHost)}" title="复制地址">
+                    <i data-lucide="copy" style="width:12px;height:12px"></i>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Right Controls: Edit, Remove, and Right-Pane Dual Mode Switcher (04 Services vs 05 Terminal) -->
+              <div style="display:flex;align-items:center;gap:6px">
+                ${state.hostSubView === "overview" ? `
+                  <div class="segmented">
+                    <button class="seg-item ${state.hostRightPane === "services" ? "active" : ""}" data-action="set-right-pane" data-val="services">
+                      <i data-lucide="activity" style="width:13px;height:13px"></i>服务面板
+                      ${hasFailedSvc ? `<span class="status-dot dot-warn"></span>` : ""}
+                    </button>
+                    <button class="seg-item ${state.hostRightPane === "terminal" ? "active" : ""}" data-action="set-right-pane" data-val="terminal">
+                      <i data-lucide="terminal" style="width:13px;height:13px"></i>分屏终端
+                    </button>
+                  </div>
+                ` : ""}
+                <button class="btn btn-standard btn-sm" data-action="open-edit-host" data-id="${esc(h.id)}">编辑主机</button>
+                <button class="btn btn-subtle btn-icon" data-action="open-delete-host" data-id="${esc(h.id)}" title="移除主机">
+                  <i data-lucide="trash-2" style="width:14px;height:14px"></i>
+                </button>
+                <button class="btn btn-accent btn-sm" data-action="open-full-term" data-id="${esc(h.id)}">
+                  <i data-lucide="maximize-2" style="width:13px;height:13px"></i>全屏终端
+                </button>
+              </div>
+            </div>
+
+            <!-- Fluent Pivot Tabs (Replaces row of 13 competing header pill buttons!) -->
+            <div class="pivot-bar">
+              <button class="pivot-tab ${state.hostSubView === "overview" ? "active" : ""}" data-action="set-host-subview" data-val="overview">性能概览与双栏</button>
+              <button class="pivot-tab ${state.hostSubView === "files" ? "active" : ""}" data-action="set-host-subview" data-val="files">
+                文件管理 (SFTP)
+                ${state.sftpTransfer.visible ? `<span class="subtle-tag ok f-mono">${state.sftpTransfer.pct}%</span>` : ""}
+              </button>
+              <button class="pivot-tab ${state.hostSubView === "tunnels" ? "active" : ""}" data-action="set-host-subview" data-val="tunnels">
+                端口转发与嗅探 (${state.tunnels.filter(t => t.host === h.id).length})
+              </button>
+            </div>
+          </div>
+
+          ${state.hostSubView === "overview" ? renderHostOverviewDualPane(h) : ""}
+          ${state.hostSubView === "files" ? renderHostSftpSubView(h) : ""}
+          ${state.hostSubView === "tunnels" ? renderHostTunnelsSubView(h) : ""}
+        </div>
+      `;
+    }
+
+    // 04 (Left Detail + Right Services) & 05 (Left Detail + Right ConPTY Terminal)
+    function renderHostOverviewDualPane(h) {
+      return `
+        <div class="dual-pane">
+          <!-- LEFT PANE: Config CardExpander + Resources + Mounts + AI Shared Persona -->
+          <div class="pane-left">
+            <div class="ia-note">
+              <strong>04/05 主机详情双栏重设计：</strong>
+              100% 保留你独有的<strong>可折叠服务器配置、CPU/GPU 温度与显存双指标、多挂载点磁盘条、人与 AI 共享设备画像（工作区+安全禁忌护栏）</strong>，右侧可一键在<strong>“系统服务 systemd / 容器”</strong>与<strong>“内嵌 ConPTY 终端（底部带 AI 权限分级器）”</strong>之间无缝切换。
+            </div>
+
+            <!-- Collapsible Server Config CardExpander -->
+            <div class="f-card" style="padding:11px 14px">
+              <div style="display:flex;justify-content:space-between;align-items:center;cursor:pointer" data-action="toggle-host-config">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                  <i data-lucide="${state.hostConfigExpanded ? "chevron-down" : "chevron-right"}" style="width:15px;height:15px;color:var(--text-tertiary)"></i>
+                  <span class="f-body-strong">服务器配置</span>
+                  <span class="f-caption" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(h.os)} · ${esc(h.hw)}</span>
+                </div>
+                <span class="f-caption-muted f-mono" style="flex-shrink:0">已运行 ${esc(h.uptime)}</span>
+              </div>
+              ${state.hostConfigExpanded ? `
+                <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border-layer);display:grid;grid-template-columns:96px 1fr;row-gap:6px">
+                  <span class="f-caption-muted">内核版本</span><span class="f-caption f-mono" style="color:var(--text-primary)">${esc(h.kernel || h.os)}</span>
+                  <span class="f-caption-muted">多网络入口</span>
+                  <span class="f-caption f-mono" style="color:var(--text-primary)">${(h.endpoints || []).map(ep => `${ep.label} (${ep.host}:${ep.port} · ${ep.rtt})`).join(" / ")}</span>
+                  <span class="f-caption-muted">认证托管</span><span class="f-caption">${esc(h.authMode)} · IdentitiesOnly yes</span>
+                </div>
+              ` : ""}
+            </div>
+
+            <!-- Real-time Resource Sampling Header -->
+            <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-top:2px">
+              <span class="f-body-strong">实时资源采样</span>
+              <div style="display:flex;gap:10px" class="f-mono">
+                <span class="f-caption" style="color:var(--text-primary)">↓ ${esc(h.downRate)} · ↑ ${esc(h.upRate)}</span>
+                <span class="f-caption-muted">${esc(h.totalTraffic || "")}</span>
+              </div>
+            </div>
+
+            <!-- 3 Clean Fluent Resource Cards (CPU/GPU, RAM/VRAM, Total Storage) -->
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:10px">
+              <div class="f-card" style="padding:13px 14px;display:flex;flex-direction:column;gap:6px">
+                <div style="display:flex;justify-content:space-between;align-items:baseline">
+                  <span class="f-caption-muted">CPU / GPU</span>
+                  <span class="f-title f-mono">${h.cpu}%</span>
+                </div>
+                <div class="metric-track"><div class="metric-fill" style="width:${h.cpu}%"></div></div>
+                <div class="f-caption f-mono">CPU ${h.cpu}.4% · ${h.gpu != null ? `GPU ${h.gpu}% (${h.gpuTemp})` : esc(h.os)}</div>
+              </div>
+
+              <div class="f-card" style="padding:13px 14px;display:flex;flex-direction:column;gap:6px">
+                <div style="display:flex;justify-content:space-between;align-items:baseline">
+                  <span class="f-caption-muted">内存 / 显存</span>
+                  <span class="f-title f-mono">${h.mem}%</span>
+                </div>
+                <div class="metric-track"><div class="metric-fill ok" style="width:${h.mem}%"></div></div>
+                <div class="f-caption f-mono">${esc(h.memDetail || "")}${h.vramDetail ? ` · VRAM ${esc(h.vramDetail)}` : ""}</div>
+              </div>
+
+              <div class="f-card" style="padding:13px 14px;display:flex;flex-direction:column;gap:6px">
+                <div style="display:flex;justify-content:space-between;align-items:baseline">
+                  <span class="f-caption-muted">总存储 (${h.diskCount || 1} 盘)</span>
+                  <span class="f-title f-mono">${h.disk}%</span>
+                </div>
+                <div class="metric-track"><div class="metric-fill ${h.disk > 80 ? "warn" : ""}" style="width:${h.disk}%"></div></div>
+                <div class="f-caption f-mono">已用 ${esc(h.diskUsed)} · 可用 ${esc(h.diskFree)}</div>
+              </div>
+            </div>
+
+            <!-- Per-Mount Disk Storage Bars (/ and /data) -->
+            <div class="f-card" style="padding:13px 16px;display:flex;flex-direction:column;gap:10px">
+              <span class="f-caption-muted">磁盘与外置存储 (${(h.mounts || []).length})</span>
+              ${(h.mounts || []).map(m => `
+                <div>
+                  <div style="display:flex;justify-content:space-between;align-items:baseline">
+                    <span class="f-body-strong f-mono">${esc(m.mount)}</span>
+                    <span class="f-caption f-mono">${esc(m.used)} · ${esc(m.free)} (${m.pct}%)</span>
+                  </div>
+                  <div class="metric-track"><div class="metric-fill ok" style="width:${m.pct}%"></div></div>
+                </div>
+              `).join("")}
+            </div>
+
+            <!-- Portico Exclusive: Device Persona (Human & AI Shared Context + Workspaces + Safety Taboo) -->
+            <div class="f-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span class="f-body-strong">设备画像（人与 AI 共享上下文）</span>
+                <button class="btn btn-standard btn-sm" data-action="open-workspace-modal">+ 工作区</button>
+              </div>
+              <div style="display:grid;grid-template-columns:68px 1fr;row-gap:6px">
+                <span class="f-caption-muted">硬件</span><span class="f-body">${esc(h.hw)}</span>
+                <span class="f-caption-muted">用途</span><span class="f-body">${esc(h.purpose || "—")}</span>
+                <span class="f-caption-muted">工作区</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  ${(h.workspaces || []).map(w => `
+                    <button class="btn btn-standard btn-sm f-mono" data-action="cd-workspace" data-host="${esc(h.id)}" data-path="${esc(w.path)}" title="点击在右侧终端直达目录">
+                      <i data-lucide="folder-git-2" style="width:12px;height:12px"></i>${esc(w.name)}: ${esc(w.path)}
+                    </button>
+                  `).join("")}
+                </div>
+              </div>
+              ${h.guardrail ? `
+                <div class="infobar warn" style="padding:8px 12px">
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <i data-lucide="alert-triangle" style="width:15px;height:15px;color:var(--warn-dot);flex-shrink:0"></i>
+                    <span class="f-caption" style="color:var(--text-primary);font-weight:600">${esc(h.guardrail)}</span>
+                  </div>
+                </div>
+              ` : ""}
+            </div>
+          </div>
+
+          <!-- RIGHT PANE: Mode A = Systemd & Docker Services (04) | Mode B = Embedded ConPTY Terminal (05) -->
+          <div class="pane-right">
+            ${state.hostRightPane === "services" ? renderRightServicesPane(h) : renderRightTerminalPane(h)}
+          </div>
+        </div>
+      `;
+    }
+
+    // 04 Right Pane: Systemd Daemon Manager + Host Docker Containers
+    function renderRightServicesPane(h) {
+      const hostContainers = state.containers.filter(c => c.host === h.id);
+      const svcs = h.services || [];
+      const failedCount = svcs.filter(s => s.state !== "running").length;
+      const filteredSvcs = svcs.filter(s => {
+        if (state.systemdFilter === "running") return s.state === "running";
+        if (state.systemdFilter === "failed") return s.state !== "running";
+        return true;
+      });
+
+      return `
+        <div style="padding:14px 16px;display:flex;flex-direction:column;gap:12px;height:100%;overflow-y:auto">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div class="segmented">
+              <button class="seg-item ${state.hostRightServiceTab === "systemd" ? "active" : ""}" data-action="set-right-svc-tab" data-val="systemd">
+                系统服务 (${svcs.length - failedCount}/${svcs.length})
+              </button>
+              <button class="seg-item ${state.hostRightServiceTab === "docker" ? "active" : ""}" data-action="set-right-svc-tab" data-val="docker">
+                Docker 容器 (${hostContainers.length})
+              </button>
+            </div>
+            <button class="btn btn-subtle btn-sm" data-action="toast" data-msg="已刷新远端守护进程状态">
+              <i data-lucide="refresh-cw" style="width:13px;height:13px"></i>刷新
+            </button>
+          </div>
+
+          ${state.hostRightServiceTab === "systemd" ? `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div class="segmented">
+                ${[["all", "全部"], ["running", "运行中"], ["failed", "异常"]].map(([k, l]) => `
+                  <button class="seg-item ${state.systemdFilter === k ? "active" : ""}" data-action="set-systemd-filter" data-val="${k}">${l}</button>
+                `).join("")}
+              </div>
+              <label class="f-checkbox-label">
+                <input type="checkbox" ${state.systemdIncludeSys ? "checked" : ""} data-action="toggle-systemd-sys" />含系统单元
+              </label>
+            </div>
+
+            ${failedCount > 0 ? `
+              <div class="infobar err" style="padding:8px 12px">
+                <span class="f-caption" style="color:var(--err-dot);font-weight:600">▲ ${failedCount} 个服务启动失败 · 1 个自启动服务当前未运行</span>
+                <button class="btn btn-subtle btn-sm" data-action="set-systemd-filter" data-val="failed">仅看异常</button>
+              </div>
+            ` : ""}
+
+            <div class="card-stack">
+              ${filteredSvcs.map(s => `
+                <div class="f-card card-row" style="min-height:56px;padding:10px 14px">
+                  <div class="card-row-left">
+                    <span class="status-dot ${s.state === "running" ? "dot-ok" : "dot-err"}"></span>
+                    <div>
+                      <div style="display:flex;align-items:center;gap:6px">
+                        <span class="f-body-strong f-mono">${esc(s.name)}</span>
+                        <span class="f-caption-muted f-mono">PID ${esc(s.pid)}</span>
+                      </div>
+                      <div class="f-caption">${esc(s.desc)}</div>
+                    </div>
+                  </div>
+                  <div class="row-actions">
+                    <span class="subtle-tag ${s.state === "running" ? "ok" : "err"}">${s.state === "running" ? "运行中" : "启动失败"}</span>
+                    <button class="btn btn-standard btn-sm" data-action="restart-svc" data-name="${esc(s.name)}">重启</button>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          ` : `
+            <div class="card-stack">
+              ${hostContainers.map(c => `
+                <div class="f-card card-row" style="min-height:56px;padding:10px 14px">
+                  <div class="card-row-left">
+                    <span class="status-dot ${c.running ? "dot-ok" : "dot-warn"}"></span>
+                    <div>
+                      <div class="f-body-strong">${esc(c.name)}</div>
+                      <div class="f-caption f-mono">${esc(c.image)} · ${esc(c.uptime)}</div>
+                    </div>
+                  </div>
+                  <button class="btn btn-standard btn-sm" data-action="toggle-container" data-id="${esc(c.id)}">${c.running ? "停止" : "启动"}</button>
+                </div>
+              `).join("")}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    // 05 Right Pane: Embedded ConPTY Terminal + Signature Bottom AI Permission Switcher
+    function renderRightTerminalPane(h) {
+      const lines = state.termHistory[h.id] || [`Connected to ${h.name} · ConPTY`];
+      return `
+        <div class="term-surface">
+          <div class="term-toolbar">
+            <div style="display:flex;align-items:center;gap:4px">
+              ${state.activeSessions.map(sid => `
+                <button class="btn btn-sm ${sid === h.id ? "btn-standard" : "btn-subtle"}"
+                        style="height:26px;${sid === h.id ? "background:rgba(255,255,255,0.1);color:#fff;border-color:rgba(255,255,255,0.15)" : "color:#94a3b8"}"
+                        data-action="quick-switch-host" data-id="${esc(sid)}">
+                  <span class="status-dot dot-ok"></span><span class="f-mono">${esc(sid)}</span>
+                </button>
+              `).join("")}
+            </div>
+            <div style="display:flex;align-items:center;gap:4px">
+              <button class="btn btn-subtle btn-sm" style="color:#cbd5e1" data-action="open-full-term" data-id="${esc(h.id)}">全屏</button>
+              <button class="btn btn-subtle btn-sm" style="color:#94a3b8" data-action="set-right-pane" data-val="services">切到服务</button>
+            </div>
+          </div>
+
+          <div class="term-output f-mono">
+            ${lines.map(l => `<div>${esc(l) || "&nbsp;"}</div>`).join("")}
+          </div>
+
+          <!-- Quick Command Strip + Input -->
+          <form style="display:flex;align-items:center;gap:6px;padding:7px 10px;border-top:1px solid rgba(255,255,255,0.07)" data-form="term-exec" data-host="${esc(h.id)}">
+            <button type="button" class="btn btn-subtle btn-sm f-mono" style="color:#94a3b8" data-action="run-quick-cmd" data-host="${esc(h.id)}" data-cmd="uptime">uptime</button>
+            <button type="button" class="btn btn-subtle btn-sm f-mono" style="color:#94a3b8" data-action="run-quick-cmd" data-host="${esc(h.id)}" data-cmd="docker ps">docker ps</button>
+            <input class="f-input f-mono" name="cmd" placeholder="输入命令回车发送到 ConPTY…" style="height:28px;background:rgba(255,255,255,0.06);color:#fff;border-color:transparent" autocomplete="off" />
+            <button type="submit" class="btn btn-accent btn-sm">发送</button>
+          </form>
+
+          <!-- Portico Exclusive Status Bar: CONPTY pill + dimensions + AI Permission Level Switcher -->
+          <div class="term-statusbar f-mono">
+            <div style="display:flex;align-items:center;gap:8px;overflow:hidden;white-space:nowrap">
+              <span style="padding:1px 6px;border-radius:4px;background:rgba(16,185,129,0.16);color:#34d399;font-size:11px">CONPTY</span>
+              <span>${esc(h.userHost)}:22 · ${esc(h.latency)} · 120×32</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+              <span style="color:#64748b">AI 权限</span>
+              <div class="ai-perm-bar">
+                ${["DEV", "STG", "PROD", "RO"].map(p => `
+                  <button type="button" class="ai-perm-btn ${h.aiPerm === p ? "active" : ""}" data-action="set-host-aiperm" data-id="${esc(h.id)}" data-val="${p}">${p}</button>
+                `).join("")}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // 06/07 SFTP File Manager: Breadcrumb + Recursive Filter + Right File Inspector + Bottom Direct Host-to-Host Transfer Queue!
+    function renderHostSftpSubView(h) {
+      const files = h.files || [];
+      const sel = files.find(f => f.name === state.selectedFileName) || files[0];
+      const tr = state.sftpTransfer;
+
+      return `
+        <div style="display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden">
+          <div class="ia-note" style="margin:10px 18px 0 18px">
+            <strong>06/07 SFTP 文件管理专属组件完整保留：</strong>
+            完整重现你的<strong>路径面包屑、当前目录递归筛选开关、右侧单文件属性检视器（打开编辑/下载/复制路径）</strong>，以及底部的王牌组件——<strong>跨主机直连传输队列（5090 → gomami-jp 断点续传进度条）</strong>。
+          </div>
+
+          <!-- SFTP Toolbar -->
+          <div style="padding:10px 18px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border-layer);flex-wrap:wrap">
+            <div class="f-card f-mono" style="height:30px;padding:0 12px;display:flex;align-items:center;gap:6px;flex:1;min-width:200px">
+              <span class="f-caption-muted">/</span>
+              <span class="f-caption">srv</span>
+              <span class="f-caption-muted">/</span>
+              <span class="f-body-strong">portico-prod</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <input class="f-input" placeholder="筛选当前目录…" style="width:160px;height:30px" />
+              <button class="btn ${state.sftpRecursive ? "btn-standard" : "btn-subtle"} btn-sm" data-action="toggle-sftp-recursive" title="递归子目录搜索">
+                递归: ${state.sftpRecursive ? "开" : "关"}
+              </button>
+              <button class="btn btn-standard btn-sm" data-action="toast" data-msg="已拉起上传文件对话框">
+                <i data-lucide="upload" style="width:13px;height:13px"></i>上传
+              </button>
+              <button class="btn btn-subtle btn-icon" data-action="toggle-sftp-inspector" title="显示/隐藏右侧属性栏">
+                <i data-lucide="panel-right" style="width:15px;height:15px"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- Middle: Table + Right File Property Inspector -->
+          <div style="display:flex;flex:1;min-height:0;overflow:hidden">
+            <div style="flex:1;overflow-y:auto;padding:4px 12px">
+              <table class="sftp-table">
+                <thead>
+                  <tr><th>名称 ▲</th><th>权限</th><th>大小</th><th>修改时间</th><th>类型</th></tr>
+                </thead>
+                <tbody>
+                  ${files.map(f => `
+                    <tr class="${sel && sel.name === f.name ? "selected" : ""}" data-action="select-sftp-file" data-name="${esc(f.name)}">
+                      <td>
+                        <div style="display:flex;align-items:center;gap:9px">
+                          <i data-lucide="${f.isDir ? "folder" : "file-code"}" style="width:16px;height:16px;color:var(--accent-pill)"></i>
+                          <span class="f-body-strong">${esc(f.name)}</span>
+                        </div>
+                      </td>
+                      <td class="f-caption f-mono">${esc(f.perm)}</td>
+                      <td class="f-caption f-mono">${esc(f.size)}</td>
+                      <td class="f-caption f-mono">${esc(f.time)}</td>
+                      <td class="f-caption">${esc(f.kind)}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+
+            ${state.sftpShowInspector && sel ? `
+              <aside style="width:265px;border-left:1px solid var(--border-layer);padding:18px;display:flex;flex-direction:column;gap:12px;overflow-y:auto;background:var(--bg-card-inset)">
+                <div style="text-align:center;padding:8px 0">
+                  <div class="card-icon-box" style="width:52px;height:52px;margin:0 auto 8px auto;color:var(--accent-pill)">
+                    <i data-lucide="${sel.isDir ? "folder" : "file-code"}" style="width:26px;height:26px"></i>
+                  </div>
+                  <div class="f-body-strong">${esc(sel.name)}</div>
+                  <div class="f-caption">${esc(sel.kind)}</div>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:8px">
+                  <div><div class="f-caption-muted">路径</div><div class="f-caption f-mono" style="color:var(--text-primary);word-break:break-all">/srv/portico-prod/${esc(sel.name)}</div></div>
+                  <div><div class="f-caption-muted">大小</div><div class="f-body f-mono">${esc(sel.size)}</div></div>
+                  <div><div class="f-caption-muted">权限</div><div class="f-body f-mono">${esc(sel.perm)}</div></div>
+                  <div><div class="f-caption-muted">修改时间</div><div class="f-caption f-mono">${esc(sel.time)}</div></div>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px">
+                  <button class="btn btn-accent btn-sm" data-action="toast" data-msg="已用本机默认编辑器打开 ${esc(sel.name)}">打开编辑</button>
+                  <button class="btn btn-standard btn-sm" data-action="toast" data-msg="已开始下载 ${esc(sel.name)}">下载</button>
+                  <button class="btn btn-standard btn-sm" data-action="toast" data-msg="已复制 /srv/portico-prod/${esc(sel.name)}">复制路径</button>
+                  <button class="btn btn-standard btn-sm" data-action="start-cross-transfer" data-name="${esc(sel.name)}">跨机直传</button>
+                </div>
+              </aside>
+            ` : ""}
+          </div>
+
+          <!-- Bottom Signature Component: Cross-Host Direct Streaming Transfer Queue! -->
+          ${tr.visible ? `
+            <div style="padding:10px 18px;border-top:1px solid var(--border-layer);background:var(--bg-card)">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                <span class="f-caption-muted">文件传输任务（支持断点续传与跨主机内存流直连）</span>
+                <button class="btn btn-subtle btn-sm" data-action="clear-sftp-transfer">清理已完成</button>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+                <div style="flex:1">
+                  <div style="display:flex;justify-content:space-between;align-items:baseline">
+                    <span class="f-body-strong f-mono">${esc(tr.file)} (${esc(tr.route)}) (${tr.pct}%)</span>
+                    <span class="f-caption f-mono">${tr.paused ? "已暂停" : `传输中 · ${tr.speed}`}</span>
+                  </div>
+                  <div class="metric-track" style="height:4px;margin-top:6px"><div class="metric-fill ok" style="width:${tr.pct}%"></div></div>
+                </div>
+                <div style="display:flex;gap:6px">
+                  <button class="btn btn-standard btn-sm" data-action="toggle-sftp-pause">${tr.paused ? "继续" : "暂停"}</button>
+                  <button class="btn btn-subtle btn-sm" style="color:var(--err-dot)" data-action="clear-sftp-transfer">取消</button>
+                </div>
+              </div>
+            </div>
+          ` : ""}
+        </div>
+      `;
+    }
+
+    // 12 Port Forwarding SubView: Inline Rule Creator + Persistent/Ephemeral Rules + Remote Port Auto-Sniffer!
+    function renderHostTunnelsSubView(h) {
+      const persistent = state.tunnels.filter(t => !t.ephemeral);
+      const ephemeral = state.tunnels.filter(t => t.ephemeral);
+
+      return `
+        <div class="page-scroll">
+          <div class="page-container">
+            <div class="ia-note">
+              <strong>12 端口转发页三大专属模块完整重构：</strong>
+              保留了① <strong>内联三态建链器（-L / -R / SOCKS5 -D + 局域网暴露与唤醒恢复勾选）</strong>、② <strong>持久规则 + TTL 临时回环隧道</strong>、以及你极具特色的③ <strong>远端监听端口自动嗅探面板（一键 -L 映射回本地）</strong>。
+            </div>
+
+            <!-- 1. Inline Tunnel Builder Card -->
+            <div class="f-card" style="padding:16px;display:flex;flex-direction:column;gap:12px">
+              <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+                <div class="segmented">
+                  ${[["-L", "本地映射 (-L)"], ["-R", "远程暴露 (-R)"], ["-D", "SOCKS5 (-D)"]].map(([m, lbl]) => `
+                    <button class="seg-item ${state.newTunnelMode === m ? "active" : ""}" data-action="set-tunnel-mode" data-val="${m}">${lbl}</button>
+                  `).join("")}
+                </div>
+                <span class="f-caption">将 ${esc(h.name)} 的远端服务安全映射到本地端口</span>
+              </div>
+
+              <div style="display:grid;grid-template-columns:110px 1fr 110px 1.2fr auto;gap:10px;align-items:end">
+                <div>
+                  <div class="f-caption-muted" style="margin-bottom:4px">本地监听端口</div>
+                  <input class="f-input f-mono" id="inTunLocal" value="8080" />
+                </div>
+                <div>
+                  <div class="f-caption-muted" style="margin-bottom:4px">目标主机</div>
+                  <input class="f-input f-mono" id="inTunHost" value="127.0.0.1" />
+                </div>
+                <div>
+                  <div class="f-caption-muted" style="margin-bottom:4px">远端目标端口</div>
+                  <input class="f-input f-mono" id="inTunRemote" value="8080" />
+                </div>
+                <div>
+                  <div class="f-caption-muted" style="margin-bottom:4px">备注</div>
+                  <input class="f-input" id="inTunNote" placeholder="如 Web 面板 / 模型服务" value="Web 调试映射" />
+                </div>
+                <button class="btn btn-accent" style="height:32px" data-action="create-inline-tunnel">保存并启动</button>
+              </div>
+
+              <div style="display:flex;gap:18px;flex-wrap:wrap">
+                <label class="f-checkbox-label"><input type="checkbox" ${state.allowLanBind ? "checked" : ""} data-action="toggle-tun-opt" data-opt="allowLanBind" />允许局域网设备接入 (0.0.0.0)</label>
+                <label class="f-checkbox-label"><input type="checkbox" ${state.persistRule ? "checked" : ""} data-action="toggle-tun-opt" data-opt="persistRule" />保存为持久规则</label>
+                <label class="f-checkbox-label"><input type="checkbox" ${state.autoRecover ? "checked" : ""} data-action="toggle-tun-opt" data-opt="autoRecover" />启动/唤醒自动恢复</label>
+              </div>
+            </div>
+
+            <!-- 2. Two-Column Bottom: Left Persistent & TTL Ephemeral | Right Remote Listening Port Sniffer -->
+            <div style="display:grid;grid-template-columns:1.25fr 1fr;gap:14px">
+              <div style="display:flex;flex-direction:column;gap:12px">
+                <div>
+                  <div class="f-body-strong" style="margin-bottom:6px">已保存的持久转发规则 (${persistent.length})</div>
+                  <div class="card-stack">
+                    ${persistent.map(t => `
+                      <div class="f-card card-row" style="min-height:58px">
+                        <div class="card-row-left">
+                          <span class="status-dot ${t.active ? "dot-ok" : "dot-muted"}"></span>
+                          <div>
+                            <div style="display:flex;align-items:center;gap:6px">
+                              <span class="f-body-strong">${esc(t.name)}</span>
+                              <span class="subtle-tag f-mono">${esc(t.mode)}</span>
+                              <span class="f-caption-muted">自动恢复</span>
+                            </div>
+                            <div class="f-caption f-mono">${esc(t.spec)} · ${esc(t.conns)}</div>
+                          </div>
+                        </div>
+                        <div class="row-actions">
+                          <button class="btn btn-subtle btn-sm" data-action="toast" data-msg="已复制映射地址">复制</button>
+                          <div class="f-switch ${t.active ? "on" : ""}" data-action="toggle-tunnel" data-id="${esc(t.id)}"></div>
+                        </div>
+                      </div>
+                    `).join("")}
+                  </div>
+                </div>
+
+                <div>
+                  <div class="f-body-strong" style="margin-bottom:6px">临时回环隧道 (${ephemeral.length})</div>
+                  <div class="card-stack">
+                    ${ephemeral.map(t => `
+                      <div class="f-card card-row" style="min-height:54px">
+                        <div>
+                          <div class="f-body-strong f-mono">${esc(t.spec)}</div>
+                          <div class="f-caption-muted f-mono">${esc(t.conns)}</div>
+                        </div>
+                        <div class="row-actions">
+                          <button class="btn btn-standard btn-sm" data-action="toast" data-msg="已在系统浏览器打开 http://127.0.0.1:6006">浏览器打开</button>
+                          <button class="btn btn-subtle btn-sm" style="color:var(--err-dot)" data-action="remove-tunnel" data-id="${esc(t.id)}">关闭</button>
+                        </div>
+                      </div>
+                    `).join("")}
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right Signature Panel: Auto-Detected Remote Listening Ports -->
+              <div>
+                <div class="f-body-strong" style="margin-bottom:6px">远端监听端口（自动探测 · 一键 -L 映射）</div>
+                <div class="card-stack">
+                  ${(h.remotePorts || []).map(rp => `
+                    <div class="f-card card-row" style="min-height:56px">
+                      <div>
+                        <div class="f-body-strong f-mono">:${esc(rp.port)} (${esc(rp.proto)}) · ${esc(rp.proc)}</div>
+                        <div class="f-caption-muted f-mono">监听 ${esc(rp.bind)} · pid ${esc(rp.pid)}</div>
+                      </div>
+                      <button class="btn btn-standard btn-sm" data-action="quick-map-port" data-port="${esc(rp.port)}" data-proc="${esc(rp.proc)}">
+                        映射 (-L)
+                      </button>
+                    </div>
+                  `).join("")}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 3. FULLSCREEN TERMINAL COCKPIT (08 - Preserves AI Perm & GPU Mini-Sidebar!)
+    // =========================================================================
+    function renderTerminalCockpit() {
+      const h = state.hosts.find(x => x.id === state.activeTermHostId) || state.hosts[0];
+      const hostContainers = state.containers.filter(c => c.host === h.id);
+      const hostTunnels = state.tunnels.filter(t => t.host === h.id && t.active);
+      const lines = state.termHistory[h.id] || [];
+
+      return `
+        <div style="display:flex;flex-direction:column;height:100%;background:var(--bg-terminal);color:#e2e8f0">
+          <!-- Top Bar -->
+          <div class="term-toolbar" style="height:40px;padding:0 14px">
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="status-dot dot-ok"></span>
+              <span class="f-body-strong" style="color:#fff">${esc(h.name)} · ${esc(h.routeLabel)}</span>
+              <span class="subtle-tag f-mono" style="background:rgba(255,255,255,0.08);color:#94a3b8">ConPTY · Named Pipe Agent</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <button class="btn btn-subtle btn-sm" style="color:#cbd5e1" data-action="toggle-term-inspector">
+                <i data-lucide="panel-left" style="width:14px;height:14px"></i>${state.termInspectorOpen ? "收起遥测栏" : "展开遥测栏"}
+              </button>
+              <button class="btn btn-subtle btn-sm" style="color:#cbd5e1" data-action="toggle-term-dual">
+                <i data-lucide="columns-2" style="width:14px;height:14px"></i>${state.termSplitDual ? "取消分屏" : "双终端分屏"}
+              </button>
+              <button class="btn btn-subtle btn-sm" style="color:#cbd5e1" data-action="toast" data-msg="已通过 Windows Terminal 外部进程接管当前 SSH 会话">
+                <i data-lucide="external-link" style="width:13px;height:13px"></i>Windows Terminal
+              </button>
+              <button class="btn btn-standard btn-sm" style="background:rgba(255,255,255,0.08);color:#fff;border-color:rgba(255,255,255,0.14)" data-action="open-host-detail" data-id="${esc(h.id)}">
+                收回到主机详情
+              </button>
+            </div>
+          </div>
+
+          <!-- Session Tabs -->
+          <div class="term-toolbar" style="height:34px">
+            <div style="display:flex;align-items:center;gap:4px">
+              ${state.activeSessions.map(sid => `
+                <button class="btn btn-sm ${sid === h.id ? "btn-standard" : "btn-subtle"}"
+                        style="height:25px;${sid === h.id ? "background:rgba(255,255,255,0.11);color:#fff;border-color:rgba(255,255,255,0.16)" : "color:#94a3b8"}"
+                        data-action="switch-term-session" data-id="${esc(sid)}">
+                  <span class="status-dot dot-ok"></span><span class="f-mono">${esc(sid)}</span>
+                </button>
+              `).join("")}
+            </div>
+            <div style="display:flex;gap:4px">
+              <button class="btn btn-subtle btn-sm" style="color:#94a3b8" data-action="jump-host-sub" data-id="${esc(h.id)}" data-sub="files">文件抽屉</button>
+              <button class="btn btn-subtle btn-sm" style="color:#94a3b8" data-action="run-quick-cmd" data-host="${esc(h.id)}" data-cmd="clear">清屏</button>
+            </div>
+          </div>
+
+          <!-- Body: Signature Portico Mini-Telemetry & AI-Tier Drawer + Terminal(s) -->
+          <div style="display:flex;flex:1;min-height:0;overflow:hidden">
+            ${state.termInspectorOpen ? `
+              <aside style="width:230px;border-right:1px solid rgba(255,255,255,0.08);padding:12px;display:flex;flex-direction:column;gap:12px;overflow-y:auto;background:rgba(255,255,255,0.02)">
+                <!-- Portico Signature: Per-Host AI Permission Grading Card -->
+                <div style="padding:10px;border-radius:7px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.07)">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                    <span class="f-caption" style="color:#cbd5e1;font-weight:600">AI 权限分级</span>
+                    <span class="f-caption-muted f-mono">严格 ${esc(h.aiPerm)}</span>
+                  </div>
+                  <div class="ai-perm-bar" style="width:100%;justify-content:space-between">
+                    ${["DEV", "STG", "PROD", "RO"].map(p => `
+                      <button class="ai-perm-btn ${h.aiPerm === p ? "active" : ""}" style="flex:1" data-action="set-host-aiperm" data-id="${esc(h.id)}" data-val="${p}">${p}</button>
+                    `).join("")}
+                  </div>
+                </div>
+
+                <!-- Compact Live Telemetry + Dedicated RTX 5090 VRAM Bar -->
+                <div style="padding:10px;border-radius:7px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.07);display:flex;flex-direction:column;gap:8px">
+                  <span class="f-caption" style="color:#cbd5e1;font-weight:600">实时状态</span>
+                  <div>
+                    <div style="display:flex;justify-content:space-between" class="f-caption f-mono"><span style="color:#94a3b8">CPU</span><span style="color:#fff">${h.cpu}%</span></div>
+                    <div class="metric-track"><div class="metric-fill ok" style="width:${h.cpu}%"></div></div>
+                  </div>
+                  <div>
+                    <div style="display:flex;justify-content:space-between" class="f-caption f-mono"><span style="color:#94a3b8">内存</span><span style="color:#fff">${h.mem}%</span></div>
+                    <div class="metric-track"><div class="metric-fill ok" style="width:${h.mem}%"></div></div>
+                  </div>
+                  ${h.gpu != null ? `
+                    <div style="padding-top:4px;border-top:1px solid rgba(255,255,255,0.07)">
+                      <div style="display:flex;justify-content:space-between" class="f-caption f-mono"><span style="color:#38bdf8">RTX 5090</span><span style="color:#fff">${h.gpu}% · ${h.gpuTemp}</span></div>
+                      <div class="metric-track"><div class="metric-fill gpu" style="width:${h.gpu}%"></div></div>
+                      <div class="f-caption-muted f-mono" style="margin-top:3px;color:#94a3b8">VRAM ${esc(h.vramDetail)}</div>
+                    </div>
+                  ` : ""}
+                </div>
+
+                <!-- Tunnels & Docker Quick Glance -->
+                <div style="padding:10px;border-radius:7px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.07)">
+                  <div style="display:flex;justify-content:space-between" class="f-caption"><span style="color:#cbd5e1">活跃端口转发</span><span class="f-mono" style="color:#94a3b8">${hostTunnels.length}</span></div>
+                </div>
+
+                <div style="padding:10px;border-radius:7px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.07);display:flex;flex-direction:column;gap:5px">
+                  <div style="display:flex;justify-content:space-between" class="f-caption"><span style="color:#cbd5e1">Docker 容器</span><span class="f-mono" style="color:#94a3b8">${esc(h.containersRatio)}</span></div>
+                  ${hostContainers.map(c => `
+                    <div style="display:flex;justify-content:space-between;align-items:center" class="f-caption f-mono">
+                      <span style="color:#e2e8f0"><span class="status-dot ${c.running ? "dot-ok" : "dot-warn"}" style="margin-right:5px"></span>${esc(c.name)}</span>
+                      <span style="color:${c.running ? "#94a3b8" : "#fcd34d"}">${c.running ? "运行" : "exited"}</span>
+                    </div>
+                  `).join("")}
+                </div>
+              </aside>
+            ` : ""}
+
+            <div style="flex:1;display:flex;min-width:0">
+              <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+                <div class="term-output f-mono">
+                  ${lines.map(l => `<div>${esc(l) || "&nbsp;"}</div>`).join("")}
+                </div>
+                <form style="display:flex;gap:8px;padding:8px 12px;border-top:1px solid rgba(255,255,255,0.08)" data-form="term-exec" data-host="${esc(h.id)}">
+                  <span class="f-mono" style="color:#60cdff">$</span>
+                  <input class="f-input f-mono" name="cmd" placeholder="输入命令 (nvidia-smi / docker ps / uptime) 回车…" style="height:28px;background:rgba(255,255,255,0.06);color:#fff;border-color:transparent" autocomplete="off" />
+                  <button type="submit" class="btn btn-accent btn-sm">发送</button>
+                </form>
+              </div>
+              ${state.termSplitDual ? `
+                <div style="flex:1;border-left:1px solid rgba(255,255,255,0.1);display:flex;flex-direction:column;min-width:0">
+                  <div class="term-output f-mono" style="color:#94a3b8">
+                    <div>[Split Pane #2] ${esc(h.userHost)} · watching GPU &amp; vLLM logs</div>
+                    <div>INFO 12-23 00:31:02 api_server.py:412] Avg prompt throughput: 1842.4 tokens/s</div>
+                    <div>INFO 12-23 00:31:07 kv_cache: 34.8% used · GPU temp 54°C</div>
+                  </div>
+                </div>
+              ` : ""}
+            </div>
+          </div>
+
+          <div class="term-statusbar f-mono">
+            <span><span style="color:#34d399">● CONPTY</span> · ${esc(h.userHost)}:22 · ${esc(h.latency)} · 120 × 32</span>
+            <span>进入全屏终端时左侧主导航栏支持折叠为窄图标轨，避免双侧栏挤压</span>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 4. DOCKER AGGREGATION + RIGHT CONTAINER INSPECTOR (09)
+    // =========================================================================
+    function renderDockerPage() {
+      const sel = state.containers.find(c => c.id === state.selectedContainerId) || state.containers[1];
+      const hostGroups = ["5090-gpu-lab", "win11-dev-box", "gomami-jp"];
+
+      return `
+        <div class="dual-pane">
+          <div class="pane-left">
+            <div class="ia-note">
+              <strong>09 Docker 跨主机聚合 + 右侧容器检视栏：</strong>
+              保留了按宿主机折叠分组以及右侧完整的<strong>容器详情检视器（GPU 显存 11240 MiB、vLLM 启动命令、Compose 栈路径、RO 挂载卷与复制 JSON）</strong>；左侧列表去掉每行 5 个描边按钮，改为悬停浮现次级操作。
+            </div>
+
+            <div class="page-header">
+              <div>
+                <h1 class="f-title">Docker 容器</h1>
+                <p class="f-caption">跨 3 台主机聚合 · 运行中 ${state.containers.filter(c => c.running).length} / 共 ${state.containers.length} 个容器</p>
+              </div>
+              <div class="segmented">
+                ${[["all", "全部"], ["run", "运行中"], ["stop", "已停止"]].map(([k, l]) => `
+                  <button class="seg-item ${state.dockerFilter === k ? "active" : ""}" data-action="set-docker-filter" data-val="${k}">${l}</button>
+                `).join("")}
+              </div>
+            </div>
+
+            ${hostGroups.map(hid => {
+              const list = state.containers.filter(c => c.host === hid && (state.dockerFilter === "all" || (state.dockerFilter === "run" ? c.running : !c.running)));
+              if (!list.length) return "";
+              return `
+                <div style="display:flex;flex-direction:column;gap:5px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 2px">
+                    <span class="f-body-strong">${esc(hid)}</span>
+                    <button class="btn btn-subtle btn-sm" data-action="open-host-detail" data-id="${esc(hid)}">主机详情 →</button>
+                  </div>
+                  <div class="card-stack">
+                    ${list.map(c => `
+                      <div class="f-card interactive card-row" style="min-height:56px;cursor:pointer;${sel && sel.id === c.id ? "border-left:3px solid var(--accent-pill)" : ""}" data-action="select-container" data-id="${esc(c.id)}">
+                        <div class="card-row-left">
+                          <span class="status-dot ${c.running ? "dot-ok" : "dot-warn"}"></span>
+                          <div>
+                            <div style="display:flex;align-items:center;gap:7px">
+                              <span class="f-body-strong">${esc(c.name)}</span>
+                              ${c.gpuMem !== "—" ? `<span class="subtle-tag f-mono">GPU ${esc(c.gpuMem)}</span>` : ""}
+                            </div>
+                            <div class="f-caption f-mono">${esc(c.image)} · ${esc(c.uptime)} · CPU ${esc(c.cpu)} · ${esc(c.mem)}</div>
+                          </div>
+                        </div>
+                        <div class="row-actions">
+                          <div class="hover-tools">
+                            <button class="btn btn-subtle btn-sm" data-action="toast" data-msg="已拉起 ${esc(c.name)} 容器日志">日志</button>
+                            <button class="btn btn-subtle btn-sm" data-action="toggle-container" data-id="${esc(c.id)}">${c.running ? "停止" : "启动"}</button>
+                          </div>
+                          <button class="btn btn-standard btn-sm" data-action="open-full-term" data-id="${esc(c.host)}">Shell</button>
+                        </div>
+                      </div>
+                    `).join("")}
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+
+          ${sel ? `
+            <aside class="pane-right" style="max-width:370px;padding:18px;overflow-y:auto;background:var(--bg-card-inset);gap:12px">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span class="f-subtitle">容器详情 · ${esc(sel.name)}</span>
+                <button class="btn btn-standard btn-sm" data-action="toast" data-msg="已复制 docker inspect JSON">复制 JSON</button>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <span class="subtle-tag">重启策略: ${esc(sel.restartPolicy)}</span>
+                <span class="subtle-tag">磁盘: ${esc(sel.diskSize)}</span>
+                ${sel.gpuMem !== "—" ? `<span class="subtle-tag ok f-mono">GPU 显存: ${esc(sel.gpuMem)}</span>` : ""}
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:9px;margin-top:4px">
+                <div><div class="f-caption-muted">镜像</div><div class="f-body f-mono">${esc(sel.image)}</div></div>
+                <div><div class="f-caption-muted">容器 ID</div><div class="f-caption f-mono" style="color:var(--text-primary)">${esc(sel.containerId)}</div></div>
+                <div><div class="f-caption-muted">启动命令</div><div class="f-card f-mono f-caption" style="padding:8px 10px;color:var(--text-primary);margin-top:3px;word-break:break-all">${esc(sel.cmd)}</div></div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                  <div><div class="f-caption-muted">工作目录</div><div class="f-caption f-mono" style="color:var(--text-primary)">${esc(sel.workdir)}</div></div>
+                  <div><div class="f-caption-muted">启动时间</div><div class="f-caption f-mono">${esc(sel.startedAt)}</div></div>
+                </div>
+                <div><div class="f-caption-muted">Compose 项目</div><div class="f-caption f-mono" style="color:var(--text-primary)">${esc(sel.compose)}</div></div>
+                <div>
+                  <div class="f-caption-muted">端口映射 (${sel.ports.length})</div>
+                  <div class="f-caption f-mono" style="color:var(--text-primary);margin-top:2px">${sel.ports.join(", ") || "无端口暴露"}</div>
+                </div>
+                <div>
+                  <div class="f-caption-muted">挂载卷 (${sel.mounts.length})</div>
+                  <div class="card-stack" style="margin-top:4px">
+                    ${sel.mounts.map(m => `<div class="f-card f-mono f-caption" style="padding:7px 10px;color:var(--text-primary)">${esc(m)}</div>`).join("") || `<span class="f-caption-muted">无挂载卷</span>`}
+                  </div>
+                </div>
+              </div>
+            </aside>
+          ` : ""}
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 5. COMMAND ORCHESTRATION (10 - Atomic + Composed Flows + Safety Policies + Target Host)
+    // =========================================================================
+    function renderSnippetsPage() {
+      return `
+        <div class="page-scroll">
+          <div class="page-container">
+            <div class="page-header">
+              <div>
+                <h1 class="f-title">指令编排</h1>
+                <p class="f-caption">人机共享的原子化运维积木，支持 {{param}} 模板占位符与分级熔断</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="f-caption-muted">执行主机</span>
+                <select class="f-select" style="width:155px" id="selSnippetHost">
+                  ${state.hosts.filter(h => h.status === "online").map(h => `
+                    <option value="${esc(h.id)}" ${state.snippetTargetHost === h.id ? "selected" : ""}>${esc(h.name)}</option>
+                  `).join("")}
+                </select>
+                <button class="btn ${state.snippetBatchMode ? "btn-accent" : "btn-standard"}" data-action="toggle-batch-snippet">
+                  ${state.snippetBatchMode ? "已开启多机批量" : "批量选择"}
+                </button>
+                <button class="btn btn-accent" data-action="open-snippet-modal">+ 新建指令</button>
+              </div>
+            </div>
+
+            <div class="segmented" style="align-self:flex-start">
+              <button class="seg-item ${state.snippetTab === "atomic" ? "active" : ""}" data-action="set-snip-tab" data-val="atomic">原子指令 (${state.snippets.length})</button>
+              <button class="seg-item ${state.snippetTab === "flow" ? "active" : ""}" data-action="set-snip-tab" data-val="flow">组合流程 (${state.flows.length})</button>
+              <button class="seg-item ${state.snippetTab === "policy" ? "active" : ""}" data-action="set-snip-tab" data-val="policy">安全策略 (${state.policies.length})</button>
+            </div>
+
+            ${state.snippetTab === "atomic" ? `
+              <div class="card-stack">
+                ${state.snippets.map(s => `
+                  <div class="f-card interactive card-row">
+                    <div class="card-row-left" style="min-width:0">
+                      ${state.snippetBatchMode ? `<input type="checkbox" checked />` : `<div class="card-icon-box"><i data-lucide="terminal-square" style="width:16px;height:16px"></i></div>`}
+                      <div style="min-width:0">
+                        <div style="display:flex;align-items:center;gap:8px">
+                          <span class="f-body-strong">${esc(s.name)}</span>
+                          <span class="subtle-tag ${s.level.includes("L2") ? "warn" : "ok"}">${esc(s.level)}</span>
+                        </div>
+                        <div class="f-caption f-mono" style="color:var(--text-primary);margin-top:2px">${esc(s.cmd)}</div>
+                        <div class="f-caption-muted">${esc(s.desc)}</div>
+                      </div>
+                    </div>
+                    <div class="row-actions">
+                      <button class="btn btn-accent btn-sm" data-action="exec-snippet" data-id="${esc(s.id)}">执行</button>
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            ` : state.snippetTab === "flow" ? `
+              <div class="card-stack">
+                ${state.flows.map(f => `
+                  <div class="f-card card-row">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:8px"><span class="f-body-strong">${esc(f.name)}</span><span class="subtle-tag warn">${esc(f.level)}</span></div>
+                      <div class="f-caption" style="margin-top:3px">${esc(f.steps)}</div>
+                    </div>
+                    <button class="btn btn-accent btn-sm" data-action="toast" data-msg="已在 ${esc(state.snippetTargetHost)} 启动组合编排流水线">运行流程</button>
+                  </div>
+                `).join("")}
+              </div>
+            ` : `
+              <div class="card-stack">
+                ${state.policies.map(p => `
+                  <div class="f-card card-row">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:8px"><span class="f-body-strong f-mono">${esc(p.name)}</span><span class="subtle-tag">${esc(p.scope)}</span></div>
+                      <div class="f-caption" style="margin-top:2px">${esc(p.action)}</div>
+                    </div>
+                    <span class="subtle-tag ok">生效中</span>
+                  </div>
+                `).join("")}
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 6. AI GATEWAY CENTER (11 + 21 Sudo Memory Injection + 22 L2 Countdown & 15m JIT!)
+    // =========================================================================
+    function renderAiPage() {
+      return `
+        <div class="page-scroll">
+          <div class="page-container">
+            <div class="ia-note">
+              <strong>11/21/22 AI 接入中心专属机制全保留：</strong>
+              保留了① <strong>实时调用与审批 / 本机 Agent 双子页</strong>、② <strong>全局 L3 安全熔断策略与 JIT 急停开关</strong>、③ <strong>L3 Sudo 本机内存注入（AI 不接触密码）</strong>、以及④ <strong>STG 环境 L2 实时倒计时自动放行与“批准 + 15m JIT”窗口</strong>，同时用 Fluent <code>InfoBar</code> 与左侧 3px 风险竖条消除刺眼大红框。
+            </div>
+
+            <div class="page-header">
+              <div>
+                <h1 class="f-title">AI 接入</h1>
+                <p class="f-caption">省 Token MCP / CLI 网关与桌面零信任安全审批</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px">
+                <select class="f-select" style="width:185px" id="selAiFuse">
+                  ${["L3 安全熔断（推荐）", "L2 受控放行", "RO 全局只读锁死"].map(lv => `
+                    <option value="${esc(lv)}" ${state.aiFuseLevel === lv ? "selected" : ""}>${esc(lv)}</option>
+                  `).join("")}
+                </select>
+                <button class="btn btn-standard btn-sm" data-action="clear-ai-logs">清空日志</button>
+              </div>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+              <div class="segmented">
+                <button class="seg-item ${state.aiTab === "live" ? "active" : ""}" data-action="set-ai-tab" data-val="live">实时调用与审批</button>
+                <button class="seg-item ${state.aiTab === "agent" ? "active" : ""}" data-action="set-ai-tab" data-val="agent">本机 Agent 接入配置</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px">
+                <span class="f-caption-muted">在线客户端</span>
+                <span class="subtle-tag ok f-mono"><span class="status-dot dot-ok"></span>Antigravity (mcp-stdio) · 96 次</span>
+                <span class="subtle-tag ok f-mono"><span class="status-dot dot-ok"></span>OpenAI Codex (mcp-stdio) · 46 次</span>
+              </div>
+            </div>
+
+            ${state.aiTab === "agent" ? `
+              <div class="f-card" style="padding:18px;display:flex;flex-direction:column;gap:10px">
+                <div class="f-body-strong">MCP Stdio 一键注入配置（支持 Claude / Cursor / Antigravity / Codex）</div>
+                <div class="f-caption">Portico 在输出送达大模型前自动过滤冗余日志并剥离敏感凭据，大幅节省上下文 Token。</div>
+                <div class="f-card f-mono f-caption" style="padding:12px;background:var(--bg-terminal);color:#e2e8f0">
+                  { "mcpServers": { "portico": { "command": "portico-mcp.exe", "args": ["--pipe", "\\\\.\\pipe\\portico-agent"] } } }
+                </div>
+                <div><button class="btn btn-accent btn-sm" data-action="toast" data-msg="已复制 MCP 配置 JSON">复制 MCP 配置</button></div>
+              </div>
+            ` : `
+              <!-- Active JIT Window Banner with Emergency Kill-Switch -->
+              ${state.jitActive ? `
+                <div class="infobar warn">
+                  <div style="display:flex;align-items:center;gap:12px">
+                    <i data-lucide="shield-check" style="width:18px;height:18px;color:var(--warn-dot);flex-shrink:0"></i>
+                    <div>
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <span class="f-body-strong">生效中的临时免审授权 (JIT)</span>
+                        <span class="subtle-tag warn">剩余 11m 26s</span>
+                        <span class="subtle-tag">5090-gpu-lab · L2 受控</span>
+                        <span class="f-caption-muted">来源: Antigravity MCP</span>
+                      </div>
+                      <div class="f-caption" style="margin-top:2px">15m deployment window · 允许路径: <span class="f-mono">/home/dev/src/portico-linux</span></div>
+                    </div>
+                  </div>
+                  <button class="btn btn-danger-solid btn-sm" data-action="revoke-jit">急停：撤销全部 JIT</button>
+                </div>
+              ` : ""}
+
+              <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:16px">
+                <div style="display:flex;flex-direction:column;gap:10px">
+                  <span class="f-body-strong">待审批请求 (${state.aiApprovals.length})</span>
+                  ${state.aiApprovals.map(a => `
+                    <div class="f-card" style="padding:16px;border-left:3px solid ${a.isSudo ? "var(--err-dot)" : "var(--warn-dot)"};display:flex;flex-direction:column;gap:10px">
+                      <div style="display:flex;justify-content:space-between;align-items:center">
+                        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                          <span class="subtle-tag">${esc(a.env)}</span>
+                          <span class="f-body-strong">${esc(a.host)} · ${esc(a.source)}</span>
+                          ${a.isSudo
+                            ? `<span class="subtle-tag err">SUDO</span>`
+                            : `<span class="subtle-tag warn f-mono">${state.l2CountdownPaused ? "倒计时已暂停" : `倒计时 ${state.l2CountdownSec}s`}</span>`}
+                        </div>
+                        <span class="f-caption" style="color:${a.isSudo ? "var(--err-dot)" : "var(--warn-dot)"};font-weight:600">${esc(a.badge)}</span>
+                      </div>
+
+                      <div style="padding:10px 12px;border-radius:6px;background:var(--bg-terminal);color:#f1f5f9" class="f-mono f-caption">
+                        ${esc(a.cmd)}
+                      </div>
+
+                      <div class="f-caption">${esc(a.reason)} · 命中规则 <span class="f-mono">${esc(a.rule)}</span></div>
+                      ${a.hint ? `<div class="f-caption" style="color:var(--err-dot)">${esc(a.hint)}</div>` : ""}
+
+                      <div style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;flex-wrap:wrap;gap:8px">
+                        <button class="btn btn-subtle btn-sm" style="color:var(--err-dot)" data-action="reject-ai" data-id="${esc(a.id)}">拒绝</button>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap">
+                          <button class="btn btn-standard btn-sm" data-action="open-full-term" data-id="${esc(a.host)}">终端接管</button>
+                          ${a.isSudo ? `
+                            <button class="btn btn-accent btn-sm" data-action="open-sudo-modal" data-id="${esc(a.id)}">
+                              <i data-lucide="key-round" style="width:13px;height:13px"></i>打开审批窗输入 sudo
+                            </button>
+                          ` : `
+                            <button class="btn btn-standard btn-sm" data-action="open-jit-modal" data-id="${esc(a.id)}">批准 + 15m JIT</button>
+                            <button class="btn btn-accent btn-sm" data-action="approve-ai" data-id="${esc(a.id)}">批准执行</button>
+                          `}
+                        </div>
+                      </div>
+                    </div>
+                  `).join("") || `<div class="f-card" style="padding:24px;text-align:center"><span class="f-caption">所有挂起请求均已处理完毕</span></div>`}
+                </div>
+
+                <div style="display:flex;flex-direction:column;gap:10px">
+                  <span class="f-body-strong">实时调用记录（累计 ${138 + state.aiLogs.length} 次）</span>
+                  <div class="card-stack">
+                    ${state.aiLogs.map(l => `
+                      <div class="f-card" style="padding:10px 14px;display:flex;flex-direction:column;gap:3px">
+                        <div style="display:flex;justify-content:space-between;align-items:center">
+                          <span class="f-body-strong f-mono">${esc(l.tool)}${l.target ? ` · ${esc(l.target)}` : ""}</span>
+                          <span class="subtle-tag ${l.status === "待审批" ? "warn" : "ok"} f-mono">${esc(l.status)} · ${esc(l.ms)}</span>
+                        </div>
+                        <div class="f-caption">${esc(l.detail)}</div>
+                      </div>
+                    `).join("")}
+                  </div>
+                </div>
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 7. VAULT PAGE (13 + 24 One-Time Password Key Deployment!)
+    // =========================================================================
+    function renderVaultPage() {
+      return `
+        <div class="page-scroll">
+          <div class="page-container">
+            <div class="page-header">
+              <div>
+                <h1 class="f-title">密钥库 Vault</h1>
+                <p class="f-caption">Windows DPAPI + Argon2id + XChaCha20-Poly1305 · 私钥仅驻留内存，按主机隔离 Named Pipe 注入</p>
+              </div>
+              <div style="display:flex;gap:6px">
+                <button class="btn btn-standard btn-sm" data-action="toast" data-msg="已导出加密 Vault 备份归档">导出备份</button>
+                <button class="btn btn-standard btn-sm" data-action="toast" data-msg="已校验本地备份文件完整性">恢复备份</button>
+                <button class="btn btn-accent btn-sm" data-action="toggle-vault-lock">${state.vaultLocked ? "解锁 Vault" : "手动锁定"}</button>
+              </div>
+            </div>
+
+            <div class="infobar">
+              <div style="display:flex;align-items:center;gap:12px">
+                <span class="status-dot ${state.vaultLocked ? "dot-warn" : "dot-ok"}"></span>
+                <div>
+                  <div class="f-body-strong">${state.vaultLocked ? "密钥库已锁定" : `本地加密密钥库已就绪 · ${state.vaultKeys.length} 条托管凭证`}</div>
+                  <div class="f-caption">支持从 1Password 导入或通过一次性密码自动为新主机签发专属密钥</div>
+                </div>
+              </div>
+              <div style="display:flex;gap:6px">
+                <button class="btn btn-standard btn-sm" data-action="toast" data-msg="已通过 op CLI 同步 1Password SSH Agent 密钥">从 1Password 导入</button>
+                <button class="btn btn-accent btn-sm" data-action="open-key-modal" data-id="k1">+ 新增与部署凭据</button>
+              </div>
+            </div>
+
+            ${state.vaultLocked ? "" : `
+              <div class="card-stack">
+                ${state.vaultKeys.map(k => `
+                  <div class="f-card interactive card-row">
+                    <div class="card-row-left" style="min-width:0">
+                      <div class="card-icon-box"><i data-lucide="key-round" style="width:17px;height:17px"></i></div>
+                      <div style="min-width:0">
+                        <div style="display:flex;align-items:center;gap:8px">
+                          <span class="f-body-strong">${esc(k.name)}</span>
+                          <span class="subtle-tag">SSH 密钥 · ${esc(k.host)}</span>
+                        </div>
+                        <div class="f-caption f-mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(k.pub)}</div>
+                      </div>
+                    </div>
+                    <div class="row-actions">
+                      <div class="hover-tools">
+                        <button class="btn btn-subtle btn-sm" data-action="toast" data-msg="已复制 ${esc(k.name)} 公钥">复制公钥</button>
+                        <button class="btn btn-subtle btn-sm" data-action="toast" data-msg="已通过 Windows Hello 验证并展示指纹">安全查看</button>
+                      </div>
+                      <button class="btn btn-standard btn-sm" data-action="open-key-modal" data-id="${esc(k.id)}">详情 / 部署</button>
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 8. SETTINGS PAGE (14/15 - All 6 Terminal Themes, Hotkey Presets & 4 Polling Intervals!)
+    // =========================================================================
+    function renderSettingsPage() {
+      const s = state.settings;
+      const termPresets = [
+        ["Follow Theme", "#38bdf8"],
+        ["Obsidian Night", "#10b981"],
+        ["Midnight Ink", "#818cf8"],
+        ["Nord Frost", "#67e8f9"],
+        ["Paper Light", "#059669"],
+        ["Solarized Sand", "#d97706"]
+      ];
+
+      return `
+        <div class="page-scroll">
+          <div class="page-container">
+            <div class="ia-note">
+              <strong>14/15 设置页完整还原 + Win11 独立行卡改造：</strong>
+              保留你原有的全部设置项（<strong>4 档全局唤出快捷键胶囊、6 款带色点终端配色卡 + 5 档字号 + 外部终端偏好 WT、以及 4 项独立自动刷新与离线退避策略</strong>），全部拆分为正宗 Fluent 2 独立 <code>CardControl</code> 行卡栈。
+            </div>
+
+            <div>
+              <h1 class="f-title">设置</h1>
+              <p class="f-caption">原生 ConPTY + xterm.js 终端与本地守护进程偏好</p>
+            </div>
+
+            <div class="f-body-strong">外观与快捷键</div>
+            <div class="card-stack">
+              <div class="f-card card-row">
+                <div class="card-row-left">
+                  <div class="card-icon-box"><i data-lucide="palette" style="width:18px;height:18px"></i></div>
+                  <div>
+                    <div class="f-body">界面外观模式</div>
+                    <div class="f-caption">浅色 / 深色 / 跟随系统，跨多屏不同缩放比自动优化文字清晰度</div>
+                  </div>
+                </div>
+                <div class="segmented">
+                  <button class="seg-item ${state.theme === "light" ? "active" : ""}" data-action="set-theme" data-val="light">浅色</button>
+                  <button class="seg-item ${state.theme === "dark" ? "active" : ""}" data-action="set-theme" data-val="dark">深色</button>
+                </div>
+              </div>
+
+              <div class="f-card card-row">
+                <div class="card-row-left">
+                  <div class="card-icon-box"><i data-lucide="keyboard" style="width:18px;height:18px"></i></div>
+                  <div>
+                    <div class="f-body">全局呼出快捷键</div>
+                    <div class="f-caption">在任意应用前一键呼出或收起 Portico 窗口</div>
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                  <div class="segmented">
+                    ${["Ctrl+Alt+P", "Ctrl+Shift+P", "Alt+Space", "Ctrl+Alt+T"].map(hk => `
+                      <button class="seg-item f-mono ${s.hotkeyPreset === hk ? "active" : ""}" data-action="set-hotkey" data-val="${hk}">${hk}</button>
+                    `).join("")}
+                  </div>
+                  <div class="f-switch ${s.hotkeyEnabled ? "on" : ""}" data-action="toggle-setting" data-key="hotkeyEnabled"></div>
+                </div>
+              </div>
+
+              <div class="f-card card-row">
+                <div class="card-row-left">
+                  <div class="card-icon-box"><i data-lucide="minimize-2" style="width:18px;height:18px"></i></div>
+                  <div>
+                    <div class="f-body">关闭窗口时最小化到系统托盘</div>
+                    <div class="f-caption">保持活跃 SSH 终端与端口转发不断开，点击托盘图标随时恢复</div>
+                  </div>
+                </div>
+                <div class="f-switch ${s.trayOnClose ? "on" : ""}" data-action="toggle-setting" data-key="trayOnClose"></div>
+              </div>
+
+              <div class="f-card card-row">
+                <div class="card-row-left">
+                  <div class="card-icon-box"><i data-lucide="log-out" style="width:18px;height:18px"></i></div>
+                  <div>
+                    <div class="f-body">退出前确认活跃终端</div>
+                    <div class="f-caption">存在运行中的 SSH 会话时退出前弹出确认提醒</div>
+                  </div>
+                </div>
+                <div class="f-switch ${s.confirmExit ? "on" : ""}" data-action="toggle-setting" data-key="confirmExit"></div>
+              </div>
+
+              <div class="f-card card-row">
+                <div class="card-row-left">
+                  <div class="card-icon-box"><i data-lucide="bell-ring" style="width:18px;height:18px"></i></div>
+                  <div>
+                    <div class="f-body">AI 审批右下角自动悬浮提醒</div>
+                    <div class="f-caption">收到 L3 高危或受控 AI 请求时以不抢焦点的 Fluent 浮窗提醒</div>
+                  </div>
+                </div>
+                <div class="f-switch ${s.aiFloatToast ? "on" : ""}" data-action="toggle-setting" data-key="aiFloatToast"></div>
+              </div>
+            </div>
+
+            <div class="f-body-strong" style="margin-top:6px">内嵌与外部终端</div>
+            <div class="card-stack">
+              <div class="f-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:12px">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                  <div>
+                    <div class="f-body">内嵌终端外观与字号</div>
+                    <div class="f-caption">选择 ConPTY 内嵌终端配色与默认等宽字号</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <span class="f-caption-muted">字号</span>
+                    <div class="segmented">
+                      ${["11", "12", "13", "14", "16"].map(sz => `
+                        <button class="seg-item f-mono ${s.termFontSize === sz ? "active" : ""}" data-action="set-term-size" data-val="${sz}">${sz}</button>
+                      `).join("")}
+                    </div>
+                  </div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  ${termPresets.map(([name, color]) => `
+                    <button class="btn ${s.termPreset === name ? "btn-standard" : "btn-subtle"}"
+                            style="${s.termPreset === name ? "border-color:var(--accent-pill);font-weight:600" : ""}"
+                            data-action="set-term-preset" data-val="${name}">
+                      <span class="status-dot" style="background:${color}"></span>${name}
+                    </button>
+                  `).join("")}
+                </div>
+              </div>
+
+              <div class="f-card card-row">
+                <div class="card-row-left">
+                  <div class="card-icon-box"><i data-lucide="square-terminal" style="width:18px;height:18px"></i></div>
+                  <div>
+                    <div class="f-body">外部终端应用偏好</div>
+                    <div class="f-caption">点击“Windows Terminal”或 AI 终端接管时优先拉起的终端程序</div>
+                  </div>
+                </div>
+                <select class="f-select" style="width:185px">
+                  <option>自动探测（优先 WT）</option>
+                  <option>Windows Terminal Preview</option>
+                  <option>WezTerm / Alacritty</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="f-body-strong" style="margin-top:6px">自动刷新与远程文件策略</div>
+            <div class="f-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:12px">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <div>
+                  <div class="f-body">前台静默采样与后台零消耗休眠</div>
+                  <div class="f-caption">仅在窗口处于前台激活态时按间隔静默刷新，后台自动暂停</div>
+                </div>
+                <div class="f-switch ${s.autoRefresh ? "on" : ""}" data-action="toggle-setting" data-key="autoRefresh"></div>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;padding-top:8px;border-top:1px solid var(--border-layer)">
+                <div><div class="f-caption-muted" style="margin-bottom:4px">主机详情刷新</div><select class="f-select"><option>每 4 秒（默认）</option><option>每 2 秒</option></select></div>
+                <div><div class="f-caption-muted" style="margin-bottom:4px">总览页刷新</div><select class="f-select"><option>每 15 秒（默认）</option><option>每 30 秒</option></select></div>
+                <div><div class="f-caption-muted" style="margin-bottom:4px">容器页刷新</div><select class="f-select"><option>每 12 秒（默认）</option><option>每 30 秒</option></select></div>
+                <div><div class="f-caption-muted" style="margin-bottom:4px">离线主机退避</div><select class="f-select"><option>每 60 秒（默认）</option><option>每 120 秒</option></select></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // ALL 10 SIGNATURE PORTICO MODALS (16-25) IN AUTHENTIC FLUENT 2 CONTENTDIALOG
+    // =========================================================================
+    function openDialog(html) {
+      const backdrop = document.getElementById("modalBackdrop");
+      document.getElementById("modalContent").innerHTML = html;
+      backdrop.classList.add("open");
+      refreshIcons();
+      const inp = document.querySelector("#modalContent input");
+      if (inp) setTimeout(() => inp.focus(), 30);
+    }
+
+    function closeDialog() {
+      document.getElementById("modalBackdrop").classList.remove("open");
+    }
+
+    // 20: Multi-Network Entry Concurrent Probe Host Editor!
+    function openEditHostModal(hostId) {
+      const h = state.hosts.find(x => x.id === hostId) || state.hosts[0];
+      const eps = h.endpoints || [{ label: "LAN", host: "192.168.8.142", port: "22", rtt: "14ms", mode: "自动" }];
+      openDialog(`
+        <div class="dialog-body">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="f-subtitle">编辑主机 · ${esc(h.name)}</span>
+          </div>
+          <div style="display:grid;grid-template-columns:1.2fr 0.9fr 1fr;gap:10px">
+            <div><div class="f-caption-muted" style="margin-bottom:4px">主机名称 *</div><input class="f-input" id="edName" value="${esc(h.name)}" /></div>
+            <div><div class="f-caption-muted" style="margin-bottom:4px">用户名 *</div><input class="f-input f-mono" id="edUser" value="${esc(h.userHost.split("@")[0])}" /></div>
+            <div><div class="f-caption-muted" style="margin-bottom:4px">分组</div><input class="f-input" id="edGroup" value="${esc(h.group)}" /></div>
+          </div>
+
+          <!-- Signature Multi-Network Entry Table -->
+          <div class="f-card" style="padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--bg-card-inset)">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <div>
+                <div class="f-body-strong">多网络入口（并发探测与自动择优）</div>
+                <div class="f-caption">首行地址栏可直接粘贴 ssh user@host -p 2222 自动解析</div>
+              </div>
+              <div style="display:flex;gap:6px">
+                <button class="btn btn-standard btn-sm" data-action="probe-endpoints">测试连接</button>
+              </div>
+            </div>
+            ${eps.map(ep => `
+              <div style="display:grid;grid-template-columns:86px 1fr 64px 62px;gap:6px;align-items:center">
+                <input class="f-input" value="${esc(ep.label)}" />
+                <input class="f-input f-mono" value="${esc(ep.host)}" />
+                <input class="f-input f-mono" value="${esc(ep.port)}" />
+                <span class="subtle-tag ok f-mono" style="justify-content:center">${esc(ep.rtt)}</span>
+              </div>
+            `).join("")}
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <div><div class="f-caption-muted" style="margin-bottom:4px">认证方式</div><input class="f-input" value="${esc(h.authMode)}" /></div>
+            <div><div class="f-caption-muted" style="margin-bottom:4px">跳板机 ProxyJump（可选）</div><input class="f-input f-mono" placeholder="user@bastion:22" /></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <div><div class="f-caption-muted" style="margin-bottom:4px">用途说明</div><input class="f-input" id="edPurpose" value="${esc(h.purpose || "")}" /></div>
+            <div><div class="f-caption-muted" style="margin-bottom:4px">硬件规格</div><input class="f-input" id="edHw" value="${esc(h.hw || "")}" /></div>
+          </div>
+          <div>
+            <div class="f-caption-muted" style="margin-bottom:4px">安全禁忌（每行一条，自动注入 AI 审查与审批弹窗）</div>
+            <textarea class="f-textarea" rows="2" id="edGuard">${esc(h.guardrail || "")}</textarea>
+          </div>
+        </div>
+        <div class="dialog-footer">
+          <button class="btn btn-standard" data-action="close-modal">取消</button>
+          <button class="btn btn-accent" data-action="save-edit-host" data-id="${esc(h.id)}">保存主机</button>
+        </div>
+      `);
+    }
+
+    // 16/17: Delete Host Confirmation
+    function openDeleteHostModal(hostId) {
+      const h = state.hosts.find(x => x.id === hostId);
+      if (!h) return;
+      openDialog(`
+        <div class="dialog-body">
+          <span class="f-subtitle">移除主机</span>
+          <div class="f-body">确定从 Portico 移除主机「<strong>${esc(h.name)}</strong>」？</div>
+          <div class="f-caption">不会改动远端服务器数据或本机 <span class="f-mono">~/.ssh/config</span>。</div>
+        </div>
+        <div class="dialog-footer">
+          <button class="btn btn-standard" data-action="close-modal">取消</button>
+          <button class="btn btn-danger-solid" data-action="confirm-delete-host" data-id="${esc(h.id)}">移除主机</button>
+        </div>
+      `);
+    }
+
+    // 21: AI Sudo Memory-Only Password Injection Modal
+    function openSudoModal(approvalId) {
+      const a = state.aiApprovals.find(x => x.id === approvalId);
+      if (!a) return;
+      openDialog(`
+        <div class="dialog-body">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="f-subtitle">AI 命令安全审批</span>
+            <div style="display:flex;gap:6px"><span class="subtle-tag err">SUDO</span><span class="subtle-tag err">L3 高危</span></div>
+          </div>
+          <div class="f-caption">${esc(a.env)} · <strong>${esc(a.host)}</strong> · 来源: ${esc(a.source)} · 规则 <span class="f-mono">${esc(a.rule)}</span></div>
+          <div style="padding:10px 12px;border-radius:6px;background:var(--bg-terminal);color:#f8fafc" class="f-mono f-caption">${esc(a.cmd)}</div>
+          <div class="f-card" style="padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--bg-card-inset)">
+            <div class="f-body-strong">提权命令需要主机 sudo 密码（仅内存管道注入，不经过 AI）</div>
+            <input type="password" class="f-input" value="••••••••••••" placeholder="输入主机 sudo 密码以执行此提权命令" />
+            <label class="f-checkbox-label"><input type="checkbox" checked />保存到 Portico 密钥库供后续受控 sudo 复用</label>
+          </div>
+        </div>
+        <div class="dialog-footer" style="justify-content:space-between">
+          <button class="btn btn-danger-solid" data-action="reject-ai" data-id="${esc(a.id)}">拒绝</button>
+          <div style="display:flex;gap:8px">
+            <button class="btn btn-standard" data-action="open-full-term" data-id="${esc(a.host)}">移交终端</button>
+            <button class="btn btn-accent" data-action="approve-ai" data-id="${esc(a.id)}">授权执行 sudo</button>
+          </div>
+        </div>
+      `);
+    }
+
+    // 22: AI L2 Countdown & 15m JIT Approval Modal
+    function openJitModal(approvalId) {
+      const a = state.aiApprovals.find(x => x.id === approvalId);
+      if (!a) return;
+      openDialog(`
+        <div class="dialog-body">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="f-subtitle">AI 命令安全审批</span>
+            <span class="subtle-tag warn">L2 受控</span>
+          </div>
+          <div class="f-caption">${esc(a.env)} · <strong>${esc(a.host)}</strong> · 来源: ${esc(a.source)}</div>
+          <div style="padding:10px 12px;border-radius:6px;background:var(--bg-terminal);color:#f8fafc" class="f-mono f-caption">${esc(a.cmd)}</div>
+          <div class="infobar warn">
+            <span class="f-body-strong f-mono">${state.l2CountdownPaused ? "已暂停自动放行" : `${state.l2CountdownSec}.0s 后自动放行`}</span>
+            <button class="btn btn-standard btn-sm" data-action="pause-l2-countdown">${state.l2CountdownPaused ? "恢复倒计时" : "取消倒计时"}</button>
+          </div>
+          <label class="f-checkbox-label"><input type="checkbox" />批准后记住同类命令（本主机自动放行）</label>
+        </div>
+        <div class="dialog-footer" style="justify-content:space-between">
+          <button class="btn btn-danger-solid" data-action="reject-ai" data-id="${esc(a.id)}">拒绝</button>
+          <div style="display:flex;gap:8px">
+            <button class="btn btn-standard" data-action="open-full-term" data-id="${esc(a.host)}">移交终端</button>
+            <button class="btn btn-standard" data-action="approve-with-jit" data-id="${esc(a.id)}">批准 + 15m JIT</button>
+            <button class="btn btn-accent" data-action="approve-ai" data-id="${esc(a.id)}">批准执行</button>
+          </div>
+        </div>
+      `);
+    }
+
+    // 23: SSH 2FA / Fingerprint Verification Modal
+    function openHostIssueModal(hostId) {
+      const h = state.hosts.find(x => x.id === hostId);
+      if (!h) return;
+      const isFp = h.status === "fingerprint";
+      openDialog(`
+        <div class="dialog-body">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="f-subtitle">${isFp ? "SSH 主机指纹冲突核验" : "SSH 二次验证 (2FA / KBI)"}</span>
+            ${!isFp ? `<span class="subtle-tag f-mono">剩余 00:41</span>` : ""}
+          </div>
+          <div class="f-caption"><strong>${esc(h.name)}</strong> (${esc(h.userHost)})</div>
+          ${isFp ? `
+            <div class="infobar warn"><span class="f-caption" style="color:var(--text-primary)">远端 Ed25519 公钥指纹已变更。核对无误后点击信任即可恢复采样与连接。</span></div>
+            <div class="f-card f-mono f-caption" style="padding:10px 12px">SHA256:8cE2mK9pL4vX8nQ1wR5tY3uI6oP0aS2dF</div>
+          ` : `
+            <div class="f-card" style="padding:12px;background:var(--bg-card-inset)">
+              <div class="f-body-strong">Duo / TOTP Two-Factor Authentication</div>
+              <div class="f-caption">Enter your 6-digit TOTP authenticator code to continue SSH login.</div>
+            </div>
+            <div>
+              <div class="f-caption-muted" style="margin-bottom:4px">Verification code</div>
+              <input class="f-input f-mono" placeholder="输入 2FA / OTP 验证码或口令" value="592041" />
+            </div>
+          `}
+        </div>
+        <div class="dialog-footer">
+          <button class="btn btn-standard" data-action="close-modal">取消验证</button>
+          <button class="btn btn-accent" data-action="resolve-host-issue" data-id="${esc(h.id)}">${isFp ? "信任新指纹" : "提交验证"}</button>
+        </div>
+      `);
+    }
+
+    // 24: Key Detail & One-Time Password Ephemeral Deployment
+    function openKeyModal(keyId) {
+      const k = state.vaultKeys.find(x => x.id === keyId) || state.vaultKeys[0];
+      openDialog(`
+        <div class="dialog-body">
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="f-subtitle">${esc(k.name)}</span>
+            <span class="subtle-tag">SSH 密钥</span>
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;margin-bottom:4px"><span class="f-caption-muted">密钥指纹 (Fingerprint)</span><button class="btn btn-subtle btn-sm" data-action="toast" data-msg="已复制指纹">复制指纹</button></div>
+            <div class="f-card f-mono f-caption" style="padding:8px 10px">${esc(k.fp)}</div>
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;margin-bottom:4px"><span class="f-caption-muted">公钥 (Public Key)</span><button class="btn btn-subtle btn-sm" data-action="toast" data-msg="已复制公钥">复制公钥</button></div>
+            <div class="f-card f-mono f-caption" style="padding:8px 10px;word-break:break-all">${esc(k.pub)}</div>
+          </div>
+          <div class="f-card" style="padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--bg-card-inset)">
+            <div class="f-body-strong">一键部署专属密钥到主机</div>
+            <div class="f-caption">通过一次临时密码登录为目标主机签发并写入专属 SSH 密钥，完成后密码立即从内存清除。</div>
+            <select class="f-select">
+              ${state.hosts.map(h => `<option ${h.id === k.host ? "selected" : ""}>${esc(h.name)} (${esc(h.userHost)})</option>`).join("")}
+            </select>
+            <input type="password" class="f-input" placeholder="输入目标主机当前临时 SSH 登录密码" value="••••••••" />
+            <label class="f-checkbox-label"><input type="checkbox" checked />首次连接时信任新主机指纹</label>
+          </div>
+        </div>
+        <div class="dialog-footer">
+          <button class="btn btn-standard" data-action="close-modal">完成</button>
+          <button class="btn btn-accent" data-action="confirm-deploy-key">部署到主机</button>
+        </div>
+      `);
+    }
+
+    // 18 & 19 & 25 Modals
+    function openWorkspaceModal() {
+      openDialog(`
+        <div class="dialog-body">
+          <span class="f-subtitle">登记工作区 · ${esc(state.selectedHostId)}</span>
+          <div class="f-caption">将常用项目目录登记到设备画像中，终端可一键直达，AI 也能按工作区受控读写代码。</div>
+          <div><div class="f-caption-muted" style="margin-bottom:4px">工作区名称 *</div><input class="f-input" id="newWsName" value="vllm-prod" /></div>
+          <div><div class="f-caption-muted" style="margin-bottom:4px">远端项目根目录路径 *</div><input class="f-input f-mono" id="newWsPath" value="/srv/portico-prod" /></div>
+        </div>
+        <div class="dialog-footer">
+          <button class="btn btn-standard" data-action="close-modal">取消</button>
+          <button class="btn btn-accent" data-action="save-new-ws">登记工作区</button>
+        </div>
+      `);
+    }
+
+    function openSnippetModal() {
+      openDialog(`
+        <div class="dialog-body">
+          <span class="f-subtitle">新建原子指令</span>
+          <div class="f-caption">定义人机共享的标准运维积木，支持 {{param}} 参数占位符与分级安全熔断。</div>
+          <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:10px">
+            <div><div class="f-caption-muted" style="margin-bottom:4px">指令名称 *</div><input class="f-input" id="newSnipName" value="vram-top" /></div>
+            <div><div class="f-caption-muted" style="margin-bottom:4px">风险等级</div><select class="f-select" id="newSnipLevel"><option value="L1 只读">L1 只读（自动放行）</option><option value="L2 受控">L2 受控</option></select></div>
+          </div>
+          <div><div class="f-caption-muted" style="margin-bottom:4px">Shell 命令模板 *</div><input class="f-input f-mono" id="newSnipCmd" value="nvidia-smi pmon -c 1" /></div>
+          <div><div class="f-caption-muted" style="margin-bottom:4px">用途说明（供人与 AI 阅读）</div><input class="f-input" id="newSnipDesc" value="采样当前占用显存的进程列表" /></div>
+        </div>
+        <div class="dialog-footer">
+          <button class="btn btn-standard" data-action="close-modal">取消</button>
+          <button class="btn btn-accent" data-action="save-new-snippet">保存指令</button>
+        </div>
+      `);
+    }
+
+    function openCmdPaletteModal() {
+      openDialog(`
+        <div class="dialog-body" style="padding:14px">
+          <input class="f-input" id="cmdSearchInput" placeholder="搜索主机、分组、标签，或输入 > 执行快捷命令…" />
+          <div class="card-stack" id="cmdResultsList" style="max-height:290px;overflow-y:auto"></div>
+        </div>
+        <div class="dialog-footer" style="justify-content:space-between;padding:9px 16px">
+          <span class="f-caption-muted f-mono">Enter 终端/执行 · Shift+Enter 详情 · Ctrl+F 文件 · Esc 关闭</span>
+          <span class="f-caption-muted">${state.hosts.length} 台主机 · 15 条命令</span>
+        </div>
+      `);
+      const input = document.getElementById("cmdSearchInput");
+      const update = (q) => {
+        const kw = (q || "").toLowerCase();
+        const rows = [
+          ...state.hosts.map(h => ({ title: h.name, env: h.env, sub: `${h.userHost} · ${h.group}`, act: "open-host-detail", id: h.id, right: h.latency })),
+          { title: "切换到终端工作区", env: "命令", sub: "打开全屏 ConPTY 多标签驾驶舱", act: "go-route", route: "terminal", right: "导航" },
+          { title: "切换到 AI 接入与安全审批", env: "安全", sub: "查看挂起的 Sudo / JIT 请求", act: "go-route", route: "ai", right: "导航" },
+          { title: "切换到 Docker 跨机聚合", env: "容器", sub: "查看 vllm-inference 等 5 个容器", act: "go-route", route: "docker", right: "导航" }
+        ].filter(r => (r.title + " " + r.sub).toLowerCase().includes(kw));
+
+        document.getElementById("cmdResultsList").innerHTML = rows.map(r => `
+          <div class="f-card interactive card-row" style="min-height:46px;padding:8px 12px;cursor:pointer"
+               data-action="${r.act}" ${r.id ? `data-id="${esc(r.id)}"` : ""} ${r.route ? `data-route="${esc(r.route)}"` : ""}>
+            <div>
+              <div style="display:flex;align-items:center;gap:7px"><span class="f-body-strong">${esc(r.title)}</span><span class="subtle-tag">${esc(r.env)}</span></div>
+              <div class="f-caption f-mono">${esc(r.sub)}</div>
+            </div>
+            <span class="subtle-tag f-mono">${esc(r.right)}</span>
+          </div>
+        `).join("");
+      };
+      update("");
+      input.addEventListener("input", () => update(input.value));
+    }
+
+    // =========================================================================
+    // TERMINAL SIMULATOR & L2 COUNTDOWN TICKER
+    // =========================================================================
+    function execTerminalCommand(hostId, rawCmd) {
+      const cmd = (rawCmd || "").trim();
+      if (!cmd) return;
+      if (!state.termHistory[hostId]) state.termHistory[hostId] = [];
+      if (cmd === "clear") {
+        state.termHistory[hostId] = [];
+      } else {
+        state.termHistory[hostId].push(`${hostId}$ ${cmd}`);
+        if (cmd.includes("nvidia-smi")) state.termHistory[hostId].push("NVIDIA GeForce RTX 5090, 42 %, 54 C, 11240 MiB / 32607 MiB");
+        else if (cmd.includes("docker")) state.termHistory[hostId].push("vllm-inference (Up 6 days)  caddy-proxy (Up 12 days)");
+        else if (cmd.startsWith("cd ")) state.termHistory[hostId].push(`Changed directory to ${cmd.slice(3)}`);
+        else state.termHistory[hostId].push(`[ConPTY] ${cmd} -> exit 0 (14ms)`);
+      }
+      renderApp();
+      const out = document.querySelector(".term-output");
+      if (out) out.scrollTop = out.scrollHeight;
+    }
+
+    function startCountdownLoop() {
+      if (countdownTimer) clearInterval(countdownTimer);
+      countdownTimer = setInterval(() => {
+        if (state.l2CountdownPaused) return;
+        const hasL2 = state.aiApprovals.some(a => !a.isSudo);
+        if (!hasL2) return;
+        if (state.l2CountdownSec > 1) {
+          state.l2CountdownSec -= 1;
+          if (state.route === "ai") renderApp();
+        }
+      }, 1500);
+    }
+
+    // =========================================================================
+    // MASTER RENDER & EVENT DELEGATION
+    // =========================================================================
+    function renderApp() {
+      document.documentElement.setAttribute("data-theme", state.theme);
+      document.body.classList.toggle("show-ia", state.showIa);
+      document.getElementById("iaBtnText").textContent = state.showIa ? "隐藏设计批注" : "显示设计批注";
+      document.getElementById("navPane").classList.toggle("collapsed", state.navCollapsed);
+
+      const root = document.getElementById("workspaceRoot");
+      if (state.route === "hosts") root.innerHTML = renderHostsPage();
+      else if (state.route === "hostDetail") root.innerHTML = renderHostDetailPage();
+      else if (state.route === "terminal") root.innerHTML = renderTerminalCockpit();
+      else if (state.route === "docker") root.innerHTML = renderDockerPage();
+      else if (state.route === "snippets") root.innerHTML = renderSnippetsPage();
+      else if (state.route === "ai") root.innerHTML = renderAiPage();
+      else if (state.route === "vault") root.innerHTML = renderVaultPage();
+      else if (state.route === "settings") root.innerHTML = renderSettingsPage();
+
+      refreshChrome();
+      refreshIcons();
+    }
+
+    document.getElementById("btnToggleNav").addEventListener("click", () => {
+      state.navCollapsed = !state.navCollapsed;
+      renderApp();
+    });
+    document.getElementById("btnToggleIa").addEventListener("click", () => {
+      state.showIa = !state.showIa;
+      renderApp();
+    });
+    document.getElementById("btnThemeSwitch").addEventListener("click", () => {
+      state.theme = state.theme === "dark" ? "light" : "dark";
+      renderApp();
+    });
+    document.getElementById("btnTopAiAlert").addEventListener("click", () => {
+      state.route = "ai";
+      renderApp();
+    });
+    document.getElementById("btnOpenCmdPalette").addEventListener("click", openCmdPaletteModal);
+    document.getElementById("btnQuickAddHost").addEventListener("click", () => openEditHostModal("5090-gpu-lab"));
+
+    document.querySelectorAll(".nav-item[data-route]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.route = btn.getAttribute("data-route");
+        if (state.route !== "terminal" && state.navCollapsed) state.navCollapsed = false;
+        renderApp();
+      });
+    });
+
+    document.addEventListener("click", (e) => {
+      const el = e.target.closest("[data-action]");
+      if (!el) {
+        if (e.target.id === "modalBackdrop") closeDialog();
+        return;
+      }
+      e.stopPropagation();
+      const act = el.getAttribute("data-action");
+
+      if (act === "set-host-view") { state.hostViewMode = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "set-host-filter") { state.hostFilter = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "open-host-detail" || act === "quick-switch-host") {
+        const hid = el.getAttribute("data-id");
+        const target = state.hosts.find(x => x.id === hid);
+        if (target && target.status !== "online") { openHostIssueModal(hid); return; }
+        state.selectedHostId = hid;
+        state.route = "hostDetail";
+        if (act === "open-host-detail") state.hostSubView = "overview";
+        if (state.navCollapsed) state.navCollapsed = false;
+        closeDialog();
+        renderApp();
+      } else if (act === "jump-host-sub") {
+        state.selectedHostId = el.getAttribute("data-id");
+        state.hostSubView = el.getAttribute("data-sub");
+        state.route = "hostDetail";
+        state.navCollapsed = false;
+        renderApp();
+      } else if (act === "open-full-term") {
+        const hid = el.getAttribute("data-id");
+        if (!state.activeSessions.includes(hid)) state.activeSessions.push(hid);
+        if (!state.termHistory[hid]) state.termHistory[hid] = [`Connected to ${hid} · ConPTY`];
+        state.activeTermHostId = hid;
+        state.route = "terminal";
+        state.navCollapsed = true; // Auto-collapse outer sidebar so Cockpit drawer has full breathing room!
+        closeDialog();
+        renderApp();
+      } else if (act === "switch-term-session") {
+        state.activeTermHostId = el.getAttribute("data-id");
+        renderApp();
+      } else if (act === "toggle-term-inspector") { state.termInspectorOpen = !state.termInspectorOpen; renderApp(); }
+      else if (act === "toggle-term-dual") { state.termSplitDual = !state.termSplitDual; renderApp(); }
+      else if (act === "set-host-subview") { state.hostSubView = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "set-right-pane") { state.hostRightPane = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "set-right-svc-tab") { state.hostRightServiceTab = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "set-systemd-filter") { state.systemdFilter = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "toggle-systemd-sys") { state.systemdIncludeSys = !state.systemdIncludeSys; renderApp(); }
+      else if (act === "toggle-host-config") { state.hostConfigExpanded = !state.hostConfigExpanded; renderApp(); }
+      else if (act === "set-host-aiperm") {
+        const h = state.hosts.find(x => x.id === el.getAttribute("data-id"));
+        if (h) { h.aiPerm = el.getAttribute("data-val"); showToast(`${h.name} 会话 AI 权限已设为 ${h.aiPerm}`); renderApp(); }
+      } else if (act === "cd-workspace") {
+        state.hostRightPane = "terminal";
+        execTerminalCommand(el.getAttribute("data-host"), `cd ${el.getAttribute("data-path")}`);
+      } else if (act === "select-sftp-file") { state.selectedFileName = el.getAttribute("data-name"); renderApp(); }
+      else if (act === "toggle-sftp-recursive") { state.sftpRecursive = !state.sftpRecursive; renderApp(); }
+      else if (act === "toggle-sftp-inspector") { state.sftpShowInspector = !state.sftpShowInspector; renderApp(); }
+      else if (act === "toggle-sftp-pause") { state.sftpTransfer.paused = !state.sftpTransfer.paused; renderApp(); }
+      else if (act === "clear-sftp-transfer") { state.sftpTransfer.visible = false; renderApp(); }
+      else if (act === "start-cross-transfer") {
+        state.sftpTransfer = { file: el.getAttribute("data-name"), route: `${state.selectedHostId} → gomami-jp`, pct: 45, speed: "31.4 MiB/s", paused: false, visible: true };
+        showToast("已建立跨主机 SFTP 内存流直连传输");
+        renderApp();
+      } else if (act === "set-tunnel-mode") { state.newTunnelMode = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "toggle-tun-opt") { const opt = el.getAttribute("data-opt"); state[opt] = !state[opt]; renderApp(); }
+      else if (act === "create-inline-tunnel") {
+        const lp = (document.getElementById("inTunLocal") || {}).value || "8080";
+        const rp = (document.getElementById("inTunRemote") || {}).value || "8080";
+        const note = (document.getElementById("inTunNote") || {}).value || "自定义转发";
+        state.tunnels.unshift({
+          id: "t" + Date.now(), name: note, mode: state.newTunnelMode, host: state.selectedHostId,
+          spec: `${state.allowLanBind ? "0.0.0.0" : "127.0.0.1"}:${lp} → ${state.selectedHostId} (127.0.0.1:${rp})`,
+          conns: state.persistRule ? "1 活跃连接" : "TTL 1800s", autoStart: state.autoRecover, active: true, ephemeral: !state.persistRule
+        });
+        showToast(`已启动 ${state.newTunnelMode} 转发 :${lp}`);
+        renderApp();
+      } else if (act === "quick-map-port") {
+        const port = el.getAttribute("data-port");
+        const proc = el.getAttribute("data-proc");
+        state.tunnels.unshift({
+          id: "t" + Date.now(), name: proc, mode: "-L", host: state.selectedHostId,
+          spec: `127.0.0.1:${port} → ${state.selectedHostId} (127.0.0.1:${port})`,
+          conns: "刚映射 · 1 活跃", autoStart: true, active: true, ephemeral: false
+        });
+        showToast(`已一键将远端 ${proc} (:${port}) 映射回本地 127.0.0.1:${port}`);
+        renderApp();
+      } else if (act === "toggle-tunnel") {
+        const t = state.tunnels.find(x => x.id === el.getAttribute("data-id"));
+        if (t) { t.active = !t.active; renderApp(); }
+      } else if (act === "remove-tunnel") {
+        state.tunnels = state.tunnels.filter(x => x.id !== el.getAttribute("data-id"));
+        renderApp();
+      } else if (act === "set-docker-filter") { state.dockerFilter = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "select-container") { state.selectedContainerId = el.getAttribute("data-id"); renderApp(); }
+      else if (act === "toggle-container") {
+        const c = state.containers.find(x => x.id === el.getAttribute("data-id"));
+        if (c) { c.running = !c.running; c.uptime = c.running ? "Up just now" : "Exited (0) just now"; showToast(`${c.name} 已${c.running ? "启动" : "停止"}`); renderApp(); }
+      } else if (act === "set-snip-tab") { state.snippetTab = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "toggle-batch-snippet") { state.snippetBatchMode = !state.snippetBatchMode; renderApp(); }
+      else if (act === "exec-snippet") {
+        const s = state.snippets.find(x => x.id === el.getAttribute("data-id"));
+        const selEl = document.getElementById("selSnippetHost");
+        const target = selEl ? selEl.value : state.snippetTargetHost;
+        if (s) { execTerminalCommand(target, s.cmd); showToast(`已在 ${target} 执行指令 ${s.name}`); }
+      } else if (act === "set-ai-tab") { state.aiTab = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "clear-ai-logs") { state.aiLogs = []; renderApp(); }
+      else if (act === "revoke-jit") { state.jitActive = false; showToast("急停已触发：所有临时免审 JIT 窗口已立即吊销"); renderApp(); }
+      else if (act === "open-sudo-modal") { openSudoModal(el.getAttribute("data-id")); }
+      else if (act === "open-jit-modal") { openJitModal(el.getAttribute("data-id")); }
+      else if (act === "pause-l2-countdown") {
+        state.l2CountdownPaused = !state.l2CountdownPaused;
+        closeDialog();
+        renderApp();
+      } else if (act === "approve-with-jit" || act === "approve-ai") {
+        const id = el.getAttribute("data-id");
+        const item = state.aiApprovals.find(x => x.id === id);
+        if (act === "approve-with-jit") state.jitActive = true;
+        state.aiApprovals = state.aiApprovals.filter(x => x.id !== id);
+        if (item) state.aiLogs.unshift({ tool: "ai.exec", target: item.host, ms: "16ms", detail: `Approved: ${item.cmd}`, status: "成功" });
+        closeDialog();
+        showToast(act === "approve-with-jit" ? "已放行命令并开启 15 分钟 JIT 免审授权" : "已安全授权并执行命令");
+        renderApp();
+      } else if (act === "reject-ai") {
+        state.aiApprovals = state.aiApprovals.filter(x => x.id !== el.getAttribute("data-id"));
+        closeDialog();
+        showToast("已拦截并拒绝该 AI 调用");
+        renderApp();
+      } else if (act === "toggle-vault-lock") { state.vaultLocked = !state.vaultLocked; renderApp(); }
+      else if (act === "set-theme") { state.theme = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "set-hotkey") { state.settings.hotkeyPreset = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "set-term-size") { state.settings.termFontSize = el.getAttribute("data-val"); renderApp(); }
+      else if (act === "set-term-preset") { state.settings.termPreset = el.getAttribute("data-val"); showToast(`内嵌终端配色已切为 ${state.settings.termPreset}`); renderApp(); }
+      else if (act === "toggle-setting") { const k = el.getAttribute("data-key"); state.settings[k] = !state.settings[k]; renderApp(); }
+      else if (act === "open-edit-host") { openEditHostModal(el.getAttribute("data-id")); }
+      else if (act === "probe-endpoints") { showToast("并发测速完成：LAN 14ms < Tailscale 29ms，已自动锁定 LAN"); }
+      else if (act === "save-edit-host") {
+        const h = state.hosts.find(x => x.id === el.getAttribute("data-id"));
+        if (h) {
+          h.name = document.getElementById("edName").value.trim() || h.name;
+          h.group = document.getElementById("edGroup").value.trim() || h.group;
+          h.purpose = document.getElementById("edPurpose").value.trim();
+          h.hw = document.getElementById("edHw").value.trim();
+          h.guardrail = document.getElementById("edGuard").value.trim();
+        }
+        closeDialog();
+        showToast("主机多网络入口与安全画像已保存");
+        renderApp();
+      } else if (act === "open-delete-host") { openDeleteHostModal(el.getAttribute("data-id")); }
+      else if (act === "confirm-delete-host") {
+        const id = el.getAttribute("data-id");
+        state.hosts = state.hosts.filter(x => x.id !== id);
+        state.route = "hosts";
+        closeDialog();
+        showToast(`已从 Portico 移除 ${id}`);
+        renderApp();
+      } else if (act === "open-host-issue") { openHostIssueModal(el.getAttribute("data-id")); }
+      else if (act === "resolve-host-issue") {
+        const h = state.hosts.find(x => x.id === el.getAttribute("data-id"));
+        if (h) {
+          h.status = "online"; h.latency = "3ms";
+          h.cpu = 7; h.mem = 36; h.disk = 24;
+          h.diskUsed = "240 MiB"; h.diskFree = "760 MiB"; h.diskCount = 1;
+          h.mounts = [{ mount: "/", used: "240 MiB / 1.0 GiB", free: "可用 760 MiB", pct: 24 }];
+          h.downRate = "180 KB/s"; h.upRate = "45 KB/s"; h.totalTraffic = "累计 ↓4.2 GiB · ↑1.1 GiB";
+          h.uptime = "19d"; h.containersRatio = "0/0"; h.containersExited = 0;
+        }
+        closeDialog();
+        showToast("验证成功，主机已恢复在线监控");
+        renderApp();
+      } else if (act === "open-key-modal") { openKeyModal(el.getAttribute("data-id")); }
+      else if (act === "confirm-deploy-key") { closeDialog(); showToast("专属密钥已签发部署，临时登录密码已从内存擦除"); }
+      else if (act === "open-workspace-modal") { openWorkspaceModal(); }
+      else if (act === "save-new-ws") {
+        const h = state.hosts.find(x => x.id === state.selectedHostId);
+        if (h) {
+          h.workspaces = h.workspaces || [];
+          h.workspaces.push({ name: document.getElementById("newWsName").value.trim() || "app", path: document.getElementById("newWsPath").value.trim() || "/srv" });
+        }
+        closeDialog();
+        showToast("工作区已加入设备画像");
+        renderApp();
+      } else if (act === "open-snippet-modal") { openSnippetModal(); }
+      else if (act === "save-new-snippet") {
+        state.snippets.unshift({
+          id: "s" + Date.now(),
+          name: document.getElementById("newSnipName").value.trim() || "cmd",
+          level: document.getElementById("newSnipLevel").value,
+          cmd: document.getElementById("newSnipCmd").value.trim() || "uptime",
+          desc: document.getElementById("newSnipDesc").value.trim() || ""
+        });
+        closeDialog();
+        showToast("原子指令已保存");
+        renderApp();
+      } else if (act === "restart-svc") {
+        const h = state.hosts.find(x => x.id === state.selectedHostId);
+        const sName = el.getAttribute("data-name");
+        if (h && h.services) {
+          const s = h.services.find(x => x.name === sName);
+          if (s) { s.state = "running"; s.pid = "7318"; }
+        }
+        showToast(`服务 ${sName} 已重启恢复正常`);
+        renderApp();
+      } else if (act === "run-quick-cmd") {
+        execTerminalCommand(el.getAttribute("data-host"), el.getAttribute("data-cmd"));
+      } else if (act === "go-route") {
+        state.route = el.getAttribute("data-route");
+        if (state.route !== "terminal") state.navCollapsed = false;
+        closeDialog();
+        renderApp();
+      } else if (act === "toast") {
+        showToast(el.getAttribute("data-msg") || "已完成");
+      } else if (act === "close-modal") {
+        closeDialog();
+      }
+    });
+
+    document.addEventListener("change", (e) => {
+      if (e.target.id === "selSnippetHost") state.snippetTargetHost = e.target.value;
+      else if (e.target.id === "selAiFuse") { state.aiFuseLevel = e.target.value; showToast(`全局 AI 拦截级别已切为 ${e.target.value}`); }
+    });
+
+    document.addEventListener("submit", (e) => {
+      if (e.target.matches("[data-form='term-exec']")) {
+        e.preventDefault();
+        const hostId = e.target.getAttribute("data-host");
+        const input = e.target.querySelector("input[name='cmd']");
+        execTerminalCommand(hostId, input.value);
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openCmdPaletteModal();
+      } else if (e.key === "Escape") {
+        closeDialog();
+      }
+    });
+
+    renderApp();
+    startCountdownLoop();
+  </script>
+</body>
+</html>
