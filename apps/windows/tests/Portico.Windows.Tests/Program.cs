@@ -771,6 +771,8 @@ await RunTest("CommandSuggestionItem JSON roundtrip & MetricsSummary formatting"
     return Task.CompletedTask;
 });
 
+await Portico.Windows.Tests.FluentDialogAndOverlayTests.RunAllAsync(RunTest, Assert);
+
 await RunTest("WPF STA UI Automation: NavigationView left tabs hit-test & click, TitleBar toggles, HostDetail, Approval & KBI dialogs", () =>
 {
     Portico.Windows.Tests.UiAutomationTests.RunAll(Assert);
