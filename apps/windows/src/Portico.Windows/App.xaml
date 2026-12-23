@@ -5,9 +5,13 @@
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
+                <!-- 1. Official WPF-UI 4.3.0 Fluent 2 theme brushes (never overridden by Portico) -->
                 <ui:ThemesDictionary Theme="Light"/>
+                <!-- 2. Official WPF-UI 4.3.0 Fluent 2 control templates -->
                 <ui:ControlsDictionary/>
+                <!-- 3. Portico domain semantic tokens (swapped live by ThemeManager.Apply) -->
                 <ResourceDictionary Source="Themes/LightTheme.xaml"/>
+                <!-- 4. Portico locked 5-level Type Ramp, Mono/Tabular & Fluent 2 primitives -->
                 <ResourceDictionary Source="Themes/CommonStyles.xaml"/>
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>

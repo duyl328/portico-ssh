@@ -55,6 +55,7 @@ public static class UiAutomationTests
             Source = new Uri("pack://application:,,,/Portico;component/Themes/CommonStyles.xaml", UriKind.Absolute)
         });
         ThemeManager.Apply(AppThemeMode.Light, app);
+        VerifyFluent2ThemeContract(app, assert);
 
         var dummyClient = new DaemonClient(Path.Combine(Path.GetTempPath(), "portico-uia-test"), @"\\.\pipe\portico-uia-test");
         var prefs = new UiPreferences { Appearance = "light", FleetLayout = "grid", SidebarOpen = true };
@@ -412,6 +413,98 @@ public static class UiAutomationTests
                 q.Enqueue(VisualTreeHelper.GetChild(cur, i));
         }
         return null;
+    }
+
+    private static void VerifyFluent2ThemeContract(Application app, Action<bool, string> assert)
+    {
+        // 1. Verify LightTheme.xaml & DarkTheme.xaml never override WPF-UI 4.3.0 official surface/elevation/text brushes
+        foreach (string themeUri in new[]
+        {
+            "pack://application:,,,/Portico;component/Themes/LightTheme.xaml",
+            "pack://application:,,,/Portico;component/Themes/DarkTheme.xaml"
+        })
+        {
+            var dict = new ResourceDictionary { Source = new Uri(themeUri, UriKind.Absolute) };
+            foreach (string protectedKey in ThemeManager.ProtectedWpfUiResourceKeys)
+            {
+                assert(!dict.Contains(protectedKey),
+                    $"Theme dictionary '{themeUri}' must NOT override official WPF-UI key '{protectedKey}'");
+            }
+        }
+
+        // 2. Verify locked 5-level Type Ramp, Mono/Tabular, Pivot, Segmented, and 3px ModernProgressBar styles exist
+        string[] requiredStyles =
+        [
+            "FluentTitleStyle",
+            "FluentSubtitleStyle",
+            "FluentBodyStrongStyle",
+            "FluentBodyStyle",
+            "FluentCaptionStyle",
+            "FluentCaptionMutedStyle",
+            "FluentMonoBodyStrongStyle",
+            "FluentMonoBodyStyle",
+            "FluentMonoCaptionStyle",
+            "FluentMonoCaptionMutedStyle",
+            "FluentPivotBarBorder",
+            "FluentPivotTab",
+            "FluentSegmentedBorder",
+            "FluentSegmentedButton",
+            "FluentLayerContainer",
+            "FluentSurfaceCard",
+            "FluentSubtleTag",
+            "ModernProgressBar"
+        ];
+        foreach (string styleKey in requiredStyles)
+        {
+            assert(app.TryFindResource(styleKey) is Style, $"Missing required Fluent 2 Style '{styleKey}'");
+        }
+
+        var pb = new ProgressBar { Style = (Style)app.FindResource("ModernProgressBar") };
+        assert(Math.Abs(pb.Height - 3.0) < 0.01, $"ModernProgressBar must be 3px tall, got {pb.Height}");
+
+        // 3. Verify native WPF-UI 4.3.0 brushes & Portico semantic tokens resolve and switch cleanly Light <-> Dark
+        string[] requiredNativeKeys =
+        [
+            "ControlElevationBorderBrush",
+            "LayerFillColorDefaultBrush",
+            "CardBackgroundFillColorDefaultBrush",
+            "TextFillColorPrimaryBrush",
+            "TextFillColorSecondaryBrush",
+            "TextFillColorTertiaryBrush",
+            "SubtleFillColorSecondaryBrush",
+            "AccentFillColorDefaultBrush"
+        ];
+        string[] requiredSemanticKeys =
+        [
+            "StatusOnlineBrush",
+            "StatusWarnBrush",
+            "StatusDangerBrush",
+            "StatusMutedBrush",
+            "GpuAccentBrush",
+            "HandoverBrush",
+            "HandoverSoftBrush",
+            "TerminalBgBrush",
+            "TerminalFgBrush",
+            "MetricTrackBrush"
+        ];
+
+        ThemeManager.Apply(AppThemeMode.Light, app);
+        var lightOnline = (app.TryFindResource("StatusOnlineBrush") as SolidColorBrush)?.Color;
+        var lightGpu = (app.TryFindResource("GpuAccentBrush") as SolidColorBrush)?.Color;
+        foreach (string key in requiredNativeKeys.Concat(requiredSemanticKeys))
+            assert(app.TryFindResource(key) is Brush, $"Light theme missing brush '{key}'");
+
+        ThemeManager.Apply(AppThemeMode.Dark, app);
+        var darkOnline = (app.TryFindResource("StatusOnlineBrush") as SolidColorBrush)?.Color;
+        var darkGpu = (app.TryFindResource("GpuAccentBrush") as SolidColorBrush)?.Color;
+        foreach (string key in requiredNativeKeys.Concat(requiredSemanticKeys))
+            assert(app.TryFindResource(key) is Brush, $"Dark theme missing brush '{key}'");
+
+        assert(lightOnline != darkOnline, "StatusOnlineBrush must adapt between Light and Dark themes");
+        assert(lightGpu != darkGpu, "GpuAccentBrush must adapt between Light and Dark themes");
+
+        // Restore Light mode for the subsequent UI automation flow
+        ThemeManager.Apply(AppThemeMode.Light, app);
     }
 
     private static void FlushDispatcher(Window win)
