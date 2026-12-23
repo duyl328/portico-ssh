@@ -1,7 +1,5 @@
 using System.Diagnostics;
 using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
 using System.Windows.Threading;
 using Portico.Windows.Controls;
 using Portico.Windows.Models;
@@ -30,6 +28,7 @@ public partial class MainWindow : FluentWindow
 
     private List<HostItem> _hosts = new();
     private Dictionary<string, HostSnapshot> _snapshots = new();
+    private readonly Dictionary<string, HostItem> _searchSuggestionMap = new(StringComparer.OrdinalIgnoreCase);
     private string _activeSection = "status"; // status | containers | snippets | ai | vault | settings
     private string? _inspectingHostId;
     private string _hostDetailTab = "overview"; // overview | files | tunnels
@@ -100,13 +99,13 @@ public partial class MainWindow : FluentWindow
             Dispatcher.Invoke(() =>
             {
                 _terminalView.ApplyTerminalAppearance(_prefs.TerminalTheme, _prefs.TerminalFontSize);
-                IconThemeToggle.Kind = mode == AppThemeMode.Dark ? "Sun" : "Moon";
+                SyncThemeToggleIcon(mode);
             });
 
         Loaded += async (_, _) =>
         {
             ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
-            IconThemeToggle.Kind = ThemeManager.Current == AppThemeMode.Dark ? "Sun" : "Moon";
+            SyncThemeToggleIcon(ThemeManager.Current);
             if (!_offlineDemoMode)
             {
                 _hotkeyService.Attach(this, () => GlobalHotkeyService.ToggleWindow(this));
@@ -140,9 +139,13 @@ public partial class MainWindow : FluentWindow
         };
     }
 
+    private void SyncThemeToggleIcon(AppThemeMode mode)
+    {
+        BtnThemeToggle.Icon = new SymbolIcon(mode == AppThemeMode.Dark ? SymbolRegular.WeatherSunny20 : SymbolRegular.WeatherMoon20);
+    }
+
     private void WireEvents()
     {
-        Sidebar.SectionSelected += SelectSection;
         Sidebar.HostSelected += id => OpenHostDetail(id, "overview");
         Sidebar.HostActivated += async h => await OpenDockedTerminalForHostAsync(h);
         Sidebar.TerminalSelected += OpenFullScreenTerminal;
@@ -153,10 +156,7 @@ public partial class MainWindow : FluentWindow
             if (_terminalView.GetSidebarEntries().Count == 0) _dockedTerminalOpen = false;
             UpdateShellState();
         };
-        Sidebar.ToggleSidebarRequested += () => SetSidebarOpen(!_prefs.SidebarOpen);
         Sidebar.BackToOverviewRequested += CloseHostDetail;
-        Sidebar.AiActivityRequested += () => SelectSection("ai");
-        Sidebar.DragWindowRequested += HandleTitlebarDrag;
 
         var hostMenuCallbacks = new HostMenuCallbacks
         {
@@ -193,6 +193,7 @@ public partial class MainWindow : FluentWindow
         FleetView.HostSelected += id => OpenHostDetail(id, "overview");
         FleetView.FilesRequested += h => OpenHostDetail(h.Id, "files");
         FleetView.TerminalRequested += async h => await OpenDockedTerminalForHostAsync(h);
+        FleetView.AuthRequested += OpenAuthAssistant;
         FleetView.AddHostRequested += () => OpenHostForm(null);
         FleetView.ImportSshRequested += async () => await ImportSshConfigAsync();
         FleetView.ManageVaultRequested += () => SelectSection("vault");
@@ -259,12 +260,7 @@ public partial class MainWindow : FluentWindow
     private void ApplyUiPreferencesToLayout()
     {
         SetSidebarOpen(_prefs.SidebarOpen, save: false);
-        SidebarCol.Width = new GridLength(Math.Clamp(_prefs.SidebarWidth, 176, 340));
-        bool listMode = string.Equals(_prefs.FleetLayout, "list", StringComparison.OrdinalIgnoreCase);
-        _suppressModeEvent = true;
-        BtnModeList.IsChecked = listMode;
-        BtnModeCard.IsChecked = !listMode;
-        _suppressModeEvent = false;
+        SyncDisplayModeButtons();
         FleetView.SetLayoutMode(_prefs.FleetLayout);
         _terminalView.ApplyTerminalAppearance(_prefs.TerminalTheme, _prefs.TerminalFontSize);
         _terminalView.ExternalTerminalPreference = _prefs.ExternalTerminal;
@@ -274,12 +270,8 @@ public partial class MainWindow : FluentWindow
     private void SetSidebarOpen(bool open, bool save = true)
     {
         _prefs.SidebarOpen = open;
-        SidebarCard.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        SidebarSplitter.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        SidebarCol.MinWidth = open ? 176 : 0;
-        SidebarCol.Width = open ? new GridLength(Math.Clamp(_prefs.SidebarWidth, 176, 340)) : new GridLength(0);
-        SplitterCol.Width = open ? new GridLength(7) : new GridLength(0);
-        WorkspaceCard.Margin = open ? new Thickness(0, 0, 8, 8) : new Thickness(8, 0, 8, 8);
+        RootNavigation.IsPaneOpen = open;
+        Sidebar.SetPaneExpanded(open);
         if (save) SavePrefs();
     }
 

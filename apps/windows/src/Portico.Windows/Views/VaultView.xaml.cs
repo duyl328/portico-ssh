@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using Portico.Windows.Dialogs;
 using Portico.Windows.Services;
+using Wpf.Ui.Controls;
 
 namespace Portico.Windows.Views;
 
@@ -80,8 +81,9 @@ public partial class VaultView : UserControl
 
     private void UpdateHeader(bool unlocked, int count)
     {
-        IconVaultState.Kind = unlocked ? "LockOpen" : "Lock";
-        IconVaultState.Foreground = (Brush)FindResource(unlocked ? "SuccessBrush" : "WarningBrush");
+        IconVaultState.Symbol = unlocked ? SymbolRegular.LockOpen20 : SymbolRegular.LockClosed20;
+        IconVaultState.SetResourceReference(Control.ForegroundProperty, unlocked ? "StatusOnlineBrush" : "BadgeWarnFgBrush");
+        VaultStateBadge.SetResourceReference(Border.BackgroundProperty, unlocked ? "LatencyPillBgBrush" : "BadgeWarnBgBrush");
         TxtVaultTitle.Text = unlocked
             ? $"本地加密密钥库已就绪 · {count} 条托管凭证"
             : "密钥库已锁定（内存密钥已清零）";
@@ -91,14 +93,15 @@ public partial class VaultView : UserControl
     private void RenderLockedPlaceholder()
     {
         SecretsPanel.Children.Clear();
-        SecretsPanel.Children.Add(new TextBlock
+        var tb = new System.Windows.Controls.TextBlock
         {
             Text = "解锁密钥库后可查看已托管的一机一钥元数据。",
             FontSize = 12.5,
-            Foreground = (Brush)FindResource("TextMutedBrush"),
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(20, 34, 20, 34)
-        });
+        };
+        tb.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
+        SecretsPanel.Children.Add(tb);
     }
 
     private void RenderRows(List<(string Id, string Name, string Kind, string? PubKey)> rows)
@@ -106,14 +109,15 @@ public partial class VaultView : UserControl
         SecretsPanel.Children.Clear();
         if (rows.Count == 0)
         {
-            SecretsPanel.Children.Add(new TextBlock
+            var empty = new System.Windows.Controls.TextBlock
             {
-                Text = "当前暂无托管密钥。点击「+ 新增凭据」或主机详情中的「首次自动建钥」添加。",
+                Text = "当前暂无托管密钥。点击「新增凭据」或主机详情中的「首次自动建钥」添加。",
                 FontSize = 12.5,
-                Foreground = (Brush)FindResource("TextMutedBrush"),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(20, 34, 20, 34)
-            });
+            };
+            empty.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
+            SecretsPanel.Children.Add(empty);
             return;
         }
 
@@ -121,17 +125,30 @@ public partial class VaultView : UserControl
         {
             var (id, name, kind, pubKey) = rows[i];
             if (i > 0)
-                SecretsPanel.Children.Add(new Border { Height = 1, Background = (Brush)FindResource("BorderSubtleBrush") });
+            {
+                var sep = new Border { Height = 1 };
+                sep.SetResourceReference(Border.BackgroundProperty, "CardDividerBrush");
+                SecretsPanel.Children.Add(sep);
+            }
 
-            var dp = new DockPanel { Margin = new Thickness(20, 13, 20, 13) };
+            var row = new Border
+            {
+                Background = Brushes.Transparent,
+                Padding = new Thickness(20, 13, 20, 13)
+            };
+            row.MouseEnter += (_, _) => row.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
+            row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+
+            var dp = new DockPanel();
             var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
             if (!string.IsNullOrWhiteSpace(pubKey))
             {
-                var copyBtn = new Button
+                var copyBtn = new Wpf.Ui.Controls.Button
                 {
                     Content = "复制公钥",
-                    Style = (Style)FindResource("SecondaryButton"),
+                    Appearance = ControlAppearance.Secondary,
+                    Icon = new SymbolIcon(SymbolRegular.Copy16) { FontSize = 13 },
                     Padding = new Thickness(9, 4, 9, 4),
                     FontSize = 11.5,
                     Margin = new Thickness(0, 0, 6, 0)
@@ -144,10 +161,10 @@ public partial class VaultView : UserControl
                 actions.Children.Add(copyBtn);
             }
 
-            var revealBtn = new Button
+            var revealBtn = new Wpf.Ui.Controls.Button
             {
                 Content = "安全查看",
-                Style = (Style)FindResource("SecondaryButton"),
+                Appearance = ControlAppearance.Secondary,
                 Padding = new Thickness(9, 4, 9, 4),
                 FontSize = 11.5,
                 Margin = new Thickness(0, 0, 6, 0)
@@ -155,10 +172,10 @@ public partial class VaultView : UserControl
             revealBtn.Click += async (_, _) => await RevealAndCopyAsync(id, name);
             actions.Children.Add(revealBtn);
 
-            var delBtn = new Button
+            var delBtn = new Wpf.Ui.Controls.Button
             {
                 Content = "删除",
-                Style = (Style)FindResource("DangerButton"),
+                Appearance = ControlAppearance.Danger,
                 Padding = new Thickness(9, 4, 9, 4),
                 FontSize = 11.5
             };
@@ -168,41 +185,62 @@ public partial class VaultView : UserControl
             DockPanel.SetDock(actions, Dock.Right);
             dp.Children.Add(actions);
 
-            var left = new StackPanel();
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             var topLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            topLine.Children.Add(new TextBlock
+
+            var nameBlock = new System.Windows.Controls.TextBlock
             {
                 Text = name,
                 FontSize = 13,
-                FontWeight = FontWeights.Medium,
-                Foreground = (Brush)FindResource("TextPrimaryBrush")
-            });
-            topLine.Children.Add(new Border
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            nameBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            topLine.Children.Add(nameBlock);
+
+            var kindPill = new Border
             {
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(7, 1.5, 7, 1.5),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(6, 2, 6, 2),
                 Margin = new Thickness(8, 0, 0, 0),
-                Background = (Brush)FindResource("SurfaceAltBgBrush"),
-                Child = new TextBlock
-                {
-                    Text = kind == "ssh_private_key" ? "SSH 密钥" : "登录密码",
-                    FontSize = 10.5,
-                    Foreground = (Brush)FindResource("TextSecondaryBrush")
-                }
-            });
-            left.Children.Add(topLine);
-            left.Children.Add(new TextBlock
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            kindPill.SetResourceReference(Border.BackgroundProperty, "LatencyPillBgBrush");
+            var kindText = new System.Windows.Controls.TextBlock
             {
-                Text = string.IsNullOrWhiteSpace(pubKey) ? "已加密存储于本地 Vault（点击右侧「安全查看」解密）" : pubKey,
-                FontSize = 11,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                Foreground = (Brush)FindResource("TextMutedBrush"),
+                Text = kind == "ssh_private_key" ? "SSH 密钥" : "登录密码",
+                FontSize = 10.5,
+                FontWeight = FontWeights.Medium
+            };
+            kindText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "LatencyPillFgBrush");
+            kindPill.Child = kindText;
+            topLine.Children.Add(kindPill);
+
+            left.Children.Add(topLine);
+
+            bool hasPubKey = !string.IsNullOrWhiteSpace(pubKey);
+            var subBlock = new System.Windows.Controls.TextBlock
+            {
+                Text = hasPubKey ? pubKey : "已加密存储于本地 Vault（点击右侧「安全查看」解密）",
+                FontSize = 11.5,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 3, 12, 0)
-            });
+                Margin = new Thickness(0, 4, 14, 0),
+                ToolTip = hasPubKey ? pubKey : null
+            };
+            if (hasPubKey)
+            {
+                subBlock.FontFamily = (FontFamily)FindResource("MonoFont");
+                subBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            }
+            else
+            {
+                subBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
+            }
+            left.Children.Add(subBlock);
 
             dp.Children.Add(left);
-            SecretsPanel.Children.Add(dp);
+            row.Child = dp;
+            SecretsPanel.Children.Add(row);
         }
     }
 

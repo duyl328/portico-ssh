@@ -4,23 +4,25 @@ using System.Net.Sockets;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using Microsoft.Win32;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
+using WpfUi = Wpf.Ui.Controls;
 
 namespace Portico.Windows.Dialogs;
 
-public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
+public partial class HostFormDialog : WpfUi.FluentWindow
 {
     private sealed class EndpointRow
     {
         public string? Id { get; init; }
-        public required TextBox LabelBox { get; init; }
-        public required TextBox AddressBox { get; init; }
-        public required TextBox PortBox { get; init; }
-        public required Button LockButton { get; init; }
+        public required WpfUi.TextBox LabelBox { get; init; }
+        public required WpfUi.TextBox AddressBox { get; init; }
+        public required WpfUi.TextBox PortBox { get; init; }
+        public required WpfUi.Button LockButton { get; init; }
         public required Grid Container { get; init; }
         public bool Locked { get; set; }
     }
@@ -145,15 +147,83 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var lblBox = new TextBox { Style = (Style)FindResource("ModernTextBox"), Text = label, ToolTip = "标签（如 LAN / Tailscale / 公网）" };
-        var addrBox = new TextBox { Style = (Style)FindResource("ModernTextBox"), Text = address, FontFamily = (System.Windows.Media.FontFamily)FindResource("MonoFont"), ToolTip = "IP、域名或粘贴 ssh user@host -p 2222" };
-        var portBox = new TextBox { Style = (Style)FindResource("ModernTextBox"), Text = port.ToString(), FontFamily = (System.Windows.Media.FontFamily)FindResource("MonoFont"), ToolTip = "SSH 端口" };
+        var lblBox = new WpfUi.TextBox
+        {
+            Text = label,
+            PlaceholderText = "标签",
+            Padding = new Thickness(8, 5, 8, 5),
+            FontSize = 12,
+            ToolTip = "标签（如 LAN / Tailscale / 公网）"
+        };
+        var addrBox = new WpfUi.TextBox
+        {
+            Text = address,
+            PlaceholderText = "IP 或域名",
+            Padding = new Thickness(8, 5, 8, 5),
+            FontSize = 12,
+            ToolTip = "IP、域名或粘贴 ssh user@host -p 2222"
+        };
+        Typography.SetNumeralAlignment(addrBox, FontNumeralAlignment.Tabular);
+        var portBox = new WpfUi.TextBox
+        {
+            Text = port.ToString(),
+            PlaceholderText = "22",
+            Padding = new Thickness(8, 5, 8, 5),
+            FontSize = 12,
+            ToolTip = "SSH 端口"
+        };
+        Typography.SetNumeralAlignment(portBox, FontNumeralAlignment.Tabular);
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal };
-        var btnUp = new Button { Content = "↑", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(0, 0, 4, 0), ToolTip = "提高优先级" };
-        var btnDown = new Button { Content = "↓", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(0, 0, 4, 0), ToolTip = "降低优先级" };
-        var btnLock = new Button { Content = locked ? "已锁" : "自动", Style = (Style)FindResource(locked ? "PrimaryButton" : "SecondaryButton"), Padding = new Thickness(7, 3, 7, 3), FontSize = 11, Margin = new Thickness(0, 0, 4, 0), ToolTip = "锁定优先走此入口" };
-        var btnDel = new Button { Content = "×", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(7, 3, 7, 3), ToolTip = "移除入口" };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var btnUp = new WpfUi.Button
+        {
+            Icon = new WpfUi.SymbolIcon(WpfUi.SymbolRegular.ArrowUp16),
+            Appearance = WpfUi.ControlAppearance.Transparent,
+            BorderThickness = new Thickness(0),
+            Width = 28,
+            Height = 30,
+            Padding = new Thickness(0),
+            Margin = new Thickness(0, 0, 2, 0),
+            ToolTip = "提高优先级"
+        };
+        btnUp.SetResourceReference(Control.ForegroundProperty, "TextSecondaryBrush");
+
+        var btnDown = new WpfUi.Button
+        {
+            Icon = new WpfUi.SymbolIcon(WpfUi.SymbolRegular.ArrowDown16),
+            Appearance = WpfUi.ControlAppearance.Transparent,
+            BorderThickness = new Thickness(0),
+            Width = 28,
+            Height = 30,
+            Padding = new Thickness(0),
+            Margin = new Thickness(0, 0, 2, 0),
+            ToolTip = "降低优先级"
+        };
+        btnDown.SetResourceReference(Control.ForegroundProperty, "TextSecondaryBrush");
+
+        var btnLock = new WpfUi.Button
+        {
+            Content = locked ? "已锁" : "自动",
+            Appearance = locked ? WpfUi.ControlAppearance.Primary : WpfUi.ControlAppearance.Secondary,
+            Padding = new Thickness(8, 4, 8, 4),
+            FontSize = 11.5,
+            Height = 30,
+            Margin = new Thickness(0, 0, 2, 0),
+            ToolTip = "锁定优先走此入口"
+        };
+
+        var btnDel = new WpfUi.Button
+        {
+            Icon = new WpfUi.SymbolIcon(WpfUi.SymbolRegular.Dismiss16),
+            Appearance = WpfUi.ControlAppearance.Transparent,
+            BorderThickness = new Thickness(0),
+            Width = 28,
+            Height = 30,
+            Padding = new Thickness(0),
+            ToolTip = "移除入口"
+        };
+        btnDel.SetResourceReference(Control.ForegroundProperty, "TextSecondaryBrush");
+
         actions.Children.Add(btnUp);
         actions.Children.Add(btnDown);
         actions.Children.Add(btnLock);
@@ -180,11 +250,11 @@ public partial class HostFormDialog : Wpf.Ui.Controls.FluentWindow
             {
                 r.Locked = false;
                 r.LockButton.Content = "自动";
-                r.LockButton.Style = (Style)FindResource("SecondaryButton");
+                r.LockButton.Appearance = WpfUi.ControlAppearance.Secondary;
             }
             row.Locked = next;
             row.LockButton.Content = next ? "已锁" : "自动";
-            row.LockButton.Style = (Style)FindResource(next ? "PrimaryButton" : "SecondaryButton");
+            row.LockButton.Appearance = next ? WpfUi.ControlAppearance.Primary : WpfUi.ControlAppearance.Secondary;
         };
         btnDel.Click += (_, _) =>
         {

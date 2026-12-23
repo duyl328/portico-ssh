@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Portico.Windows.Dialogs;
@@ -37,12 +38,17 @@ public static class OffscreenRenderer
             ("09-fullscreen-term-dark.png", AppThemeMode.Dark, "status", "h-5090", "overview", false, true, false, "grid", null),
             ("10-fingerprint-conflict-dark.png", AppThemeMode.Dark, "status", "h-router", "overview", false, false, false, "grid", null),
             ("11-containers-dark.png", AppThemeMode.Dark, "containers", null, "overview", false, false, false, "grid", fx.DockerInspect),
+            ("11b-containers-light.png", AppThemeMode.Light, "containers", null, "overview", false, false, false, "grid", fx.DockerInspect),
             ("12-commands-light.png", AppThemeMode.Light, "snippets", null, "overview", false, false, false, "grid", null),
+            ("12b-commands-dark.png", AppThemeMode.Dark, "snippets", null, "overview", false, false, false, "grid", null),
             ("13-ai-center-dark.png", AppThemeMode.Dark, "ai", null, "overview", false, false, false, "grid", null),
+            ("13b-ai-center-light.png", AppThemeMode.Light, "ai", null, "overview", false, false, false, "grid", null),
             ("14-tunnels-light.png", AppThemeMode.Light, "status", "h-5090", "tunnels", false, false, false, "grid", null),
             ("15-settings-dark.png", AppThemeMode.Dark, "settings", null, "overview", false, false, false, "grid", null),
+            ("15b-settings-light.png", AppThemeMode.Light, "settings", null, "overview", false, false, false, "grid", null),
             ("16-auth-guidance-light.png", AppThemeMode.Light, "status", "h-auth", "overview", false, false, false, "grid", null),
-            ("17-host-files-light.png", AppThemeMode.Light, "status", "h-5090", "files", false, false, false, "grid", null)
+            ("17-host-files-light.png", AppThemeMode.Light, "status", "h-5090", "files", false, false, false, "grid", null),
+            ("08b-vault-dark.png", AppThemeMode.Dark, "vault", null, "overview", false, false, false, "grid", null)
         };
 
         foreach (var (fileName, theme, section, hostId, detailTab, dockedTerm, fullTerm, emptyHosts, layout, dockerInspect) in scenarios)
@@ -82,20 +88,24 @@ public static class OffscreenRenderer
                 fx.Tunnels,
                 fx.Ports);
 
+            var bgBrush = (Brush)app.FindResource("SolidBackgroundFillColorBaseBrush");
+            var fgBrush = (Brush)app.FindResource("TextFillColorPrimaryBrush");
+
             var root = (FrameworkElement)win.Content;
             win.Content = null;
+
             var hostBorder = new Border
             {
                 Width = 1280,
                 Height = 800,
-                Background = (Brush)app.FindResource("WindowBgBrush"),
+                Background = bgBrush,
                 Child = root
             };
-            TextElement.SetForeground(hostBorder, (Brush)app.FindResource("TextPrimaryBrush"));
+            TextElement.SetForeground(hostBorder, fgBrush);
             hostBorder.Measure(new Size(1280, 800));
             hostBorder.Arrange(new Rect(0, 0, 1280, 800));
             hostBorder.UpdateLayout();
-            ThemeManager.SyncTitleBarsInTree(hostBorder, theme, (Brush)app.FindResource("TextPrimaryBrush"));
+            ThemeManager.SyncTitleBarsInTree(hostBorder, theme, fgBrush);
             hostBorder.UpdateLayout();
 
             var rtb = new RenderTargetBitmap(1280, 800, 96, 96, PixelFormats.Pbgra32);
@@ -145,9 +155,9 @@ public static class OffscreenRenderer
             Width = width,
             Height = resolvedHeight,
             CornerRadius = new CornerRadius(8),
-            BorderBrush = (Brush)app.FindResource("BorderStrongBrush"),
+            BorderBrush = (Brush)app.FindResource("CardOutlineHoverBrush"),
             BorderThickness = new Thickness(1),
-            Background = (Brush)app.FindResource("WindowBgBrush"),
+            Background = (Brush)app.FindResource("AppSurfaceBgBrush"),
             ClipToBounds = true,
             Child = root
         };
@@ -172,7 +182,7 @@ public static class OffscreenRenderer
         {
             Width = 760,
             Height = 460,
-            Background = (Brush)app.FindResource("WindowBgBrush")
+            Background = (Brush)app.FindResource("AppSurfaceBgBrush")
         };
         TextElement.SetForeground(canvas, (Brush)app.FindResource("TextPrimaryBrush"));
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(24) };
@@ -196,8 +206,8 @@ public static class OffscreenRenderer
         {
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(4),
-            Background = (Brush)app.FindResource("SurfaceBgBrush"),
-            BorderBrush = (Brush)app.FindResource("BorderStrongBrush"),
+            Background = (Brush)app.FindResource("CardSurfaceBgBrush"),
+            BorderBrush = (Brush)app.FindResource("CardOutlineHoverBrush"),
             BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, 0, 24, 0),

@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -49,7 +50,8 @@ public partial class SettingsView : UserControl
             : ok
                 ? $"已注册全局快捷键（{_prefs.GlobalHotkeyPreset}），可在任意应用前一键呼出"
                 : $"快捷键 {_prefs.GlobalHotkeyPreset} 被其它程序占用，请切换其它组合";
-        TxtHotkeyStatus.Foreground = (Brush)FindResource(ok || !_prefs.GlobalHotkeyEnabled ? "TextMutedBrush" : "DangerBrush");
+        TxtHotkeyStatus.SetResourceReference(TextBlock.ForegroundProperty,
+            ok || !_prefs.GlobalHotkeyEnabled ? "TextSecondaryBrush" : "BadgeDangerFgBrush");
     }
 
     public void LoadQaFixture(UiPreferences prefs, List<TelemetryLogEntryModel> sampleLogs)
@@ -136,6 +138,7 @@ public partial class SettingsView : UserControl
                 Padding = new Thickness(9, 4, 9, 4),
                 FontSize = 11.5
             };
+            Typography.SetNumeralAlignment(rb, FontNumeralAlignment.Tabular);
             rb.Checked += (_, _) =>
             {
                 if (_suppress) return;
@@ -154,28 +157,51 @@ public partial class SettingsView : UserControl
             bool selected = string.Equals(_prefs.TerminalTheme, pal.Id, StringComparison.OrdinalIgnoreCase);
             var card = new Border
             {
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(10, 7, 10, 7),
                 Margin = new Thickness(0, 0, 8, 8),
                 Cursor = Cursors.Hand,
-                Background = (Brush)FindResource(selected ? "SurfaceSelectedBrush" : "SurfaceAltBgBrush"),
-                BorderBrush = (Brush)FindResource(selected ? "TextPrimaryBrush" : "BorderSubtleBrush"),
                 BorderThickness = new Thickness(selected ? 1.5 : 1)
             };
+            card.SetResourceReference(Border.BackgroundProperty, selected ? "NavSelectedBgBrush" : "CanvasSurfaceBgBrush");
+            card.SetResourceReference(Border.BorderBrushProperty, selected ? "NavAccentBarBrush" : "CardOutlineBrush");
+            if (!selected)
+            {
+                card.MouseEnter += (_, _) =>
+                {
+                    card.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
+                    card.SetResourceReference(Border.BorderBrushProperty, "CardOutlineHoverBrush");
+                };
+                card.MouseLeave += (_, _) =>
+                {
+                    card.SetResourceReference(Border.BackgroundProperty, "CanvasSurfaceBgBrush");
+                    card.SetResourceReference(Border.BorderBrushProperty, "CardOutlineBrush");
+                };
+            }
+
             var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             sp.Children.Add(new Border
             {
-                Width = 18, Height = 18, CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 0, 8, 0),
+                Width = 18,
+                Height = 18,
+                CornerRadius = new CornerRadius(4),
+                Margin = new Thickness(0, 0, 8, 0),
                 Background = new SolidColorBrush(pal.Background),
                 BorderBrush = new SolidColorBrush(pal.Accent),
                 BorderThickness = new Thickness(1.5),
                 Child = new Ellipse { Width = 6, Height = 6, Fill = new SolidColorBrush(pal.Accent) }
             });
-            sp.Children.Add(new TextBlock
+
+            var titleBlock = new TextBlock
             {
-                Text = pal.Title, FontSize = 12, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = (Brush)FindResource("TextPrimaryBrush"), VerticalAlignment = VerticalAlignment.Center
-            });
+                Text = pal.Title,
+                FontSize = 12,
+                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            titleBlock.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            sp.Children.Add(titleBlock);
+
             card.Child = sp;
             card.MouseLeftButtonDown += (_, _) =>
             {
@@ -261,13 +287,16 @@ public partial class SettingsView : UserControl
             : _logs;
         if (items.Count == 0)
         {
-            LogsPanel.Children.Add(new TextBlock
+            var empty = new TextBlock
             {
                 Text = onlyErr ? "今日暂无告警或错误记录。" : "暂无运行日志。",
-                FontSize = 12, Foreground = (Brush)FindResource("TextMutedBrush")
-            });
+                FontSize = 12
+            };
+            empty.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
+            LogsPanel.Children.Add(empty);
             return;
         }
+
         foreach (var l in items.Take(20))
         {
             var dp = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
@@ -275,30 +304,44 @@ public partial class SettingsView : UserControl
             {
                 var d = new TextBlock
                 {
-                    Text = $"{l.DurationMs}ms", FontFamily = (FontFamily)FindResource("MonoFont"), FontSize = 10,
-                    Foreground = (Brush)FindResource("TextMutedBrush")
+                    Text = $"{l.DurationMs}ms",
+                    FontSize = 10.5,
+                    Margin = new Thickness(8, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center
                 };
+                Typography.SetNumeralAlignment(d, FontNumeralAlignment.Tabular);
+                d.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
                 DockPanel.SetDock(d, Dock.Right);
                 dp.Children.Add(d);
             }
-            string lvlKey = l.Level.Equals("error", StringComparison.OrdinalIgnoreCase) ? "DangerBrush"
-                : l.Level.Equals("warn", StringComparison.OrdinalIgnoreCase) ? "WarningBrush" : "TextMutedBrush";
+
+            string lvlKey = l.Level.Equals("error", StringComparison.OrdinalIgnoreCase) ? "BadgeDangerFgBrush"
+                : l.Level.Equals("warn", StringComparison.OrdinalIgnoreCase) ? "BadgeWarnFgBrush" : "TextTertiaryBrush";
             var lvl = new TextBlock
             {
-                Text = l.Level.ToUpperInvariant(), Width = 44, FontFamily = (FontFamily)FindResource("MonoFont"),
-                FontSize = 10, FontWeight = FontWeights.Bold, Foreground = (Brush)FindResource(lvlKey)
+                Text = l.Level.ToUpperInvariant(),
+                Width = 44,
+                FontFamily = (FontFamily)FindResource("MonoFont"),
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
             };
+            lvl.SetResourceReference(TextBlock.ForegroundProperty, lvlKey);
             DockPanel.SetDock(lvl, Dock.Left);
             dp.Children.Add(lvl);
 
             string hostPart = string.IsNullOrWhiteSpace(l.Host) ? "" : $" @{l.Host}";
             string detailPart = string.IsNullOrWhiteSpace(l.Detail) ? "" : $" — {l.Detail}";
-            dp.Children.Add(new TextBlock
+            var msg = new TextBlock
             {
                 Text = $"{l.Category}.{l.Event}{hostPart}{detailPart}",
-                FontFamily = (FontFamily)FindResource("MonoFont"), FontSize = 10.5,
-                Foreground = (Brush)FindResource("TextSecondaryBrush"), TextTrimming = TextTrimming.CharacterEllipsis
-            });
+                FontFamily = (FontFamily)FindResource("MonoFont"),
+                FontSize = 10.5,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            msg.SetResourceReference(TextBlock.ForegroundProperty, "TextBodyBrush");
+            dp.Children.Add(msg);
             LogsPanel.Children.Add(dp);
         }
     }

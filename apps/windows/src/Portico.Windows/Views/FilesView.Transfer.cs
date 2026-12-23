@@ -13,7 +13,7 @@ namespace Portico.Windows.Views;
 
 public partial class FilesView
 {
-    private void AttachEntryDragAndDrop(Border target, RemoteFileEntry entry, bool selected, Brush baseBg)
+    private void AttachEntryDragAndDrop(Border target, RemoteFileEntry entry, bool selected)
     {
         target.MouseMove += (_, e) =>
         {
@@ -38,7 +38,7 @@ public partial class FilesView
             if (e.Data.GetDataPresent(RemoteEntryDragFormat) || e.Data.GetDataPresent(DataFormats.FileDrop))
             {
                 DropOverlayBorder.Visibility = Visibility.Collapsed;
-                target.Background = (Brush)FindResource("AccentSoftBrush");
+                target.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
                 e.Effects = e.Data.GetDataPresent(RemoteEntryDragFormat) ? DragDropEffects.Move : DragDropEffects.Copy;
                 e.Handled = true;
             }
@@ -52,10 +52,10 @@ public partial class FilesView
                 e.Handled = true;
             }
         };
-        target.DragLeave += (_, _) => target.Background = selected ? (Brush)FindResource("NavActiveBrush") : baseBg;
+        target.DragLeave += (_, _) => RestoreEntryBackground(target, selected);
         target.Drop += async (_, e) =>
         {
-            target.Background = selected ? (Brush)FindResource("NavActiveBrush") : baseBg;
+            RestoreEntryBackground(target, selected);
             DropOverlayBorder.Visibility = Visibility.Collapsed;
             if (e.Data.GetDataPresent(RemoteEntryDragFormat) && e.Data.GetData(RemoteEntryDragFormat) is string srcPath)
             {
@@ -68,6 +68,14 @@ public partial class FilesView
                 await UploadPathsAsync(files, entry.Path);
             }
         };
+    }
+
+    private static void RestoreEntryBackground(Border target, bool selected)
+    {
+        if (selected)
+            target.SetResourceReference(Border.BackgroundProperty, "NavSelectedBgBrush");
+        else
+            target.Background = Brushes.Transparent;
     }
 
     private async Task MoveRemoteEntryAsync(string srcPath, string targetDir)

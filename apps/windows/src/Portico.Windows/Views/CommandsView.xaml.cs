@@ -1,10 +1,13 @@
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
+using Wpf.Ui.Controls;
 
 namespace Portico.Windows.Views;
 
@@ -94,65 +97,93 @@ public partial class CommandsView : UserControl
         TabCommands.Content = $"原子指令 ({cmds.Count})";
         if (cmds.Count == 0)
         {
-            CommandsPanel.Children.Add(new TextBlock
-            {
-                Text = "尚未保存原子指令。点击右上角「+ 新建指令」添加人与 AI 共享的可复用运维模板。",
-                Foreground = (Brush)FindResource("TextMutedBrush"),
-                FontSize = 12,
-                TextWrapping = TextWrapping.Wrap
-            });
+            CommandsPanel.Children.Add(BuildEmptyCard("尚未保存原子指令。点击右上角「新建指令」添加人与 AI 共享的可复用运维模板。"));
             return;
         }
 
         foreach (var cmd in cmds)
         {
-            var row = new Border
-            {
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(12, 10, 12, 10),
-                Margin = new Thickness(0, 0, 0, 8),
-                Background = (Brush)FindResource("SurfaceAltBgBrush")
-            };
+            var card = CreateItemCard();
             var dock = new DockPanel();
+
             var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var btnRun = new Button { Content = "执行", Style = (Style)FindResource("PrimaryButton"), Padding = new Thickness(10, 3.5, 10, 3.5), FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
+            var btnRun = new Wpf.Ui.Controls.Button
+            {
+                Content = "执行",
+                Appearance = ControlAppearance.Primary,
+                Padding = new Thickness(11, 4, 11, 4),
+                FontSize = 11.5,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
             btnRun.Click += async (_, _) => await RunAtomicAsync(cmd);
-            var btnEdit = new Button { Content = "编辑", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(8, 3.5, 8, 3.5), FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
+
+            var btnEdit = new Wpf.Ui.Controls.Button
+            {
+                Content = "编辑",
+                Appearance = ControlAppearance.Secondary,
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 11.5,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
             btnEdit.Click += async (_, _) => await EditCommandAsync(cmd);
-            var btnDel = new Button { Content = "删除", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(8, 3.5, 8, 3.5), FontSize = 11 };
+
+            var btnDel = new Wpf.Ui.Controls.Button
+            {
+                Content = "删除",
+                Appearance = ControlAppearance.Danger,
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 11.5
+            };
             btnDel.Click += async (_, _) => await RemoveCommandAsync(cmd);
+
             btns.Children.Add(btnRun);
             btns.Children.Add(btnEdit);
             btns.Children.Add(btnDel);
             DockPanel.SetDock(btns, Dock.Right);
             dock.Children.Add(btns);
 
-            var sp = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 14, 0) };
             var top = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            top.Children.Add(new TextBlock
+            var title = new System.Windows.Controls.TextBlock
             {
-                Text = cmd.Name, FontWeight = FontWeights.SemiBold, FontSize = 13,
-                Foreground = (Brush)FindResource("TextPrimaryBrush")
-            });
+                Text = cmd.Name,
+                FontFamily = (FontFamily)FindResource("DisplayFont"),
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            title.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            top.Children.Add(title);
             top.Children.Add(BuildRiskPill(cmd.RiskLevel));
             sp.Children.Add(top);
-            sp.Children.Add(new TextBlock
+
+            var cmdBlock = new System.Windows.Controls.TextBlock
             {
-                Text = cmd.CommandTemplate, FontFamily = (FontFamily)FindResource("MonoFont"),
-                FontSize = 11.5, Foreground = (Brush)FindResource("TextSecondaryBrush"),
-                TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 4, 0, 2)
-            });
+                Text = cmd.CommandTemplate,
+                FontFamily = (FontFamily)FindResource("MonoFont"),
+                FontSize = 11.5,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 5, 0, 2),
+                ToolTip = cmd.CommandTemplate
+            };
+            cmdBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextBodyBrush");
+            sp.Children.Add(cmdBlock);
+
             if (!string.IsNullOrWhiteSpace(cmd.Description))
             {
-                sp.Children.Add(new TextBlock
+                var descBlock = new System.Windows.Controls.TextBlock
                 {
-                    Text = cmd.Description, FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush"),
+                    Text = cmd.Description,
+                    FontSize = 12,
                     TextTrimming = TextTrimming.CharacterEllipsis
-                });
+                };
+                descBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
+                sp.Children.Add(descBlock);
             }
+
             dock.Children.Add(sp);
-            row.Child = dock;
-            CommandsPanel.Children.Add(row);
+            card.Content = dock;
+            CommandsPanel.Children.Add(card);
         }
     }
 
@@ -162,60 +193,115 @@ public partial class CommandsView : UserControl
         TabPlaybooks.Content = $"组合流程 ({playbooks.Count})";
         if (playbooks.Count == 0)
         {
-            PlaybooksPanel.Children.Add(new TextBlock
-            {
-                Text = "尚未配置组合流程（Playbook）。可将多条原子指令串成标准诊断或发布步骤。",
-                Foreground = (Brush)FindResource("TextMutedBrush"), FontSize = 12, TextWrapping = TextWrapping.Wrap
-            });
+            PlaybooksPanel.Children.Add(BuildEmptyCard("尚未配置组合流程（Playbook）。可将多条原子指令串成标准诊断或发布步骤。"));
             return;
         }
+
         foreach (var pb in playbooks)
         {
-            var row = new Border
-            {
-                CornerRadius = new CornerRadius(9), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 0, 0, 8),
-                Background = (Brush)FindResource("SurfaceAltBgBrush")
-            };
+            var card = CreateItemCard();
             var dock = new DockPanel();
+
             var pbBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var btnRunPb = new Button { Content = "执行", Style = (Style)FindResource("PrimaryButton"), Padding = new Thickness(9, 3, 9, 3), FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
+            var btnRunPb = new Wpf.Ui.Controls.Button
+            {
+                Content = "执行",
+                Appearance = ControlAppearance.Primary,
+                Padding = new Thickness(11, 4, 11, 4),
+                FontSize = 11.5,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
             btnRunPb.Click += async (_, _) => await RunPlaybookAsync(pb);
-            var btnEditPb = new Button { Content = "编辑", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(8, 3, 8, 3), FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
+
+            var btnEditPb = new Wpf.Ui.Controls.Button
+            {
+                Content = "编辑",
+                Appearance = ControlAppearance.Secondary,
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 11.5,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
             btnEditPb.Click += async (_, _) => await EditPlaybookAsync(pb);
-            var btnDel = new Button { Content = "删除", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(8, 3, 8, 3), FontSize = 11 };
+
+            var btnDel = new Wpf.Ui.Controls.Button
+            {
+                Content = "删除",
+                Appearance = ControlAppearance.Danger,
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 11.5
+            };
             btnDel.Click += async (_, _) => await RemovePlaybookAsync(pb);
+
             pbBtns.Children.Add(btnRunPb);
             pbBtns.Children.Add(btnEditPb);
             pbBtns.Children.Add(btnDel);
             DockPanel.SetDock(pbBtns, Dock.Right);
             dock.Children.Add(pbBtns);
 
-            var sp = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
-            sp.Children.Add(new TextBlock
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 14, 0) };
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var title = new System.Windows.Controls.TextBlock
             {
-                Text = $"{pb.Name}（{pb.Steps.Count} 步）",
-                FontWeight = FontWeights.SemiBold, FontSize = 13,
-                Foreground = (Brush)FindResource("TextPrimaryBrush")
-            });
+                Text = pb.Name,
+                FontFamily = (FontFamily)FindResource("DisplayFont"),
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            title.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            titleRow.Children.Add(title);
+
+            var stepCountPill = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(6, 2, 6, 2),
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            stepCountPill.SetResourceReference(Border.BackgroundProperty, "LatencyPillBgBrush");
+            var stepCountText = new System.Windows.Controls.TextBlock
+            {
+                Text = $"{pb.Steps.Count} 步",
+                FontSize = 11,
+                FontWeight = FontWeights.Medium
+            };
+            Typography.SetNumeralAlignment(stepCountText, FontNumeralAlignment.Tabular);
+            stepCountText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "LatencyPillFgBrush");
+            stepCountPill.Child = stepCountText;
+            titleRow.Children.Add(stepCountPill);
+            sp.Children.Add(titleRow);
+
             if (!string.IsNullOrWhiteSpace(pb.Description))
-                sp.Children.Add(new TextBlock { Text = pb.Description, FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush"), Margin = new Thickness(0, 2, 0, 0) });
+            {
+                var desc = new System.Windows.Controls.TextBlock
+                {
+                    Text = pb.Description,
+                    FontSize = 12,
+                    Margin = new Thickness(0, 4, 0, 0)
+                };
+                desc.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
+                sp.Children.Add(desc);
+            }
+
             if (pb.Steps.Count > 0)
             {
                 string stepSummary = string.Join(" → ", pb.Steps.Select(s =>
                     _commands.FirstOrDefault(c => c.Id == s.CommandId)?.Name ?? s.CommandId));
-                sp.Children.Add(new TextBlock
+                var stepsBlock = new System.Windows.Controls.TextBlock
                 {
                     Text = stepSummary,
-                    FontFamily = (FontFamily)FindResource("MonoFont"),
-                    FontSize = 11,
-                    Foreground = (Brush)FindResource("TextSecondaryBrush"),
+                    FontSize = 11.5,
                     Margin = new Thickness(0, 4, 0, 0),
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    ToolTip = stepSummary
+                };
+                stepsBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
+                sp.Children.Add(stepsBlock);
             }
+
             dock.Children.Add(sp);
-            row.Child = dock;
-            PlaybooksPanel.Children.Add(row);
+            card.Content = dock;
+            PlaybooksPanel.Children.Add(card);
         }
     }
 
@@ -225,58 +311,156 @@ public partial class CommandsView : UserControl
         TabPolicies.Content = $"安全策略 ({rules.Count})";
         if (rules.Count == 0)
         {
-            PoliciesPanel.Children.Add(new TextBlock
-            {
-                Text = "暂无自定义策略规则（内置 L1/L2/L3 风险分析器已启用）。可在上方快捷栏添加需强制拦截或放行的命令模式。",
-                Foreground = (Brush)FindResource("TextMutedBrush"), FontSize = 12, TextWrapping = TextWrapping.Wrap
-            });
+            PoliciesPanel.Children.Add(BuildEmptyCard("暂无自定义策略规则（内置 L1/L2/L3 风险分析器已启用）。可在上方快捷栏添加需强制拦截或放行的命令模式。"));
             return;
         }
+
         foreach (var r in rules)
         {
-            var row = new Border
-            {
-                CornerRadius = new CornerRadius(9), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 0, 0, 8),
-                Background = (Brush)FindResource("SurfaceAltBgBrush")
-            };
+            var card = CreateItemCard();
             var dock = new DockPanel();
-            var btnDel = new Button { Content = "删除", Style = (Style)FindResource("DangerButton"), Padding = new Thickness(8, 3, 8, 3), FontSize = 11 };
+
+            var btnDel = new Wpf.Ui.Controls.Button
+            {
+                Content = "删除",
+                Appearance = ControlAppearance.Danger,
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
             btnDel.Click += async (_, _) => await RemovePolicyAsync(r);
             DockPanel.SetDock(btnDel, Dock.Right);
             dock.Children.Add(btnDel);
 
-            var sp = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 14, 0) };
             var top = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            top.Children.Add(new TextBlock
+            var patternBlock = new System.Windows.Controls.TextBlock
             {
                 Text = r.Pattern,
-                FontFamily = (FontFamily)FindResource("MonoFont"), FontSize = 12, FontWeight = FontWeights.SemiBold,
-                Foreground = (Brush)FindResource("TextPrimaryBrush")
-            });
+                FontFamily = (FontFamily)FindResource("MonoFont"),
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            patternBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            top.Children.Add(patternBlock);
             top.Children.Add(BuildRiskPill(r.RiskLevel));
             sp.Children.Add(top);
+
             if (!string.IsNullOrWhiteSpace(r.Reason))
-                sp.Children.Add(new TextBlock { Text = r.Reason, FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush"), Margin = new Thickness(0, 3, 0, 0) });
+            {
+                var reasonBlock = new System.Windows.Controls.TextBlock
+                {
+                    Text = r.Reason,
+                    FontSize = 12,
+                    Margin = new Thickness(0, 4, 0, 0)
+                };
+                reasonBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
+                sp.Children.Add(reasonBlock);
+            }
+
             dock.Children.Add(sp);
-            row.Child = dock;
-            PoliciesPanel.Children.Add(row);
+            card.Content = dock;
+            PoliciesPanel.Children.Add(card);
         }
     }
 
-    private Border BuildRiskPill(string riskLevel)
+    private static Card CreateItemCard()
     {
-        string riskBg = riskLevel.Contains("high", StringComparison.OrdinalIgnoreCase) ? "DangerSoftBrush"
-            : riskLevel.Contains("read", StringComparison.OrdinalIgnoreCase) ? "SuccessSoftBrush" : "WarningSoftBrush";
-        string riskFg = riskLevel.Contains("high", StringComparison.OrdinalIgnoreCase) ? "DangerBrush"
-            : riskLevel.Contains("read", StringComparison.OrdinalIgnoreCase) ? "SuccessBrush" : "WarningBrush";
-        string text = riskLevel.Contains("high", StringComparison.OrdinalIgnoreCase) ? "L3 高危"
-            : riskLevel.Contains("read", StringComparison.OrdinalIgnoreCase) ? "L1 只读" : "L2 受控";
-        return new Border
+        var card = new Card
         {
-            CornerRadius = new CornerRadius(9), Padding = new Thickness(6, 1, 6, 1), Margin = new Thickness(8, 0, 0, 0),
-            Background = (Brush)FindResource(riskBg),
-            Child = new TextBlock { Text = text, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource(riskFg) }
+            Padding = new Thickness(16, 12, 16, 12),
+            Margin = new Thickness(0, 0, 0, 8),
+            BorderThickness = new Thickness(1),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            UseLayoutRounding = true,
+            SnapsToDevicePixels = true
         };
+        card.SetResourceReference(Control.BackgroundProperty, "CardSurfaceBgBrush");
+        card.SetResourceReference(Control.BorderBrushProperty, "CardOutlineBrush");
+        card.MouseEnter += (_, _) => card.SetResourceReference(Control.BorderBrushProperty, "CardOutlineHoverBrush");
+        card.MouseLeave += (_, _) => card.SetResourceReference(Control.BorderBrushProperty, "CardOutlineBrush");
+        return card;
+    }
+
+    private static Card BuildEmptyCard(string message)
+    {
+        var card = new Card
+        {
+            Padding = new Thickness(20, 24, 20, 24),
+            BorderThickness = new Thickness(1),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch
+        };
+        card.SetResourceReference(Control.BackgroundProperty, "CardSurfaceBgBrush");
+        card.SetResourceReference(Control.BorderBrushProperty, "CardOutlineBrush");
+
+        var tb = new System.Windows.Controls.TextBlock
+        {
+            Text = message,
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        tb.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
+        card.Content = tb;
+        return card;
+    }
+
+    private static Border BuildRiskPill(string riskLevel)
+    {
+        bool isHigh = riskLevel.Contains("high", StringComparison.OrdinalIgnoreCase);
+        bool isRead = riskLevel.Contains("read", StringComparison.OrdinalIgnoreCase);
+
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 2, 6, 2),
+            Margin = new Thickness(8, 0, 0, 0),
+            BorderThickness = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        if (isRead)
+        {
+            pill.SetResourceReference(Border.BackgroundProperty, "LatencyPillBgBrush");
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var dot = new Ellipse
+            {
+                Width = 5,
+                Height = 5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 4.5, 0)
+            };
+            dot.SetResourceReference(Shape.FillProperty, "StatusOnlineBrush");
+            row.Children.Add(dot);
+
+            var lbl = new System.Windows.Controls.TextBlock
+            {
+                Text = "L1 只读",
+                FontSize = 10.5,
+                FontWeight = FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            lbl.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "LatencyPillFgBrush");
+            row.Children.Add(lbl);
+            pill.Child = row;
+            return pill;
+        }
+
+        pill.SetResourceReference(Border.BackgroundProperty, isHigh ? "BadgeDangerBgBrush" : "BadgeWarnBgBrush");
+        var text = new System.Windows.Controls.TextBlock
+        {
+            Text = isHigh ? "L3 高危" : "L2 受控",
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        text.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, isHigh ? "BadgeDangerFgBrush" : "BadgeWarnFgBrush");
+        pill.Child = text;
+        return pill;
     }
 
     private void UpdateTabUi()
@@ -296,9 +480,9 @@ public partial class CommandsView : UserControl
 
         BtnPrimaryAction.Content = _activeTab switch
         {
-            "playbooks" => "+ 新建流程",
-            "policies" => "+ 弹窗新建",
-            _ => "+ 新建指令"
+            "playbooks" => "新建流程",
+            "policies" => "弹窗新建",
+            _ => "新建指令"
         };
     }
 

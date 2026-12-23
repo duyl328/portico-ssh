@@ -3,11 +3,11 @@ using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
 using Microsoft.Win32;
-using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
+using ControlAppearance = Wpf.Ui.Controls.ControlAppearance;
+using SymbolRegular = Wpf.Ui.Controls.SymbolRegular;
 
 namespace Portico.Windows.Views;
 
@@ -302,8 +302,7 @@ public partial class FilesView : UserControl
     private void OnRecursiveToggleClick(object sender, RoutedEventArgs e)
     {
         _recursiveSearch = !_recursiveSearch;
-        BtnRecursiveToggle.Background = (Brush)FindResource(_recursiveSearch ? "PrimaryBtnBgBrush" : "SurfaceAltBgBrush");
-        BtnRecursiveToggle.Foreground = (Brush)FindResource(_recursiveSearch ? "PrimaryButtonFgBrush" : "TextSecondaryBrush");
+        BtnRecursiveToggle.Appearance = _recursiveSearch ? ControlAppearance.Primary : ControlAppearance.Transparent;
         SearchHint.Text = _recursiveSearch ? "递归查找文件…" : "筛选当前目录…";
         if (!_recursiveSearch) RenderEntries();
     }
@@ -326,7 +325,7 @@ public partial class FilesView : UserControl
     private void OnToggleHiddenClick(object sender, RoutedEventArgs e)
     {
         _showHidden = !_showHidden;
-        IconHiddenState.Kind = _showHidden ? "Eye" : "EyeOff";
+        IconHiddenState.Symbol = _showHidden ? SymbolRegular.Eye20 : SymbolRegular.EyeOff20;
         RenderEntries();
     }
 

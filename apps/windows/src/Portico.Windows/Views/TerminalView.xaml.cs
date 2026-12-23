@@ -11,6 +11,8 @@ using Microsoft.Web.WebView2.Wpf;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
+using SymbolIcon = Wpf.Ui.Controls.SymbolIcon;
+using SymbolRegular = Wpf.Ui.Controls.SymbolRegular;
 
 namespace Portico.Windows.Views;
 
@@ -57,7 +59,7 @@ public partial class TerminalView : UserControl
     public TerminalView()
     {
         InitializeComponent();
-        OutputBox.Text = "点击「+ 新标签」启动原生 ConPTY + xterm.js 交互式终端（完整支持 vim / htop / tmux / ANSI 色彩）。\r\n";
+        OutputBox.Text = "点击「新标签」启动原生 ConPTY + xterm.js 交互式终端（完整支持 vim / htop / tmux / ANSI 色彩）。\r\n";
         RenderTabs();
         SizeChanged += (_, _) =>
         {
@@ -434,28 +436,37 @@ public partial class TerminalView : UserControl
             return;
         }
 
+        var activeBg = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255));
+        var hoverBg = new SolidColorBrush(Color.FromArgb(16, 255, 255, 255));
+
         foreach (var tab in _tabs)
         {
             bool active = tab.Id == _activeTabId;
             var pill = new Border
             {
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(9, 3.5, 6, 3.5),
-                Margin = new Thickness(0, 0, 5, 0),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(9, 4, 5, 4),
+                Margin = new Thickness(0, 0, 4, 0),
                 Cursor = Cursors.Hand,
-                Background = active
-                    ? new SolidColorBrush(Color.FromArgb(36, 255, 255, 255))
-                    : new SolidColorBrush(Color.FromArgb(14, 255, 255, 255))
+                Background = active ? activeBg : Brushes.Transparent
             };
+            pill.MouseEnter += (_, _) => { if (!active) pill.Background = hoverBg; };
+            pill.MouseLeave += (_, _) => { if (!active) pill.Background = Brushes.Transparent; };
+
             var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            sp.Children.Add(new Ellipse
+            var dot = new Ellipse
             {
-                Width = 6,
-                Height = 6,
-                Fill = new SolidColorBrush(tab.Pty is { IsRunning: false } ? Color.FromRgb(148, 163, 184) : Color.FromRgb(52, 211, 153)),
+                Width = 5.5,
+                Height = 5.5,
                 Margin = new Thickness(0, 0, 6, 0),
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            if (tab.Pty is { IsRunning: false })
+                dot.Fill = new SolidColorBrush(Color.FromRgb(148, 163, 184));
+            else
+                dot.SetResourceReference(Shape.FillProperty, "StatusOnlineBrush");
+            sp.Children.Add(dot);
+
             sp.Children.Add(new TextBlock
             {
                 Text = tab.Title,
@@ -464,22 +475,32 @@ public partial class TerminalView : UserControl
                 Foreground = new SolidColorBrush(active ? Color.FromRgb(241, 245, 249) : Color.FromRgb(148, 163, 184)),
                 VerticalAlignment = VerticalAlignment.Center
             });
-            var closeLbl = new TextBlock
+
+            var closeBtn = new Border
             {
-                Text = "×",
-                Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
-                FontSize = 13,
-                Margin = new Thickness(7, 0, 2, 0),
-                VerticalAlignment = VerticalAlignment.Center,
+                Width = 18,
+                Height = 18,
+                CornerRadius = new CornerRadius(4),
+                Margin = new Thickness(6, 0, 0, 0),
+                Background = Brushes.Transparent,
                 Cursor = Cursors.Hand,
-                ToolTip = "关闭会话"
+                ToolTip = "关闭会话",
+                Child = new SymbolIcon(SymbolRegular.Dismiss12)
+                {
+                    FontSize = 10,
+                    Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
             };
-            closeLbl.MouseLeftButtonDown += (_, ev) =>
+            closeBtn.MouseEnter += (_, _) => closeBtn.Background = hoverBg;
+            closeBtn.MouseLeave += (_, _) => closeBtn.Background = Brushes.Transparent;
+            closeBtn.MouseLeftButtonDown += (_, ev) =>
             {
                 ev.Handled = true;
                 CloseTab(tab.Id);
             };
-            sp.Children.Add(closeLbl);
+            sp.Children.Add(closeBtn);
             pill.Child = sp;
             pill.MouseLeftButtonDown += (_, _) =>
             {
@@ -526,7 +547,7 @@ public partial class TerminalView : UserControl
         }
         else
         {
-            OutputBox.Text = "点击「+ 新标签」启动原生 ConPTY + xterm.js 交互式终端（完整支持 vim / htop / tmux / ANSI 色彩）。\r\n";
+            OutputBox.Text = "点击「新标签」启动原生 ConPTY + xterm.js 交互式终端（完整支持 vim / htop / tmux / ANSI 色彩）。\r\n";
         }
     }
 

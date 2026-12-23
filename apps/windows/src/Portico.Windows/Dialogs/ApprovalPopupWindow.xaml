@@ -4,10 +4,11 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  Title="AI 命令安全审批" Width="460" SizeToContent="Height"
                  WindowStartupLocation="Manual" Topmost="True" ShowActivated="False" ShowInTaskbar="False" ResizeMode="NoResize"
-                 ExtendsContentIntoTitleBar="True" WindowBackdropType="Mica" WindowCornerPreference="Round"
+                 ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
+                 Background="{DynamicResource CanvasSurfaceBgBrush}"
                  Foreground="{DynamicResource TextPrimaryBrush}"
                  UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled">
-    <Grid>
+    <Grid Background="{DynamicResource CanvasSurfaceBgBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -20,13 +21,14 @@
                      ShowMinimize="False" ShowMaximize="False" ShowClose="True"
                      CloseWindowByDoubleClickOnIcon="False">
             <ui:TitleBar.Icon>
-                <ui:SymbolIcon Symbol="ShieldError20" Foreground="{DynamicResource WarningBrush}" FontSize="16"/>
+                <ui:SymbolIcon Symbol="ShieldError20" Foreground="{DynamicResource ActionAmberBrush}" FontSize="16"/>
             </ui:TitleBar.Icon>
             <ui:TitleBar.TrailingContent>
-                <Border CornerRadius="4" Padding="7,2" Background="{DynamicResource DangerSoftBrush}"
+                <Border CornerRadius="4" Padding="7,2" Background="{DynamicResource BadgeDangerBgBrush}"
                         VerticalAlignment="Center" Margin="0,0,4,0">
                     <TextBlock x:Name="TxtRisk" Text="L3 高危" FontSize="11" FontWeight="SemiBold"
-                               Foreground="{DynamicResource DangerBrush}"/>
+                               Foreground="{DynamicResource BadgeDangerFgBrush}"
+                               Typography.NumeralAlignment="Tabular"/>
                 </Border>
             </ui:TitleBar.TrailingContent>
         </ui:TitleBar>
@@ -38,7 +40,7 @@
 
             <Border CornerRadius="6" Padding="12,10" Margin="0,0,0,10"
                     Background="{DynamicResource TerminalBgBrush}"
-                    BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+                    BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1">
                 <TextBox x:Name="CommandBox" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0"
                          Background="Transparent" Foreground="{DynamicResource TerminalFgBrush}"
                          FontFamily="{StaticResource MonoFont}" FontSize="12" MaxHeight="110"
@@ -51,9 +53,9 @@
             <TextBlock x:Name="TxtReason" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
         </StackPanel>
 
-        <!-- Fluent Footer -->
-        <Border Grid.Row="2" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
-                Background="{DynamicResource SurfaceAltBgBrush}" Padding="18,12">
+        <!-- Clean Fluent 2 Footer -->
+        <Border Grid.Row="2" BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,1,0,0"
+                Background="{DynamicResource AppSurfaceBgBrush}" Padding="18,12">
             <DockPanel>
                 <ui:Button DockPanel.Dock="Left" Content="拒绝" Appearance="Danger" Foreground="White" Click="OnRejectClick"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">

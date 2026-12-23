@@ -1,14 +1,14 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
-using System.Windows.Media;
-using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Themes;
+using WpfUi = Wpf.Ui.Controls;
 
 namespace Portico.Windows.Dialogs;
 
-public partial class QuickJumpDialog : Wpf.Ui.Controls.FluentWindow
+public partial class QuickJumpDialog : WpfUi.FluentWindow
 {
     private readonly List<HostItem> _hosts;
     private List<HostItem> _filtered = new();
@@ -24,7 +24,6 @@ public partial class QuickJumpDialog : Wpf.Ui.Controls.FluentWindow
         Loaded += (_, _) =>
         {
             ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
-            RenderResults();
             QueryBox.Focus();
         };
     }
@@ -50,42 +49,52 @@ public partial class QuickJumpDialog : Wpf.Ui.Controls.FluentWindow
         foreach (var h in _filtered)
         {
             var dp = new DockPanel();
+            var grpText = new TextBlock
+            {
+                Text = DisplayFormatters.HostDisplayGroup(h),
+                FontSize = 11
+            };
+            grpText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+
             var grpBadge = new Border
             {
                 CornerRadius = new CornerRadius(5),
                 Padding = new Thickness(7, 2, 7, 2),
-                Background = (Brush)FindResource("SurfaceAltBgBrush"),
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Text = DisplayFormatters.HostDisplayGroup(h),
-                    FontSize = 11,
-                    Foreground = (Brush)FindResource("TextSecondaryBrush")
-                }
+                Child = grpText
             };
+            grpBadge.SetResourceReference(Border.BackgroundProperty, "SegmentedTrackBgBrush");
             DockPanel.SetDock(grpBadge, Dock.Right);
             dp.Children.Add(grpBadge);
 
-            var icon = CrispIcon.Create("Server", 14, (Brush)FindResource("TextSecondaryBrush"));
-            icon.Margin = new Thickness(0, 0, 10, 0);
+            var icon = new WpfUi.SymbolIcon(WpfUi.SymbolRegular.Server20)
+            {
+                FontSize = 15,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
+            };
+            icon.SetResourceReference(Control.ForegroundProperty, "TextSecondaryBrush");
             DockPanel.SetDock(icon, Dock.Left);
             dp.Children.Add(icon);
 
             var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            sp.Children.Add(new TextBlock
+            var nameText = new TextBlock
             {
                 Text = h.Name,
                 FontWeight = FontWeights.SemiBold,
-                FontSize = 13,
-                Foreground = (Brush)FindResource("TextPrimaryBrush")
-            });
-            sp.Children.Add(new TextBlock
+                FontSize = 13
+            };
+            nameText.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            sp.Children.Add(nameText);
+
+            var subText = new TextBlock
             {
                 Text = $"{h.Username}@{DisplayFormatters.PrimaryEndpointLabel(h)}",
-                FontSize = 11.5,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                Foreground = (Brush)FindResource("TextMutedBrush")
-            });
+                FontSize = 11.5
+            };
+            Typography.SetNumeralAlignment(subText, FontNumeralAlignment.Tabular);
+            subText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            sp.Children.Add(subText);
             dp.Children.Add(sp);
 
             ResultsList.Items.Add(new ListBoxItem { Content = dp, Tag = h });

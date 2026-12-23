@@ -4,10 +4,11 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  Title="跨主机文件直传" Width="500" SizeToContent="Height"
                  WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-                 ExtendsContentIntoTitleBar="True" WindowBackdropType="Mica" WindowCornerPreference="Round"
+                 ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
+                 Background="{DynamicResource CanvasSurfaceBgBrush}"
                  Foreground="{DynamicResource TextPrimaryBrush}"
                  UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled">
-    <Grid>
+    <Grid Background="{DynamicResource CanvasSurfaceBgBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -20,7 +21,7 @@
                      ShowMinimize="False" ShowMaximize="False" ShowClose="True"
                      CloseWindowByDoubleClickOnIcon="False">
             <ui:TitleBar.Icon>
-                <ui:SymbolIcon Symbol="ArrowUpload20" Foreground="{DynamicResource AccentBrush}" FontSize="15"/>
+                <ui:SymbolIcon Symbol="ArrowUpload20" Foreground="{DynamicResource NavAccentBarBrush}" FontSize="15"/>
             </ui:TitleBar.Icon>
         </ui:TitleBar>
 
@@ -29,20 +30,21 @@
                        FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
 
             <TextBlock Text="源文件路径" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-            <ui:TextBox x:Name="SourceBox" IsReadOnly="True" FontFamily="{StaticResource MonoFont}" Margin="0,0,0,12"/>
+            <ui:TextBox x:Name="SourceBox" IsReadOnly="True" Typography.NumeralAlignment="Tabular" Margin="0,0,0,12"/>
 
             <TextBlock Text="目标主机" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-            <ComboBox x:Name="TargetHostCombo" Height="34" Padding="10,4" Margin="0,0,0,12" FontSize="12.5"/>
+            <ComboBox x:Name="TargetHostCombo" Height="34" Padding="10,4" Margin="0,0,0,12" FontSize="12.5"
+                      Typography.NumeralAlignment="Tabular"/>
 
             <TextBlock Text="目标远程目录" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-            <ui:TextBox x:Name="TargetDirBox" FontFamily="{StaticResource MonoFont}" Text="." Margin="0,0,0,12"/>
+            <ui:TextBox x:Name="TargetDirBox" Typography.NumeralAlignment="Tabular" Text="." Margin="0,0,0,12"/>
 
             <CheckBox x:Name="ChkDirect" Content="优先尝试服务器直连传输（不可达时自动回退本地流式转发）"
                       IsChecked="True" FontSize="12"/>
         </StackPanel>
 
-        <Border Grid.Row="2" Background="{DynamicResource SurfaceAltBgBrush}"
-                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
+        <Border Grid.Row="2" Background="{DynamicResource AppSurfaceBgBrush}"
+                BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,1,0,0"
                 Padding="20,11">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <ui:Button Content="取消" Appearance="Secondary" Margin="0,0,8,0" IsCancel="True"/>

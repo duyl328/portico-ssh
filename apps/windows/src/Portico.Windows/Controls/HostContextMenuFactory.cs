@@ -31,10 +31,10 @@ public static class HostContextMenuFactory
     public static ContextMenu Build(FrameworkElement resourceScope, HostItem host, HostMenuCallbacks cb)
     {
         var menu = new ContextMenu();
+        menu.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
         Brush textPrimary = resourceScope.TryFindResource("TextPrimaryBrush") as Brush ?? Brushes.Black;
         Brush iconBrush = resourceScope.TryFindResource("TextSecondaryBrush") as Brush ?? Brushes.Gray;
-        Brush dangerBrush = resourceScope.TryFindResource("DangerBrush") as Brush ?? Brushes.Crimson;
-        menu.Foreground = textPrimary;
+        Brush dangerBrush = resourceScope.TryFindResource("BadgeDangerFgBrush") as Brush ?? Brushes.Crimson;
 
         if (cb.OpenTerminal is not null)
             menu.Items.Add(MakeItem("打开内嵌终端", "Terminal", iconBrush, () => cb.OpenTerminal(host), textBrush: textPrimary));

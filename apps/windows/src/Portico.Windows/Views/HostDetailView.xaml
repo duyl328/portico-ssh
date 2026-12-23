@@ -3,70 +3,77 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              xmlns:controls="clr-namespace:Portico.Windows.Controls"
-             Background="{DynamicResource WorkspaceBgBrush}">
+             Background="Transparent">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel x:Name="RootPanel" MaxWidth="960" Margin="24,18,24,28">
+        <StackPanel x:Name="RootPanel" MaxWidth="960" Margin="20,16,20,28">
             <!-- Smart Fingerprint Conflict Card -->
-            <Border x:Name="FingerprintCard" Visibility="Collapsed" CornerRadius="12" Padding="15,13" Margin="0,0,0,14"
-                    Background="{DynamicResource WarningSoftBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1">
+            <ui:Card x:Name="FingerprintCard" Visibility="Collapsed" Padding="16,14" Margin="0,0,0,14"
+                     Background="{DynamicResource BadgeWarnBgBrush}" BorderBrush="{DynamicResource ActionAmberBrush}" BorderThickness="1"
+                     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                 <StackPanel>
                     <DockPanel Margin="0,0,0,6">
-                        <Button x:Name="BtnSwitchSibling" DockPanel.Dock="Right" Content="切换到已有设备"
-                                Style="{StaticResource PrimaryButton}" Visibility="Collapsed" Click="OnSwitchSiblingClick"/>
-                        <TextBlock x:Name="TxtFpTitle" Text="检测到主机 SSH 指纹变更 / 同 IP 不同设备"
-                                   FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" VerticalAlignment="Center"/>
+                        <ui:Button x:Name="BtnSwitchSibling" DockPanel.Dock="Right" Content="切换到已有设备"
+                                   Appearance="Primary" Padding="12,5" FontSize="12" Visibility="Collapsed" Click="OnSwitchSiblingClick"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:SymbolIcon Symbol="Warning20" FontSize="16" Foreground="{DynamicResource BadgeWarnFgBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtFpTitle" Text="检测到主机 SSH 指纹变更 / 同 IP 不同设备"
+                                       FontFamily="{StaticResource DisplayFont}" FontSize="13.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource BadgeWarnFgBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
                     </DockPanel>
-                    <TextBlock x:Name="TxtFpHint" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,6"
+                    <TextBlock x:Name="TxtFpHint" FontSize="12" Foreground="{DynamicResource TextBodyBrush}" TextWrapping="Wrap" Margin="0,0,0,6"
                                Text="该内网 IP 可能对应另一台设备（如家庭与公司同网段），可另存为独立设备隔离管理，或在系统重装后信任新指纹。"/>
-                    <TextBlock x:Name="TxtFpValues" FontSize="11" FontFamily="{StaticResource MonoFont}"
-                               Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                    <TextBlock x:Name="TxtFpValues" FontSize="11.5" FontFamily="{StaticResource MonoFont}"
+                               Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
                     <StackPanel x:Name="FpActionBar" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBox x:Name="FpNewNameBox" Style="{StaticResource ModernTextBox}" Width="210" Height="32" Padding="9,4"
-                                 VerticalContentAlignment="Center" Margin="0,0,8,0"/>
-                        <Button Content="另存为独立设备" Style="{StaticResource PrimaryButton}" Height="32" Padding="12,4"
-                                Margin="0,0,8,0" Click="OnCloneFingerprintClick"/>
-                        <Button Content="信任新指纹并重连" Style="{StaticResource SecondaryButton}" Height="32" Padding="12,4"
-                                Click="OnTrustFingerprintClick"/>
+                        <ui:TextBox x:Name="FpNewNameBox" Width="216" Height="32" Padding="10,4" ClearButtonEnabled="False"
+                                    VerticalContentAlignment="Center" Margin="0,0,8,0"/>
+                        <ui:Button Content="另存为独立设备" Appearance="Primary" Height="32" Padding="12,4" FontSize="12"
+                                   Margin="0,0,8,0" Click="OnCloneFingerprintClick"/>
+                        <ui:Button Content="信任新指纹并重连" Appearance="Secondary" Height="32" Padding="12,4" FontSize="12"
+                                   Click="OnTrustFingerprintClick"/>
                     </StackPanel>
                 </StackPanel>
-            </Border>
+            </ui:Card>
 
-            <!-- Inline Auth Guidance Card (matches macOS AuthGuidanceCard) -->
-            <Border x:Name="AuthGuidanceCard" Visibility="Collapsed" CornerRadius="12" Padding="15,13" Margin="0,0,0,14"
-                    Background="{DynamicResource SurfaceBgBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1">
+            <!-- Inline Auth Guidance Card -->
+            <ui:Card x:Name="AuthGuidanceCard" Visibility="Collapsed" Padding="16,14" Margin="0,0,0,14"
+                     Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource ActionAmberBrush}" BorderThickness="1"
+                     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                 <StackPanel>
-                    <DockPanel Margin="0,0,0,10">
+                    <DockPanel Margin="0,0,0,12">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="BtnGuidanceRetry" Content="重试" Style="{StaticResource SecondaryButton}"
-                                    Padding="9,3.5" FontSize="11.5" Margin="0,0,6,0" Click="OnGuidanceRetryClick"/>
-                            <Button Content="更多方式" Style="{StaticResource SecondaryButton}"
-                                    Padding="9,3.5" FontSize="11.5" Click="OnAuthClick"/>
+                            <ui:Button x:Name="BtnGuidanceRetry" Content="重试" Appearance="Secondary"
+                                       Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="OnGuidanceRetryClick"/>
+                            <ui:Button Content="更多方式" Appearance="Secondary"
+                                       Padding="10,4" FontSize="11.5" Click="OnAuthClick"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Border Width="28" Height="28" CornerRadius="8" Background="{DynamicResource WarningSoftBrush}" Margin="0,0,10,0">
-                                <controls:CrispIcon x:Name="IconGuidance" Kind="Key" IconSize="14" Foreground="{DynamicResource WarningBrush}"/>
+                            <Border Width="30" Height="30" CornerRadius="8" Background="{DynamicResource BadgeWarnBgBrush}" Margin="0,0,10,0">
+                                <ui:SymbolIcon x:Name="IconGuidance" Symbol="Key20" FontSize="15" Foreground="{DynamicResource BadgeWarnFgBrush}"/>
                             </Border>
                             <StackPanel VerticalAlignment="Center">
-                                <TextBlock x:Name="TxtGuidanceTitle" Text="需要验证身份" FontSize="13" FontWeight="SemiBold"
+                                <TextBlock x:Name="TxtGuidanceTitle" Text="需要验证身份"
+                                           FontFamily="{StaticResource DisplayFont}" FontSize="13.5" FontWeight="SemiBold"
                                            Foreground="{DynamicResource TextPrimaryBrush}"/>
                                 <TextBlock x:Name="TxtGuidanceSummary" Text="本地密钥未匹配，请选择登录方式" FontSize="11.5"
-                                           Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,1,0,0"/>
+                                           Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                             </StackPanel>
                         </StackPanel>
                     </DockPanel>
 
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                        <Button x:Name="BtnGuidanceUnlockVault" Visibility="Collapsed" Content="解锁密钥库并自动连接"
-                                Style="{StaticResource PrimaryButton}" Height="32" Margin="0,0,8,0"
-                                Click="OnGuidanceUnlockVaultClick"/>
-                        <Button x:Name="BtnGuidanceOnePassword" Visibility="Collapsed" Style="{StaticResource PrimaryButton}"
-                                Height="32" Padding="13,4" Margin="0,0,8,0" Click="OnGuidanceOnePasswordClick">
+                        <ui:Button x:Name="BtnGuidanceUnlockVault" Visibility="Collapsed" Content="解锁密钥库并自动连接"
+                                   Appearance="Primary" Icon="{ui:SymbolIcon LockOpen20}" Height="32" Padding="12,4" FontSize="12" Margin="0,0,8,0"
+                                   Click="OnGuidanceUnlockVaultClick"/>
+                        <ui:Button x:Name="BtnGuidanceOnePassword" Visibility="Collapsed" Appearance="Primary"
+                                   Height="32" Padding="13,4" FontSize="12" Margin="0,0,8,0" Click="OnGuidanceOnePasswordClick">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse x:Name="DotGuidanceOpMatched" Width="6.5" Height="6.5" Fill="{DynamicResource SuccessBrush}"
+                                <Ellipse x:Name="DotGuidanceOpMatched" Width="6" Height="6" Fill="{DynamicResource StatusOnlineBrush}"
                                          Margin="0,0,6,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 <TextBlock x:Name="TxtGuidanceOnePassword" Text="使用 1Password 授权连接" VerticalAlignment="Center"/>
                             </StackPanel>
-                        </Button>
+                        </ui:Button>
                     </StackPanel>
 
                     <DockPanel Margin="0,0,0,6">
@@ -81,125 +88,142 @@
                     </DockPanel>
                     <TextBlock x:Name="TxtGuidanceWhitespaceWarn" Visibility="Collapsed"
                                Text="注意：密码首尾包含空格，请确认复制粘贴是否多余。"
-                               FontSize="11.5" Foreground="{DynamicResource WarningBrush}" Margin="0,0,0,6"/>
+                               FontSize="11.5" Foreground="{DynamicResource BadgeWarnFgBrush}" Margin="0,0,0,6"/>
 
                     <CheckBox x:Name="ChkGuidanceEnrollKey" IsChecked="True" VerticalContentAlignment="Center">
                         <TextBlock Text="连通后自动配置免密密钥（生成专属 Ed25519 写入远端 authorized_keys）"
                                    FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
                     </CheckBox>
                     <TextBlock x:Name="TxtGuidanceInlineError" Visibility="Collapsed" FontSize="11.5"
-                               Foreground="{DynamicResource DangerBrush}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                               Foreground="{DynamicResource BadgeDangerFgBrush}" TextWrapping="Wrap" Margin="0,6,0,0"/>
                 </StackPanel>
-            </Border>
+            </ui:Card>
 
             <!-- Generic Connection Error Card -->
-            <Border x:Name="ErrorBanner" Visibility="Collapsed" CornerRadius="12" Padding="14,11" Margin="0,0,0,14"
-                    Background="{DynamicResource DangerSoftBrush}" BorderBrush="{DynamicResource DangerBrush}" BorderThickness="1">
+            <ui:Card x:Name="ErrorBanner" Visibility="Collapsed" Padding="14,11" Margin="0,0,0,14"
+                     Background="{DynamicResource BadgeDangerBgBrush}" BorderBrush="{DynamicResource BadgeDangerFgBrush}" BorderThickness="1"
+                     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                 <DockPanel>
-                    <Button DockPanel.Dock="Right" Content="打开认证助手" Style="{StaticResource SecondaryButton}"
-                            Margin="10,0,0,0" Click="OnAuthClick"/>
-                    <TextBlock x:Name="TxtError" Text="" Foreground="{DynamicResource DangerBrush}"
+                    <ui:Button DockPanel.Dock="Right" Content="打开认证助手" Appearance="Secondary"
+                               Padding="10,4" FontSize="11.5" Margin="10,0,0,0" Click="OnAuthClick"/>
+                    <TextBlock x:Name="TxtError" Text="" Foreground="{DynamicResource BadgeDangerFgBrush}"
                                TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12"/>
                 </DockPanel>
-            </Border>
+            </ui:Card>
 
-            <!-- Collapsible Click-to-Copy Server Specs Card (matches macOS HostSystemSpecsCard) -->
-            <Border x:Name="SpecsCard" Style="{StaticResource CardBorder}" Padding="0" Margin="0,0,0,16">
+            <!-- Collapsible Click-to-Copy Server Specs Card -->
+            <ui:Card x:Name="SpecsCard" Padding="0" Margin="0,0,0,16"
+                     Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
+                     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                 <StackPanel>
-                    <Border Padding="15,11" Background="Transparent" Cursor="Hand" MouseLeftButtonDown="OnToggleSpecsClick">
+                    <Border Padding="16,12" Background="Transparent" Cursor="Hand" MouseLeftButtonDown="OnToggleSpecsClick">
                         <DockPanel>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock x:Name="TxtSpecUptime" Text="" FontSize="11" FontFamily="{StaticResource MonoFont}"
-                                           Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="TxtSpecUptime" Text="" FontSize="11.5" Typography.NumeralAlignment="Tabular"
+                                           Foreground="{DynamicResource TextTertiaryBrush}" Margin="0,0,12,0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="TxtSpecToggleLabel" Text="展开" FontSize="11.5"
                                            Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                             </StackPanel>
 
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <controls:CrispIcon x:Name="IconSpecChevron" Kind="ChevronRight" IconSize="12"
-                                                    Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                                <TextBlock Text="服务器配置" FontSize="12.5" FontWeight="SemiBold"
+                                <ui:SymbolIcon x:Name="IconSpecChevron" Symbol="ChevronRight20" FontSize="13"
+                                               Foreground="{DynamicResource TextTertiaryBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock Text="服务器配置" FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
                                            Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-                                <TextBlock x:Name="TxtSpecSummary" Text="" FontSize="11.5"
-                                           Foreground="{DynamicResource TextMutedBrush}" Margin="10,0,12,0"
+                                <TextBlock x:Name="TxtSpecSummary" Text="" FontSize="12" Typography.NumeralAlignment="Tabular"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="10,0,12,0"
                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                             </StackPanel>
                         </DockPanel>
                     </Border>
 
                     <StackPanel x:Name="SpecsExpandedBody" Visibility="Collapsed">
-                        <Border Height="1" Background="{DynamicResource BorderSubtleBrush}"/>
+                        <Border Height="1" Background="{DynamicResource CardDividerBrush}"/>
                         <StackPanel x:Name="SpecsRowsPanel" Margin="14,8,14,10"/>
                     </StackPanel>
                 </StackPanel>
-            </Border>
+            </ui:Card>
 
-            <!-- Horizontal Ring-Left / Details-Right 3 Telemetry Cards (matches macOS HostTelemetrySection) -->
+            <!-- Live Telemetry Section -->
             <DockPanel Margin="0,0,0,8">
                 <StackPanel x:Name="TelemetryNetStrip" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
-                    <controls:CrispIcon Kind="ArrowDown" IconSize="11" Foreground="{DynamicResource SuccessBrush}" StrokeThickness="2.1" Margin="0,0,3,0"/>
-                    <TextBlock x:Name="TxtNetRxSpeed" Text="—" FontSize="12" FontWeight="Medium" FontFamily="{StaticResource MonoFont}"
+                    <TextBlock Text="↓" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource StatusOnlineBrush}" Margin="0,0,3,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtNetRxSpeed" Text="—" FontSize="12" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
                                Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                    <controls:CrispIcon Kind="ArrowUp" IconSize="11" Foreground="{DynamicResource GpuAccentBrush}" StrokeThickness="2.1" Margin="0,0,3,0"/>
-                    <TextBlock x:Name="TxtNetTxSpeed" Text="—" FontSize="12" FontWeight="Medium" FontFamily="{StaticResource MonoFont}"
+                    <TextBlock Text="↑" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource GpuAccentBrush}" Margin="0,0,3,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtNetTxSpeed" Text="—" FontSize="12" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
                                Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="TxtNetTotals" Text="" FontSize="11.5" FontFamily="{StaticResource MonoFont}"
-                               Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtNetTotals" Text="" FontSize="11.5" Typography.NumeralAlignment="Tabular"
+                               Foreground="{DynamicResource TextTertiaryBrush}" VerticalAlignment="Center"/>
                 </StackPanel>
-                <TextBlock Text="实时资源采样" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center"/>
+                <TextBlock Text="实时资源采样" FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
             </DockPanel>
+
             <UniformGrid Columns="3" Margin="0,0,0,16">
                 <!-- Card 1: CPU / GPU -->
-                <Border Style="{StaticResource CardBorder}" Padding="16,14" Margin="0,0,12,0">
+                <ui:Card Padding="16,14" Margin="0,0,12,0"
+                         Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
+                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <controls:MetricRingControl x:Name="RingCompute" RingSize="54" Margin="0,0,14,0"/>
                         <StackPanel VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtComputeTitle" Text="CPU 负载" FontSize="12" FontWeight="SemiBold"
+                            <TextBlock x:Name="TxtComputeTitle" Text="CPU 负载" FontFamily="{StaticResource DisplayFont}" FontSize="12.5" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,5"/>
                             <StackPanel x:Name="ComputeLegendPanel"/>
                         </StackPanel>
                     </StackPanel>
-                </Border>
+                </ui:Card>
 
                 <!-- Card 2: RAM / VRAM -->
-                <Border Style="{StaticResource CardBorder}" Padding="16,14" Margin="0,0,12,0">
+                <ui:Card Padding="16,14" Margin="0,0,12,0"
+                         Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
+                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <controls:MetricRingControl x:Name="RingMemory" RingSize="54" Margin="0,0,14,0"/>
                         <StackPanel VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtMemoryTitle" Text="内存" FontSize="12" FontWeight="SemiBold"
+                            <TextBlock x:Name="TxtMemoryTitle" Text="内存" FontFamily="{StaticResource DisplayFont}" FontSize="12.5" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,5"/>
                             <StackPanel x:Name="MemoryLegendPanel"/>
                         </StackPanel>
                     </StackPanel>
-                </Border>
+                </ui:Card>
 
                 <!-- Card 3: Total Storage -->
-                <Border Style="{StaticResource CardBorder}" Padding="16,14">
+                <ui:Card Padding="16,14"
+                         Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
+                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <controls:MetricRingControl x:Name="RingStorage" RingSize="54" IsDisk="True" Margin="0,0,14,0"/>
                         <StackPanel VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtStorageTitle" Text="存储空间" FontSize="12" FontWeight="SemiBold"
+                            <TextBlock x:Name="TxtStorageTitle" Text="存储空间" FontFamily="{StaticResource DisplayFont}" FontSize="12.5" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,5"/>
                             <StackPanel x:Name="StorageLegendPanel"/>
                         </StackPanel>
                     </StackPanel>
-                </Border>
+                </ui:Card>
             </UniformGrid>
 
             <!-- Multi-GPU Detailed Cards (shown when >= 2 GPUs detected) -->
             <StackPanel x:Name="MultiGpuSection" Visibility="Collapsed" Margin="0,0,0,16">
-                <TextBlock x:Name="TxtMultiGpuHeader" Text="多卡 GPU 明细" Style="{StaticResource SectionTitle}"/>
-                <Border Style="{StaticResource CardBorder}" Padding="16,12">
+                <TextBlock x:Name="TxtMultiGpuHeader" Text="多卡 GPU 明细" FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,8"/>
+                <ui:Card Padding="16,10"
+                         Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
+                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                     <StackPanel x:Name="MultiGpuPanel"/>
-                </Border>
+                </ui:Card>
             </StackPanel>
 
             <!-- Mounted Storage Volumes -->
             <StackPanel x:Name="DisksSection" Margin="0,0,0,16">
-                <TextBlock x:Name="TxtDisksHeader" Text="磁盘与外置存储" Style="{StaticResource SectionTitle}"/>
-                <Border Style="{StaticResource CardBorder}" Padding="16,14">
+                <TextBlock x:Name="TxtDisksHeader" Text="磁盘与外置存储" FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,8"/>
+                <ui:Card Padding="16,14"
+                         Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
+                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                     <StackPanel x:Name="DisksPanel"/>
-                </Border>
+                </ui:Card>
             </StackPanel>
 
             <!-- Lower Two-Column Details: Profile + Multi-Endpoint Smart Routing -->
@@ -211,75 +235,83 @@
                 </Grid.ColumnDefinitions>
 
                 <!-- Left: Device Profile + Safety Cautions + Workspaces -->
-                <Border Grid.Column="0" Style="{StaticResource CardBorder}" VerticalAlignment="Top">
+                <ui:Card Grid.Column="0" Padding="16,14" VerticalAlignment="Top"
+                         Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
+                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,10">
-                            <Button DockPanel.Dock="Right" Content="+ 工作区" Style="{StaticResource SecondaryButton}"
-                                    Padding="9,3" FontSize="11" Click="OnAddWorkspaceClick"/>
-                            <TextBlock Text="设备画像（人与 AI 共享上下文）" FontSize="12" FontWeight="SemiBold"
+                            <ui:Button DockPanel.Dock="Right" Content="工作区" Icon="{ui:SymbolIcon Add20}" Appearance="Secondary"
+                                       Padding="9,3.5" FontSize="11.5" Click="OnAddWorkspaceClick"/>
+                            <TextBlock Text="设备画像（人与 AI 共享上下文）" FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
                         </DockPanel>
                         <StackPanel x:Name="ProfilePanel"/>
-                        <StackPanel x:Name="WorkspacesPanel" Margin="0,8,0,0"/>
+                        <StackPanel x:Name="WorkspacesPanel" Margin="0,6,0,0"/>
                     </StackPanel>
-                </Border>
+                </ui:Card>
 
                 <!-- Right: Multi-Endpoint Smart Routing -->
-                <Border Grid.Column="2" Style="{StaticResource CardBorder}" VerticalAlignment="Top">
+                <ui:Card Grid.Column="2" Padding="16,14" VerticalAlignment="Top"
+                         Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
+                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,10">
-                            <Button DockPanel.Dock="Right" Content="探测延迟" Style="{StaticResource SecondaryButton}"
-                                    Padding="9,3" FontSize="11" Click="OnProbeEndpointsClick"/>
-                            <TextBlock Text="多入口智能选路" FontSize="12" FontWeight="SemiBold"
+                            <ui:Button DockPanel.Dock="Right" Content="探测延迟" Icon="{ui:SymbolIcon ArrowClockwise20}" Appearance="Secondary"
+                                       Padding="9,3.5" FontSize="11.5" Click="OnProbeEndpointsClick"/>
+                            <TextBlock Text="多入口智能选路" FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
                         </DockPanel>
-                        <TextBlock x:Name="TxtHostFingerprint" Text="" FontSize="11.5" FontFamily="{StaticResource MonoFont}"
-                                   Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,0,8"/>
+                        <TextBlock x:Name="TxtHostFingerprint" Text="" FontSize="11" FontFamily="{StaticResource MonoFont}"
+                                   Foreground="{DynamicResource TextTertiaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,0,8"/>
                         <StackPanel x:Name="EndpointsPanel"/>
                     </StackPanel>
-                </Border>
+                </ui:Card>
             </Grid>
 
             <!-- Host Services & Auto-Start Inspection Card -->
-            <Border x:Name="ServicesCard" Style="{StaticResource CardBorder}" Margin="0,16,0,0">
+            <ui:Card x:Name="ServicesCard" Padding="16,14" Margin="0,16,0,0"
+                     Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
+                     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                 <StackPanel>
                     <DockPanel Margin="0,0,0,10">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                             <CheckBox x:Name="ChkServicesIncludeSystem" Content="含系统服务" FontSize="11.5"
                                       Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"
                                       Margin="0,0,10,0" Checked="OnServicesFilterChanged" Unchecked="OnServicesFilterChanged"/>
-                            <Button x:Name="BtnRefreshServices" Content="检测服务" Style="{StaticResource SecondaryButton}"
-                                    Padding="9,3" FontSize="11" Click="OnRefreshServicesClick"/>
+                            <ui:Button x:Name="BtnRefreshServices" Content="检测服务" Appearance="Secondary"
+                                       Padding="10,3.5" FontSize="11.5" Click="OnRefreshServicesClick"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="主机服务与自启动" FontSize="12" FontWeight="SemiBold"
+                            <TextBlock Text="主机服务与自启动" FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="TxtServicesSummary" Text="" FontSize="11" FontFamily="{StaticResource MonoFont}"
-                                       Foreground="{DynamicResource TextMutedBrush}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtServicesSummary" Text="" FontSize="11.5" Typography.NumeralAlignment="Tabular"
+                                       Foreground="{DynamicResource TextTertiaryBrush}" Margin="10,0,0,0" VerticalAlignment="Center"/>
                         </StackPanel>
                     </DockPanel>
 
                     <DockPanel Margin="0,0,0,10">
-                        <TextBox x:Name="ServicesSearchBox" DockPanel.Dock="Right" Style="{StaticResource ModernTextBox}"
-                                 Width="160" Height="28" Padding="8,3" FontSize="11.5" VerticalContentAlignment="Center"
-                                 TextChanged="OnServicesSearchChanged"/>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <RadioButton x:Name="SvcTabActive" GroupName="HostSvcFilter" Content="运行与启动" IsChecked="True"
-                                         Style="{StaticResource SegmentedButton}" Margin="0,0,4,0" Checked="OnServicesFilterChanged"/>
-                            <RadioButton x:Name="SvcTabAutostart" GroupName="HostSvcFilter" Content="自启动列表"
-                                         Style="{StaticResource SegmentedButton}" Margin="0,0,4,0" Checked="OnServicesFilterChanged"/>
-                            <RadioButton x:Name="SvcTabStarting" GroupName="HostSvcFilter" Content="启动中 / 异常"
-                                         Style="{StaticResource SegmentedButton}" Margin="0,0,4,0" Checked="OnServicesFilterChanged"/>
-                            <RadioButton x:Name="SvcTabAll" GroupName="HostSvcFilter" Content="全部服务"
-                                         Style="{StaticResource SegmentedButton}" Checked="OnServicesFilterChanged"/>
-                        </StackPanel>
+                        <ui:TextBox x:Name="ServicesSearchBox" DockPanel.Dock="Right" Width="180" Height="30" Padding="9,3" FontSize="11.5"
+                                    PlaceholderText="筛选服务名称…" ClearButtonEnabled="False" VerticalContentAlignment="Center"
+                                    TextChanged="OnServicesSearchChanged"/>
+                        <Border HorizontalAlignment="Left" Style="{StaticResource SegmentedPillBorder}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <RadioButton x:Name="SvcTabActive" GroupName="HostSvcFilter" Content="运行与启动" IsChecked="True"
+                                             Style="{StaticResource SegmentedButton}" Checked="OnServicesFilterChanged"/>
+                                <RadioButton x:Name="SvcTabAutostart" GroupName="HostSvcFilter" Content="自启动列表"
+                                             Style="{StaticResource SegmentedButton}" Checked="OnServicesFilterChanged"/>
+                                <RadioButton x:Name="SvcTabStarting" GroupName="HostSvcFilter" Content="启动中 / 异常"
+                                             Style="{StaticResource SegmentedButton}" Checked="OnServicesFilterChanged"/>
+                                <RadioButton x:Name="SvcTabAll" GroupName="HostSvcFilter" Content="全部服务"
+                                             Style="{StaticResource SegmentedButton}" Checked="OnServicesFilterChanged"/>
+                            </StackPanel>
+                        </Border>
                     </DockPanel>
 
                     <TextBlock x:Name="TxtServicesAlert" Visibility="Collapsed" FontSize="11.5" FontWeight="Medium"
-                               Foreground="{DynamicResource WarningBrush}" Margin="0,0,0,8" TextWrapping="Wrap"/>
+                               Foreground="{DynamicResource BadgeWarnFgBrush}" Margin="0,0,0,8" TextWrapping="Wrap"/>
                     <StackPanel x:Name="ServicesListPanel"/>
                 </StackPanel>
-            </Border>
+            </ui:Card>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

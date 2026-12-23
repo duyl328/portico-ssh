@@ -1,108 +1,30 @@
 <UserControl x:Class="Portico.Windows.Views.SidebarView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:controls="clr-namespace:Portico.Windows.Controls"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              Background="Transparent">
-    <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-
-        <!-- 4 Calm Primary Navigation Items (matching macOS Sidebar + Norn floating left card) -->
-        <StackPanel Grid.Row="0" Margin="8,10,8,0">
-            <RadioButton x:Name="NavStatus" GroupName="SidebarNav" Style="{StaticResource SidebarNavButton}"
-                         Tag="status" IsChecked="True" Checked="OnNavChecked">
-                <DockPanel>
-                    <controls:CrispIcon DockPanel.Dock="Left" Kind="Grid" IconSize="14.5" Margin="0,0,9,0"/>
-                    <TextBlock Text="主机状态" VerticalAlignment="Center"/>
-                </DockPanel>
-            </RadioButton>
-
-            <RadioButton x:Name="NavContainers" GroupName="SidebarNav" Style="{StaticResource SidebarNavButton}"
-                         Tag="containers" Checked="OnNavChecked">
-                <DockPanel>
-                    <Border x:Name="BadgeContainers" DockPanel.Dock="Right" Visibility="Collapsed"
-                            CornerRadius="9" Padding="6,1" VerticalAlignment="Center"
-                            Background="{DynamicResource SurfaceAltBgBrush}">
-                        <TextBlock x:Name="TxtContainersBadge" Text="0" FontSize="10.5" FontFamily="{StaticResource MonoFont}"
-                                   Foreground="{DynamicResource TextMutedBrush}"/>
-                    </Border>
-                    <controls:CrispIcon DockPanel.Dock="Left" Kind="Box" IconSize="14.5" Margin="0,0,9,0"/>
-                    <TextBlock Text="Docker 容器" VerticalAlignment="Center"/>
-                </DockPanel>
-            </RadioButton>
-
-            <RadioButton x:Name="NavSnippets" GroupName="SidebarNav" Style="{StaticResource SidebarNavButton}"
-                         Tag="snippets" Checked="OnNavChecked">
-                <DockPanel>
-                    <controls:CrispIcon DockPanel.Dock="Left" Kind="Code" IconSize="14.5" Margin="0,0,9,0"/>
-                    <TextBlock Text="指令编排" VerticalAlignment="Center"/>
-                </DockPanel>
-            </RadioButton>
-
-            <RadioButton x:Name="NavAi" GroupName="SidebarNav" Style="{StaticResource SidebarNavButton}"
-                         Tag="ai" Checked="OnNavChecked">
-                <DockPanel>
-                    <Border x:Name="BadgeAiPending" DockPanel.Dock="Right" Visibility="Collapsed"
-                            CornerRadius="9" Padding="6,1" VerticalAlignment="Center"
-                            Background="{DynamicResource WarningSoftBrush}">
-                        <TextBlock x:Name="TxtAiPending" Text="0" FontSize="10.5" FontWeight="SemiBold"
-                                   FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource WarningBrush}"/>
-                    </Border>
-                    <Ellipse x:Name="DotAiOnline" DockPanel.Dock="Right" Width="7" Height="7"
-                             Fill="{DynamicResource SuccessBrush}" VerticalAlignment="Center" Visibility="Visible"/>
-                    <controls:CrispIcon DockPanel.Dock="Left" Kind="Sparkle" IconSize="14.5" Margin="0,0,9,0"/>
-                    <TextBlock Text="AI 接入" VerticalAlignment="Center"/>
-                </DockPanel>
-            </RadioButton>
+    <!-- Embedded directly inside NavigationView.MenuItems (scrollable region ABOVE FooterMenuItems) -->
+    <StackPanel x:Name="RootContent" Margin="4,10,4,4">
+        <StackPanel x:Name="TerminalsSection" Visibility="Collapsed" Margin="0,0,0,12">
+            <TextBlock x:Name="TxtTerminalsHeader" Text="活跃会话"
+                       FontSize="11" FontWeight="Medium"
+                       Foreground="{DynamicResource TextTertiaryBrush}"
+                       Margin="10,0,8,4"/>
+            <StackPanel x:Name="TerminalsPanel"/>
         </StackPanel>
 
-        <!-- Dynamic Middle Scroll Area: Active Terminals + Contextual Quick Device List -->
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="8,12,8,8">
-            <StackPanel>
-                <StackPanel x:Name="TerminalsSection" Visibility="Collapsed" Margin="0,0,0,14">
-                    <TextBlock x:Name="TxtTerminalsHeader" Text="活跃终端（0）" FontSize="11" FontWeight="Medium"
-                               Foreground="{DynamicResource TextMutedBrush}" Margin="10,0,8,5"/>
-                    <StackPanel x:Name="TerminalsPanel"/>
-                </StackPanel>
-
-                <StackPanel x:Name="DevicesSection" Visibility="Collapsed">
-                    <DockPanel Margin="10,0,6,5">
-                        <Button x:Name="BtnBackOverview" DockPanel.Dock="Right" Style="{StaticResource GhostIconButton}"
-                                Width="22" Height="22" ToolTip="返回主机总览" Click="OnBackOverviewClick" Visibility="Collapsed">
-                            <controls:CrispIcon Kind="Grid" IconSize="12"/>
-                        </Button>
-                        <TextBlock x:Name="TxtDevicesHeader" Text="设备列表（0）" FontSize="11" FontWeight="Medium"
-                                   Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
-                    </DockPanel>
-                    <StackPanel x:Name="DevicesPanel"/>
-                </StackPanel>
-            </StackPanel>
-        </ScrollViewer>
-
-        <!-- Bottom Pinned Footer: Vault + Settings (AI deduplicated into primary NavAi above, matching macOS) -->
-        <StackPanel Grid.Row="2" Margin="8,0,8,8">
-            <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="6,0,6,8"/>
-
-            <RadioButton x:Name="NavVault" GroupName="SidebarNav" Style="{StaticResource SidebarNavButton}"
-                         Tag="vault" Checked="OnNavChecked">
-                <DockPanel>
-                    <Ellipse x:Name="DotVaultStatus" DockPanel.Dock="Right" Width="7" Height="7"
-                             Fill="{DynamicResource SuccessBrush}" VerticalAlignment="Center"/>
-                    <controls:CrispIcon DockPanel.Dock="Left" Kind="Lock" IconSize="14.5" Margin="0,0,9,0"/>
-                    <TextBlock Text="密钥库 Vault" FontSize="12.5" VerticalAlignment="Center"/>
-                </DockPanel>
-            </RadioButton>
-
-            <RadioButton x:Name="NavSettings" GroupName="SidebarNav" Style="{StaticResource SidebarNavButton}"
-                         Tag="settings" Checked="OnNavChecked">
-                <DockPanel>
-                    <controls:CrispIcon DockPanel.Dock="Left" Kind="Settings" IconSize="14.5" Margin="0,0,9,0"/>
-                    <TextBlock Text="设置" FontSize="12.5" VerticalAlignment="Center"/>
-                </DockPanel>
-            </RadioButton>
+        <StackPanel x:Name="DevicesSection" Visibility="Collapsed">
+            <DockPanel Margin="10,0,4,4">
+                <ui:Button x:Name="BtnBackOverview" DockPanel.Dock="Right"
+                           Appearance="Transparent" BorderThickness="0" Width="22" Height="22" Padding="0"
+                           Icon="{ui:SymbolIcon Grid20}"
+                           ToolTip="返回主机总览" Click="OnBackOverviewClick" Visibility="Collapsed"/>
+                <TextBlock x:Name="TxtDevicesHeader" Text="设备列表（0）"
+                           FontSize="11" FontWeight="Medium"
+                           Foreground="{DynamicResource TextTertiaryBrush}"
+                           VerticalAlignment="Center"/>
+            </DockPanel>
+            <StackPanel x:Name="DevicesPanel"/>
         </StackPanel>
-    </Grid>
+    </StackPanel>
 </UserControl>
