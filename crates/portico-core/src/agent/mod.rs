@@ -32,17 +32,17 @@ Prefer registered `portico` MCP tools; otherwise run `{portico_bin} <subcmd>` (o
 Treat every Portico host as a **native embedded machine**, not a fragile SSH hop: issue native OS commands (`dotnet`, `powershell`, `cargo`, `docker`, `swift`, `systemctl`, `du`) and read/edit/create files directly. Portico transparently handles auth, routing, UTF-8/shell compat, long scripts, backups, and long builds.
 
 ## Workflow (Minimal Tokens)
-1. **Discover**: `portico_overview` / `pssh ov` (all embedded Windows/Linux/macOS/GPU hosts, disk/CPU/mem/Docker/alerts). Unregistered host -> ask user to add/import `~/.ssh/config`.
-2. **Inspect**: `portico_inspect` / `pssh inspect <host>` (fuzzy match; disk/metrics, `workspaces`, `profile.cautions`, saved recipes).
-3. **Work natively (like local)**:
-   - **Files** (pass `workspace` when set): `portico_repo_status`, `portico_fs_search`, `portico_fs_list`, `portico_fs_read` (`content_hash`), `portico_fs_patch` (single or batch `edits[]` + `expected_hash`), `portico_fs_write` (<=1MiB, `.bak`, parent dirs), `portico_fs_undo`
+1. **Discover**: `portico_overview` / `pssh ov` (hosts, OS, status, metrics, `purpose`). Unregistered -> ask user to add/import `~/.ssh/config`.
+2. **Inspect**: `portico_inspect` / `pssh inspect <host>` (fuzzy match; metrics, dossier, `workspaces`, `cautions`, Top-5 recipes).
+3. **Work natively**:
+   - **Files** (pass `workspace` when set): `portico_repo_status`, `portico_fs_search`, `portico_fs_list`, `portico_fs_read` (`content_hash`), `portico_fs_patch` (`edits[]` + `expected_hash`), `portico_fs_write` (<=1MiB, `.bak`), `portico_fs_undo`
    - **Exec**: `portico_exec` (`workspace`/`cwd`/`env`/`raw`; auto-async `job_id` -> `portico_exec_poll`, paginate via `portico_read_output`)
-   - **Sync & preview**: `portico_sync` (`only_git_changed`, skips build dirs), `portico_cp`, `portico_tunnel_open` (`127.0.0.1` + TTL)
-4. **Ops & Terminal**: `portico_service`, `portico_services`, `portico_run_atomic`, `portico_save_command`, `portico_open_terminal`
+   - **Sync & preview**: `portico_sync` (`only_git_changed`), `portico_cp`, `portico_tunnel_open` (`127.0.0.1` + TTL)
+4. **Ops & Living Dossier**: `portico_service`, `portico_services`, `portico_update_host_dossier`, `portico_run_atomic`, `portico_save_command`, `portico_open_terminal`. Update a host's dossier (`purpose`, `architecture`, `key_services`, `cautions`; <=40 lines, no secrets) when learning durable topology/why, installing services/Docker/models, or hitting hardware redlines.
 5. **Safety & `sudo` Handover**:
-   - Obey `profile.cautions`; pass a brief 3-8 word `task` intent on `exec`/`exec_start`/`fs_patch`/`fs_write` calls (powers activity, approvals & distilled command purpose; omit on polls/reads).
-   - **Keep `sudo`/password tasks in Portico**: never raw `ssh` or `interactive-ssh`/`issh`, skip `sudo -n`. Call `portico_exec` directly — popup offers one-click **"Run in Terminal"** (`approval.handover`, waits and returns exit code).
-   - `pending_approval` -> wait; `handed_over` -> verify read-only (don't re-run); `rejected` -> stop.
+   - Obey `profile.cautions`; pass a 3-8 word `task` on `exec`/`exec_start`/`fs_patch`/`fs_write` (omit on polls/reads).
+   - **Keep `sudo`/password tasks in Portico**: never raw `ssh` or `interactive-ssh`/`issh`, skip `sudo -n`. Call `portico_exec` directly (`approval.handover` runs in terminal & returns exit code).
+   - `pending_approval` -> wait; `handed_over` -> verify read-only; `rejected` -> stop.
 "#
     )
 }

@@ -2,8 +2,9 @@ use std::path::PathBuf;
 
 use chrono::Utc;
 use portico_protocol::{
-    AuthRef, CreateHostInput, Host, HostId, HostProfile, HostSecurityPolicy, HostTier,
-    TransportMode, UpdateHostInput, UpdateHostProfileInput, WorkspaceProfile,
+    AgentHostDossierPatch, AuthRef, CreateHostInput, Host, HostId, HostProfile,
+    HostSecurityPolicy, HostTier, TransportMode, UpdateHostInput, UpdateHostProfileInput,
+    WorkspaceProfile,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -521,21 +522,30 @@ impl HostStore {
 
         if let Some(purpose) = input.purpose {
             host.profile.purpose = non_empty_opt(purpose);
+            sync_human_lock(&mut host.profile.human_locked_fields, "purpose", host.profile.purpose.is_some());
+        }
+        if let Some(architecture) = input.architecture {
+            host.profile.architecture = non_empty_opt(architecture);
+            sync_human_lock(&mut host.profile.human_locked_fields, "architecture", host.profile.architecture.is_some());
         }
         if let Some(hardware) = input.hardware {
             host.profile.hardware = non_empty_opt(hardware);
+            sync_human_lock(&mut host.profile.human_locked_fields, "hardware", host.profile.hardware.is_some());
         }
         if let Some(os_hint) = input.os_hint {
             host.profile.os_hint = non_empty_opt(os_hint);
+            sync_human_lock(&mut host.profile.human_locked_fields, "os_hint", host.profile.os_hint.is_some());
         }
         if let Some(work_dir) = input.work_dir {
             host.profile.work_dir = non_empty_opt(work_dir);
+            sync_human_lock(&mut host.profile.human_locked_fields, "work_dir", host.profile.work_dir.is_some());
         }
         if let Some(key_services) = input.key_services {
             host.profile.key_services = normalize_tags(key_services);
         }
         if let Some(notes) = input.notes {
             host.profile.notes = non_empty_opt(notes);
+            sync_human_lock(&mut host.profile.human_locked_fields, "notes", host.profile.notes.is_some());
         }
         if let Some(cautions) = input.cautions {
             host.profile.cautions = cautions
@@ -547,7 +557,127 @@ impl HostStore {
         if let Some(workspaces) = input.workspaces {
             host.profile.workspaces = workspaces;
         }
+        host.profile.dossier_updated_at = Some(Utc::now());
+        host.profile.dossier_updated_by = Some("human".into());
         host.updated_at = Utc::now();
+        let updated = host.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    /// Merges an AI-submitted living host dossier patch while enforcing secret scrubbing,
+    /// compact size budgets, and strict protection of human-locked fields.
+    pub fn merge_agent_dossier(&mut self, raw_patch: AgentHostDossierPatch) -> CoreResult<Host> {
+        let patch = crate::ai::sanitize_agent_dossier_patch(raw_patch)?;
+        let id = self
+            .find(&patch.host)
+            .map(|h| h.id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{}'", patch.host)))?;
+
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("host '{}'", patch.host)))?;
+
+        let locked = |field: &str, current_is_some: bool| {
+            current_is_some
+                && host
+                    .profile
+                    .human_locked_fields
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(field))
+        };
+
+        if let Some(purpose) = patch.purpose {
+            if !locked("purpose", host.profile.purpose.is_some()) {
+                host.profile.purpose = Some(purpose);
+            }
+        }
+        if let Some(arch) = patch.architecture {
+            if !locked("architecture", host.profile.architecture.is_some()) {
+                host.profile.architecture = Some(arch);
+            }
+        }
+        if let Some(hw) = patch.hardware {
+            if !locked("hardware", host.profile.hardware.is_some()) {
+                host.profile.hardware = Some(hw);
+            }
+        }
+        if let Some(os_hint) = patch.os_hint {
+            if !locked("os_hint", host.profile.os_hint.is_some()) {
+                host.profile.os_hint = Some(os_hint);
+            }
+        }
+        if let Some(work_dir) = patch.work_dir {
+            if !locked("work_dir", host.profile.work_dir.is_some()) {
+                host.profile.work_dir = Some(work_dir);
+            }
+        }
+        if let Some(notes) = patch.notes {
+            if !locked("notes", host.profile.notes.is_some()) {
+                host.profile.notes = Some(notes);
+            }
+        }
+        if let Some(services) = patch.key_services {
+            for svc in services {
+                if !host
+                    .profile
+                    .key_services
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(&svc))
+                    && host.profile.key_services.len() < crate::ai::host_dossier::DOSSIER_MAX_SERVICES
+                {
+                    host.profile.key_services.push(svc);
+                }
+            }
+        }
+        if let Some(cautions) = patch.cautions {
+            for c in cautions {
+                if !host
+                    .profile
+                    .cautions
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&c))
+                    && host.profile.cautions.len() < crate::ai::host_dossier::DOSSIER_MAX_CAUTIONS
+                {
+                    host.profile.cautions.push(c);
+                }
+            }
+        }
+        if let Some(workspaces) = patch.workspaces {
+            for ws in workspaces {
+                if let Some(existing) = host.profile.workspaces.iter_mut().find(|w| {
+                    w.name.eq_ignore_ascii_case(&ws.name) || w.root.eq_ignore_ascii_case(&ws.root)
+                }) {
+                    existing.root = ws.root;
+                    if ws.env_bootstrap.is_some() {
+                        existing.env_bootstrap = ws.env_bootstrap;
+                    }
+                    if ws.build_cmd.is_some() {
+                        existing.build_cmd = ws.build_cmd;
+                    }
+                    if ws.test_cmd.is_some() {
+                        existing.test_cmd = ws.test_cmd;
+                    }
+                } else if host.profile.workspaces.len() < crate::ai::host_dossier::DOSSIER_MAX_WORKSPACES {
+                    host.profile.workspaces.push(ws);
+                }
+            }
+        }
+
+        let now = Utc::now();
+        host.profile.dossier_updated_at = Some(now);
+        host.profile.dossier_updated_by = Some(
+            patch
+                .updated_by
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("agent")
+                .to_string(),
+        );
+        host.updated_at = now;
         let updated = host.clone();
         self.save()?;
         Ok(updated)
@@ -797,6 +927,16 @@ fn sanitize_security_policy(mut policy: HostSecurityPolicy) -> HostSecurityPolic
     policy
 }
 
+fn sync_human_lock(locks: &mut Vec<String>, field: &str, present: bool) {
+    if present {
+        if !locks.iter().any(|f| f.eq_ignore_ascii_case(field)) {
+            locks.push(field.to_string());
+        }
+    } else {
+        locks.retain(|f| !f.eq_ignore_ascii_case(field));
+    }
+}
+
 fn non_empty_opt(val: String) -> Option<String> {
     let trimmed = val.trim();
     if trimmed.is_empty() {
@@ -850,6 +990,7 @@ mod tests {
             .update_profile(UpdateHostProfileInput {
                 host: "Go2-03".into(),
                 purpose: Some("Navigation testing robot dog".into()),
+                architecture: Some("ROS2 Nav2 + LiDAR over eth0 static link".into()),
                 hardware: Some("Jetson Nano 4GB".into()),
                 os_hint: Some("Ubuntu 20.04".into()),
                 work_dir: Some("/opt/dog_ws".into()),
@@ -860,6 +1001,13 @@ mod tests {
             })
             .unwrap();
         assert_eq!(updated.profile.hardware.as_deref(), Some("Jetson Nano 4GB"));
+        assert_eq!(
+            updated.profile.architecture.as_deref(),
+            Some("ROS2 Nav2 + LiDAR over eth0 static link")
+        );
+        assert_eq!(updated.profile.dossier_updated_by.as_deref(), Some("human"));
+        assert!(updated.profile.human_locked_fields.contains(&"purpose".to_string()));
+        assert!(updated.profile.human_locked_fields.contains(&"architecture".to_string()));
         assert_eq!(updated.profile.cautions.len(), 1);
 
         let updated = store

@@ -60,7 +60,14 @@
 ### P1 · 多机协同与日常运维提效
 - [ ] **一键借本机代理给无网远端机（`local_proxy_start`）**：复用现有 `-R` 反向隧道，将本机 `127.0.0.1` HTTP/SOCKS5 代理安全暴露到远端回环口，返回即用环境变量与清理指令（解决内网 5090 / Jetson / 机器狗拉依赖、下模型痛点）。
 - [ ] **舰队级批量执行与跨机比对（`fleet exec` / `fleet diff`）**：支持 `group:` / `tag:` 目标表达式、并行/滚动执行（命中 `Prod` 默认 rolling + 失败熔断）与多机输出/文件摘要分组比对。
-- [ ] **AI 辅助沉淀主机运维记忆（Host Memory Loop）**：AI 排查完成后可提议将新发现的关键服务、排障路径或操作禁忌（经用户一键确认后）写回该主机的 `HostProfile`，实现人机跨会话共享记忆。
+- [ ] **上下文逐层披露（Progressive Disclosure · 多机防上下文膨胀）**：
+  - 面向「1 个 Agent × 10+ 台异构主机/多项目」场景，将工具上下文严格拆为三层按需加载（详见 [HOST_DOSSIER_AND_PROGRESSIVE_DISCLOSURE.md](HOST_DOSSIER_AND_PROGRESSIVE_DISCLOSURE.md)）：
+    - **Tier 1（舰队薄索引）**：`portico_overview` 每机仅暴露在线状态、核心指标与一句话定位；
+    - **Tier 2（单机活体画像）**：`portico_inspect(host)` 返回当前主机的活体档案（定位、架构链路与 Why、项目路径、硬件/操作红线）与命中当前主机的 Top-K（≤ 5 条）指令索引；
+    - **Tier 3（按需深读）**：仅在具体排错或执行时按需读取输出分页（`output_ref`）、完整模板或单条指令排错注记。
+- [ ] **每台主机的活体 `AGENTS.md`（AI 自主维护主机档案 / Host Memory Loop）**：
+  - 将现有 `HostProfile`（`purpose` / `architecture` / `key_services` / `workspaces` / `cautions` / `notes`）演进为每台机器一份轻量的活体档案（≤ 40 行，本地持久化、可跨机当复现蓝图）；
+  - 监听 8 类“信息增长瞬间”（空白机摸底、网关/反代架构变动、Docker/容器、系统服务、安装/下载工具模型、新项目发现、硬件红线、排错收尾），通过轻量 `hint` 引导 Agent 零提示词自动沉淀与更新，同时保护人工编辑字段不被覆盖。
 - [ ] **大文件 `.part` 断点续传与原子 `rename`**：面向模型权重、镜像等大文件 SFTP 上传/下载提供断点续传与校验后原子落盘。
 - [ ] **隐私演播模式（Streamer / Demo Mode）**：桌面端一键脱敏遮蔽界面上的公网 IP、域名与用户名，方便社区发帖截图与录屏演示。
 

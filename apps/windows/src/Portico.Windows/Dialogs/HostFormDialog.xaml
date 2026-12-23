@@ -137,6 +137,9 @@
                     </StackPanel>
                 </Grid>
 
+                <TextBlock Text="架构链路与设计备忘（人工保存后将锁定，AI 不会覆盖）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
+                <ui:TextBox x:Name="ArchitectureBox" AcceptsReturn="True" Height="56" Margin="0,0,0,12" PlaceholderText="例如：Nginx:443 SNI -> Caddy -> 3x-ui；或核心拓扑与路径备忘"/>
+
                 <TextBlock Text="安全禁忌（每行一条，自动注入 AI 审查与审批弹窗）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
                 <ui:TextBox x:Name="CautionsBox" AcceptsReturn="True" Height="56" PlaceholderText="例如：禁止在训练任务运行时重启机器"/>
 

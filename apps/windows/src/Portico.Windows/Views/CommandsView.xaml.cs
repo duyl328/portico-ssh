@@ -31,8 +31,6 @@ public partial class CommandsView : UserControl
     public CommandsView()
     {
         InitializeComponent();
-        SuggestionsBanner.ToastRequested += msg => ToastRequested?.Invoke(msg);
-        SuggestionsBanner.SuggestionAccepted += RefreshAsync;
         UpdateTabUi();
         UpdatePolicyScopeInputs();
     }
@@ -40,7 +38,6 @@ public partial class CommandsView : UserControl
     public void Attach(DaemonClient client)
     {
         _client = client;
-        SuggestionsBanner.Attach(client);
     }
 
     public void SetHost(HostItem? host)
@@ -174,15 +171,9 @@ public partial class CommandsView : UserControl
         RenderPolicies(rules);
     }
 
-    public void LoadSuggestionsFixture(List<CommandSuggestionItem> suggestions)
-    {
-        SuggestionsBanner.SetSuggestions(suggestions);
-    }
-
     public async Task RefreshAsync()
     {
         if (_client is null) return;
-        await SuggestionsBanner.RefreshAsync();
         try
         {
             _commands = await _client.CallAsync<List<AtomicCommandItem>>("cmd.list");

@@ -154,30 +154,15 @@ struct AiCommandsRegistryView: View {
         .padding(.vertical, 10)
     }
 
-    private var recentAiExecEvents: [AiActivityEntryModel] {
-        var seen = Set(store.atomicCommands.map { $0.command_template.trimmingCharacters(in: .whitespacesAndNewlines) })
-        var out: [AiActivityEntryModel] = []
-        for ev in store.aiActivity.recent_events where ev.action == "exec" {
-            let trimmed = ev.command.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !seen.contains(trimmed) else { continue }
-            seen.insert(trimmed)
-            out.append(ev)
-            if out.count >= 12 { break }
-        }
-        return out
-    }
-
     // MARK: - 1. Atomic Commands
     private var commandsList: some View {
-        let recentEvents = recentAiExecEvents
-        let pendingSuggestions = store.commandSuggestions.filter { $0.status == "pending" }
-        return Group {
-            if store.atomicCommands.isEmpty && recentEvents.isEmpty && pendingSuggestions.isEmpty {
+        Group {
+            if store.atomicCommands.isEmpty {
                 VStack(spacing: 14) {
                     emptyState(
                         icon: "command",
-                        title: "尚未沉淀常用命令",
-                        subtitle: "不用手动逐条整理：平时 AI 执行过的有效命令会自动出现在下方供一键收藏或复跑，也可一键导入常用巡检预设。"
+                        title: "尚未保存常用指令",
+                        subtitle: "这里只保留你主动保存的快捷指令与标准流程；AI 实时流水请查看「AI 协同」页，各主机架构与环境红线会自动沉淀至「主机详情 · 设备画像」。"
                     )
                     Button("一键导入常用巡检预设") {
                         Task { await installStarterPresets() }
@@ -187,100 +172,13 @@ struct AiCommandsRegistryView: View {
                 }
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        CommandSuggestionsBannerView(store: store)
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        Text("已保存指令（人机共享）")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(PorticoTheme.textTertiary)
 
-                        if !store.atomicCommands.isEmpty {
-                            LazyVStack(alignment: .leading, spacing: 8) {
-                                Text("已收藏指令（人机共享）")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(PorticoTheme.textTertiary)
-
-                                ForEach(store.atomicCommands) { cmd in
-                                    savedCommandRow(cmd)
-                                }
-                            }
-                        }
-
-                        if !recentEvents.isEmpty {
-                            LazyVStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text("最近 AI 执行记录（免手动整理，一键收藏或复制）")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(PorticoTheme.textTertiary)
-                                    Spacer()
-                                    if store.atomicCommands.isEmpty {
-                                        Button("导入常用巡检预设") {
-                                            Task { await installStarterPresets() }
-                                        }
-                                        .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-                                    }
-                                }
-
-                                ForEach(recentEvents) { ev in
-                                    let purpose = AiCommandPurposeFormatter.resolve(
-                                        command: ev.command,
-                                        explicit: ev.cleanTask
-                                    )
-                                    HStack(spacing: 12) {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            HStack(spacing: 6) {
-                                                AiAgentBadgePill(
-                                                    agentKind: ev.resolvedAgentKind,
-                                                    displayName: ev.agentDisplayName,
-                                                    sessionLabel: ev.resolvedSessionTag,
-                                                    compact: true
-                                                )
-                                                if let h = ev.host {
-                                                    Text(h)
-                                                        .font(.system(size: 11.5, weight: .semibold))
-                                                        .foregroundStyle(PorticoTheme.textPrimary)
-                                                }
-                                                riskBadge(ev.risk)
-                                            }
-                                            Text(purpose)
-                                                .font(.system(size: 12, weight: .medium))
-                                                .foregroundStyle(PorticoTheme.textPrimary.opacity(0.9))
-                                                .lineLimit(1)
-                                            Text(ev.command)
-                                                .font(PorticoTheme.monoSmall)
-                                                .foregroundStyle(PorticoTheme.textSecondary)
-                                                .lineLimit(2)
-                                                .textSelection(.enabled)
-                                        }
-                                        Spacer(minLength: 8)
-                                        HStack(spacing: 6) {
-                                            Button("复制") {
-                                                NSPasteboard.general.clearContents()
-                                                NSPasteboard.general.setString(ev.command, forType: .string)
-                                                store.showToast("已复制指令")
-                                            }
-                                            .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-
-                                            Button("一键收藏") {
-                                                let autoName = AiActivitySheet.deriveSnippetName(from: ev.command)
-                                                Task {
-                                                    _ = await store.saveAtomicCommand(
-                                                        name: autoName,
-                                                        description: purpose,
-                                                        riskLevel: ev.risk,
-                                                        template: ev.command,
-                                                        params: [],
-                                                        tags: []
-                                                    )
-                                                }
-                                            }
-                                            .buttonStyle(TahoePrimaryButtonStyle(compact: true))
-                                        }
-                                    }
-                                    .padding(11)
-                                    .background(PorticoTheme.subBg.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(PorticoTheme.divider, lineWidth: 1)
-                                    )
-                                }
-                            }
+                        ForEach(store.atomicCommands) { cmd in
+                            savedCommandRow(cmd)
                         }
                     }
                     .frame(maxWidth: 960, alignment: .leading)

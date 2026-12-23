@@ -8,6 +8,7 @@ struct EditProfileSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var purpose: String
+    @State private var architecture: String
     @State private var hardware: String
     @State private var workDir: String
     @State private var services: String
@@ -18,6 +19,7 @@ struct EditProfileSheet: View {
         self.store = store
         self.host = host
         _purpose = State(initialValue: host.profile.purpose ?? "")
+        _architecture = State(initialValue: host.profile.architecture ?? "")
         _hardware = State(initialValue: host.profile.hardware ?? "")
         _workDir = State(initialValue: host.profile.work_dir ?? "")
         _services = State(initialValue: host.profile.key_services.joined(separator: ", "))
@@ -58,7 +60,19 @@ struct EditProfileSheet: View {
                         labeledField("硬件形态", placeholder: "如 Jetson Nano 4GB", text: $hardware)
                         labeledField("默认工作目录", placeholder: "/opt/dog_ws", text: $workDir, mono: true)
                     }
-                    labeledField("设备用途", placeholder: "如 自主导航与激光雷达联调真机", text: $purpose)
+                    labeledField("设备用途", placeholder: "如 自主导航与激光雷达联调真机 / 美西网关节点", text: $purpose)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("架构链路与设计备忘（人工保存后将锁定，AI 不会覆盖）")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(PorticoTheme.textSecondary)
+                        TextEditor(text: $architecture)
+                            .font(.system(size: 12.5))
+                            .scrollContentBackground(.hidden)
+                            .padding(8)
+                            .frame(height: 68)
+                            .background(PorticoTheme.inputBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(PorticoTheme.inputBorder, lineWidth: 1))
+                    }
                     labeledField("关键服务（英文逗号分隔）", placeholder: "nav2, lidar_driver, caddy", text: $services)
                     labeledField("补充备注", placeholder: "静态 IP、端口约定等", text: $notes)
 
@@ -89,6 +103,7 @@ struct EditProfileSheet: View {
                         let ok = await store.updateProfile(
                             host: host,
                             purpose: purpose,
+                            architecture: architecture,
                             hardware: hardware,
                             workDir: workDir,
                             servicesRaw: services,
@@ -105,7 +120,7 @@ struct EditProfileSheet: View {
             .background(PorticoTheme.subBg)
         }
         .background(PorticoTheme.modalBg)
-        .frame(width: 520, height: 500)
+        .frame(width: 540, height: 590)
     }
 
     private func labeledField(_ label: String, placeholder: String, text: Binding<String>, mono: Bool = false) -> some View {

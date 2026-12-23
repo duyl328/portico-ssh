@@ -54,6 +54,9 @@ pub struct WorkspaceProfile {
 pub struct HostProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
+    /// Concise living architecture / topology & design intent ("Why") + key config paths (<= 40 lines).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,6 +71,14 @@ pub struct HostProfile {
     pub cautions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dossier_updated_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dossier_updated_by: Option<String>,
+    /// Field names explicitly authored by a human (`purpose`, `architecture`, `notes`, etc.)
+    /// that autonomous agent dossier updates must never overwrite.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub human_locked_fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -213,6 +224,8 @@ pub struct UpdateHostInput {
 pub struct UpdateHostProfileInput {
     pub host: String,
     pub purpose: Option<String>,
+    #[serde(default)]
+    pub architecture: Option<String>,
     pub hardware: Option<String>,
     pub os_hint: Option<String>,
     pub work_dir: Option<String>,
@@ -221,6 +234,33 @@ pub struct UpdateHostProfileInput {
     pub cautions: Option<Vec<String>>,
     #[serde(default)]
     pub workspaces: Option<Vec<WorkspaceProfile>>,
+}
+
+/// Incremental, secret-scrubbed host dossier update submitted by an AI Agent (`host.dossier_update`).
+/// Preserves human-locked fields and enforces compact per-host size budgets.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AgentHostDossierPatch {
+    pub host: String,
+    #[serde(default)]
+    pub purpose: Option<String>,
+    #[serde(default)]
+    pub architecture: Option<String>,
+    #[serde(default)]
+    pub hardware: Option<String>,
+    #[serde(default)]
+    pub os_hint: Option<String>,
+    #[serde(default)]
+    pub work_dir: Option<String>,
+    #[serde(default)]
+    pub key_services: Option<Vec<String>>,
+    #[serde(default)]
+    pub cautions: Option<Vec<String>>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub workspaces: Option<Vec<WorkspaceProfile>>,
+    #[serde(default)]
+    pub updated_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

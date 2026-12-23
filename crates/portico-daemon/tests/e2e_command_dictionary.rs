@@ -9,7 +9,7 @@ use portico_daemon::DaemonServer;
 use portico_protocol::{
     AiApprovalMode, AiHostInspect, AtomicCommand, CommandSuggestion,
     CommandSuggestionAcceptResponse, CommandSuggestionExportResponse, CommandSuggestionStatus,
-    CreateHostInput, Endpoint, EnrollKeyInput, HostProfile, IpcRequest, IpcResponse, RiskLevel,
+    CreateHostInput, Endpoint, EnrollKeyInput, HostProfile, IpcRequest, IpcResponse,
 };
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, PublicKeyOffer, Server as _, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId};
@@ -257,15 +257,15 @@ async fn self_evolving_command_dictionary_e2e_dual_track_friction_and_inspect() 
         assert!(r.error.is_none(), "exec.run failed: {:?}", r.error);
     }
 
-    // Verify SAFETY LOCK: ONLY Track-A read-only command auto-promoted to atomic_commands!
+    // Verify SAFETY LOCK & NOISE SUPPRESSION:
+    // Routine read-only commands must NOT silently pollute atomic_commands,
+    // and Track-B mutations must NEVER silently enter atomic_commands either.
     let cmds_resp = rpc(&sock, 30, "cmd.list", json!({})).await;
     let cmds: Vec<AtomicCommand> = serde_json::from_value(cmds_resp.result.unwrap()).unwrap();
-    assert_eq!(cmds.len(), 1, "only Track-A read-only command may auto-promote: {cmds:?}");
-    assert_eq!(cmds[0].risk_level, RiskLevel::ReadOnly);
-    assert_eq!(cmds[0].command_template, "systemctl status {{service}}");
-    assert_eq!(cmds[0].description, "查看 systemd 服务 {{service}} 运行状态");
-    assert_eq!(cmds[0].params.len(), 1);
-    assert_eq!(cmds[0].params[0].name, "service");
+    assert!(
+        cmds.is_empty(),
+        "no command should silently auto-promote into atomic_commands without explicit acceptance: {cmds:?}"
+    );
 
     // Verify Track-B suggestions sorted by friction_score DESC (cargo build > docker restart)
     let sug_resp = rpc(

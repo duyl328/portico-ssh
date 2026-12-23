@@ -124,8 +124,19 @@ enum EnvironmentDiscovery {
         return names.count
     }
 
+    /// Guards against automated XCTest suites accidentally spawning the host's real `op` CLI
+    /// and triggering interactive 1Password Touch ID / approval prompts.
+    static var isRunningUnderXCTest: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || ProcessInfo.processInfo.environment["XCTestBundlePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+    }
+
     /// Queries 1Password CLI for all SSH Key items (triggers native Touch ID if desktop integration is enabled).
     static func listOnePasswordSshKeys(cliPath: String) async throws -> [OnePasswordSshItem] {
+        guard !isRunningUnderXCTest else {
+            throw DiscoveryError.opCommandFailed("1Password CLI execution is disabled during XCTest runs")
+        }
         let (stdout, stderr, code) = try await runProcess(
             executable: cliPath,
             arguments: ["item", "list", "--categories", "SSH Key", "--format", "json"]
@@ -143,6 +154,9 @@ enum EnvironmentDiscovery {
 
     /// Reads an SSH Key item from 1Password directly into memory (never writes plaintext keys to disk).
     static func exportOnePasswordSshKey(cliPath: String, item: OnePasswordSshItem) async throws -> ExportedOnePasswordKey {
+        guard !isRunningUnderXCTest else {
+            throw DiscoveryError.opCommandFailed("1Password CLI execution is disabled during XCTest runs")
+        }
         // Prefer OpenSSH format via `op read` when vault name is available; fall back to `op item get --format json`.
         var privateKey: String?
         var publicKey: String?

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 // MARK: - 1Password SSH Key Discovery & Zero-Disk Migration Sheet
 struct OnePasswordImportSheet: View {
     @ObservedObject var store: AppStore
+    var autoScanOnAppear: Bool = true
     @Environment(\.dismiss) private var dismiss
 
     @State private var loading = false
@@ -127,6 +128,7 @@ struct OnePasswordImportSheet: View {
         .background(PorticoTheme.modalBg)
         .frame(width: 560, height: 500)
         .task {
+            guard autoScanOnAppear else { return }
             await rescanDiscovery()
             if store.discovery.onePasswordCliPath != nil {
                 await scanOnePassword()

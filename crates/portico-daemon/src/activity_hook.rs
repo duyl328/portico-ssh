@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use chrono::Utc;
-use portico_core::ai::{derive_session_label, normalize_agent_kind};
-use portico_core::CoreError;
 use portico_core::ai::{
-    CommandBucket, CommandTrack, FrictionBucketKey, distill_command_with_task, normalize_os_family,
+    CommandBucket, CommandTrack, DossierObservation, FrictionBucketKey, derive_session_label,
+    distill_command_with_task, normalize_agent_kind, normalize_os_family,
 };
+use portico_core::CoreError;
 use portico_core::store::UpsertSuggestionInput;
 use portico_protocol::{AiActivityEntry, InferredParamSpec, RiskLevel};
 use serde::Deserialize;
@@ -20,6 +20,9 @@ mod activity_format;
 use activity_format::{extract_result_details, summarize_request_command};
 
 const AUTO_PROMOTE_THRESHOLD: u32 = 2;
+/// Routine read-only commands must NOT silently pollute `atomic_commands`; durable host knowledge
+/// belongs in the per-host living dossier (`HostProfile`), while `atomic_commands` stays curated.
+const SILENT_READONLY_AUTO_PROMOTE: bool = false;
 
 /// Handles `ai.session_*` and `ai.activity*` RPCs for live AI connection observability.
 pub async fn dispatch(
@@ -111,13 +114,14 @@ pub async fn dispatch(
     }
 }
 
-/// Automatically records an audit event for any `ai.*` tool RPC (excluding internal session/activity polls)
-/// and feeds `ai.exec` outcomes into the Self-Evolving Command Dictionary (Skeletonizer + Friction Radar).
+/// Automatically records an audit event for any `ai.*` tool RPC (excluding internal session/activity polls),
+/// evaluates high-signal "Information Growth Moments" (M1–M8) to attach a lightweight `dossier_hint`,
+/// and feeds execution telemetry into FrictionRadar.
 pub async fn record_ai_rpc_call(
     state: &Arc<DaemonState>,
     method: &str,
     params: &Value,
-    result: &Result<Value, CoreError>,
+    result: &mut Result<Value, CoreError>,
     duration_ms: u64,
 ) {
     if matches!(
@@ -218,7 +222,10 @@ pub async fn record_ai_rpc_call(
 
     let session_for_distill = session_id.clone();
     let host_for_distill = host.clone();
+    let action_for_dossier = action.clone();
     let cmd_for_distill = command.clone();
+    let summary_for_dossier = result_summary.clone();
+    let status_for_dossier = status.clone();
     let error_text_for_friction = if is_exec_failure {
         extract_friction_error_text(result, &result_summary, &result_preview)
     } else {
@@ -246,6 +253,35 @@ pub async fn record_ai_rpc_call(
             output_ref,
         })
         .await;
+
+    if let Some(ref host_name_hint) = host_for_distill {
+        let succeeded_for_dossier =
+            result.is_ok() && status_for_dossier == "ok" && exit_code.map(|c| c == 0).unwrap_or(true);
+        let root_from_result = result
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("root"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        if let Some(hint) = evaluate_dossier_signal(
+            state,
+            session_for_distill.as_deref().unwrap_or("default"),
+            host_name_hint,
+            &action_for_dossier,
+            &cmd_for_distill,
+            if succeeded_for_dossier {
+                &summary_for_dossier
+            } else {
+                &error_text_for_friction
+            },
+            root_from_result.as_deref().or(workspace.as_deref()),
+            succeeded_for_dossier,
+        )
+        .await
+        {
+            attach_dossier_hint(result, &hint);
+        }
+    }
 
     if is_exec_failure {
         record_exec_outcome_for_dictionary(
@@ -342,7 +378,7 @@ async fn maybe_auto_promote_command(
 
     match distilled.track {
         CommandTrack::ReadOnlyAutoPromote => {
-            if count < AUTO_PROMOTE_THRESHOLD {
+            if !SILENT_READONLY_AUTO_PROMOTE || count < AUTO_PROMOTE_THRESHOLD {
                 return;
             }
             let mut commands = state.commands.write().await;
@@ -478,6 +514,71 @@ fn extract_friction_error_text(
         parts.push(line.clone());
     }
     parts.join("\n")
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_dossier_signal(
+    state: &Arc<DaemonState>,
+    session_id: &str,
+    host_hint: &str,
+    action: &str,
+    command_or_path: &str,
+    output_summary: &str,
+    workspace_root: Option<&str>,
+    succeeded: bool,
+) -> Option<String> {
+    if matches!(action, "overview" | "read_output" | "exec_poll" | "exec_cancel" | "tunnel_list") {
+        return None;
+    }
+    let host = {
+        let hosts = state.hosts.read().await;
+        hosts.find(host_hint).cloned().or_else(|| {
+            let needle = host_hint.trim().to_ascii_lowercase();
+            hosts
+                .list()
+                .iter()
+                .find(|h| {
+                    h.name.to_ascii_lowercase().contains(&needle)
+                        || h.alias
+                            .as_deref()
+                            .map(|a| a.to_ascii_lowercase().contains(&needle))
+                            .unwrap_or(false)
+                })
+                .cloned()
+        })
+    }?;
+    let obs = DossierObservation {
+        session_id,
+        host_id: host.id,
+        host_name: &host.name,
+        action,
+        command_or_path,
+        output_summary,
+        workspace_root,
+        succeeded,
+        profile: &host.profile,
+    };
+    state
+        .dossier_signals
+        .lock()
+        .await
+        .observe(&obs, Utc::now())
+}
+
+fn attach_dossier_hint(result: &mut Result<Value, CoreError>, hint: &str) {
+    let Ok(Value::Object(map)) = result else {
+        return;
+    };
+    match map.get("action_hint").and_then(|v| v.as_str()) {
+        Some(existing) if !existing.trim().is_empty() => {
+            if !existing.contains("portico_update_host_dossier") {
+                map.insert("action_hint".into(), json!(format!("{existing} {hint}")));
+            }
+        }
+        _ => {
+            map.insert("action_hint".into(), json!(hint));
+        }
+    }
 }
 
 fn default_mcp() -> String {

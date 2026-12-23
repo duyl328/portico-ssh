@@ -498,11 +498,11 @@ final class VaultAndSettingsCoverageTests: XCTestCase {
         store.vaultSecrets = [TestFixtures.sshKeySecret(), TestFixtures.passwordSecret()]
         store.discovery = .empty
 
-        // OnePasswordImportSheet: locked & unlocked (settleDuration: 0 prevents .task from invoking host `op` CLI)
+        // OnePasswordImportSheet: locked & unlocked (`autoScanOnAppear: false` prevents spawning host `op` CLI)
         store.vaultStatus = TestFixtures.vaultLocked(secretCount: 2)
-        try assertRendersBothSchemes(OnePasswordImportSheet(store: store), width: 560, height: 500, minBytes: 1000, settleDuration: 0)
+        try assertRendersBothSchemes(OnePasswordImportSheet(store: store, autoScanOnAppear: false), width: 560, height: 500, minBytes: 1000, settleDuration: 0)
         store.vaultStatus = TestFixtures.vaultUnlocked(secretCount: 2)
-        try assertRendersBothSchemes(OnePasswordImportSheet(store: store), width: 560, height: 500, minBytes: 1000, settleDuration: 0)
+        try assertRendersBothSchemes(OnePasswordImportSheet(store: store, autoScanOnAppear: false), width: 560, height: 500, minBytes: 1000, settleDuration: 0)
 
         // ImportPrivateKeySheet: locked & unlocked
         store.vaultStatus = TestFixtures.vaultLocked(secretCount: 2)
@@ -513,6 +513,16 @@ final class VaultAndSettingsCoverageTests: XCTestCase {
         // VaultExportBackupSheet & VaultImportBackupSheet
         try assertRendersBothSchemes(VaultExportBackupSheet(store: store), width: 470, height: 420, minBytes: 1000)
         try assertRendersBothSchemes(VaultImportBackupSheet(store: store), width: 480, height: 430, minBytes: 1000)
+    }
+
+    func testOnePasswordCliCallsAreBlockedUnderXCTestWithoutPromptingUser() async {
+        XCTAssertTrue(EnvironmentDiscovery.isRunningUnderXCTest)
+        do {
+            _ = try await EnvironmentDiscovery.listOnePasswordSshKeys(cliPath: "/opt/homebrew/bin/op")
+            XCTFail("Expected 1Password CLI call to be blocked under XCTest")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("disabled during XCTest"))
+        }
     }
 
     // MARK: - 4. Settings Preferences, Network/Approval/Telemetry RPCs & Rendering

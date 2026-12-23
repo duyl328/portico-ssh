@@ -9,7 +9,9 @@ use portico_core::ai::remote_dev::{
 use portico_core::ai::remote_dev_win::{
     build_win_fs_list_command, build_win_fs_read_with_hash_command, build_win_service_command,
 };
-use portico_core::ai::{compact_output, compact_output_with_options, normalize_os_family};
+use portico_core::ai::{
+    compact_output, compact_output_with_options, infer_edge_hardware_hint, normalize_os_family,
+};
 use portico_core::probe::{filter_services, probe_host_services_with_auth};
 use portico_core::ssh::resolve_host_auth;
 use portico_core::ssh::terminal::shell_quote;
@@ -174,11 +176,19 @@ pub(crate) async fn handle_ai_inspect(
         normalize_os_family(os_resolved.as_deref().unwrap_or(""))
     };
 
+    const INSPECT_TOP_K_COMMANDS: usize = 5;
     let (atomic_commands, playbooks) = {
         let store = state.commands.read().await;
-        let cmds = store
-            .commands_for_host(&host, Some(&os_family))
+        let mut matched_cmds = store.commands_for_host(&host, Some(&os_family));
+        // Progressive Disclosure: prioritize human-authored commands over auto-tagged ones and cap Top-K.
+        matched_cmds.sort_by_key(|c| {
+            c.target_tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("auto"))
+        });
+        let cmds = matched_cmds
             .into_iter()
+            .take(INSPECT_TOP_K_COMMANDS)
             .map(|c| {
                 let sig_parts: Vec<String> = c
                     .params
@@ -278,21 +288,26 @@ pub(crate) async fn handle_ai_inspect(
         }
     }
 
-    let action_hint = snap.error.as_deref().map(build_error_hint).or_else(|| {
-        if atomic_commands.is_empty() {
-            None
-        } else {
-            let preview: Vec<&str> = atomic_commands
-                .iter()
-                .take(4)
-                .map(|c| c.signature.as_deref().unwrap_or(c.name.as_str()))
-                .collect();
-            Some(format!(
-                "Saved atomic commands available for this host: {}. Prefer `portico_run_atomic` before composing raw shell commands.",
-                preview.join(", ")
-            ))
-        }
-    });
+    let action_hint = snap
+        .error
+        .as_deref()
+        .map(build_error_hint)
+        .or_else(|| infer_edge_hardware_hint(&host, &snap))
+        .or_else(|| {
+            if atomic_commands.is_empty() {
+                None
+            } else {
+                let preview: Vec<&str> = atomic_commands
+                    .iter()
+                    .take(4)
+                    .map(|c| c.signature.as_deref().unwrap_or(c.name.as_str()))
+                    .collect();
+                Some(format!(
+                    "Saved atomic commands available for this host: {}. Prefer `portico_run_atomic` when a saved command fits.",
+                    preview.join(", ")
+                ))
+            }
+        });
     let remote_shell = Some(if is_win {
         "windows-powershell (Portico compat: UTF-8/CP65001, &&/|| chaining, stdin long-scripts, cwd/env auto-handled)".into()
     } else {
@@ -528,6 +543,22 @@ async fn build_readonly_fs_response(
 }
 
 fn build_host_brief(host: &Host, snap: Option<&HostSnapshot>) -> AiHostBrief {
+    let purpose = host
+        .profile
+        .purpose
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.chars().count() > 72 {
+                let mut clipped: String = s.chars().take(71).collect();
+                clipped.push('…');
+                clipped
+            } else {
+                s.to_string()
+            }
+        });
+
     let Some(s) = snap else {
         return AiHostBrief {
             name: host.name.clone(),
@@ -540,6 +571,7 @@ fn build_host_brief(host: &Host, snap: Option<&HostSnapshot>) -> AiHostBrief {
             gpu: None,
             docker: None,
             hw: host.profile.hardware.clone(),
+            purpose,
             warn: Vec::new(),
             err: Some("not probed yet".into()),
         };
@@ -612,6 +644,7 @@ fn build_host_brief(host: &Host, snap: Option<&HostSnapshot>) -> AiHostBrief {
         gpu,
         docker,
         hw: host.profile.hardware.clone(),
+        purpose,
         warn,
         err: s.error.clone(),
     }

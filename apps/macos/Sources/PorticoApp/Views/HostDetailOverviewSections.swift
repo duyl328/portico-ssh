@@ -116,11 +116,12 @@ struct HostProfileOverviewCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            let p = host.profile
             HStack(spacing: 6) {
                 Text("设备画像")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(PorticoTheme.textPrimary)
-                Text("AI 共享")
+                Text(dossierSourceLabel(for: p))
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(PorticoTheme.textTertiary)
                     .padding(.horizontal, 6)
@@ -137,9 +138,8 @@ struct HostProfileOverviewCard: View {
                 .underline()
             }
 
-            let p = host.profile
-            if p.purpose == nil && p.hardware == nil && p.work_dir == nil && p.notes == nil && p.cautions.isEmpty && p.workspaces.isEmpty {
-                Text("点“编辑”补充硬件、工作目录与安全禁忌，供人与 AI 共享。")
+            if p.purpose == nil && p.architecture == nil && p.hardware == nil && p.work_dir == nil && p.notes == nil && p.key_services.isEmpty && p.cautions.isEmpty && p.workspaces.isEmpty {
+                Text("AI 在探索或变更这台主机时会自动沉淀定位、架构链路、项目路径与硬件红线；也可点“编辑”手动设定（人工编辑项受保护）。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(PorticoTheme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -150,7 +150,7 @@ struct HostProfileOverviewCard: View {
                         profileRow("硬件", hw)
                     }
                     if let purpose = p.purpose {
-                        profileRow("用途", purpose)
+                        profileRow("定位", purpose)
                     }
                     if let dir = p.work_dir {
                         profileRow("工作目录", dir, mono: true)
@@ -160,6 +160,21 @@ struct HostProfileOverviewCard: View {
                     }
                     if let notes = p.notes {
                         profileRow("备注", notes)
+                    }
+                }
+
+                if let arch = p.architecture, !arch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Rectangle().fill(PorticoTheme.divider).frame(height: 1).padding(.vertical, 4)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("架构链路与设计备忘")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(PorticoTheme.textTertiary)
+                        Text(arch)
+                            .font(.system(size: 12))
+                            .foregroundStyle(PorticoTheme.textPrimary)
+                            .lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
                     }
                 }
 
@@ -219,6 +234,18 @@ struct HostProfileOverviewCard: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
         )
+    }
+
+    private func dossierSourceLabel(for profile: HostProfile) -> String {
+        guard let by = profile.dossier_updated_by?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !by.isEmpty
+        else { return "AI 活体档案" }
+        if by == "human" { return "人工维护" }
+        if by.hasPrefix("agent:") {
+            let name = String(by.dropFirst("agent:".count))
+            return name.isEmpty ? "AI 维护" : "AI 维护 · \(name)"
+        }
+        return "AI 维护"
     }
 
     private func profileRow(_ label: String, _ value: String, mono: Bool = false) -> some View {
