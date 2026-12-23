@@ -259,6 +259,35 @@ struct TitlebarDragArea: NSViewRepresentable {
     }
 }
 
+/// Pure, unit-testable traffic light geometry so window resize never shifts button origins.
+enum TrafficLightLayoutSpec {
+    static let titlebarHeight: CGFloat = 44
+    static let trafficZoneWidth: CGFloat = 76
+    static let startX: CGFloat = 16
+    static let spacing: CGFloat = 20
+    static let centerFromTop: CGFloat = 22
+
+    static func containerFrame(frameViewHeight: CGFloat, isFlipped: Bool) -> NSRect {
+        let containerY = isFlipped ? 0 : floor(frameViewHeight - titlebarHeight)
+        return NSRect(x: 0, y: containerY, width: trafficZoneWidth, height: titlebarHeight)
+    }
+
+    static func buttonOrigins(
+        titlebarHeight: CGFloat,
+        buttonHeight: CGFloat,
+        isFlipped: Bool,
+        count: Int = 3
+    ) -> [NSPoint] {
+        let rawY = isFlipped
+            ? (centerFromTop - buttonHeight / 2)
+            : (titlebarHeight - centerFromTop - buttonHeight / 2)
+        let targetY = max(4, floor(rawY))
+        return (0..<count).map { index in
+            NSPoint(x: startX + CGFloat(index) * spacing, y: targetY)
+        }
+    }
+}
+
 /// Configures a transparent full-size macOS window matching Norn's traffic-light geometry
 /// (x = 16, center Y = 22 inside a 44pt overlay titlebar) while restricting the native
 /// titlebar hit region strictly to the leading 76pt traffic-light zone.
@@ -294,6 +323,7 @@ struct NornWindowConfigurator: NSViewRepresentable {
     final class Coordinator: NSObject, NSWindowDelegate {
         private weak var configuredWindow: NSWindow?
         private var observers: [NSObjectProtocol] = []
+        private var isAdjustingTrafficLights = false
         let hideOnClosePreference: Bool
         var onWindowAttached: ((NSWindow) -> Void)?
 
@@ -309,8 +339,11 @@ struct NornWindowConfigurator: NSViewRepresentable {
             configuredWindow = window
             onWindowAttached?(window)
 
-            window.isOpaque = false
-            window.backgroundColor = .clear
+            // Keep the window opaque so WindowServer uses the fast opaque resize path and
+            // CoreText renders crisp native font smoothing across the entire workspace
+            // (NSVisualEffectView(.sidebar, .behindWindow) still renders full behind-window vibrancy).
+            window.isOpaque = true
+            window.backgroundColor = .windowBackgroundColor
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.styleMask.insert(.fullSizeContentView)
@@ -327,20 +360,52 @@ struct NornWindowConfigurator: NSViewRepresentable {
 
             let nc = NotificationCenter.default
             observers.forEach { nc.removeObserver($0) }
-            let names: [Notification.Name] = [
+            observers.removeAll()
+
+            // Observe synchronously (`queue: nil`, no async hop) so traffic lights are snapped back
+            // in the exact same CoreAnimation transaction as AppKit's resize/layout pass (zero flicker).
+            let windowNames: [Notification.Name] = [
                 NSWindow.didResizeNotification,
                 NSWindow.didBecomeKeyNotification,
                 NSWindow.didEndLiveResizeNotification,
                 NSWindow.didExitFullScreenNotification
             ]
-            observers = names.map { name in
-                nc.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] _ in
-                    if let window {
-                        DispatchQueue.main.async {
-                            self?.layoutTrafficLights(in: window)
+            for name in windowNames {
+                observers.append(
+                    nc.addObserver(forName: name, object: window, queue: nil) { [weak self, weak window] _ in
+                        guard let self, let window else { return }
+                        if Thread.isMainThread {
+                            self.layoutTrafficLights(in: window)
                         }
                     }
+                )
+            }
+
+            if let close = window.standardWindowButton(.closeButton),
+               let titlebar = close.superview
+            {
+                let watchedViews: [NSView] = [close, titlebar, titlebar.superview].compactMap { $0 }
+                for view in watchedViews {
+                    view.postsFrameChangedNotifications = true
+                    observers.append(
+                        nc.addObserver(
+                            forName: NSView.frameDidChangeNotification,
+                            object: view,
+                            queue: nil
+                        ) { [weak self, weak window] _ in
+                            guard let self, let window else { return }
+                            if Thread.isMainThread {
+                                self.layoutTrafficLights(in: window)
+                            }
+                        }
+                    )
                 }
+            }
+        }
+
+        func windowDidResize(_ notification: Notification) {
+            if let window = notification.object as? NSWindow {
+                layoutTrafficLights(in: window)
             }
         }
 
@@ -371,6 +436,8 @@ struct NornWindowConfigurator: NSViewRepresentable {
         }
 
         private func layoutTrafficLights(in window: NSWindow) {
+            guard !isAdjustingTrafficLights else { return }
+            guard !window.styleMask.contains(.fullScreen) else { return }
             guard
                 let close = window.standardWindowButton(.closeButton),
                 let mini = window.standardWindowButton(.miniaturizeButton),
@@ -378,32 +445,38 @@ struct NornWindowConfigurator: NSViewRepresentable {
                 let titlebar = close.superview
             else { return }
 
-            let titlebarHeight: CGFloat = 44
-            let trafficZoneWidth: CGFloat = 76
+            isAdjustingTrafficLights = true
+            defer { isAdjustingTrafficLights = false }
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
 
             if let container = titlebar.superview, let frameView = container.superview {
-                let containerY = frameView.isFlipped
-                    ? 0
-                    : frameView.bounds.height - titlebarHeight
-                container.frame = NSRect(x: 0, y: containerY, width: trafficZoneWidth, height: titlebarHeight)
-                titlebar.frame = container.bounds
+                let desiredContainerFrame = TrafficLightLayoutSpec.containerFrame(
+                    frameViewHeight: frameView.bounds.height,
+                    isFlipped: frameView.isFlipped
+                )
+                if container.frame != desiredContainerFrame {
+                    container.frame = desiredContainerFrame
+                }
+                if titlebar.frame != container.bounds {
+                    titlebar.frame = container.bounds
+                }
             }
 
             let buttons = [close, mini, zoom]
-            let btnH = close.frame.height
-            let startX: CGFloat = 16
-            let spacing: CGFloat = 20
-            let centerFromTop: CGFloat = 22
+            let origins = TrafficLightLayoutSpec.buttonOrigins(
+                titlebarHeight: titlebar.bounds.height,
+                buttonHeight: close.frame.height,
+                isFlipped: titlebar.isFlipped,
+                count: buttons.count
+            )
 
-            let targetY = titlebar.isFlipped
-                ? (centerFromTop - btnH / 2)
-                : (titlebar.bounds.height - centerFromTop - btnH / 2)
-
-            for (index, btn) in buttons.enumerated() {
-                var origin = btn.frame.origin
-                origin.x = startX + CGFloat(index) * spacing
-                origin.y = max(4, targetY)
-                btn.setFrameOrigin(origin)
+            for (btn, desiredOrigin) in zip(buttons, origins) {
+                if btn.frame.origin != desiredOrigin {
+                    btn.setFrameOrigin(desiredOrigin)
+                }
             }
         }
 

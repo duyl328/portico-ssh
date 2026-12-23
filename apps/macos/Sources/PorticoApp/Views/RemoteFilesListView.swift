@@ -386,9 +386,11 @@ private struct GuideLineListRow: View {
                     entry.name,
                     query: highlightQuery,
                     useRegex: highlightUseRegex,
-                    baseColor: entry.isHidden ? PorticoTheme.textSecondary : PorticoTheme.textPrimary
+                    baseColor: entry.isHidden
+                        ? PorticoTheme.textTertiary
+                        : (isSelected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
                 )
-                .font(.system(size: 12.5, weight: entry.isDirectory ? .medium : .regular))
+                .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
                 .lineLimit(1)
                 .truncationMode(.middle)
 

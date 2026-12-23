@@ -448,11 +448,29 @@ struct HostServicesPaneView: View {
     }
 
     private func toolbar(for report: HostServicesReportModel) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        // Compute all 4 tab counts in one single pass instead of scanning report.services 4 separate times.
+        let tabCounts: [HostServicesViewFilter: Int] = {
+            var starting = 0
+            var autostart = 0
+            var active = 0
+            var all = 0
+            for svc in report.services {
+                if !includeSystem && svc.is_system && !svc.isStarting && !svc.isFailed && !svc.isAutoStartInactive {
+                    continue
+                }
+                all += 1
+                if svc.isStarting || svc.isFailed || svc.isAutoStartInactive { starting += 1 }
+                if svc.auto_start { autostart += 1 }
+                if svc.state == "running" || svc.state == "starting" { active += 1 }
+            }
+            return [.starting: starting, .autostart: autostart, .active: active, .all: all]
+        }()
+
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 2) {
                 ForEach(HostServicesViewFilter.allCases) { tab in
                     let active = filter == tab
-                    let count = report.filtered(mode: tab, includeSystem: includeSystem, query: "").count
+                    let count = tabCounts[tab] ?? 0
                     Button {
                         filter = tab
                     } label: {

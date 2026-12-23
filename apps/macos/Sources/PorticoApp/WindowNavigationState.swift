@@ -30,10 +30,33 @@ final class WindowNavigationState: ObservableObject {
     @Published var activeSection: SidebarSection
     @Published var inspectingHostId: String?
     @Published var hostDetailTab: HostDetailTab
-    @Published var isServicesInspectorOpen: Bool = false
+    @Published var isRightPaneOpen: Bool = false
+    @Published var rightPaneTab: HostDetailRightPaneTab = .terminal
     @Published var servicesSubTab: HostServicesSubTab = .hostServices
     @Published var fullScreenTerminalSessionId: UUID?
     @Published var initialFilePath: String?
+
+    /// Backwards-compatible accessor for the Services right-pane tab.
+    var isServicesInspectorOpen: Bool {
+        get { isRightPaneOpen && rightPaneTab == .services }
+        set {
+            if newValue {
+                isRightPaneOpen = true
+                rightPaneTab = .services
+            } else if rightPaneTab == .services {
+                isRightPaneOpen = false
+            }
+        }
+    }
+
+    func openRightPane(_ tab: HostDetailRightPaneTab) {
+        isRightPaneOpen = true
+        rightPaneTab = tab
+    }
+
+    func closeRightPane() {
+        isRightPaneOpen = false
+    }
 
     init(
         isPrimaryWindow: Bool = true,

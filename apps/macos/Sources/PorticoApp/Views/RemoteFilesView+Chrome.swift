@@ -5,18 +5,57 @@ import SwiftUI
 enum RemoteFilesToolbarLayout {
     static let controlHeight: CGFloat = 26
     static let pathBarMinWidth: CGFloat = 240
+    static let compactPathBarMinWidth: CGFloat = 60
+    static let compactToolbarThreshold: CGFloat = 680
     static let pathBarSegmentHorizontalPadding: CGFloat = 3.5
     static let pathBarLeadingInset: CGFloat = 4
     static let searchFieldIdleWidth: CGFloat = 136
     static let searchFieldExpandedWidth: CGFloat = 152
+
+    static func usesCompactTwoRowToolbar(forWidth width: CGFloat) -> Bool {
+        width < compactToolbarThreshold
+    }
 }
 
 extension RemoteFilesView {
     // MARK: - Top Toolbar (Apple HIG 3-Group Layout: Nav+Location | View+Search | Actions)
-    var toolbarRow: some View {
-        HStack(spacing: 8) {
-            // Group 1 (Leading): Compact Back + Navigation/History Dropdown
-            HStack(spacing: 0) {
+    @ViewBuilder
+    func toolbarRow(availableWidth: CGFloat) -> some View {
+        let isCompact = RemoteFilesToolbarLayout.usesCompactTwoRowToolbar(forWidth: availableWidth)
+        if isCompact {
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    navBackAndHistoryControl
+                    smartPathBar(compact: true)
+                    viewModeControl
+                    trailingActionControls
+                }
+                HStack(spacing: 6) {
+                    searchBoxControl(flexibleWidth: true)
+                    activeEditsBadge
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(PorticoTheme.subBg.opacity(0.65))
+        } else {
+            HStack(spacing: 8) {
+                navBackAndHistoryControl
+                smartPathBar(compact: false)
+                viewModeControl
+                searchBoxControl(flexibleWidth: false)
+                trailingActionControls
+                activeEditsBadge
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(PorticoTheme.subBg.opacity(0.65))
+        }
+    }
+
+    private var navBackAndHistoryControl: some View {
+        // Group 1 (Leading): Compact Back + Navigation/History Dropdown
+        HStack(spacing: 0) {
                 Button {
                     goBack()
                 } label: {
@@ -83,11 +122,11 @@ extension RemoteFilesView {
             .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(PorticoTheme.cardBorder, lineWidth: 1))
             .fixedSize()
+    }
 
-            smartPathBar
-
-            // Group 2 (Trailing): View Mode & Sort Popover Button (custom chrome so macOS never strips border/chevron)
-            Button {
+    private var viewModeControl: some View {
+        // Group 2 (Trailing): View Mode & Sort Popover Button (custom chrome so macOS never strips border/chevron)
+        Button {
                 showViewSortMenu.toggle()
             } label: {
                 HStack(spacing: 4) {
@@ -117,32 +156,41 @@ extension RemoteFilesView {
             .popover(isPresented: $showViewSortMenu, arrowEdge: .bottom) {
                 viewSortPopoverContent
             }
+    }
 
-            // Search Box — Regex `.*` & Recursive toggle appear ONLY when focused or non-empty
-            HStack(spacing: 5) {
-                if isSearchingRemote {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(PorticoTheme.textTertiary)
-                }
+    private func searchBoxControl(flexibleWidth: Bool) -> some View {
+        // Search Box — Regex `.*` & Recursive toggle appear ONLY when focused or non-empty
+        HStack(spacing: 5) {
+            if isSearchingRemote {
+                ProgressView().controlSize(.mini)
+            } else {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+            }
 
-                TextField(recursiveSearch ? "递归查找文件…" : "筛选当前目录…", text: $filterQuery)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(PorticoTheme.textPrimary)
-                    .focused($isSearchFocused)
-                    .onSubmit {
-                        if recursiveSearch {
-                            runRecursiveSearchNow()
-                        }
+            TextField(recursiveSearch ? "递归查找文件…" : "筛选当前目录…", text: $filterQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundStyle(PorticoTheme.textPrimary)
+                .focused($isSearchFocused)
+                .onSubmit {
+                    if recursiveSearch {
+                        runRecursiveSearchNow()
                     }
-                    .frame(
-                        width: shouldShowSearchOptions
+                }
+                .frame(
+                    minWidth: flexibleWidth ? 60 : nil,
+                    idealWidth: flexibleWidth ? nil : (shouldShowSearchOptions ? RemoteFilesToolbarLayout.searchFieldExpandedWidth : RemoteFilesToolbarLayout.searchFieldIdleWidth),
+                    maxWidth: flexibleWidth ? .infinity : nil
+                )
+                .frame(
+                    width: flexibleWidth
+                        ? nil
+                        : (shouldShowSearchOptions
                             ? RemoteFilesToolbarLayout.searchFieldExpandedWidth
-                            : RemoteFilesToolbarLayout.searchFieldIdleWidth
-                    )
+                            : RemoteFilesToolbarLayout.searchFieldIdleWidth)
+                )
 
                 if shouldShowSearchOptions {
                     Button {
@@ -214,9 +262,12 @@ extension RemoteFilesView {
                         lineWidth: 1
                     )
             )
+    }
 
-            // New Folder / File / Symlink Menu
-            Button {
+    @ViewBuilder
+    private var trailingActionControls: some View {
+        // New Folder / File / Symlink Menu
+        Button {
                 showCreateMenu.toggle()
             } label: {
                 Image(systemName: "plus")
@@ -279,7 +330,10 @@ extension RemoteFilesView {
                     }
                 }
             }
+    }
 
+    @ViewBuilder
+    private var activeEditsBadge: some View {
             if !coordinator.activeEdits.isEmpty {
                 Button {
                     showEditsPopover.toggle()
@@ -302,19 +356,15 @@ extension RemoteFilesView {
                     activeEditsPopoverContent
                 }
             }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(PorticoTheme.subBg.opacity(0.65))
     }
 
     /// Unified Smart Breadcrumb Path Bar:
-    /// - Spans the natural toolbar middle cleanly (`minWidth: 240, maxWidth: .infinity`) with tight,
-    ///   crisp breadcrumb spacing (no wasted void next to a short stub, no oversized gaps around `/`).
+    /// - Spans the natural toolbar middle cleanly (`minWidth: 240` wide, `60` compact, `maxWidth: .infinity`).
     /// - Click any segment to jump; click anywhere in the blank trailing area (or `⌘L`) to edit inline.
     /// - Press Enter to jump; clicking outside or pressing Esc automatically blurs back to breadcrumb.
-    var smartPathBar: some View {
-        Group {
+    func smartPathBar(compact: Bool) -> some View {
+        let minBarWidth = compact ? RemoteFilesToolbarLayout.compactPathBarMinWidth : RemoteFilesToolbarLayout.pathBarMinWidth
+        return Group {
             if editingPathMode {
                 HStack(spacing: 6) {
                     TextField("/path/to/dir", text: $pathDraft)
@@ -343,7 +393,7 @@ extension RemoteFilesView {
                     .help("取消编辑 (Esc)")
                 }
                 .padding(.horizontal, 8)
-                .frame(minWidth: RemoteFilesToolbarLayout.pathBarMinWidth, maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: minBarWidth, maxWidth: .infinity, alignment: .leading)
                 .frame(height: RemoteFilesToolbarLayout.controlHeight)
                 .background(PorticoTheme.inputBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(PorticoTheme.textSecondary.opacity(0.75), lineWidth: 1))
@@ -412,7 +462,7 @@ extension RemoteFilesView {
                     }
                 }
                 .padding(.horizontal, 2)
-                .frame(minWidth: RemoteFilesToolbarLayout.pathBarMinWidth, maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: minBarWidth, maxWidth: .infinity, alignment: .leading)
                 .frame(height: RemoteFilesToolbarLayout.controlHeight)
                 .background(
                     (isPathBarHovered ? PorticoTheme.inputBg : PorticoTheme.subBg.opacity(0.45)),

@@ -8,6 +8,7 @@ struct TransferStatusStripView: View {
     let host: Host
     let currentDir: String
     var totalItemCount: Int = 0
+    var compactWidth: Bool = false
     let selectedEntries: [RemoteFileEntry]
     let onPasteHere: () -> Void
     let onBatchCopy: () -> Void
@@ -193,31 +194,40 @@ struct TransferStatusStripView: View {
                             .fill(PorticoTheme.divider)
                             .frame(width: 1, height: 14)
                     }
-                    HStack(spacing: 7) {
+                    HStack(spacing: 6) {
                         Image(systemName: "internaldrive")
                             .font(.system(size: 10.5))
                             .foregroundStyle(PorticoTheme.textTertiary)
 
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(PorticoTheme.ringTrack)
-                                Capsule()
-                                    .fill(diskStats.usedPercent >= Double(store.diskWarnThresholdPercent) ? PorticoTheme.warn : PorticoTheme.ringFill)
-                                    .frame(width: max(3, geo.size.width * min(max(diskStats.usedPercent / 100.0, 0), 1)))
+                        if !compactWidth {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(PorticoTheme.ringTrack)
+                                    Capsule()
+                                        .fill(diskStats.usedPercent >= Double(store.diskWarnThresholdPercent) ? PorticoTheme.warn : PorticoTheme.ringFill)
+                                        .frame(width: max(3, geo.size.width * min(max(diskStats.usedPercent / 100.0, 0), 1)))
+                                }
                             }
+                            .frame(width: 44, height: 4)
                         }
-                        .frame(width: 44, height: 4)
 
-                        Text(String(format: "容量 %.0f%% · 可用 %@ / %@", diskStats.usedPercent, formatBytes(diskStats.freeBytes), formatBytes(diskStats.totalBytes)))
-                            .font(PorticoTheme.monoSmall)
-                            .foregroundStyle(PorticoTheme.textSecondary)
-                            .fixedSize()
+                        Text(
+                            compactWidth
+                                ? String(format: "%.0f%% · 可用 %@", diskStats.usedPercent, formatBytes(diskStats.freeBytes))
+                                : String(format: "容量 %.0f%% · 可用 %@ / %@", diskStats.usedPercent, formatBytes(diskStats.freeBytes), formatBytes(diskStats.totalBytes))
+                        )
+                        .font(PorticoTheme.monoSmall)
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                     }
                     .help(diskStats.tooltip)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, compactWidth ? 12 : 16)
+            .frame(maxWidth: .infinity)
             .frame(height: 36)
+            .clipped()
             .background(PorticoTheme.cardBg)
 
             if coordinator.queueExpanded {
