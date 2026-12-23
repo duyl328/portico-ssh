@@ -110,7 +110,8 @@ public partial class MainWindow
         bool onOverview = _inspectingHostId is not null && _hostDetailTab == "overview";
         BtnDetailServices.Visibility = onOverview ? Visibility.Visible : Visibility.Collapsed;
 
-        bool active = onOverview && _servicesSplitOpen && !(_dockedTerminalOpen && (ActualWidth >= 920 || Width >= 920));
+        double shellWidth = ActualWidth > 0 ? ActualWidth : Width;
+        bool active = onOverview && _servicesSplitOpen && !(_dockedTerminalOpen && shellWidth >= 920);
         BtnDetailServices.Appearance = ControlAppearance.Secondary;
         BtnDetailServices.SetResourceReference(
             Control.BorderBrushProperty,
@@ -125,13 +126,14 @@ public partial class MainWindow
 
     private void OnDetailToggleServicesClick(object sender, RoutedEventArgs e)
     {
+        double shellWidth = ActualWidth > 0 ? ActualWidth : Width;
         if (_hostDetailTab != "overview")
         {
             _hostDetailTab = "overview";
             _servicesSplitOpen = true;
             _dockedTerminalOpen = false;
         }
-        else if (_dockedTerminalOpen && (ActualWidth >= 1040 || Width >= 1040))
+        else if (_dockedTerminalOpen && shellWidth >= 920)
         {
             _dockedTerminalOpen = false;
             _servicesSplitOpen = true;

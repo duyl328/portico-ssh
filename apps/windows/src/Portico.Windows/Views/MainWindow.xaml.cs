@@ -20,6 +20,7 @@ public partial class MainWindow : FluentWindow
     private readonly LocalEditWatcher _editWatcher;
     private readonly FluentDialogService _dialogService = new();
     private readonly IDisposable _terminalOverlayRegistration;
+    private readonly HashSet<WebView2> _suspendedWebViews = new();
     private readonly GlobalHotkeyService _hotkeyService = new();
     private readonly PowerLifecycleService _powerService = new();
     private readonly TrayIconService _trayService = new();
@@ -65,6 +66,7 @@ public partial class MainWindow : FluentWindow
     private DateTime _lastContainerRefreshUtc = DateTime.MinValue;
 
     public IFluentDialogService DialogService => _dialogService;
+    internal TerminalView TerminalViewForTesting => _terminalView;
 
     public MainWindow(DaemonClient client, UiPreferences? prefs = null, bool offlineDemoMode = false, TelemetryTracker? telemetry = null, bool startMinimizedToTray = false)
     {
@@ -81,6 +83,8 @@ public partial class MainWindow : FluentWindow
         _dialogService.AttachHost(RootContentDialogHost);
         _terminalOverlayRegistration = _dialogService.RegisterOverlayParticipant(suspended =>
         {
+            if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+                return;
             if (Dispatcher.CheckAccess())
                 ApplyTerminalAirspaceSuspension(suspended);
             else
@@ -184,6 +188,7 @@ public partial class MainWindow : FluentWindow
                 try { Task.Run(() => _policyService.UnregisterWatcherAsync(_watcherId)).Wait(TimeSpan.FromMilliseconds(600)); } catch { }
             }
             _terminalOverlayRegistration.Dispose();
+            _suspendedWebViews.Clear();
             _editWatcher.Dispose();
             _hotkeyService.Dispose();
             _powerService.Dispose();
@@ -192,23 +197,44 @@ public partial class MainWindow : FluentWindow
         };
     }
 
-    private void ApplyTerminalAirspaceSuspension(bool suspended)
+    internal void ApplyTerminalAirspaceSuspension(bool suspended)
     {
-        SuspendWebViewHostChildren(_terminalView.FindName("WebViewHost") as Panel, suspended);
-        SuspendWebViewHostChildren(_terminalView.FindName("SplitWebViewHost") as Panel, suspended);
+        var primaryHost = _terminalView.FindName("WebViewHost") as Panel;
+        var splitHost = _terminalView.FindName("SplitWebViewHost") as Panel;
+
+        if (suspended)
+        {
+            SuspendVisibleWebViews(primaryHost);
+            SuspendVisibleWebViews(splitHost);
+            return;
+        }
+
+        foreach (var webView in _suspendedWebViews)
+        {
+            bool stillHosted = IsChildOfPanel(primaryHost, webView) || IsChildOfPanel(splitHost, webView);
+            if (stillHosted && webView.Visibility == Visibility.Hidden)
+            {
+                webView.Visibility = Visibility.Visible;
+            }
+        }
+        _suspendedWebViews.Clear();
     }
 
-    private static void SuspendWebViewHostChildren(Panel? host, bool suspended)
+    private void SuspendVisibleWebViews(Panel? host)
     {
         if (host is null) return;
         foreach (UIElement child in host.Children)
         {
-            if (child is WebView2 webView)
+            if (child is WebView2 webView && webView.Visibility == Visibility.Visible)
             {
-                webView.Visibility = suspended ? Visibility.Hidden : Visibility.Visible;
+                webView.Visibility = Visibility.Hidden;
+                _suspendedWebViews.Add(webView);
             }
         }
     }
+
+    private static bool IsChildOfPanel(Panel? host, UIElement element)
+        => host is not null && host.Children.Contains(element);
 
     private void SyncThemeToggleIcon(AppThemeMode mode)
     {
