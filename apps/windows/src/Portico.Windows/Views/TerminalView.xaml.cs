@@ -23,6 +23,9 @@ public partial class TerminalView : UserControl
         public required string HostId { get; init; }
         public string? WorkingDir { get; init; }
         public string? RemoteCommand { get; init; }
+        public string? TmuxSession { get; set; }
+        public int AutoReconnectAttempts { get; set; }
+        public bool ManuallyClosed { get; set; }
         public ConPtySession? Pty { get; set; }
         public ConnectPlan? LastConnectPlan { get; set; }
         public bool IsDisconnected { get; set; }
@@ -270,6 +273,7 @@ public partial class TerminalView : UserControl
                 HostId = host.Id,
                 WorkingDir = workingDir,
                 RemoteCommand = remoteCommand,
+                TmuxSession = plan.TmuxSession,
                 Pty = pty,
                 LastConnectPlan = plan
             };
@@ -295,11 +299,12 @@ public partial class TerminalView : UserControl
         }
     }
 
-    private Task<ConnectPlan> FetchConnectPlanAsync(string hostId, string? workingDir, string? remoteCommand)
+    private Task<ConnectPlan> FetchConnectPlanAsync(string hostId, string? workingDir, string? remoteCommand, string? tmuxSession = null)
     {
         var payload = new Dictionary<string, object?> { ["host"] = hostId };
         if (!string.IsNullOrWhiteSpace(workingDir)) payload["working_dir"] = workingDir;
         if (!string.IsNullOrWhiteSpace(remoteCommand)) payload["remote_command"] = remoteCommand;
+        if (!string.IsNullOrWhiteSpace(tmuxSession)) payload["tmux_session"] = tmuxSession;
         return _client!.CallAsync<ConnectPlan>("host.connect_plan", payload, TimeSpan.FromSeconds(20));
     }
 
@@ -325,6 +330,9 @@ public partial class TerminalView : UserControl
 
     private void StartTabPty(TabEntry entry, ConPtySession pty, ConnectPlan plan)
     {
+        if (!string.IsNullOrWhiteSpace(plan.TmuxSession))
+            entry.TmuxSession = plan.TmuxSession;
+
         string banner = $"\x1b[90m[Portico ConPTY] 正在连接 {plan.HostName} ({plan.Endpoint.Address}:{plan.Endpoint.Port}, {plan.Endpoint.RttMs}ms)…\x1b[0m\r\n";
         TerminalBridge.AppendBoundedBytes(entry.RawBuffer, Encoding.UTF8.GetBytes(banner));
         entry.PlainBuffer.Append(DisplayFormatters.StripAnsi(banner));
@@ -339,7 +347,13 @@ public partial class TerminalView : UserControl
             {
                 entry.IsDisconnected = true;
                 entry.ExitCode = code;
-                string msg = $"\r\n\x1b[33m[会话已退出，exit code {code}]\x1b[0m\r\n";
+                bool willAutoReattach = code == 255
+                    && !entry.ManuallyClosed
+                    && !string.IsNullOrWhiteSpace(entry.TmuxSession)
+                    && entry.AutoReconnectAttempts < 3;
+                string msg = willAutoReattach
+                    ? $"\r\n\x1b[33m[网络断开，正在自动重连并恢复远端 tmux 会话（第 {entry.AutoReconnectAttempts + 1}/3 次）…]\x1b[0m\r\n"
+                    : $"\r\n\x1b[33m[会话已退出，exit code {code}]\x1b[0m\r\n";
                 byte[] msgBytes = Encoding.UTF8.GetBytes(msg);
                 TerminalBridge.AppendBoundedBytes(entry.RawBuffer, msgBytes);
                 entry.PlainBuffer.Append(DisplayFormatters.StripAnsi(msg));
@@ -350,9 +364,49 @@ public partial class TerminalView : UserControl
                 }
                 RenderTabs();
                 UpdateStatusBar();
+                if (willAutoReattach)
+                    _ = AutoReattachTmuxTabAsync(entry);
             });
 
         pty.StartSsh(plan, TerminalBridge.ResolvePorticoCliPath(), _client!.DataDir, _client.PipeEndpoint, _termCols, _termRows);
+    }
+
+    private async Task AutoReattachTmuxTabAsync(TabEntry entry)
+    {
+        if (_client is null || string.IsNullOrWhiteSpace(entry.TmuxSession)) return;
+        entry.AutoReconnectAttempts++;
+        int attempt = entry.AutoReconnectAttempts;
+        int delaySecs = Math.Min(2 * attempt, 8);
+        _logger?.Info("terminal", "tmux.auto_reattach_scheduled",
+            $"session={entry.TmuxSession} attempt={attempt} delay_s={delaySecs}", host: entry.Title);
+        await Task.Delay(TimeSpan.FromSeconds(delaySecs));
+        if (entry.ManuallyClosed || !_tabs.Contains(entry) || !entry.IsDisconnected) return;
+
+        try
+        {
+            var plan = await FetchConnectPlanAsync(entry.HostId, entry.WorkingDir, entry.RemoteCommand, entry.TmuxSession);
+            if (entry.ManuallyClosed || !_tabs.Contains(entry)) return;
+            var oldPty = entry.Pty;
+            var newPty = new ConPtySession(entry.HostId, plan.HostName, $"{plan.Endpoint.Label} {plan.Endpoint.RttMs}ms", _logger);
+            entry.Pty = newPty;
+            entry.LastConnectPlan = plan;
+            entry.IsDisconnected = false;
+            entry.ExitCode = null;
+            entry.AutoReconnectAttempts = 0;
+            try { oldPty?.Dispose(); } catch { }
+
+            StartTabPty(entry, newPty, plan);
+            RenderTabs();
+            UpdateStatusBar();
+            _logger?.Info("terminal", "tmux.auto_reattached", $"session={entry.TmuxSession}", host: plan.HostName);
+            ToastRequested?.Invoke($"已恢复 {plan.HostName} 的远端 tmux 会话");
+        }
+        catch (Exception ex)
+        {
+            _logger?.Warn("terminal", "tmux.auto_reattach_failed", $"attempt={attempt} err={ex.Message}", host: entry.Title);
+            if (!entry.ManuallyClosed && _tabs.Contains(entry) && entry.AutoReconnectAttempts < 3)
+                _ = AutoReattachTmuxTabAsync(entry);
+        }
     }
 
     private async Task ReconnectActiveTabAsync()
@@ -363,7 +417,7 @@ public partial class TerminalView : UserControl
         try
         {
             ConnectPlan? plan;
-            try { plan = await FetchConnectPlanAsync(entry.HostId, entry.WorkingDir, entry.RemoteCommand); }
+            try { plan = await FetchConnectPlanAsync(entry.HostId, entry.WorkingDir, entry.RemoteCommand, entry.TmuxSession); }
             catch { plan = entry.LastConnectPlan; }
             if (plan is null) { ToastRequested?.Invoke("无法获取重新连接方案"); return; }
 
@@ -373,6 +427,7 @@ public partial class TerminalView : UserControl
             entry.LastConnectPlan = plan;
             entry.IsDisconnected = false;
             entry.ExitCode = null;
+            entry.AutoReconnectAttempts = 0;
             try { oldPty?.Dispose(); } catch { }
 
             StartTabPty(entry, newPty, plan);
@@ -411,7 +466,11 @@ public partial class TerminalView : UserControl
     public void DisposeSessions()
     {
         CloseSplitPane();
-        foreach (var t in _tabs) t.Pty?.Dispose();
+        foreach (var t in _tabs)
+        {
+            t.ManuallyClosed = true;
+            t.Pty?.Dispose();
+        }
         _tabs.Clear();
         _primaryBridge.Dispose();
     }
@@ -767,6 +826,7 @@ public partial class TerminalView : UserControl
     {
         var tab = _tabs.FirstOrDefault(t => t.Id == tabId);
         if (tab is null) return;
+        tab.ManuallyClosed = true;
         _tabs.Remove(tab);
         try { tab.Pty?.Dispose(); } catch { }
         if (_activeTabId == tabId) _activeTabId = _tabs.LastOrDefault()?.Id;

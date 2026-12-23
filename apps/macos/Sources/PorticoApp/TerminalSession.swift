@@ -20,6 +20,8 @@ final class TerminalSession: ObservableObject, Identifiable {
     let rttMs: UInt32
     let workingDir: String?
     let remoteCommand: String?
+    var tmuxSession: String?
+    var autoReconnectAttempts: Int = 0
 
     @Published var state: TerminalSessionState = .connecting
     @Published var dynamicTitle: String?
@@ -49,6 +51,7 @@ final class TerminalSession: ObservableObject, Identifiable {
         self.rttMs = plan.endpoint.rtt_ms ?? 0
         self.workingDir = workingDir
         self.remoteCommand = remoteCommand
+        self.tmuxSession = plan.tmux_session
         self.onProcessExit = onProcessExit
 
         let tv = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 360))
@@ -122,6 +125,9 @@ final class TerminalSession: ObservableObject, Identifiable {
         }
 
         let envArray = envMap.map { "\($0.key)=\($0.value)" }
+        if let ts = plan.tmux_session {
+            self.tmuxSession = ts
+        }
         state = .running
         ClientLogger.shared.info(
             "terminal",

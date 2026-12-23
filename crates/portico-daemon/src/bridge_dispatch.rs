@@ -4,29 +4,34 @@ use std::time::Duration;
 use portico_core::CoreError;
 use portico_core::ai::PolicyActionKind;
 use portico_core::ai::remote_dev::{
-    apply_text_patch, build_atomic_write_b64_command, build_fs_fetch_b64_command,
+    apply_text_edits, build_atomic_write_stdin_command, build_fs_fetch_b64_command,
     build_fs_search_command, build_fs_undo_command, build_repo_status_command, decode_fetched_b64,
     default_backup_path, local_content_hash, parse_fs_search_output, parse_repo_status_output,
-    resolve_workspace_and_path, split_hash_prefix,
+    parse_write_hashes, resolve_workspace_and_path, split_hash_prefix,
 };
 use portico_core::ai::remote_dev_win::{
-    build_win_atomic_write_b64_command, build_win_fs_fetch_b64_command, build_win_fs_search_command,
-    build_win_fs_undo_command, build_win_repo_status_command,
+    build_win_atomic_write_stdin_command, build_win_fs_fetch_b64_command,
+    build_win_fs_search_command, build_win_fs_undo_command, build_win_repo_status_command,
 };
 use portico_core::ssh::resolve_host_auth;
 use portico_protocol::{
-    AiExecStatus, AiFsPatchRequest, AiFsPatchResponse, AiFsSearchRequest, AiFsSearchResponse,
-    AiFsUndoRequest, AiRepoStatusResponse, AiTunnelOpenRequest, PolicyEffect, RiskLevel,
-    WorkspaceProfile,
+    AiExecStatus, AiFsPatchEdit, AiFsPatchRequest, AiFsPatchResponse, AiFsSearchRequest,
+    AiFsSearchResponse, AiFsUndoRequest, AiFsWriteRequest, AiRepoStatusResponse,
+    AiTunnelOpenRequest, PolicyEffect, RiskLevel, WorkspaceProfile,
 };
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::ai_dispatch::{is_host_windows, resolve_host_fuzzy, run_raw_ssh};
+use crate::ai_dispatch::{
+    is_host_windows, resolve_host_fuzzy, run_raw_ssh, run_raw_ssh_with_stdin,
+};
 use crate::state::policy_gate::{
     GateCallOptions, GateOutcome, GateRequest, extract_gate_options,
 };
 use crate::state::DaemonState;
+
+#[path = "fs_write_dispatch.rs"]
+mod fs_write_dispatch;
 
 /// Handles IDE / Coding Agent Remote Dev Bridge RPC methods:
 /// - `ai.tunnel_open`, `ai.tunnel_list`, `ai.tunnel_close`
@@ -65,6 +70,11 @@ pub async fn dispatch(
         "ai.fs_patch" => {
             let req: AiFsPatchRequest = parse_params(params)?;
             let resp = handle_fs_patch(state, req).await?;
+            Ok(serde_json::to_value(resp)?)
+        }
+        "ai.fs_write" => {
+            let req: AiFsWriteRequest = parse_params(params)?;
+            let resp = fs_write_dispatch::handle_fs_write(state, req).await?;
             Ok(serde_json::to_value(resp)?)
         }
         "ai.fs_undo" => {
@@ -354,29 +364,42 @@ async fn handle_fs_patch(
         }
     }
 
-    // 2. Apply exact search-replace locally and generate compact Unified Diff preview.
-    let (updated, replacements, diff_preview) =
-        match apply_text_patch(&original, &req.old_text, &req.new_text, req.replace_all) {
-            Ok(v) => v,
-            Err(err) => {
-                return Ok(AiFsPatchResponse {
-                    status: AiExecStatus::Error,
-                    host: host.name,
-                    path: target_path,
-                    backup_path: None,
-                    old_hash,
-                    new_hash: None,
-                    replacements: 0,
-                    diff_preview: Vec::new(),
-                    approval_id: req.approval_id,
-                    reason: Some(err.to_string()),
-                    action_hint: Some("Re-read the file via fs_read and adjust old_text.".into()),
-                });
-            }
-        };
+    // 2. Apply single or multi-edit batch locally (all-or-nothing) and generate compact Unified Diff preview.
+    let edit_list: Vec<AiFsPatchEdit> = if !req.edits.is_empty() {
+        req.edits.clone()
+    } else {
+        vec![AiFsPatchEdit {
+            old_text: req.old_text.clone(),
+            new_text: req.new_text.clone(),
+            replace_all: req.replace_all,
+        }]
+    };
+    let (updated, replacements, diff_preview) = match apply_text_edits(&original, &edit_list) {
+        Ok(v) => v,
+        Err(err) => {
+            return Ok(AiFsPatchResponse {
+                status: AiExecStatus::Error,
+                host: host.name,
+                path: target_path,
+                backup_path: None,
+                old_hash,
+                new_hash: None,
+                replacements: 0,
+                diff_preview: Vec::new(),
+                approval_id: req.approval_id,
+                reason: Some(err.to_string()),
+                action_hint: Some("Re-read the file via fs_read and adjust old_text/edits.".into()),
+            });
+        }
+    };
 
     // 3. Enforce unified 4D PolicyGate (HostTier × PolicyRule × PathBoundary × JIT / Countdown).
-    let edit_sig = local_content_hash(format!("{}\0{}", req.old_text, req.new_text).as_bytes());
+    let sig_input: String = edit_list
+        .iter()
+        .map(|e| format!("{}\0{}\0{}", e.old_text, e.new_text, e.replace_all))
+        .collect::<Vec<_>>()
+        .join("\x1f");
+    let edit_sig = local_content_hash(sig_input.as_bytes());
     let short_sig = &edit_sig[..10.min(edit_sig.len())];
     let approval_key = format!(
         "fs_patch {} ({} replacement(s), hash={}, edit={})",
@@ -507,14 +530,34 @@ async fn handle_fs_patch(
         }
     };
 
-    // 4. Write atomically with `.portico.bak` backup.
-    let write_cmd = if is_win {
-        build_win_atomic_write_b64_command(&target_path, updated.as_bytes(), &backup_path)
+    // 4. Write atomically with `.portico.bak` backup via SSH stdin (avoids Windows 8191-char / POSIX ARG_MAX limits).
+    let write_payload = if is_win {
+        build_win_atomic_write_stdin_command(
+            &target_path,
+            updated.as_bytes(),
+            &backup_path,
+            true,
+            true,
+            None,
+        )
     } else {
-        build_atomic_write_b64_command(&target_path, updated.as_bytes(), &backup_path)
+        build_atomic_write_stdin_command(
+            &target_path,
+            updated.as_bytes(),
+            &backup_path,
+            true,
+            true,
+            None,
+        )
     };
-    let (w_out, w_err, w_exit) =
-        run_raw_ssh(state, &host, &write_cmd, Duration::from_secs(12)).await?;
+    let (w_out, w_err, w_exit) = run_raw_ssh_with_stdin(
+        state,
+        &host,
+        &write_payload.command,
+        write_payload.stdin.as_deref(),
+        Duration::from_secs(15),
+    )
+    .await?;
     if w_exit.unwrap_or(0) != 0 {
         return Ok(AiFsPatchResponse {
             status: AiExecStatus::Error,
@@ -530,7 +573,7 @@ async fn handle_fs_patch(
             action_hint: Some("Original file remains intact or backed up at backup_path.".into()),
         });
     }
-    let (new_hash, _) = split_hash_prefix(&w_out);
+    let (_, new_hash) = parse_write_hashes(&w_out);
     Ok(AiFsPatchResponse {
         status: AiExecStatus::Ok,
         host: host.name,

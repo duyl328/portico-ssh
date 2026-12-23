@@ -2,12 +2,18 @@ use std::collections::BTreeMap;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use portico_protocol::{AiFsSearchHit, Host, WorkspaceProfile};
+use portico_protocol::{AiFsPatchEdit, AiFsSearchHit, Host, WorkspaceProfile};
 
+use crate::ai::win_shell_compat::EncodedRemoteCommand;
 use crate::ssh::terminal::shell_quote;
 use crate::{CoreError, CoreResult};
 
-pub const DEFAULT_TOOL_PATH: &str = "$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin:$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.docker/bin:$HOME/.orbstack/bin:$HOME/.rd/bin:/Applications/Docker.app/Contents/Resources/bin";
+pub const DEFAULT_TOOL_PATH: &str = "$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin:$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.volta/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:$HOME/.local/share/pnpm:$HOME/Library/pnpm:$HOME/.fnm/aliases/default/bin:$HOME/.docker/bin:$HOME/.orbstack/bin:$HOME/.rd/bin:/Applications/Docker.app/Contents/Resources/bin";
+
+/// Lightweight POSIX snippet that probes dynamic version-manager bin directories (nvm / fnm / mise / asdf)
+/// when present so tools like `node`, `npm`, `pnpm`, `codex`, and `claude` work out of the box in
+/// non-login SSH exec sessions.
+pub const DYNAMIC_NODE_PATH_SNIPPET: &str = "for __p in \"$HOME/.nvm/versions/node\"/*/bin \"$HOME/.fnm/node-versions\"/*/installation/bin \"$HOME/.local/share/mise/shims\" \"$HOME/.asdf/shims\"; do [ -d \"$__p\" ] && PATH=\"$__p:$PATH\"; done";
 
 const MAX_DIFF_PREVIEW_LINES: usize = 36;
 const MAX_SEARCH_LINE_CHARS: usize = 160;
@@ -105,7 +111,7 @@ pub fn wrap_command_with_env(
     env_bootstrap: Option<&str>,
     env: &BTreeMap<String, String>,
 ) -> String {
-    let mut prefix = format!("PATH=\"{DEFAULT_TOOL_PATH}\"; export PATH");
+    let mut prefix = format!("PATH=\"{DEFAULT_TOOL_PATH}\"; {DYNAMIC_NODE_PATH_SNIPPET}; export PATH");
     for (k, v) in env {
         if is_valid_env_key(k) {
             prefix.push_str(&format!("; export {k}={}", shell_quote(v)));
@@ -281,6 +287,57 @@ pub fn parse_fs_search_output(
     (tool, hits, truncated)
 }
 
+/// Applies one or more exact search-and-replace edits atomically in order (all-or-nothing)
+/// and generates a single compact Unified Diff preview across the whole file.
+pub fn apply_text_edits(
+    original: &str,
+    edits: &[AiFsPatchEdit],
+) -> CoreResult<(String, usize, Vec<String>)> {
+    if edits.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "no edits supplied; provide old_text/new_text or a non-empty edits array".into(),
+        ));
+    }
+    let mut current = original.to_string();
+    let mut total_applied = 0usize;
+    for (idx, edit) in edits.iter().enumerate() {
+        let label = if edits.len() > 1 {
+            format!("edit #{} ", idx + 1)
+        } else {
+            String::new()
+        };
+        if edit.old_text.is_empty() {
+            return Err(CoreError::InvalidInput(format!(
+                "{label}old_text cannot be empty"
+            )));
+        }
+        if edit.old_text == edit.new_text {
+            return Err(CoreError::InvalidInput(format!(
+                "{label}new_text is identical to old_text; nothing to patch"
+            )));
+        }
+        let count = current.matches(&edit.old_text).count();
+        if count == 0 {
+            return Err(CoreError::InvalidInput(format!(
+                "{label}old_text not found in remote file; re-read the file to verify exact lines"
+            )));
+        }
+        if count > 1 && !edit.replace_all {
+            return Err(CoreError::InvalidInput(format!(
+                "{label}old_text matched {count} places; include more surrounding context or set replace_all=true"
+            )));
+        }
+        current = if edit.replace_all {
+            current.replace(&edit.old_text, &edit.new_text)
+        } else {
+            current.replacen(&edit.old_text, &edit.new_text, 1)
+        };
+        total_applied += if edit.replace_all { count } else { 1 };
+    }
+    let diff_preview = build_compact_diff(original, &current);
+    Ok((current, total_applied, diff_preview))
+}
+
 /// Applies an exact search-and-replace patch locally with strict ambiguity checks and generates
 /// a compact Unified Diff preview for human approval or audit.
 pub fn apply_text_patch(
@@ -289,35 +346,14 @@ pub fn apply_text_patch(
     new_text: &str,
     replace_all: bool,
 ) -> CoreResult<(String, usize, Vec<String>)> {
-    if old_text.is_empty() {
-        return Err(CoreError::InvalidInput("old_text cannot be empty".into()));
-    }
-    if old_text == new_text {
-        return Err(CoreError::InvalidInput(
-            "new_text is identical to old_text; nothing to patch".into(),
-        ));
-    }
-
-    let count = original.matches(old_text).count();
-    if count == 0 {
-        return Err(CoreError::InvalidInput(
-            "old_text not found in remote file; re-read the file to verify exact lines".into(),
-        ));
-    }
-    if count > 1 && !replace_all {
-        return Err(CoreError::InvalidInput(format!(
-            "old_text matched {count} places; include more surrounding context or set replace_all=true"
-        )));
-    }
-
-    let updated = if replace_all {
-        original.replace(old_text, new_text)
-    } else {
-        original.replacen(old_text, new_text, 1)
-    };
-    let applied = if replace_all { count } else { 1 };
-    let diff_preview = build_compact_diff(original, &updated);
-    Ok((updated, applied, diff_preview))
+    apply_text_edits(
+        original,
+        &[AiFsPatchEdit {
+            old_text: old_text.to_string(),
+            new_text: new_text.to_string(),
+            replace_all,
+        }],
+    )
 }
 
 fn build_compact_diff(before: &str, after: &str) -> Vec<String> {
@@ -388,6 +424,85 @@ fn shell_quote_expanding_tilde(path: &str) -> String {
     } else {
         shell_quote(path)
     }
+}
+
+/// Builds an atomic POSIX write command supporting both new file creation and guarded overwrites
+/// with `.portico.bak` backup. Small files (<= 8 KiB) inline base64 for BastionShell compatibility;
+/// larger files stream pure-ASCII base64 over SSH stdin to avoid `ARG_MAX`.
+pub fn build_atomic_write_stdin_command(
+    path: &str,
+    new_content: &[u8],
+    backup_path: &str,
+    overwrite: bool,
+    create_parents: bool,
+    expected_hash: Option<&str>,
+) -> EncodedRemoteCommand {
+    let q_path = shell_quote_expanding_tilde(path);
+    let q_bak = shell_quote_expanding_tilde(backup_path);
+    let q_exp = shell_quote(expected_hash.unwrap_or("").trim());
+    let ow_flag = if overwrite { "1" } else { "0" };
+    let mkp_flag = if create_parents { "1" } else { "0" };
+    let encoded = B64.encode(new_content);
+    let use_inline = new_content.len() <= 8192;
+    let decode_step = if use_inline {
+        format!("printf '%s' '{encoded}' | (base64 -d 2>/dev/null || base64 -D) > \"$TMP\"")
+    } else {
+        "(base64 -d 2>/dev/null || base64 -D) > \"$TMP\"".to_string()
+    };
+    let cmd = format!(
+        "F={q_path}; BAK={q_bak}; EXP={q_exp}; OW={ow_flag}; MKP={mkp_flag}; TMP=\"$F.portico.tmp.$$\"; \
+         if [ -f \"$F\" ]; then \
+           if [ \"$OW\" != \"1\" ]; then echo \"file already exists: $F\" >&2; exit 3; fi; \
+           OH=$(sha256sum \"$F\" 2>/dev/null || shasum -a 256 \"$F\" 2>/dev/null || cksum \"$F\"); \
+           OH=\"${{OH%% *}}\"; printf \"PORTICO_OLD_HASH=%s\\n\" \"$OH\"; \
+           if [ -n \"$EXP\" ]; then \
+             case \"$OH\" in \"$EXP\"*) ;; *) case \"$EXP\" in \"$OH\"*) ;; *) echo \"optimistic lock conflict: expected $EXP got $OH\" >&2; exit 4 ;; esac ;; esac; \
+           fi; \
+           mkdir -p \"$(dirname \"$BAK\")\" 2>/dev/null || true; \
+           cp -p \"$F\" \"$BAK\" 2>/dev/null || cp \"$F\" \"$BAK\" || exit 1; \
+         else \
+           if [ -n \"$EXP\" ]; then echo \"optimistic lock conflict: file does not exist\" >&2; exit 4; fi; \
+           PDIR=$(dirname \"$F\"); \
+           if [ ! -d \"$PDIR\" ]; then \
+             if [ \"$MKP\" = \"1\" ]; then mkdir -p \"$PDIR\" || exit 5; else echo \"parent directory not found: $PDIR\" >&2; exit 5; fi; \
+           fi; \
+         fi; \
+         {decode_step} || {{ rm -f \"$TMP\"; exit 1; }}; \
+         if [ -f \"$F\" ]; then chmod --reference=\"$F\" \"$TMP\" 2>/dev/null || true; fi; \
+         mv -f \"$TMP\" \"$F\" || {{ rm -f \"$TMP\"; exit 1; }}; \
+         H=$(sha256sum \"$F\" 2>/dev/null || shasum -a 256 \"$F\" 2>/dev/null || cksum \"$F\"); \
+         printf \"PORTICO_HASH=%s\\n\" \"${{H%% *}}\""
+    );
+    if use_inline {
+        EncodedRemoteCommand::inline(cmd)
+    } else {
+        let mut stdin = encoded.into_bytes();
+        stdin.push(b'\n');
+        EncodedRemoteCommand {
+            command: cmd,
+            stdin: Some(stdin),
+        }
+    }
+}
+
+/// Extracts `PORTICO_OLD_HASH=` and `PORTICO_HASH=` markers from atomic write output.
+pub fn parse_write_hashes(stdout: &str) -> (Option<String>, Option<String>) {
+    let mut old_hash = None;
+    let mut new_hash = None;
+    for line in stdout.lines() {
+        if let Some(v) = line.strip_prefix("PORTICO_OLD_HASH=") {
+            let s = v.trim();
+            if !s.is_empty() {
+                old_hash = Some(s[..s.len().min(16)].to_string());
+            }
+        } else if let Some(v) = line.strip_prefix("PORTICO_HASH=") {
+            let s = v.trim();
+            if !s.is_empty() {
+                new_hash = Some(s[..s.len().min(16)].to_string());
+            }
+        }
+    }
+    (old_hash, new_hash)
 }
 
 /// Builds an atomic base64 write command that saves a backup first (creating parent backup dir
@@ -591,6 +706,44 @@ mod tests {
         let (all_fixed, c2, _) = apply_text_patch(dup, "a=1", "a=2", true).unwrap();
         assert_eq!(c2, 2);
         assert_eq!(all_fixed, "a=2\na=2\n");
+
+        // Multi-edit batch applies atomically and rejects on any missing edit
+        let batch_ok = apply_text_edits(
+            orig,
+            &[
+                AiFsPatchEdit {
+                    old_text: "let port = 8080;".into(),
+                    new_text: "let port = 9090;".into(),
+                    replace_all: false,
+                },
+                AiFsPatchEdit {
+                    old_text: "println!(\"{port}\");".into(),
+                    new_text: "println!(\"listening:{port}\");".into(),
+                    replace_all: false,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(batch_ok.1, 2);
+        assert!(batch_ok.0.contains("let port = 9090;"));
+        assert!(batch_ok.0.contains("listening:{port}"));
+
+        let batch_err = apply_text_edits(
+            orig,
+            &[
+                AiFsPatchEdit {
+                    old_text: "let port = 8080;".into(),
+                    new_text: "let port = 9090;".into(),
+                    replace_all: false,
+                },
+                AiFsPatchEdit {
+                    old_text: "nonexistent".into(),
+                    new_text: "x".into(),
+                    replace_all: false,
+                },
+            ],
+        );
+        assert!(batch_err.unwrap_err().to_string().contains("edit #2"));
     }
 
     #[test]

@@ -540,6 +540,7 @@ struct ConnectPlan: Codable {
     let identity_file: String?
     let proxy_jump: String?
     let ssh_args: [String]
+    let tmux_session: String?
 }
 
 struct EnrollKeyResult: Codable {
@@ -557,13 +558,43 @@ struct NetworkPolicyModel: Codable, Equatable {
     var connect_timeout_secs: UInt64
     var keepalive_interval_secs: UInt64
     var keepalive_count_max: UInt32
+    var persistent_terminal_tmux: Bool
+    var tmux_idle_ttl_mins: UInt64
 
     static let `default` = NetworkPolicyModel(
         probe_timeout_ms: 1200,
         connect_timeout_secs: 10,
         keepalive_interval_secs: 20,
-        keepalive_count_max: 3
+        keepalive_count_max: 3,
+        persistent_terminal_tmux: false,
+        tmux_idle_ttl_mins: 480
     )
+
+    init(
+        probe_timeout_ms: UInt64,
+        connect_timeout_secs: UInt64,
+        keepalive_interval_secs: UInt64,
+        keepalive_count_max: UInt32,
+        persistent_terminal_tmux: Bool = false,
+        tmux_idle_ttl_mins: UInt64 = 480
+    ) {
+        self.probe_timeout_ms = probe_timeout_ms
+        self.connect_timeout_secs = connect_timeout_secs
+        self.keepalive_interval_secs = keepalive_interval_secs
+        self.keepalive_count_max = keepalive_count_max
+        self.persistent_terminal_tmux = persistent_terminal_tmux
+        self.tmux_idle_ttl_mins = tmux_idle_ttl_mins
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        probe_timeout_ms = try c.decodeIfPresent(UInt64.self, forKey: .probe_timeout_ms) ?? 1200
+        connect_timeout_secs = try c.decodeIfPresent(UInt64.self, forKey: .connect_timeout_secs) ?? 10
+        keepalive_interval_secs = try c.decodeIfPresent(UInt64.self, forKey: .keepalive_interval_secs) ?? 20
+        keepalive_count_max = try c.decodeIfPresent(UInt32.self, forKey: .keepalive_count_max) ?? 3
+        persistent_terminal_tmux = try c.decodeIfPresent(Bool.self, forKey: .persistent_terminal_tmux) ?? false
+        tmux_idle_ttl_mins = try c.decodeIfPresent(UInt64.self, forKey: .tmux_idle_ttl_mins) ?? 480
+    }
 }
 
 struct VaultBackupExportResult: Codable {

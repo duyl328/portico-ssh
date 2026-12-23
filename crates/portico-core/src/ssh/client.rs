@@ -549,7 +549,103 @@ impl SshSessionPool {
         let pooled = self
             .get_or_connect(host, endpoint_id, address, port, auth, timeout)
             .await?;
-        let output = run_exec_on_handle_partial(&pooled.handle, command, timeout).await?;
+        let output = run_exec_on_handle_partial_with_stdin(&pooled.handle, command, None, timeout).await?;
+        Ok((output, pooled.fingerprint.clone()))
+    }
+
+    /// Same as [`exec_on_host`], additionally writing `stdin_payload` into the SSH channel stdin
+    /// (chunked at 16 KiB) followed by EOF. Used for long Windows scripts (>4 KB) and atomic writes.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn exec_on_host_with_stdin(
+        &self,
+        host: &Host,
+        endpoint_id: Uuid,
+        address: &str,
+        port: u16,
+        auth: &ResolvedAuth,
+        command: &str,
+        stdin_payload: Option<&[u8]>,
+        timeout: Duration,
+    ) -> CoreResult<(ExecOutput, String)> {
+        if stdin_payload.is_none() {
+            return self
+                .exec_on_host(host, endpoint_id, address, port, auth, command, timeout)
+                .await;
+        }
+        let (out, fp) = self
+            .exec_on_host_partial_timeout_with_stdin(
+                host,
+                endpoint_id,
+                address,
+                port,
+                auth,
+                command,
+                stdin_payload,
+                timeout,
+            )
+            .await?;
+        if out.timed_out {
+            return Err(CoreError::Ssh(format!(
+                "remote command timed out after {}ms",
+                timeout.as_millis()
+            )));
+        }
+        Ok((out, fp))
+    }
+
+    /// Same as [`exec_on_host_partial_timeout`], additionally writing optional `stdin_payload`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn exec_on_host_partial_timeout_with_stdin(
+        &self,
+        host: &Host,
+        endpoint_id: Uuid,
+        address: &str,
+        port: u16,
+        auth: &ResolvedAuth,
+        command: &str,
+        stdin_payload: Option<&[u8]>,
+        timeout: Duration,
+    ) -> CoreResult<(ExecOutput, String)> {
+        if stdin_payload.is_none() {
+            return self
+                .exec_on_host_partial_timeout(
+                    host,
+                    endpoint_id,
+                    address,
+                    port,
+                    auth,
+                    command,
+                    timeout,
+                )
+                .await;
+        }
+        if matches!(host.transport_mode, TransportMode::BastionShell { .. }) {
+            return Err(CoreError::InvalidInput(
+                "stdin-piped remote exec is not supported on BastionShell hosts".into(),
+            ));
+        }
+        if let Some(pooled) = self.get_cached(host.id, endpoint_id).await {
+            let attempt = run_exec_on_handle_partial_with_stdin(
+                &pooled.handle,
+                command,
+                stdin_payload,
+                timeout,
+            )
+            .await;
+            if let Ok(output) = attempt {
+                self.reuse_hits.fetch_add(1, Ordering::Relaxed);
+                return Ok((output, pooled.fingerprint.clone()));
+            }
+            self.reconnects.fetch_add(1, Ordering::Relaxed);
+            self.evict_if_same(host.id, &pooled).await;
+        }
+
+        let pooled = self
+            .get_or_connect(host, endpoint_id, address, port, auth, timeout)
+            .await?;
+        let output =
+            run_exec_on_handle_partial_with_stdin(&pooled.handle, command, stdin_payload, timeout)
+                .await?;
         Ok((output, pooled.fingerprint.clone()))
     }
 
@@ -954,6 +1050,15 @@ pub(crate) async fn run_exec_on_handle_partial(
     command: &str,
     timeout: Duration,
 ) -> CoreResult<ExecOutput> {
+    run_exec_on_handle_partial_with_stdin(handle, command, None, timeout).await
+}
+
+pub(crate) async fn run_exec_on_handle_partial_with_stdin(
+    handle: &Handle<PorticoClientHandler>,
+    command: &str,
+    stdin_payload: Option<&[u8]>,
+    timeout: Duration,
+) -> CoreResult<ExecOutput> {
     let mut channel = tokio::time::timeout(timeout, handle.channel_open_session())
         .await
         .map_err(|_| CoreError::Ssh(format!("channel open timed out after {}ms", timeout.as_millis())))?
@@ -963,6 +1068,16 @@ pub(crate) async fn run_exec_on_handle_partial(
         .await
         .map_err(|_| CoreError::Ssh(format!("exec dispatch timed out after {}ms", timeout.as_millis())))?
         .map_err(|e| CoreError::Ssh(format!("exec failed: {e}")))?;
+
+    if let Some(payload) = stdin_payload {
+        for chunk in payload.chunks(16 * 1024) {
+            tokio::time::timeout(timeout, channel.data(chunk))
+                .await
+                .map_err(|_| CoreError::Ssh("stdin write timed out".into()))?
+                .map_err(|e| CoreError::Ssh(format!("stdin write failed: {e}")))?;
+        }
+        let _ = channel.eof().await;
+    }
 
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();

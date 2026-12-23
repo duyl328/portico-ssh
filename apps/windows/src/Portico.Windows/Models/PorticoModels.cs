@@ -114,6 +114,7 @@ public sealed class ConnectPlan
     [JsonPropertyName("identity_file")] public string? IdentityFile { get; set; }
     [JsonPropertyName("proxy_jump")] public string? ProxyJump { get; set; }
     [JsonPropertyName("ssh_args")] public List<string> SshArgs { get; set; } = new();
+    [JsonPropertyName("tmux_session")] public string? TmuxSession { get; set; }
 }
 
 public sealed class UsageBytes
@@ -566,6 +567,8 @@ public sealed class NetworkPolicyModel
     [JsonPropertyName("connect_timeout_secs")] public ulong ConnectTimeoutSecs { get; set; } = 10;
     [JsonPropertyName("keepalive_interval_secs")] public ulong KeepaliveIntervalSecs { get; set; } = 30;
     [JsonPropertyName("keepalive_count_max")] public uint KeepaliveCountMax { get; set; } = 3;
+    [JsonPropertyName("persistent_terminal_tmux")] public bool PersistentTerminalTmux { get; set; } = false;
+    [JsonPropertyName("tmux_idle_ttl_mins")] public ulong TmuxIdleTtlMins { get; set; } = 480;
 }
 
 public sealed class TelemetryConfigModel

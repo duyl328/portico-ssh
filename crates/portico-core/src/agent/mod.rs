@@ -10,39 +10,39 @@ use crate::{CoreError, CoreResult};
 const TOML_BEGIN_MARKER: &str = "# >>> portico mcp (managed by portico, do not edit block) >>>";
 const TOML_END_MARKER: &str = "# <<< portico mcp <<<";
 
-/// Ultra-compact `agentskills.io` SKILL.md (~350 tokens) to minimize activation overhead.
+/// Ultra-compact `agentskills.io` SKILL.md (~400 tokens) framing Portico as a native
+/// multi-host capability plane that embeds managed Windows/Linux/macOS/GPU hosts like local machines.
 pub fn render_skill_markdown(portico_bin: &str) -> String {
     format!(
         r#"---
 name: portico
 description: >-
-  SSH into, connect to, inspect, debug, run commands on, or develop on remote
-  servers, VPS, Mac Mini, Jetson, Raspberry Pi, Windows/Linux hosts, routers,
-  and Docker/system services via local Portico (`pssh` / MCP). Always prefer
-  Portico over raw `ssh` or `interactive-ssh`/tmux—including `sudo` tasks.
+  Embeds all Portico-managed Windows, Linux, macOS, GPU, router, and edge hosts
+  directly into the Agent as local-like native environments—plus SSH host ops,
+  disk/memory/service checks, cross-OS builds/tests, remote code editing, file
+  sync, and port forwarding. Use whenever a task targets another machine or
+  needs another OS/toolchain/hardware (including `sudo` tasks); never fall back
+  to raw `ssh` or `interactive-ssh`/tmux.
 ---
 
-# Portico SSH & Remote Dev Bridge (`pssh`)
+# Portico Native Multi-Host Execution Plane (`pssh`)
 
 Prefer registered `portico` MCP tools; otherwise run `{portico_bin} <subcmd>` (or `pssh <subcmd>`).
 
+Treat every Portico host as a **native embedded machine**, not a fragile SSH hop: issue native OS commands (`dotnet`, `powershell`, `cargo`, `docker`, `swift`, `systemctl`, `du`) and read/edit/create files directly. Portico transparently handles auth, routing, UTF-8/shell compat, long scripts, backups, and long builds.
+
 ## Workflow (Minimal Tokens)
-1. **Fleet status first**: `portico_overview` / `pssh ov` (online, RTT, CPU/Mem/Disk/GPU/Docker, alerts). If a host isn't registered, ask user to add/import `~/.ssh/config` in Portico.
-2. **Host context**: `portico_inspect` / `pssh inspect <host> [--full-containers]` (`profile.cautions`, `workspaces`, `atomic_commands`).
-3. **Remote Ops & Diagnostics**:
-   - Services & logs: `portico_service` / `pssh svc <host> <svc>`; running/autostart: `portico_services` / `pssh services <host>`
-   - Saved recipes: `portico_run_atomic` / `pssh run <host> <name> -p k=v`; bookmark via `portico_save_command`
-   - Remote shell (`workspace`/`cwd`/`env`/`raw`): `portico_exec` / `pssh exec <host> "<cmd>"` (auto-promotes long runs to `status=running` + `job_id`, poll via `portico_exec_poll`)
-   - Interactive user shell: `portico_open_terminal` / `pssh open <host>`
-4. **Remote IDE / Dev Bridge** (pass `workspace` when configured):
-   - Repo & search: `portico_repo_status`, `portico_fs_search`, `portico_fs_list`, `portico_fs_read` (`content_hash`)
-   - Safe patch & sync: `portico_fs_patch` (`expected_hash`, `.bak`), `portico_fs_undo`, `portico_cp`, `portico_sync` (tar+SFTP, auto-excludes build dirs)
-   - Loopback tunnel: `portico_tunnel_open` (`127.0.0.1` + TTL), `portico_tunnel_list`, `portico_tunnel_close`
-5. **Safety Fuse & `sudo` Handover**:
-   - Check `profile.cautions` and confirm risky/destructive actions; pass a short `task` intent on mutating/`sudo` calls so the user's approval popup clearly shows what you are doing.
-   - **Keep `sudo`/password tasks in Portico**: never fall back to raw `ssh` or `interactive-ssh`/`issh`, skip `sudo -n`. Send directly to `portico_exec` — popup offers one-click **"Run in Terminal"** (`approval.handover`, waits for completion and returns exit code automatically).
-   - Statuses: `pending_approval` -> wait; `handed_over` -> user took over, verify read-only (don't re-run); `rejected` -> stop.
-   - If `truncated: true`, paginate via `portico_read_output(output_ref)` / `pssh out <ref>`.
+1. **Discover**: `portico_overview` / `pssh ov` (all embedded Windows/Linux/macOS/GPU hosts, disk/CPU/mem/Docker/alerts). Unregistered host -> ask user to add/import `~/.ssh/config`.
+2. **Inspect**: `portico_inspect` / `pssh inspect <host>` (fuzzy match; disk/metrics, `workspaces`, `profile.cautions`, saved recipes).
+3. **Work natively (like local)**:
+   - **Files** (pass `workspace` when set): `portico_repo_status`, `portico_fs_search`, `portico_fs_list`, `portico_fs_read` (`content_hash`), `portico_fs_patch` (single or batch `edits[]` + `expected_hash`), `portico_fs_write` (<=1MiB, `.bak`, parent dirs), `portico_fs_undo`
+   - **Exec**: `portico_exec` (`workspace`/`cwd`/`env`/`raw`; auto-async `job_id` -> `portico_exec_poll`, paginate via `portico_read_output`)
+   - **Sync & preview**: `portico_sync` (`only_git_changed`, skips build dirs), `portico_cp`, `portico_tunnel_open` (`127.0.0.1` + TTL)
+4. **Ops & Terminal**: `portico_service`, `portico_services`, `portico_run_atomic`, `portico_save_command`, `portico_open_terminal`
+5. **Safety & `sudo` Handover**:
+   - Obey `profile.cautions`; pass short `task` intent on mutating/`sudo` calls for the approval popup.
+   - **Keep `sudo`/password tasks in Portico**: never raw `ssh` or `interactive-ssh`/`issh`, skip `sudo -n`. Call `portico_exec` directly — popup offers one-click **"Run in Terminal"** (`approval.handover`, waits and returns exit code).
+   - `pending_approval` -> wait; `handed_over` -> verify read-only (don't re-run); `rejected` -> stop.
 "#
     )
 }

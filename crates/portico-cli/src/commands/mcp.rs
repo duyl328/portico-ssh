@@ -16,14 +16,13 @@ const DEFAULT_MCP_WAIT_APPROVAL_SECS: u64 = 300;
 const MCP_PROGRESS_KEEPALIVE_INTERVAL_SECS: u64 = 10;
 
 const MCP_INSTRUCTIONS: &str = "\
-Portico SSH & Remote Dev Bridge (`pssh`): Start with portico_overview. Call portico_inspect before mutations and strictly obey profile.cautions & workspaces. \
-When a user asks to SSH into or connect to a host, use portico_open_terminal if they want an interactive shell, or portico_inspect/portico_exec if they want you to check status or run tasks (if a host is not yet registered, ask the user to add it or import ~/.ssh/config in Portico). \
-For remote code prefer portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch, portico_cp, portico_sync (auto-excludes build artifacts & supports only_git_changed), and portico_tunnel_open. \
-portico_exec supports cross-platform `env` maps and auto-promotes long commands to background `status=running` + `job_id` (poll with portico_exec_poll). \
-Use portico_save_command to bookmark genuinely reusable ops/diagnostic commands (Portico also auto-promotes repeated safe commands). \
-Self-review every mutating/high-risk command before calling (ask the user in chat when uncertain or destructive); Portico delegates routine approvals to your host Agent and acts as an optional L3 safety fuse. \
-For sudo/password commands on Portico hosts, still call portico_exec directly (do not fall back to raw ssh or interactive-ssh/tmux, and avoid extra sudo -n probes): Portico's approval popup offers one-click 'Run in Terminal' handover (waits for completion and returns exit_code). Pass a short `task` string on mutating/sudo calls so the approval popup shows your intent. \
-If status=pending_approval, wait for user confirmation; if status=handed_over, wait for the user to finish in their terminal and verify read-only without re-running; if status=rejected, never retry or bypass.";
+Portico Native Multi-Host Execution Plane (`pssh`): Every registered Windows, Linux, macOS, GPU, or edge host is embedded directly as a local-like native environment—issue native OS commands and read/edit/create files directly while Portico transparently handles auth, multi-network routing, shell/UTF-8 compatibility, long scripts, atomic backups, and long-running builds. \
+Start with portico_overview to see all embedded hosts, and call portico_inspect (fuzzy host match) before mutations to read workspaces & profile.cautions. \
+For code & files use portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch (single or atomic batch `edits[]`), portico_fs_write (create/overwrite with `.bak`), portico_fs_undo, portico_cp, portico_sync (`only_git_changed`, skips build artifacts), and portico_tunnel_open. \
+For commands & builds use portico_exec (`workspace`/`cwd`/`env`/`raw`; auto-promotes long runs to background `job_id` -> portico_exec_poll, paginate via portico_read_output). Use portico_open_terminal when the user wants an interactive shell. \
+Self-review every mutating/high-risk command before calling; Portico acts as an optional L3 safety fuse. \
+For sudo/password commands, still call portico_exec directly (never raw ssh or interactive-ssh/tmux, skip sudo -n): Portico's approval popup offers one-click 'Run in Terminal' handover (waits for completion and returns exit_code). Pass a short `task` string on mutating/sudo calls so the approval popup shows your intent. \
+Status: pending_approval -> wait; handed_over -> wait for user and verify read-only (don't re-run); rejected -> stop.";
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcReq {
@@ -324,6 +323,13 @@ async fn handle_tool_call(
                 .await
                 .map_err(|e| e.to_string())
         }
+        "portico_fs_write" => {
+            inject_approval_wait_defaults(&mut args, &session.client_label);
+            client
+                .call("remote.fs_write", args)
+                .await
+                .map_err(|e| e.to_string())
+        }
         "portico_fs_undo" => {
             inject_approval_wait_defaults(&mut args, &session.client_label);
             client
@@ -448,7 +454,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "portico_overview",
-            "description": "Fleet status (online/RTT/CPU/Mem/GPU/Docker).",
+            "description": "List all embedded Portico hosts (OS, online/RTT, disk/CPU/mem/GPU/Docker, alerts).",
             "annotations": ro,
             "inputSchema": {
                 "type": "object",
@@ -457,7 +463,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_inspect",
-            "description": "Host metrics, cautions, workspaces, containers.",
+            "description": "Inspect host disk/metrics, workspaces, cautions, containers, recipes (fuzzy match).",
             "annotations": ro,
             "inputSchema": {
                 "type": "object",
@@ -547,11 +553,11 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_fs_patch",
-            "description": "Patch remote file with hash lock + .bak.",
+            "description": "Atomic search-replace (single or batch `edits[]`) with hash lock + .bak.",
             "annotations": mutating,
             "inputSchema": {
                 "type": "object",
-                "required": ["host", "path", "old_text", "new_text"],
+                "required": ["host", "path"],
                 "properties": {
                     "host": { "type": "string" },
                     "path": { "type": "string" },
@@ -559,6 +565,37 @@ fn tool_definitions() -> Value {
                     "old_text": { "type": "string" },
                     "new_text": { "type": "string" },
                     "replace_all": { "type": "boolean" },
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["old_text", "new_text"],
+                            "properties": {
+                                "old_text": { "type": "string" },
+                                "new_text": { "type": "string" },
+                                "replace_all": { "type": "boolean" }
+                            }
+                        }
+                    },
+                    "expected_hash": { "type": "string" },
+                    "approval_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "portico_fs_write",
+            "description": "Create or atomically overwrite remote file (<=1MiB, auto .bak, parent dirs).",
+            "annotations": mutating,
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "path", "content"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "path": { "type": "string" },
+                    "workspace": { "type": "string" },
+                    "content": { "type": "string" },
+                    "overwrite": { "type": "boolean" },
+                    "create_parents": { "type": "boolean" },
                     "expected_hash": { "type": "string" },
                     "task": { "type": "string" },
                     "approval_id": { "type": "string" }
@@ -663,7 +700,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "portico_exec",
-            "description": "Run remote command (auto-async to job_id).",
+            "description": "Run native OS command/build on embedded host (cross-OS compat, auto-async job_id).",
             "annotations": mutating,
             "inputSchema": {
                 "type": "object",
@@ -849,6 +886,7 @@ mod tests {
             "portico_fs_read",
             "portico_fs_search",
             "portico_fs_patch",
+            "portico_fs_write",
             "portico_fs_undo",
             "portico_repo_status",
             "portico_tunnel_open",
@@ -871,10 +909,10 @@ mod tests {
             assert!(tool.get("annotations").is_some(), "missing annotations on {tool}");
             assert!(tool.get("inputSchema").is_some(), "missing inputSchema on {tool}");
         }
-        // Keep full tool schema payload compact (< 9 KB ≈ < 2200 tokens for all tools)
+        // Keep full tool schema payload compact (< 10 KB ≈ < 2500 tokens across all 24 tools)
         let compact_bytes = serde_json::to_string(&tools).unwrap().len();
         assert!(
-            compact_bytes < 9216,
+            compact_bytes < 10240,
             "MCP tool schema bloated to {compact_bytes} bytes"
         );
     }
@@ -908,5 +946,32 @@ mod tests {
         let mut custom = json!({ "host": "prod-1", "wait_approval_secs": 45 });
         inject_approval_wait_defaults(&mut custom, "claude");
         assert_eq!(custom["wait_approval_secs"], json!(45));
+    }
+
+    #[test]
+    fn mcp_fs_patch_batch_edits_and_fs_write_payloads_deserialize_cleanly() {
+        let patch_only_edits = json!({
+            "host": "win-host",
+            "path": "src/App.cs",
+            "edits": [
+                { "old_text": "foo", "new_text": "bar" },
+                { "old_text": "baz", "new_text": "qux", "replace_all": true }
+            ]
+        });
+        let parsed_patch: portico_protocol::AiFsPatchRequest =
+            serde_json::from_value(patch_only_edits).unwrap();
+        assert!(parsed_patch.old_text.is_empty());
+        assert_eq!(parsed_patch.edits.len(), 2);
+        assert!(parsed_patch.edits[1].replace_all);
+
+        let write_minimal = json!({
+            "host": "win-host",
+            "path": "src/New.cs",
+            "content": "class New {}"
+        });
+        let parsed_write: portico_protocol::AiFsWriteRequest =
+            serde_json::from_value(write_minimal).unwrap();
+        assert!(!parsed_write.overwrite, "overwrite must default to false");
+        assert!(parsed_write.create_parents, "create_parents must default to true");
     }
 }

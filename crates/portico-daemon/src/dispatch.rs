@@ -23,7 +23,7 @@ use portico_protocol::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(crate) use crate::connect_plan::build_connect_plan;
+pub(crate) use crate::connect_plan::{build_connect_plan, build_connect_plan_with_session};
 use crate::state::DaemonState;
 
 #[path = "kbi_dispatch.rs"]
@@ -127,6 +127,7 @@ pub(crate) fn canonical_rpc_method(method: &str) -> &str {
         "remote.fs_read" => "ai.fs_read",
         "remote.fs_search" => "ai.fs_search",
         "remote.fs_patch" => "ai.fs_patch",
+        "remote.fs_write" => "ai.fs_write",
         "remote.fs_undo" => "ai.fs_undo",
         "remote.repo_status" => "ai.repo_status",
         "tunnel.open" => "ai.tunnel_open",
@@ -181,6 +182,7 @@ async fn dispatch_inner(
             | "ai.tunnel_close"
             | "ai.fs_search"
             | "ai.fs_patch"
+            | "ai.fs_write"
             | "ai.fs_undo"
             | "ai.repo_status"
             | "host.workspace_set"
@@ -499,13 +501,16 @@ async fn dispatch_inner(
                 working_dir: Option<String>,
                 #[serde(default)]
                 remote_command: Option<String>,
+                #[serde(default)]
+                tmux_session: Option<String>,
             }
             let p: Params = parse_params(params)?;
-            let plan = build_connect_plan(
+            let plan = build_connect_plan_with_session(
                 state,
                 &p.host,
                 p.working_dir.as_deref(),
                 p.remote_command.as_deref(),
+                p.tmux_session.as_deref(),
             )
             .await?;
             Ok(serde_json::to_value(plan)?)

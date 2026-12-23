@@ -490,6 +490,22 @@ async fn full_chain_blocking_across_exec_async_fs_patch_sync_sftp_and_tunnel() {
         let out: AiFsPatchResponse = serde_json::from_value(resp.result.unwrap()).unwrap();
         assert_eq!(out.status, AiExecStatus::Rejected, "fs_patch must deny {bad_path}");
         assert!(out.approval_id.is_none());
+
+        // ai.fs_write must enforce the exact same 4D path sandbox without touching SSH!
+        let w_resp = rpc(
+            &sock,
+            305,
+            "ai.fs_write",
+            json!({
+                "host": "dev-box",
+                "path": bad_path,
+                "content": "malicious"
+            }),
+        )
+        .await;
+        let w_out: AiFsPatchResponse = serde_json::from_value(w_resp.result.unwrap()).unwrap();
+        assert_eq!(w_out.status, AiExecStatus::Rejected, "fs_write must deny {bad_path}");
+        assert!(w_out.approval_id.is_none());
     }
 
     // Confirm ZERO SSH commands ran for any of the blocked attempts above!

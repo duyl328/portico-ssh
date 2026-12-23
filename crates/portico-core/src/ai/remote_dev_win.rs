@@ -4,31 +4,38 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 
 use crate::ai::remote_dev::is_valid_env_key;
+use crate::ai::win_shell_compat::{
+    EncodedRemoteCommand, WIN_UTF8_PREAMBLE, encode_win_user_command_payload,
+    rewrite_powershell_chaining,
+};
 
 /// Encodes an internal Portico PowerShell helper script as UTF-16LE Base64 for
-/// `powershell -OutputFormat Text -EncodedCommand` with UTF-8 stdout forced so Windows
+/// `powershell -OutputFormat Text -EncodedCommand` with full UTF-8/CP65001 setup so Windows
 /// `cmd.exe` and GBK locales never emit CLIXML or mangle quotes/Unicode.
 pub fn encode_powershell(ps_body: &str) -> String {
     let full = format!(
-        "$ErrorActionPreference='SilentlyContinue'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; {ps_body}"
+        "$ErrorActionPreference='SilentlyContinue'; $ProgressPreference='SilentlyContinue'; {WIN_UTF8_PREAMBLE}; {ps_body}"
     );
     let utf16: Vec<u8> = full.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     let encoded = B64.encode(utf16);
     format!("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand {encoded}")
 }
 
-/// Encodes a user/agent command for Windows PowerShell without suppressing command errors
-/// (`$ErrorActionPreference` stays default so real stderr failures surface cleanly instead of
-/// returning silent exit=1 with 0 lines, and native `cargo`/`git` stderr is never promoted to a
-/// terminating error), while forcing `-OutputFormat Text`, UTF-8 output, and propagating unhandled
-/// PowerShell/.NET exceptions as a non-zero exit code without tripping `-ErrorAction SilentlyContinue`.
+/// Encodes a user/agent command for Windows PowerShell without suppressing command errors,
+/// rewriting POSIX `&&`/`||` chains, forcing `-OutputFormat Text` + UTF-8/CP65001 output, and
+/// propagating unhandled PowerShell/.NET exceptions as a non-zero exit code.
 pub fn encode_powershell_user_command(ps_body: &str) -> String {
+    let rewritten = rewrite_powershell_chaining(ps_body);
     let full = format!(
-        "$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $LASTEXITCODE=0\n\
-         {ps_body}\n\
-         if (-not $?) {{ \
+        "$ProgressPreference='SilentlyContinue'; {WIN_UTF8_PREAMBLE}; $__p_ok=$true\n\
+         {rewritten}\n\
+         if (-not $__p_ok) {{ \
+           if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }} else {{ exit 1 }} \
+         }} elseif (-not $?) {{ \
            if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }} \
            elseif ($ErrorActionPreference -notin @('SilentlyContinue','Ignore') -and $Error.Count -gt 0 -and (-not $Error[0].InvocationInfo -or $Error[0].InvocationInfo.BoundParameters['ErrorAction'] -notin @('SilentlyContinue','Ignore'))) {{ exit 1 }} \
+         }} elseif ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ \
+           exit $LASTEXITCODE \
          }}"
     );
     let utf16: Vec<u8> = full.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
@@ -199,6 +206,59 @@ pub fn build_win_fs_fetch_b64_command(path: &str) -> String {
     ))
 }
 
+/// Builds a Windows atomic write command whose file bytes are delivered via SSH stdin (pure ASCII
+/// Base64), avoiding Windows `cmd.exe`'s 8191-char command-line cap for files up to 1 MiB.
+pub fn build_win_atomic_write_stdin_command(
+    target_path: &str,
+    new_content: &[u8],
+    backup_path: &str,
+    overwrite: bool,
+    create_parents: bool,
+    expected_hash: Option<&str>,
+) -> EncodedRemoteCommand {
+    let p = ps_path_expr(target_path);
+    let b = ps_path_expr(backup_path);
+    let exp = ps_single_quote(expected_hash.unwrap_or("").trim());
+    let overwrite_flag = if overwrite { "$true" } else { "$false" };
+    let parents_flag = if create_parents { "$true" } else { "$false" };
+
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         $p={p}; $bak={b}; $exp={exp}; $ow={overwrite_flag}; $mkp={parents_flag}; \
+         $exists = Test-Path -LiteralPath $p -PathType Leaf; \
+         if ($exists -and -not $ow) {{ [Console]::Error.WriteLine('file already exists: '+$p); exit 3 }}; \
+         if ($exists) {{ \
+           $oldh=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower(); \
+           Write-Output ('PORTICO_OLD_HASH='+$oldh); \
+           if ($exp -and (-not $oldh.StartsWith($exp)) -and (-not $exp.StartsWith($oldh))) {{ \
+             [Console]::Error.WriteLine('optimistic lock conflict: expected '+$exp+' got '+$oldh); exit 4 \
+           }}; \
+           $bdir=Split-Path -Parent $bak; if($bdir -and !(Test-Path -LiteralPath $bdir)){{ New-Item -ItemType Directory -Force -Path $bdir | Out-Null }}; \
+           Copy-Item -LiteralPath $p -Destination $bak -Force; \
+         }} else {{ \
+           if ($exp) {{ [Console]::Error.WriteLine('optimistic lock conflict: file does not exist'); exit 4 }}; \
+           $pdir=Split-Path -Parent $p; \
+           if ($pdir -and !(Test-Path -LiteralPath $pdir)) {{ \
+             if ($mkp) {{ New-Item -ItemType Directory -Force -Path $pdir | Out-Null }} \
+             else {{ [Console]::Error.WriteLine('parent directory not found: '+$pdir); exit 5 }} \
+           }} \
+         }}; \
+         $b64=[Console]::In.ReadToEnd().Trim(); \
+         $bytes=if($b64){{ [Convert]::FromBase64String($b64) }}else{{ [byte[]]@() }}; \
+         $tmp=$p+'.portico.tmp.'+$PID; \
+         [IO.File]::WriteAllBytes($tmp,$bytes); \
+         Move-Item -LiteralPath $tmp -Destination $p -Force; \
+         $h=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower(); \
+         Write-Output ('PORTICO_HASH='+$h)"
+    );
+    let mut stdin = B64.encode(new_content).into_bytes();
+    stdin.push(b'\n');
+    EncodedRemoteCommand {
+        command: encode_powershell(&script),
+        stdin: Some(stdin),
+    }
+}
+
 pub fn build_win_atomic_write_b64_command(
     target_path: &str,
     new_content: &[u8],
@@ -326,6 +386,44 @@ pub fn wrap_win_command_with_context(
     wrap_win_command_with_env(command, cwd, env_bootstrap, &BTreeMap::new())
 }
 
+/// Same as [`wrap_win_command_with_env`], returning an [`EncodedRemoteCommand`] that transparently
+/// switches to a pure-ASCII stdin Base64 `.ps1` loader when the encoded command exceeds 4000 chars.
+pub fn wrap_win_command_payload(
+    command: &str,
+    cwd: Option<&str>,
+    env_bootstrap: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> EncodedRemoteCommand {
+    let has_cwd = cwd.map(str::trim).filter(|s| !s.is_empty()).is_some();
+    let has_boot = env_bootstrap.map(str::trim).filter(|s| !s.is_empty()).is_some();
+    let has_env = env.keys().any(|k| is_valid_env_key(k));
+    let trimmed_cmd = command.trim_start();
+    if !has_cwd
+        && !has_boot
+        && !has_env
+        && (trimmed_cmd.starts_with("powershell -NoProfile -NonInteractive -EncodedCommand ")
+            || trimmed_cmd
+                .starts_with("powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand "))
+    {
+        return EncodedRemoteCommand::inline(command.to_string());
+    }
+    let mut parts = Vec::new();
+    for (k, v) in env {
+        if is_valid_env_key(k) {
+            let escaped = v.replace('\'', "''");
+            parts.push(format!("$env:{k} = '{escaped}'"));
+        }
+    }
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("Set-Location -LiteralPath {}", ps_path_expr(dir)));
+    }
+    if let Some(boot) = env_bootstrap.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(boot.to_string());
+    }
+    parts.push(command.to_string());
+    encode_win_user_command_payload(&parts.join("\n"))
+}
+
 pub fn wrap_win_command_with_env(
     command: &str,
     cwd: Option<&str>,
@@ -401,7 +499,7 @@ mod tests {
             .collect();
         let decoded = String::from_utf16(&u16s).unwrap();
         assert!(!decoded.contains("ErrorActionPreference='SilentlyContinue'"));
-        assert!(decoded.contains("Get-Item C:\\missing # comment\nif (-not $?)"));
+        assert!(decoded.contains("Get-Item C:\\missing # comment\nif (-not $__p_ok)"));
         assert!(decoded.contains("BoundParameters['ErrorAction']"));
         assert!(decoded.contains("exit 1"));
     }

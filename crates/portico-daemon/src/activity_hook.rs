@@ -372,6 +372,7 @@ fn summarize_request_command(action: &str, params: &Value) -> String {
             }
         }
         "fs_patch" => format!("patch {}", str_field("path")),
+        "fs_write" => format!("write {}", str_field("path")),
         "fs_undo" => format!("undo {}", str_field("path")),
         "repo_status" => {
             let ws = str_field("workspace");
@@ -430,7 +431,7 @@ fn extract_result_details(
         .get("risk")
         .and_then(|v| serde_json::from_value::<RiskLevel>(v.clone()).ok())
         .unwrap_or_else(|| match action {
-            "fs_patch" | "fs_undo" | "remote.cp" | "cp" | "remote.sync" | "sync" => {
+            "fs_patch" | "fs_write" | "fs_undo" | "remote.cp" | "cp" | "remote.sync" | "sync" => {
                 RiskLevel::Controlled
             }
             _ => RiskLevel::ReadOnly,
@@ -528,7 +529,7 @@ fn extract_result_details(
                 .unwrap_or_default();
             (risk, status, format!("{hits} hits via {tool}"), preview, None)
         }
-        "fs_patch" | "fs_undo" => {
+        "fs_patch" | "fs_write" | "fs_undo" => {
             let reps = val.get("replacements").and_then(|v| v.as_u64()).unwrap_or(0);
             let reason = val.get("reason").and_then(|v| v.as_str());
             let summary = reason

@@ -59,6 +59,10 @@ pub struct ConnectPlan {
     pub proxy_jump: Option<String>,
     /// Pre-composed ssh CLI arguments (excluding `ssh` executable).
     pub ssh_args: Vec<String>,
+    /// Populated when persistent `tmux` terminal mode is active on a POSIX host so clients can
+    /// auto-reattach cleanly after network drops or laptop sleep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmux_session: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,8 +124,12 @@ fn default_keepalive_count_max() -> u32 {
     3
 }
 
-/// Global SSH connection, endpoint probing, and KeepAlive policy shared by `porticod`,
-/// the CLI, and native desktop clients.
+fn default_tmux_idle_ttl_mins() -> u64 {
+    480 // 8 hours
+}
+
+/// Global SSH connection, endpoint probing, KeepAlive, and persistent terminal policy shared by
+/// `porticod`, the CLI, and native desktop clients.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NetworkPolicy {
     /// TCP + SSH banner endpoint probe timeout in milliseconds (400..=10000).
@@ -136,6 +144,13 @@ pub struct NetworkPolicy {
     /// `ServerAliveCountMax` / max missed keepalive probes before disconnecting (1..=10).
     #[serde(default = "default_keepalive_count_max")]
     pub keepalive_count_max: u32,
+    /// Opt-in persistent interactive terminal mode (`tmux` auto-attach on POSIX hosts) so manual
+    /// tasks survive public-network drops & laptop sleep. Default: false.
+    #[serde(default)]
+    pub persistent_terminal_tmux: bool,
+    /// Auto-destroy detached idle Portico `tmux` sessions after N minutes (0 = never; default 480 = 8h; max 43200 = 30d).
+    #[serde(default = "default_tmux_idle_ttl_mins")]
+    pub tmux_idle_ttl_mins: u64,
 }
 
 impl Default for NetworkPolicy {
@@ -145,6 +160,8 @@ impl Default for NetworkPolicy {
             connect_timeout_secs: default_connect_timeout_secs(),
             keepalive_interval_secs: default_keepalive_interval_secs(),
             keepalive_count_max: default_keepalive_count_max(),
+            persistent_terminal_tmux: false,
+            tmux_idle_ttl_mins: default_tmux_idle_ttl_mins(),
         }
     }
 }
@@ -156,6 +173,8 @@ impl NetworkPolicy {
             connect_timeout_secs: self.connect_timeout_secs.clamp(3, 60),
             keepalive_interval_secs: self.keepalive_interval_secs.min(300),
             keepalive_count_max: self.keepalive_count_max.clamp(1, 10),
+            persistent_terminal_tmux: self.persistent_terminal_tmux,
+            tmux_idle_ttl_mins: self.tmux_idle_ttl_mins.min(43_200),
         }
     }
 }

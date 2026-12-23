@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use portico_core::CoreError;
 use portico_core::ai::remote_dev::{resolve_workspace_and_path, wrap_command_with_env};
-use portico_core::ai::remote_dev_win::wrap_win_command_with_env;
+use portico_core::ai::remote_dev_win::wrap_win_command_payload;
+use portico_core::ai::win_shell_compat::EncodedRemoteCommand;
 use portico_core::ai::sudo_exec::{SudoStdinResponder, SudoStreamKind};
 use portico_core::ai::{PolicyActionKind, classify_command};
 use portico_core::sftp::open_exec_channel_for_host;
@@ -267,26 +268,27 @@ async fn handle_start(
     } else {
         (req.command.clone(), None)
     };
-    let exec_cmd = if is_windows {
-        wrap_win_command_with_env(
+    let exec_payload = if is_windows {
+        wrap_win_command_payload(
             &raw_for_wrap,
             ctx.as_ref().and_then(|c| c.cwd.as_deref()),
             ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
             &req.env,
         )
     } else {
-        wrap_command_with_env(
+        EncodedRemoteCommand::inline(wrap_command_with_env(
             &raw_for_wrap,
             ctx.as_ref().and_then(|c| c.cwd.as_deref()),
             ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
             &req.env,
-        )
+        ))
     };
-    let timeout = Duration::from_secs(req.timeout_secs.unwrap_or(900).clamp(5, 3600));
+    let timeout = Duration::from_secs(req.timeout_secs.unwrap_or(3600).clamp(5, 14_400));
     let (job_id, _done) = spawn_streaming_job_inner(
         state,
         &host,
-        &exec_cmd,
+        &exec_payload.command,
+        exec_payload.stdin,
         effective_risk,
         timeout,
         sudo_responder,
@@ -340,20 +342,22 @@ fn async_gate_status(
 /// Spawns a streaming background SSH exec job registered in `state.async_jobs`, returning
 /// `(job_id, done_notify)` so callers can either detach immediately (`exec.start`) or wait
 /// briefly and auto-promote to async if still running (`exec.run` with `auto_async=true`).
-pub(crate) async fn spawn_streaming_job(
+pub(crate) async fn spawn_streaming_job_with_stdin(
     state: &Arc<DaemonState>,
     host: &Host,
     exec_cmd: &str,
+    stdin_payload: Option<Vec<u8>>,
     risk: RiskLevel,
     timeout: Duration,
 ) -> Result<(String, Arc<Notify>), CoreError> {
-    spawn_streaming_job_inner(state, host, exec_cmd, risk, timeout, None).await
+    spawn_streaming_job_inner(state, host, exec_cmd, stdin_payload, risk, timeout, None).await
 }
 
 async fn spawn_streaming_job_inner(
     state: &Arc<DaemonState>,
     host: &Host,
     exec_cmd: &str,
+    stdin_payload: Option<Vec<u8>>,
     risk: RiskLevel,
     timeout: Duration,
     mut sudo_responder: Option<SudoStdinResponder>,
@@ -368,6 +372,16 @@ async fn spawn_streaming_job_inner(
         .exec(true, exec_cmd.as_bytes())
         .await
         .map_err(|e| CoreError::Ssh(format!("failed to start async remote exec: {e}")))?;
+
+    if let Some(payload) = stdin_payload {
+        for chunk in payload.chunks(16 * 1024) {
+            channel
+                .data(chunk)
+                .await
+                .map_err(|e| CoreError::Ssh(format!("failed to write async stdin payload: {e}")))?;
+        }
+        let _ = channel.eof().await;
+    }
 
     let job_id = format!("job_{}", &Uuid::new_v4().simple().to_string()[..8]);
     let job_id_bg = job_id.clone();

@@ -115,6 +115,88 @@ pub fn build_ssh_args_with_policy(
     )
 }
 
+/// Sanitizes a logical `tmux` session name to safe `[A-Za-z0-9_-]` characters.
+pub fn sanitize_tmux_session_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(40)
+        .collect();
+    if cleaned.is_empty() {
+        "portico-main".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Builds a self-healing POSIX interactive shell wrapper backed by `tmux`:
+/// - Re-attaches to `session_name` if already running (surviving public-network drops & laptop sleep).
+/// - Configures mouse scroll, 50k history, and `xterm-256color`.
+/// - When `idle_ttl_mins > 0`, sweeps expired detached `portico-*` sessions AND installs a
+///   `client-detached` idle reaper hook so forgotten detached sessions auto-destroy after `idle_ttl_mins`
+///   of inactivity (zero remote cron or helper binary required).
+/// - Gracefully falls back to a normal login shell when `tmux` is not installed on the target host.
+pub fn build_tmux_persistent_command(
+    session_name: &str,
+    working_dir: Option<&str>,
+    idle_ttl_mins: u64,
+) -> String {
+    let safe_name = sanitize_tmux_session_name(session_name);
+    let ttl_secs = idle_ttl_mins.saturating_mul(60);
+    let cd_flag = working_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|d| format!(" -c {}", shell_quote(d)))
+        .unwrap_or_default();
+    let fallback = match working_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(d) => format!("cd {} 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l", shell_quote(d)),
+        None => "exec \"${SHELL:-/bin/sh}\" -l".to_string(),
+    };
+
+    let sweep_and_hook = if ttl_secs > 0 {
+        // 1) Sweep any detached portico-* sessions already past idle TTL.
+        // 2) Install a client-detached hook that sleeps TTL seconds and kills this session
+        //    ONLY if it is still detached (attached==0) AND idle >= TTL seconds.
+        format!(
+            "NOW=$(date +%s); \
+             tmux list-sessions -F '#{{session_name}} #{{session_attached}} #{{session_activity}}' 2>/dev/null | \
+             while read -r SN ATT ACT; do \
+               case \"$SN\" in portico-*) \
+                 if [ \"$ATT\" = \"0\" ] && [ $((NOW - ACT)) -ge {ttl_secs} ]; then \
+                   tmux kill-session -t \"$SN\" 2>/dev/null || true; \
+                 fi ;; \
+               esac; \
+             done; \
+             tmux has-session -t \"{safe_name}\" 2>/dev/null || tmux new-session -d -s \"{safe_name}\"{cd_flag}; \
+             tmux set-option -t \"{safe_name}\" mouse on >/dev/null 2>&1 || true; \
+             tmux set-option -t \"{safe_name}\" history-limit 50000 >/dev/null 2>&1 || true; \
+             tmux set-option -t \"{safe_name}\" default-terminal xterm-256color >/dev/null 2>&1 || true; \
+             tmux set-hook -t \"{safe_name}\" client-detached \"run-shell -b 'sleep {ttl_secs}; INFO=\\$(tmux display-message -p -t {safe_name} \\\"#{{session_attached}} #{{session_activity}}\\\" 2>/dev/null || exit 0); ATT=\\${{INFO%% *}}; ACT=\\${{INFO#* }}; NOW=\\$(date +%s); if [ \\\"\\$ATT\\\" = \\\"0\\\" ] && [ \\$((NOW - ACT)) -ge {ttl_secs} ]; then tmux kill-session -t {safe_name} 2>/dev/null || true; fi'\" >/dev/null 2>&1 || true; \
+             exec tmux attach-session -t \"{safe_name}\""
+        )
+    } else {
+        format!(
+            "tmux has-session -t \"{safe_name}\" 2>/dev/null || tmux new-session -d -s \"{safe_name}\"{cd_flag}; \
+             tmux set-option -t \"{safe_name}\" mouse on >/dev/null 2>&1 || true; \
+             tmux set-option -t \"{safe_name}\" history-limit 50000 >/dev/null 2>&1 || true; \
+             tmux set-option -t \"{safe_name}\" default-terminal xterm-256color >/dev/null 2>&1 || true; \
+             tmux set-hook -u -t \"{safe_name}\" client-detached >/dev/null 2>&1 || true; \
+             exec tmux attach-session -t \"{safe_name}\""
+        )
+    };
+
+    let body = format!(
+        "PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin\"; export PATH; \
+         if command -v tmux >/dev/null 2>&1; then \
+           {sweep_and_hook}; \
+         else \
+           {fallback}; \
+         fi"
+    );
+    format!("sh -c {}", shell_quote(&body))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn build_ssh_args_with_options(
     host: &Host,
     endpoint: &EndpointProbeResult,
@@ -123,6 +205,29 @@ pub fn build_ssh_args_with_options(
     remote_command: Option<&str>,
     policy: NetworkPolicy,
     force_host_key_alias: bool,
+) -> Vec<String> {
+    build_ssh_args_full(
+        host,
+        endpoint,
+        identity_file,
+        working_dir,
+        remote_command,
+        policy,
+        force_host_key_alias,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_ssh_args_full(
+    host: &Host,
+    endpoint: &EndpointProbeResult,
+    identity_file: Option<&str>,
+    working_dir: Option<&str>,
+    remote_command: Option<&str>,
+    policy: NetworkPolicy,
+    force_host_key_alias: bool,
+    tmux_session: Option<&str>,
 ) -> Vec<String> {
     let policy = policy.clamped();
     let mut args = vec![
@@ -183,23 +288,31 @@ pub fn build_ssh_args_with_options(
 
     let path_bootstrap =
         "PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.orbstack/bin:$HOME/.docker/bin\"";
-    let effective_cmd = match (working_dir, remote_command) {
-        (Some(dir), Some(cmd)) => Some(format!(
-            "sh -c {}",
-            shell_quote(&format!(
-                "{path_bootstrap}; cd {} && {cmd}",
+    let effective_cmd = if let (Some(sess), None) = (tmux_session, remote_command) {
+        Some(build_tmux_persistent_command(
+            sess,
+            working_dir,
+            policy.tmux_idle_ttl_mins,
+        ))
+    } else {
+        match (working_dir, remote_command) {
+            (Some(dir), Some(cmd)) => Some(format!(
+                "sh -c {}",
+                shell_quote(&format!(
+                    "{path_bootstrap}; cd {} && {cmd}",
+                    shell_quote(dir)
+                ))
+            )),
+            (Some(dir), None) => Some(format!(
+                "cd {} && exec ${{SHELL:-/bin/sh}} -l",
                 shell_quote(dir)
-            ))
-        )),
-        (Some(dir), None) => Some(format!(
-            "cd {} && exec ${{SHELL:-/bin/sh}} -l",
-            shell_quote(dir)
-        )),
-        (None, Some(cmd)) => Some(format!(
-            "sh -c {}",
-            shell_quote(&format!("{path_bootstrap}; {cmd}"))
-        )),
-        (None, None) => None,
+            )),
+            (None, Some(cmd)) => Some(format!(
+                "sh -c {}",
+                shell_quote(&format!("{path_bootstrap}; {cmd}"))
+            )),
+            (None, None) => None,
+        }
     };
 
     if let Some(cmd) = effective_cmd {
@@ -715,6 +828,7 @@ mod tests {
                 connect_timeout_secs: 15,
                 keepalive_interval_secs: 0,
                 keepalive_count_max: 5,
+                ..NetworkPolicy::default()
             },
         );
         assert!(disabled_ka.iter().any(|a| a == "ConnectTimeout=15"));
@@ -731,6 +845,7 @@ mod tests {
                 connect_timeout_secs: 7,
                 keepalive_interval_secs: 45,
                 keepalive_count_max: 4,
+                ..NetworkPolicy::default()
             },
         );
         assert!(custom_ka.iter().any(|a| a == "ConnectTimeout=7"));
@@ -767,6 +882,7 @@ mod tests {
             ],
             agent_socket: Some(r"\\.\pipe\portico-ag-123".into()),
             askpass_token: Some("tok_abc".into()),
+            tmux_session: None,
         };
 
         let script = compose_windows_cmd_script(
@@ -922,5 +1038,26 @@ mod tests {
         assert!(script.contains("--exit-code \"$_handover_rc\""));
         assert!(script.contains("PORTICO_DATA_DIR='/tmp/portico data'"));
         assert!(script.contains("PORTICO_SOCKET='/tmp/portico data/porticod.sock'"));
+    }
+
+    #[test]
+    fn tmux_persistent_mode_defaults_off_and_builds_idle_ttl_reaper_and_fallback() {
+        let default_policy = NetworkPolicy::default();
+        assert!(!default_policy.persistent_terminal_tmux, "tmux mode must default OFF");
+        assert_eq!(default_policy.tmux_idle_ttl_mins, 480);
+
+        let with_ttl = build_tmux_persistent_command("portico-1234abcd;rm", Some("/srv/app"), 480);
+        assert!(with_ttl.contains("portico-1234abcdrm"));
+        assert!(!with_ttl.contains(";rm"));
+        assert!(with_ttl.contains("command -v tmux"));
+        assert!(with_ttl.contains("mouse on"));
+        assert!(with_ttl.contains("client-detached"));
+        assert!(with_ttl.contains("28800")); // 480 * 60 seconds
+        assert!(with_ttl.contains("-c"));
+        assert!(with_ttl.contains("exec \"${SHELL:-/bin/sh}\" -l"));
+
+        let no_ttl = build_tmux_persistent_command("portico-keep", None, 0);
+        assert!(no_ttl.contains("set-hook -u -t \"portico-keep\" client-detached"));
+        assert!(!no_ttl.contains("kill-session"));
     }
 }

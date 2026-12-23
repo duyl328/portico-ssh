@@ -6,6 +6,7 @@ pub mod policy_matrix;
 pub mod remote_dev;
 pub mod remote_dev_win;
 pub mod sudo_exec;
+pub mod win_shell_compat;
 
 pub use activity::AiActivityTracker;
 pub use compactor::{

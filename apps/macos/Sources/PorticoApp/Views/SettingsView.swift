@@ -452,6 +452,47 @@ struct SettingsView: View {
             Rectangle().fill(PorticoTheme.divider).frame(height: 1)
 
             optionRow(
+                title: "终端断线自愈（远端 tmux 持久会话）",
+                subtitle: "默认关闭；开启后 Linux / macOS 交互终端自动挂入远端 tmux，合盖休眠或跨公网断线后自动重连恢复现场（如运行中的 codex），无 tmux 时静默回退普通 Shell"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { store.networkPolicy.persistent_terminal_tmux },
+                    set: { enabled in
+                        var next = store.networkPolicy
+                        next.persistent_terminal_tmux = enabled
+                        Task { await store.updateNetworkPolicy(next) }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            if store.networkPolicy.persistent_terminal_tmux {
+                optionRow(
+                    title: "断连闲置自动销毁时长",
+                    subtitle: "远端 tmux 会话在无客户端连接且无任何活动输出超过此时长后自动清理，避免残留孤儿进程"
+                ) {
+                    networkSegmentedChoices(
+                        options: [
+                            (30, "30 分钟"),
+                            (120, "2 小时"),
+                            (480, "8 小时"),
+                            (1440, "24 小时"),
+                            (4320, "72 小时"),
+                            (0, "永不")
+                        ],
+                        current: store.networkPolicy.tmux_idle_ttl_mins
+                    ) { val in
+                        var next = store.networkPolicy
+                        next.tmux_idle_ttl_mins = val
+                        Task { await store.updateNetworkPolicy(next) }
+                    }
+                }
+            }
+
+            Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+
+            optionRow(
                 title: "休眠唤醒后自动恢复端口映射",
                 subtitle: "Mac 合盖休眠唤醒或切网后自动清空僵死连接池，并重建之前开启的本机/内网/跨机端口映射"
             ) {

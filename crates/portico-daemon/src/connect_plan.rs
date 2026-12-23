@@ -5,8 +5,8 @@ use std::time::Duration;
 use portico_core::CoreError;
 use portico_core::ssh::{
     AuthCascadeOptions, CascadeOutcome, MatchedCredential, ResolvedAuth, SshAuthDirective,
-    apply_auth_directive, build_auth_candidate_plan, build_ssh_args_with_options,
-    connect_ssh_with_cascade_in_pool, resolve_host_auth,
+    apply_auth_directive, build_auth_candidate_plan, build_ssh_args_full,
+    connect_ssh_with_cascade_in_pool, resolve_host_auth, sanitize_tmux_session_name,
 };
 use portico_protocol::{AuthRecommendedAction, AuthRef, ConnectPlan};
 
@@ -36,6 +36,16 @@ pub(crate) async fn build_connect_plan(
     host_query: &str,
     working_dir: Option<&str>,
     remote_command: Option<&str>,
+) -> Result<ConnectPlan, CoreError> {
+    build_connect_plan_with_session(state, host_query, working_dir, remote_command, None).await
+}
+
+pub(crate) async fn build_connect_plan_with_session(
+    state: &Arc<DaemonState>,
+    host_query: &str,
+    working_dir: Option<&str>,
+    remote_command: Option<&str>,
+    requested_tmux_session: Option<&str>,
 ) -> Result<ConnectPlan, CoreError> {
     let mut host = lookup_host(state, host_query).await?;
     let policy = *state.network_policy.read().await;
@@ -216,7 +226,48 @@ pub(crate) async fn build_connect_plan(
         .read()
         .await
         .shares_endpoint_with_other(host.id, &endpoint.address, endpoint.port);
-    let mut ssh_args = build_ssh_args_with_options(
+
+    // Enable persistent `tmux` session ONLY when explicitly enabled in NetworkPolicy (default OFF),
+    // targeting an interactive shell (no one-shot remote_command), and target host is NOT Windows.
+    let is_windows_host = host
+        .profile
+        .os_hint
+        .as_deref()
+        .map(|s| s.to_ascii_lowercase().contains("windows"))
+        .unwrap_or(false)
+        || endpoint
+            .ssh_banner
+            .as_deref()
+            .map(|b| b.to_ascii_lowercase().contains("windows"))
+            .unwrap_or(false)
+        || state
+            .snapshots
+            .read()
+            .await
+            .get(&host.id)
+            .and_then(|s| s.system_info.as_ref())
+            .and_then(|i| i.os_name.as_deref())
+            .map(|o| o.to_ascii_lowercase().contains("windows"))
+            .unwrap_or(false);
+
+    let tmux_session = if policy.persistent_terminal_tmux
+        && remote_command.is_none()
+        && !is_windows_host
+    {
+        let raw_name = requested_tmux_session
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let short_id = host.id.simple().to_string();
+                format!("portico-{}", &short_id[..8])
+            });
+        Some(sanitize_tmux_session_name(&raw_name))
+    } else {
+        None
+    };
+
+    let mut ssh_args = build_ssh_args_full(
         &host,
         &endpoint,
         identity_file.as_deref(),
@@ -224,6 +275,7 @@ pub(crate) async fn build_connect_plan(
         remote_command,
         policy,
         shares_endpoint,
+        tmux_session.as_deref(),
     );
     apply_auth_directive(&mut ssh_args, &auth_directive);
 
@@ -238,5 +290,6 @@ pub(crate) async fn build_connect_plan(
         identity_file,
         proxy_jump: host.proxy_jump,
         ssh_args,
+        tmux_session,
     })
 }

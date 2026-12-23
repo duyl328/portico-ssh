@@ -424,6 +424,7 @@ pub async fn run_remote(
                 old_text,
                 new_text,
                 replace_all,
+                edits: Vec::new(),
                 expected_hash,
                 approval_id,
                 source: source.or_else(|| Some("cli".into())),

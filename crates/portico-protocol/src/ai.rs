@@ -469,15 +469,29 @@ pub struct AiFsSearchResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiFsPatchEdit {
+    pub old_text: String,
+    pub new_text: String,
+    #[serde(default)]
+    pub replace_all: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiFsPatchRequest {
     pub host: String,
     pub path: String,
     #[serde(default)]
     pub workspace: Option<String>,
+    #[serde(default)]
     pub old_text: String,
+    #[serde(default)]
     pub new_text: String,
     #[serde(default)]
     pub replace_all: bool,
+    /// Optional multi-edit batch applied atomically in order (all-or-nothing).
+    /// When non-empty, supersedes single `old_text`/`new_text`.
+    #[serde(default)]
+    pub edits: Vec<AiFsPatchEdit>,
     #[serde(default)]
     pub expected_hash: Option<String>,
     #[serde(default)]
@@ -488,6 +502,36 @@ pub struct AiFsPatchRequest {
     pub task: Option<String>,
     #[serde(default)]
     pub wait_approval_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiFsWriteRequest {
+    pub host: String,
+    pub path: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    pub content: String,
+    /// Must be true to overwrite an existing file (default false prevents accidental clobbering).
+    #[serde(default)]
+    pub overwrite: bool,
+    /// Automatically create missing parent directories (default true).
+    #[serde(default = "default_true_bool")]
+    pub create_parents: bool,
+    /// Optional optimistic lock hash when overwriting an existing file.
+    #[serde(default)]
+    pub expected_hash: Option<String>,
+    #[serde(default)]
+    pub approval_id: Option<Uuid>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub wait_approval_secs: Option<u64>,
+}
+
+const fn default_true_bool() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

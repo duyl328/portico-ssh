@@ -1101,12 +1101,15 @@ final class AppStore: ObservableObject {
                 socketPath: client.socketPath,
                 onProcessExit: { [weak self] sessionId, exitCode in
                     guard let self else { return }
-                    // Auto-close immediately on clean exit (`exit` / Ctrl+D).
-                    // Keep visible only on non-zero exit so connection errors remain readable.
                     if exitCode == nil || exitCode == 0 {
                         withAnimation(.easeOut(duration: 0.18)) {
                             self.closeTerminalSession(sessionId)
                         }
+                    } else if exitCode == 255,
+                              let target = self.terminalSessions.first(where: { $0.id == sessionId }),
+                              target.tmuxSession != nil,
+                              target.autoReconnectAttempts < 3 {
+                        self.scheduleAutoReattach(for: target)
                     }
                 }
             )
@@ -1549,22 +1552,49 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func scheduleAutoReattach(for session: TerminalSession) {
+        session.autoReconnectAttempts += 1
+        let attempt = session.autoReconnectAttempts
+        let delaySecs = UInt64(min(2 * attempt, 8))
+        ClientLogger.shared.info(
+            "terminal",
+            "tmux.auto_reattach_scheduled",
+            detail: "session=\(session.tmuxSession ?? "-") attempt=\(attempt) delay_s=\(delaySecs)",
+            host: session.host.name
+        )
+        showToast("「\(session.host.name)」网络断开，\(delaySecs) 秒后自动重连恢复 tmux 会话（第 \(attempt)/3 次）…")
+        Task { @MainActor [weak self, weak session] in
+            try? await Task.sleep(nanoseconds: delaySecs * 1_000_000_000)
+            guard let self, let session else { return }
+            guard self.terminalSessions.contains(where: { $0.id == session.id }) else { return }
+            guard session.state != .running else { return }
+            await self.reconnectTerminalSession(session)
+        }
+    }
+
     func reconnectTerminalSession(_ session: TerminalSession) async {
         var params: [String: Any] = ["host": session.host.id]
         if let dir = session.workingDir, !dir.isEmpty { params["working_dir"] = dir }
         if let cmd = session.remoteCommand, !cmd.isEmpty { params["remote_command"] = cmd }
+        if let tmux = session.tmuxSession, !tmux.isEmpty { params["tmux_session"] = tmux }
         do {
             let plan: ConnectPlan = try await client.call("host.connect_plan", params: params)
             let porticoBin = Bundle.main.executableURL?
                 .deletingLastPathComponent()
                 .appendingPathComponent("portico").path ?? "portico"
             session.terminate()
+            session.autoReconnectAttempts = 0
             session.onProcessExit = { [weak self] sessionId, exitCode in
                 guard let self else { return }
                 if exitCode == nil || exitCode == 0 {
                     withAnimation(.easeOut(duration: 0.18)) {
                         self.closeTerminalSession(sessionId)
                     }
+                } else if exitCode == 255,
+                          let target = self.terminalSessions.first(where: { $0.id == sessionId }),
+                          target.tmuxSession != nil,
+                          target.autoReconnectAttempts < 3 {
+                    self.scheduleAutoReattach(for: target)
                 }
             }
             session.startSshProcess(

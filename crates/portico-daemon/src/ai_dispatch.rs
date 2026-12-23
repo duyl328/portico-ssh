@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use portico_core::agent::{detect_agents, install_agents, uninstall_agents, user_home_dir};
 use portico_core::ai::remote_dev::{resolve_workspace_and_path, wrap_command_with_env};
-use portico_core::ai::remote_dev_win::{strip_powershell_clixml, wrap_win_command_with_env};
+use portico_core::ai::remote_dev_win::{strip_powershell_clixml, wrap_win_command_payload};
+use portico_core::ai::win_shell_compat::EncodedRemoteCommand;
 use portico_core::ai::{PolicyActionKind, classify_command, compact_output_with_options};
 use portico_core::ssh::resolve_host_auth;
 use portico_core::{CommandStore, CoreError};
@@ -550,20 +551,20 @@ async fn execute_controlled(
         None
     };
     let is_windows = is_host_windows(state, &host).await;
-    let exec_cmd = if is_windows {
-        wrap_win_command_with_env(
+    let exec_payload = if is_windows {
+        wrap_win_command_payload(
             &req.command,
             ctx.as_ref().and_then(|c| c.cwd.as_deref()),
             ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
             &req.env,
         )
     } else {
-        wrap_command_with_env(
+        EncodedRemoteCommand::inline(wrap_command_with_env(
             &req.command,
             ctx.as_ref().and_then(|c| c.cwd.as_deref()),
             ctx.as_ref().and_then(|c| c.env_bootstrap.as_deref()),
             &req.env,
-        )
+        ))
     };
 
     let is_bastion = matches!(host.transport_mode, TransportMode::BastionShell { .. });
@@ -590,11 +591,13 @@ async fn execute_controlled(
             .await
         }
     } else if req.auto_async == Some(true) && !is_bastion {
-        let bg_timeout = Duration::from_secs(900);
-        match crate::async_exec::spawn_streaming_job(
+        // Keep long-running background commands alive like a real open console (up to 4 hours).
+        let bg_timeout = Duration::from_secs(14_400);
+        match crate::async_exec::spawn_streaming_job_with_stdin(
             state,
             &host,
-            &exec_cmd,
+            &exec_payload.command,
+            exec_payload.stdin.clone(),
             effective_risk,
             bg_timeout,
         )
@@ -649,7 +652,14 @@ async fn execute_controlled(
             Err(err) => Err(err),
         }
     } else {
-        run_raw_ssh_partial(state, &host, &exec_cmd, timeout).await
+        run_raw_ssh_partial_with_stdin(
+            state,
+            &host,
+            &exec_payload.command,
+            exec_payload.stdin.as_deref(),
+            timeout,
+        )
+        .await
     };
 
     match exec_result {
@@ -722,27 +732,14 @@ async fn execute_controlled(
                     action_hint: Some(hint),
                 });
             }
-            let win_and_and_hint = if is_windows
-                && exit_code.unwrap_or(0) != 0
-                && req.command.contains("&&")
-            {
-                Some("Windows PowerShell 5.1 does not support `&&`; replace `&&` with `;` (and check `$LASTEXITCODE` if fail-fast is needed).".to_string())
-            } else {
-                None
-            };
             let action_hint = if compacted.truncated {
-                let page_hint = output_ref.as_ref().map(|ref_id| {
+                output_ref.as_ref().map(|ref_id| {
                     format!(
                         "Output truncated; inspect via `portico_read_output(output_ref=\"{ref_id}\", start_line=1, count=80)` or `pssh out {ref_id} --start 1 --count 80`."
                     )
-                });
-                match (win_and_and_hint, page_hint) {
-                    (Some(w), Some(p)) => Some(format!("{w} {p}")),
-                    (Some(w), None) => Some(w),
-                    (None, p) => p,
-                }
+                })
             } else {
-                win_and_and_hint
+                None
             };
             // In `--raw` mode with exit=0, `lines` already carries every cleaned line verbatim;
             // duplicating matched lines into `errors` doubles token payload (e.g., reading JSONL logs).
@@ -889,10 +886,11 @@ pub(crate) async fn is_host_windows(state: &Arc<DaemonState>, host: &Host) -> bo
         .unwrap_or(false)
 }
 
-pub(crate) async fn run_raw_ssh_partial(
+pub(crate) async fn run_raw_ssh_partial_with_stdin(
     state: &Arc<DaemonState>,
     host: &Host,
     command: &str,
+    stdin_payload: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<(String, String, Option<u32>, bool), CoreError> {
     let selection = state
@@ -908,13 +906,14 @@ pub(crate) async fn run_raw_ssh_partial(
     };
     let (out, fp) = state
         .ssh_pool
-        .exec_on_host_partial_timeout(
+        .exec_on_host_partial_timeout_with_stdin(
             host,
             endpoint.endpoint_id,
             &endpoint.address,
             endpoint.port,
             &auth,
             command,
+            stdin_payload,
             timeout,
         )
         .await?;
@@ -923,6 +922,44 @@ pub(crate) async fn run_raw_ssh_partial(
         let _ = hosts.update_auth_and_fingerprint(host.id, None, Some(fp));
     }
     Ok((out.stdout, out.stderr, out.exit_code, out.timed_out))
+}
+
+pub(crate) async fn run_raw_ssh_with_stdin(
+    state: &Arc<DaemonState>,
+    host: &Host,
+    command: &str,
+    stdin_payload: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<(String, String, Option<u32>), CoreError> {
+    let selection = state
+        .ssh_pool
+        .select_endpoint(host, Some(Duration::from_millis(2000)))
+        .await;
+    let endpoint = selection
+        .selected
+        .ok_or_else(|| CoreError::Unreachable(host.name.clone()))?;
+    let auth = {
+        let vault = state.vault.read().await;
+        resolve_host_auth(host, &vault)?
+    };
+    let (out, fp) = state
+        .ssh_pool
+        .exec_on_host_with_stdin(
+            host,
+            endpoint.endpoint_id,
+            &endpoint.address,
+            endpoint.port,
+            &auth,
+            command,
+            stdin_payload,
+            timeout,
+        )
+        .await?;
+    if host.fingerprint.is_none() && !fp.is_empty() {
+        let mut hosts = state.hosts.write().await;
+        let _ = hosts.update_auth_and_fingerprint(host.id, None, Some(fp));
+    }
+    Ok((out.stdout, out.stderr, out.exit_code))
 }
 
 pub(crate) async fn run_raw_ssh(

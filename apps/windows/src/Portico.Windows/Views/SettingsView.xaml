@@ -232,11 +232,38 @@
 
                     <Border Height="1" Background="{DynamicResource CardDividerBrush}" Margin="0,0,0,12"/>
 
-                    <DockPanel>
+                    <DockPanel Margin="0,0,0,12">
                         <ui:ToggleSwitch x:Name="ChkWakeHeal" DockPanel.Dock="Right" VerticalAlignment="Center"
                                          Checked="OnWakeHealChanged" Unchecked="OnWakeHealChanged"/>
                         <TextBlock Text="系统休眠唤醒后自动重置 SSH 连接池并恢复持久转发规则"
                                    Foreground="{DynamicResource TextBodyBrush}" FontSize="12.5" VerticalAlignment="Center"/>
+                    </DockPanel>
+
+                    <Border Height="1" Background="{DynamicResource CardDividerBrush}" Margin="0,0,0,12"/>
+
+                    <DockPanel Margin="0,0,0,10">
+                        <ui:ToggleSwitch x:Name="ChkPersistentTmux" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                         Checked="OnTmuxPolicyChanged" Unchecked="OnTmuxPolicyChanged"/>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="终端断线自愈（远端 tmux 持久会话）" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock Text="默认关闭；开启后 Linux / macOS 交互终端自动挂入远端 tmux，断网或休眠后自动重连恢复现场（无 tmux 自动回退普通 Shell）" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <DockPanel x:Name="TmuxIdleTtlRow" Visibility="Collapsed">
+                        <ComboBox x:Name="TmuxIdleTtlCombo" DockPanel.Dock="Right" Width="190"
+                                  Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnTmuxTtlSelectionChanged">
+                            <ComboBoxItem Content="30 分钟" Tag="30"/>
+                            <ComboBoxItem Content="2 小时" Tag="120"/>
+                            <ComboBoxItem Content="8 小时（默认）" Tag="480"/>
+                            <ComboBoxItem Content="24 小时" Tag="1440"/>
+                            <ComboBoxItem Content="72 小时" Tag="4320"/>
+                            <ComboBoxItem Content="永不自动销毁" Tag="0"/>
+                        </ComboBox>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="断连闲置自动销毁时长" FontSize="12.5" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock Text="远端 tmux 会话在无客户端连接且无任何输出超过此时长后自动销毁，防止残留进程" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+                        </StackPanel>
                     </DockPanel>
                 </StackPanel>
             </ui:Card>

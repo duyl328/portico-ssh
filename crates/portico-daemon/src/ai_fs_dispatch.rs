@@ -262,7 +262,7 @@ pub(crate) async fn handle_ai_inspect(
         .unwrap_or(false)
         || is_host_windows(state, &host).await;
     let remote_shell = Some(if is_win {
-        "powershell-5.1 (auto-wrapped; use ';' not '&&', no nested powershell)".into()
+        "windows-powershell (Portico compat: UTF-8/CP65001, &&/|| chaining, stdin long-scripts, cwd/env auto-handled)".into()
     } else {
         "posix-sh".into()
     });

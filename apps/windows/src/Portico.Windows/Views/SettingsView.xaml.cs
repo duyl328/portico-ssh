@@ -220,10 +220,21 @@ public partial class SettingsView : UserControl
         try
         {
             var net = await _client.CallAsync<NetworkPolicyModel>("config.network.get");
-            ProbeTimeoutBox.Text = net.ProbeTimeoutMs.ToString();
-            ConnectTimeoutBox.Text = net.ConnectTimeoutSecs.ToString();
-            KeepaliveIntBox.Text = net.KeepaliveIntervalSecs.ToString();
-            KeepaliveMaxBox.Text = net.KeepaliveCountMax.ToString();
+            _suppress = true;
+            try
+            {
+                ProbeTimeoutBox.Text = net.ProbeTimeoutMs.ToString();
+                ConnectTimeoutBox.Text = net.ConnectTimeoutSecs.ToString();
+                KeepaliveIntBox.Text = net.KeepaliveIntervalSecs.ToString();
+                KeepaliveMaxBox.Text = net.KeepaliveCountMax.ToString();
+                ChkPersistentTmux.IsChecked = net.PersistentTerminalTmux;
+                SelectComboByTag(TmuxIdleTtlCombo, net.TmuxIdleTtlMins.ToString());
+                TmuxIdleTtlRow.Visibility = net.PersistentTerminalTmux ? Visibility.Visible : Visibility.Collapsed;
+            }
+            finally
+            {
+                _suppress = false;
+            }
         }
         catch { }
 
@@ -498,7 +509,26 @@ public partial class SettingsView : UserControl
         PreferencesChanged?.Invoke(_prefs);
     }
 
+    private async void OnTmuxPolicyChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppress) return;
+        bool enabled = ChkPersistentTmux.IsChecked == true;
+        TmuxIdleTtlRow.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        await SaveNetworkPolicyAsync(showToast: true);
+    }
+
+    private async void OnTmuxTtlSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress) return;
+        await SaveNetworkPolicyAsync(showToast: true);
+    }
+
     private async void OnSaveNetworkClick(object sender, RoutedEventArgs e)
+    {
+        await SaveNetworkPolicyAsync(showToast: true);
+    }
+
+    private async Task SaveNetworkPolicyAsync(bool showToast)
     {
         if (_client is null) return;
         if (!ulong.TryParse(ProbeTimeoutBox.Text, out ulong probeMs)
@@ -509,6 +539,12 @@ public partial class SettingsView : UserControl
             ToastRequested?.Invoke("网络策略中包含无效数字");
             return;
         }
+        ulong tmuxTtl = 480;
+        if (TmuxIdleTtlCombo.SelectedItem is ComboBoxItem ttlItem
+            && ulong.TryParse(ttlItem.Tag?.ToString(), out ulong parsedTtl))
+        {
+            tmuxTtl = parsedTtl;
+        }
         try
         {
             await _client.CallRawAsync("config.network.set", new Dictionary<string, object?>
@@ -516,9 +552,12 @@ public partial class SettingsView : UserControl
                 ["probe_timeout_ms"] = probeMs,
                 ["connect_timeout_secs"] = connS,
                 ["keepalive_interval_secs"] = kaInt,
-                ["keepalive_count_max"] = kaMax
+                ["keepalive_count_max"] = kaMax,
+                ["persistent_terminal_tmux"] = ChkPersistentTmux.IsChecked == true,
+                ["tmux_idle_ttl_mins"] = tmuxTtl
             });
-            ToastRequested?.Invoke("已保存连接与网络策略");
+            if (showToast)
+                ToastRequested?.Invoke("已保存连接与网络策略");
         }
         catch (Exception ex) { ToastRequested?.Invoke($"保存网络策略失败: {ex.Message}"); }
     }

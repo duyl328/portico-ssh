@@ -1,7 +1,9 @@
 #![cfg(unix)]
 
+use std::collections::HashMap;
+use std::io::Write as StdIoWrite;
 use std::net::SocketAddr;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use portico_core::AppPaths;
@@ -27,11 +29,65 @@ struct BridgeMockServer;
 impl server::Server for BridgeMockServer {
     type Handler = BridgeMockHandler;
     fn new_client(&mut self, _peer: Option<SocketAddr>) -> Self::Handler {
-        BridgeMockHandler
+        BridgeMockHandler::new()
     }
 }
 
-struct BridgeMockHandler;
+struct BridgeMockHandler {
+    pending_stdin: HashMap<ChannelId, (String, Vec<u8>)>,
+}
+
+impl BridgeMockHandler {
+    fn new() -> Self {
+        Self {
+            pending_stdin: HashMap::new(),
+        }
+    }
+
+    fn finish_sh(
+        cmd: &str,
+        stdin_bytes: Option<&[u8]>,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), russh::Error> {
+        let output = if let Some(input) = stdin_bytes {
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg(cmd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .and_then(|mut child| {
+                    if let Some(mut sin) = child.stdin.take() {
+                        let _ = sin.write_all(input);
+                    }
+                    child.wait_with_output()
+                })
+        } else {
+            Command::new("/bin/sh").arg("-c").arg(cmd).output()
+        };
+        match output {
+            Ok(out) => {
+                if !out.stdout.is_empty() {
+                    session.data(channel, out.stdout)?;
+                }
+                if !out.stderr.is_empty() {
+                    session.extended_data(channel, 1, out.stderr)?;
+                }
+                let code = out.status.code().unwrap_or(1) as u32;
+                session.exit_status_request(channel, code)?;
+            }
+            Err(e) => {
+                session.extended_data(channel, 1, format!("sh error: {e}\n").into_bytes())?;
+                session.exit_status_request(channel, 1)?;
+            }
+        }
+        session.eof(channel)?;
+        session.close(channel)?;
+        Ok(())
+    }
+}
 
 impl server::Handler for BridgeMockHandler {
     type Error = russh::Error;
@@ -122,26 +178,36 @@ impl server::Handler for BridgeMockHandler {
             return Ok(());
         }
 
-        // Execute the real POSIX command locally against the test's temp workspace directory!
-        let output = Command::new("/bin/sh").arg("-c").arg(&cmd).output();
-        match output {
-            Ok(out) => {
-                if !out.stdout.is_empty() {
-                    session.data(channel, out.stdout)?;
-                }
-                if !out.stderr.is_empty() {
-                    session.extended_data(channel, 1, out.stderr)?;
-                }
-                let code = out.status.code().unwrap_or(1) as u32;
-                session.exit_status_request(channel, code)?;
-            }
-            Err(e) => {
-                session.extended_data(channel, 1, format!("sh error: {e}\n").into_bytes())?;
-                session.exit_status_request(channel, 1)?;
-            }
+        // Commands reading base64 from SSH stdin (not inline `printf '%s'`) wait for `data` + `channel_eof`.
+        if cmd.contains("(base64 -d") && !cmd.contains("printf '%s'") {
+            self.pending_stdin.insert(channel, (cmd, Vec::new()));
+            return Ok(());
         }
-        session.eof(channel)?;
-        session.close(channel)?;
+
+        // Execute the real POSIX command locally against the test's temp workspace directory!
+        Self::finish_sh(&cmd, None, channel, session)
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if let Some((_, buf)) = self.pending_stdin.get_mut(&channel) {
+            buf.extend_from_slice(data);
+        }
+        Ok(())
+    }
+
+    async fn channel_eof(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if let Some((cmd, buf)) = self.pending_stdin.remove(&channel) {
+            Self::finish_sh(&cmd, Some(&buf), channel, session)?;
+        }
         Ok(())
     }
 }
@@ -407,6 +473,423 @@ async fn full_remote_dev_bridge_workspace_search_patch_undo_and_tunnel_flow() {
     let uo: AiFsPatchResponse = serde_json::from_value(undo_ok.result.unwrap()).unwrap();
     assert_eq!(uo.status, AiExecStatus::Ok);
     assert_eq!(std::fs::read_to_string(&app_file).unwrap(), orig_code);
+
+    // 7b. Multi-edit batch `ai.fs_patch` (`edits[]`) applies atomically in one call
+    let batch_pend = rpc(
+        &sock,
+        151,
+        "ai.fs_patch",
+        json!({
+            "host": "jetson",
+            "workspace": "nav2",
+            "path": "src/app.rs",
+            "edits": [
+                { "old_text": "let port = 8080;", "new_text": "let port = 7070;" },
+                { "old_text": "listen:{port}", "new_text": "ready:{port}" }
+            ]
+        }),
+    )
+    .await;
+    let bp: AiFsPatchResponse = serde_json::from_value(batch_pend.result.unwrap()).unwrap();
+    assert_eq!(bp.status, AiExecStatus::PendingApproval);
+    assert_eq!(bp.replacements, 2);
+    let batch_id = bp.approval_id.unwrap();
+    rpc(&sock, 152, "approval.decide", json!({ "id": batch_id, "approve": true })).await;
+    let batch_ok = rpc(
+        &sock,
+        153,
+        "ai.fs_patch",
+        json!({
+            "host": "jetson",
+            "workspace": "nav2",
+            "path": "src/app.rs",
+            "edits": [
+                { "old_text": "let port = 8080;", "new_text": "let port = 7070;" },
+                { "old_text": "listen:{port}", "new_text": "ready:{port}" }
+            ],
+            "approval_id": batch_id
+        }),
+    )
+    .await;
+    let bo: AiFsPatchResponse = serde_json::from_value(batch_ok.result.unwrap()).unwrap();
+    assert_eq!(bo.status, AiExecStatus::Ok);
+    let after_batch = std::fs::read_to_string(&app_file).unwrap();
+    assert!(after_batch.contains("let port = 7070;"));
+    assert!(after_batch.contains("ready:{port}"));
+
+    // 7c. `ai.fs_write` creates new nested file with auto parent dirs, blocks accidental overwrite,
+    //     and succeeds when `overwrite=true`
+    let write_pend = rpc(
+        &sock,
+        154,
+        "ai.fs_write",
+        json!({
+            "host": "jetson",
+            "workspace": "nav2",
+            "path": "src/new_dir/hello.txt",
+            "content": "hello portico fs_write\n"
+        }),
+    )
+    .await;
+    let wp: AiFsPatchResponse = serde_json::from_value(write_pend.result.unwrap()).unwrap();
+    assert_eq!(wp.status, AiExecStatus::PendingApproval);
+    let w_id = wp.approval_id.unwrap();
+    rpc(&sock, 155, "approval.decide", json!({ "id": w_id, "approve": true })).await;
+    let write_ok = rpc(
+        &sock,
+        156,
+        "ai.fs_write",
+        json!({
+            "host": "jetson",
+            "workspace": "nav2",
+            "path": "src/new_dir/hello.txt",
+            "content": "hello portico fs_write\n",
+            "approval_id": w_id
+        }),
+    )
+    .await;
+    let wo: AiFsPatchResponse = serde_json::from_value(write_ok.result.unwrap()).unwrap();
+    assert_eq!(wo.status, AiExecStatus::Ok);
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.path().join("src/new_dir/hello.txt")).unwrap(),
+        "hello portico fs_write\n"
+    );
+
+    // Attempt overwrite with overwrite=false must return Error (guarding against clobber)
+    let clobber_pend = rpc(
+        &sock,
+        157,
+        "ai.fs_write",
+        json!({
+            "host": "jetson",
+            "workspace": "nav2",
+            "path": "src/new_dir/hello.txt",
+            "content": "overwrite attempt\n",
+            "overwrite": false
+        }),
+    )
+    .await;
+    let cp: AiFsPatchResponse = serde_json::from_value(clobber_pend.result.unwrap()).unwrap();
+    let clobber_id = cp.approval_id.unwrap();
+    rpc(&sock, 158, "approval.decide", json!({ "id": clobber_id, "approve": true })).await;
+    let clobber_res = rpc(
+        &sock,
+        159,
+        "ai.fs_write",
+        json!({
+            "host": "jetson",
+            "workspace": "nav2",
+            "path": "src/new_dir/hello.txt",
+            "content": "overwrite attempt\n",
+            "overwrite": false,
+            "approval_id": clobber_id
+        }),
+    )
+    .await;
+    let cr: AiFsPatchResponse = serde_json::from_value(clobber_res.result.unwrap()).unwrap();
+    assert_eq!(cr.status, AiExecStatus::Error);
+    assert!(cr.reason.as_deref().unwrap_or("").contains("already exists"));
+
+    // 7d. Stress & boundary tests:
+    //   (i) 40 KiB file via `ai.fs_write` (crosses both 8 KiB inline cap & 16 KiB SSH stdin chunk boundary!)
+    let mut big_content = String::with_capacity(42_000);
+    for idx in 1..=1000 {
+        big_content.push_str(&format!("line-{idx:04}: 中文大文件压力测试 payload_marker_{idx}\n"));
+    }
+    assert!(big_content.len() > 40_000);
+    let big_pend: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            160,
+            "ai.fs_write",
+            json!({
+                "host": "jetson",
+                "workspace": "nav2",
+                "path": "src/big_40k.txt",
+                "content": big_content
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    let big_id = big_pend.approval_id.unwrap();
+    rpc(&sock, 161, "approval.decide", json!({ "id": big_id, "approve": true })).await;
+    let big_ok: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            162,
+            "ai.fs_write",
+            json!({
+                "host": "jetson",
+                "workspace": "nav2",
+                "path": "src/big_40k.txt",
+                "content": big_content,
+                "approval_id": big_id
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(big_ok.status, AiExecStatus::Ok);
+    let big_hash = big_ok.new_hash.clone().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.path().join("src/big_40k.txt")).unwrap(),
+        big_content
+    );
+
+    //   (ii) `overwrite=true` with WRONG `expected_hash` must fail cleanly without modifying the 40 KiB file
+    let bad_ow_p: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            163,
+            "ai.fs_write",
+            json!({
+                "host": "jetson",
+                "workspace": "nav2",
+                "path": "src/big_40k.txt",
+                "content": "clobbered?",
+                "overwrite": true,
+                "expected_hash": "0000000000000000"
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    let bad_ow_id = bad_ow_p.approval_id.unwrap();
+    rpc(&sock, 164, "approval.decide", json!({ "id": bad_ow_id, "approve": true })).await;
+    let bad_ow_res: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            165,
+            "ai.fs_write",
+            json!({
+                "host": "jetson",
+                "workspace": "nav2",
+                "path": "src/big_40k.txt",
+                "content": "clobbered?",
+                "overwrite": true,
+                "expected_hash": "0000000000000000",
+                "approval_id": bad_ow_id
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bad_ow_res.status, AiExecStatus::Error);
+    assert!(bad_ow_res.reason.as_deref().unwrap_or("").contains("optimistic lock"));
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.path().join("src/big_40k.txt")).unwrap(),
+        big_content
+    );
+
+    //   (iii) 25-edit atomic batch on the 40 KiB file (also writes back >40 KiB via SSH stdin!)
+    let mut edits_25 = Vec::new();
+    for idx in 1..=25 {
+        edits_25.push(json!({
+            "old_text": format!("payload_marker_{idx}\n"),
+            "new_text": format!("patched_marker_{idx}\n")
+        }));
+    }
+    let b25_p: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            166,
+            "ai.fs_patch",
+            json!({
+                "host": "jetson",
+                "workspace": "nav2",
+                "path": "src/big_40k.txt",
+                "edits": edits_25,
+                "expected_hash": big_hash
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(b25_p.replacements, 25);
+    let b25_id = b25_p.approval_id.unwrap();
+    rpc(&sock, 167, "approval.decide", json!({ "id": b25_id, "approve": true })).await;
+    let b25_ok: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            168,
+            "ai.fs_patch",
+            json!({
+                "host": "jetson",
+                "workspace": "nav2",
+                "path": "src/big_40k.txt",
+                "edits": edits_25,
+                "expected_hash": big_hash,
+                "approval_id": b25_id
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(b25_ok.status, AiExecStatus::Ok);
+    let after_25 = std::fs::read_to_string(repo_dir.path().join("src/big_40k.txt")).unwrap();
+    assert!(after_25.contains("patched_marker_1\n"));
+    assert!(after_25.contains("patched_marker_25\n"));
+
+    //   (iv) Partial failure on edit #2 leaves the remote file 100% untouched (atomicity)
+    let failing_batch = vec![
+        json!({ "old_text": "patched_marker_1\n", "new_text": "SHOULD_NEVER_LAND\n" }),
+        json!({ "old_text": "THIS_STRING_DOES_NOT_EXIST", "new_text": "nope" }),
+    ];
+    let fail_b_res: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            169,
+            "ai.fs_patch",
+            json!({
+                "host": "jetson",
+                "workspace": "nav2",
+                "path": "src/big_40k.txt",
+                "edits": failing_batch
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(fail_b_res.status, AiExecStatus::Error);
+    assert!(fail_b_res.reason.as_deref().unwrap_or("").contains("edit #2"));
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.path().join("src/big_40k.txt")).unwrap(),
+        after_25
+    );
+
+    //   (v) `ai.fs_undo` restores exact 40 KiB pre-patch content
+    let big_undo_p: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            170,
+            "ai.fs_undo",
+            json!({ "host": "jetson", "workspace": "nav2", "path": "src/big_40k.txt" }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    let bu_id = big_undo_p.approval_id.unwrap();
+    rpc(&sock, 171, "approval.decide", json!({ "id": bu_id, "approve": true })).await;
+    let big_undo_ok: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            172,
+            "ai.fs_undo",
+            json!({ "host": "jetson", "workspace": "nav2", "path": "src/big_40k.txt", "approval_id": bu_id }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(big_undo_ok.status, AiExecStatus::Ok);
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.path().join("src/big_40k.txt")).unwrap(),
+        big_content
+    );
+
+    //   (vi) 0-byte empty file creation + 1 MiB+1 size limit rejection + create_parents=false rejection
+    let empty_p: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            173,
+            "ai.fs_write",
+            json!({ "host": "jetson", "workspace": "nav2", "path": "src/empty.txt", "content": "" }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    let empty_id = empty_p.approval_id.unwrap();
+    rpc(&sock, 174, "approval.decide", json!({ "id": empty_id, "approve": true })).await;
+    let empty_ok: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            175,
+            "ai.fs_write",
+            json!({ "host": "jetson", "workspace": "nav2", "path": "src/empty.txt", "content": "", "approval_id": empty_id }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(empty_ok.status, AiExecStatus::Ok);
+    assert_eq!(std::fs::read_to_string(repo_dir.path().join("src/empty.txt")).unwrap(), "");
+
+    let oversized = rpc(
+        &sock,
+        176,
+        "ai.fs_write",
+        json!({
+            "host": "jetson",
+            "workspace": "nav2",
+            "path": "src/too_big.bin",
+            "content": "a".repeat(1_048_577)
+        }),
+    )
+    .await;
+    assert!(oversized.error.is_some(), "1 MiB + 1 byte must be rejected");
+
+    let no_parent_p: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            177,
+            "ai.fs_write",
+            json!({
+                "host": "jetson",
+                "workspace": "nav2",
+                "path": "src/missing_dir_xyz/file.txt",
+                "content": "x",
+                "create_parents": false
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    let np_id = no_parent_p.approval_id.unwrap();
+    rpc(&sock, 178, "approval.decide", json!({ "id": np_id, "approve": true })).await;
+    let np_res: AiFsPatchResponse = serde_json::from_value(
+        rpc(
+            &sock,
+            179,
+            "ai.fs_write",
+            json!({
+                "host": "jetson",
+                "workspace": "nav2",
+                "path": "src/missing_dir_xyz/file.txt",
+                "content": "x",
+                "create_parents": false,
+                "approval_id": np_id
+            }),
+        )
+        .await
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(np_res.status, AiExecStatus::Error);
+    assert!(np_res.reason.as_deref().unwrap_or("").contains("parent directory"));
 
     // 8. Real SSH direct-tcpip local port forward roundtrip!
     let tun_resp = rpc(

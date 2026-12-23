@@ -92,7 +92,9 @@ extension AppStore {
                     "probe_timeout_ms": updated.probe_timeout_ms,
                     "connect_timeout_secs": updated.connect_timeout_secs,
                     "keepalive_interval_secs": updated.keepalive_interval_secs,
-                    "keepalive_count_max": updated.keepalive_count_max
+                    "keepalive_count_max": updated.keepalive_count_max,
+                    "persistent_terminal_tmux": updated.persistent_terminal_tmux,
+                    "tmux_idle_ttl_mins": updated.tmux_idle_ttl_mins
                 ]
             )
             networkPolicy = saved
