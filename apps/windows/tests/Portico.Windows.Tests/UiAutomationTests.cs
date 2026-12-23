@@ -216,10 +216,15 @@ public static class UiAutomationTests
                 assert(navItem.IsActive, $"Clicking '{navName}' must mark '{navName}.IsActive == true'");
             }
 
-            // 2. Verify TitleBar pane toggle collapses and re-expands NavigationView
+            // 2. Verify Fluent 2 MainWindow shell contract (Mica Alt, AutoSuggestBox, FadeInWithSlide, ContentDialogHost, Airspace)
+            MainWindowShellTests.VerifyShellAndAirspace(win, app, assert);
+
             var paneBtn = win.FindName("BtnPaneToggle") as ButtonBase;
             var nav = win.FindName("RootNavigation") as NavigationView;
-            assert(paneBtn is not null && nav is not null, "BtnPaneToggle and RootNavigation must exist");
+            var sidebar = win.FindName("Sidebar") as SidebarView;
+            assert(paneBtn is not null && nav is not null && sidebar is not null,
+                "BtnPaneToggle, RootNavigation and Sidebar must exist");
+
             bool wasOpen = nav!.IsPaneOpen;
             InvokeButtonBase(paneBtn!);
             FlushDispatcher(win);
@@ -291,12 +296,11 @@ public static class UiAutomationTests
             assert(filesView?.Visibility == Visibility.Visible && detailView.Visibility == Visibility.Collapsed,
                 "Checking DetailTabFiles must switch to FilesView");
 
-            // Clicking NavStatus from HostDetail must return cleanly to FleetView
-            InvokeButtonBase((ButtonBase)win.FindName("NavStatus")!);
+            // Switch back to overview to verify 920-1039px docked-terminal -> services toggle, Tunnels Pivot, and Compact fullscreen rail
+            ((RadioButton)win.FindName("DetailTabOverview")!).IsChecked = true;
             FlushDispatcher(win);
-            assert(((UIElement)win.FindName("FleetView")!).Visibility == Visibility.Visible
-                && detailShell!.Visibility == Visibility.Collapsed,
-                "Clicking NavStatus from HostDetail must return to FleetView");
+            MainWindowShellTests.VerifyDetailTunnelsCompactRailAndNarrowServicesToggle(
+                win, nav, sidebar!, detailShell!, rightPane, filesView!, assert);
 
             // 5. Verify ApprovalPopupWindow renders both Sudo and STG Countdown states cleanly
             var sudoPopup = new ApprovalPopupWindow(new ApprovalRecord
