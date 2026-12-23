@@ -116,8 +116,12 @@ await RunTest("UiPreferencesStore & TerminalPalettes & GlobalHotkeyService prese
         Assert(loaded.GlobalHotkeyPreset == "Alt+Space", "hotkey preset roundtrip");
 
         Assert(TerminalPalettes.All.Count == 6, "6 curated terminal palettes");
+        Assert(TerminalPalettes.IsFollowTheme("auto") && TerminalPalettes.IsFollowTheme("follow_theme") && !TerminalPalettes.IsFollowTheme("obsidian"), "Follow Theme detection");
         Assert(TerminalPalettes.Resolve("auto", AppThemeMode.Light).Id == "paper_light", "auto light -> paper_light");
         Assert(TerminalPalettes.Resolve("auto", AppThemeMode.Dark).Id == "obsidian", "auto dark -> obsidian");
+        Assert(TerminalPalettes.ResolveChrome("auto", AppThemeMode.Light).IsLight, "auto light resolves light chrome");
+        Assert(!TerminalPalettes.ResolveChrome("auto", AppThemeMode.Dark).IsLight, "auto dark resolves dark chrome");
+        Assert(!TerminalPalettes.ResolveChrome("obsidian", AppThemeMode.Light).IsLight, "obsidian stays dark chrome in light app mode");
 
         var (mods, vk) = GlobalHotkeyService.ParsePreset("Alt+Space");
         Assert(mods == 0x0001 && vk == 0x20, "Alt+Space hotkey parse");

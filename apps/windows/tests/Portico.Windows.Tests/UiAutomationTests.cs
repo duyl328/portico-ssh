@@ -391,6 +391,9 @@ public static class UiAutomationTests
 
             // 11. Verify Fluent 2 FilesView (BreadcrumbBar, inspector, cross-host transfer bar) & TunnelsView (3 panels, CardControl + ToggleSwitch)
             FilesAndTunnelsViewTests.RunOnSta(assert);
+
+            // 12. Verify Fluent 2 TerminalView cockpit, CONPTY status bar + 4-tier AI switcher, GPU mini-telemetry drawer & Follow Theme live sync
+            TerminalViewTests.RunOnSta(app, assert);
         }
         finally
         {
