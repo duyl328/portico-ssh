@@ -232,6 +232,7 @@ struct MainView: View {
             ) {
                 sidebarOpen.toggle()
             }
+            .accessibilityIdentifier("portico-sidebar-toggle")
             .keyboardShortcut("s", modifiers: [.command, .option])
             .padding(.leading, 80)
             .padding(.top, 8)
@@ -593,6 +594,7 @@ struct MainView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(PorticoTheme.textPrimary)
                     .focused($isSidebarSearchFocused)
+                    .accessibilityIdentifier("portico-sidebar-search")
 
                 if !store.searchQuery.isEmpty {
                     Button {
@@ -663,6 +665,7 @@ struct MainView: View {
                             nav.activeSection = item
                         }
                     }
+                    .accessibilityIdentifier(sidebarNavIdentifier(for: item))
                 }
             }
             .padding(.horizontal, 10)
@@ -767,6 +770,7 @@ struct MainView: View {
                             nav.activeSection = item
                         }
                     }
+                    .accessibilityIdentifier(sidebarNavIdentifier(for: item))
                 }
             }
             .padding(.horizontal, 10)
@@ -848,6 +852,7 @@ struct MainView: View {
                             .buttonStyle(.plain)
                             .focusEffectDisabled()
                             .help(mode == .card ? "状态卡片视图" : "紧凑列表视图")
+                            .accessibilityIdentifier(mode == .card ? "portico-display-card" : "portico-display-list")
                         }
                     }
                     .padding(2)
@@ -873,6 +878,7 @@ struct MainView: View {
                 ) {
                     Task { await store.probeAllHosts() }
                 }
+                .accessibilityIdentifier("portico-btn-refresh")
                 .keyboardShortcut("r", modifiers: [.command])
 
                 GhostTitlebarIconButton(
@@ -884,6 +890,7 @@ struct MainView: View {
                         value: PorticoWindowRequest(section: nav.activeSection)
                     )
                 }
+                .accessibilityIdentifier("portico-btn-new-window")
 
                 GhostTitlebarIconButton(
                     systemName: "plus",
@@ -891,6 +898,7 @@ struct MainView: View {
                 ) {
                     store.showAddHostSheet = true
                 }
+                .accessibilityIdentifier("portico-btn-add-host")
                 .keyboardShortcut("n", modifiers: [.command, .shift])
             }
         }
@@ -898,6 +906,18 @@ struct MainView: View {
         .padding(.trailing, 14)
         .frame(height: 46)
         .background(TitlebarDragArea())
+        .accessibilityIdentifier("portico-workspace-header")
+    }
+
+    private func sidebarNavIdentifier(for section: SidebarSection) -> String {
+        switch section {
+        case .status: return "portico-nav-status"
+        case .containers: return "portico-nav-containers"
+        case .snippets: return "portico-nav-snippets"
+        case .ai: return "portico-nav-ai"
+        case .keys: return "portico-nav-keys"
+        case .settings: return "portico-nav-settings"
+        }
     }
 
     private var sectionSubtitle: String {

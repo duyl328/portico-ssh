@@ -55,6 +55,7 @@ struct AiCommandsRegistryView: View {
                 policiesList
             }
         }
+        .accessibilityIdentifier("portico-page-snippets")
         .task {
             await store.refreshCommandsAndPolicies()
             if selectedHostId == nil {

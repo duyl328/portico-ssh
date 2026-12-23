@@ -31,6 +31,7 @@ struct SettingsView: View {
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity, alignment: .center)
         }
+        .accessibilityIdentifier("portico-page-settings")
         .onAppear {
             store.refreshDeviceKeyStorageKind()
             Task { await filesCoordinator.refreshBundledHelpers(client: store.client) }
