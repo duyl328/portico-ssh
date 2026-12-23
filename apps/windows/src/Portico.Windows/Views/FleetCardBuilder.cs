@@ -67,15 +67,7 @@ internal static class FleetCardBuilder
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        // Row 0: Identity + Tier + Route RTT | Hover-reveal secondary tools + Sole persistent Terminal button
-        var topDock = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
-        var rightStrip = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(8, 0, 0, 0)
-        };
-
+        // Row 0: Identity + Tier + Route RTT | Sole persistent Terminal button + zero-footprint hover overlay + full-width subtitle
         var hoverTools = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -96,14 +88,7 @@ internal static class FleetCardBuilder
         hoverTools.Children.Add(btnFiles);
 
         if (card.ContextMenu is not null)
-        {
-            var btnMore = FleetUiPrimitives.CreateOverflowMenuButton(card, host);
-            btnMore.Margin = new Thickness(0, 0, 4, 0);
-            hoverTools.Children.Add(btnMore);
-        }
-
-        FleetUiPrimitives.AttachHoverReveal(card, hoverTools);
-        rightStrip.Children.Add(hoverTools);
+            hoverTools.Children.Add(FleetUiPrimitives.CreateOverflowMenuButton(card, host));
 
         var btnTerm = new Wpf.Ui.Controls.Button
         {
@@ -121,53 +106,26 @@ internal static class FleetCardBuilder
             ev.Handled = true;
             cb.OnTerminal(host);
         };
-        rightStrip.Children.Add(btnTerm);
 
-        DockPanel.SetDock(rightStrip, Dock.Right);
-        topDock.Children.Add(rightStrip);
-
-        var leftHeader = new StackPanel();
-        var titleWrap = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-        var nameCluster = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        nameCluster.Children.Add(FleetUiPrimitives.CreateStatusDot("StatusOnlineBrush", new Thickness(0, 0, 6, 0)));
-        nameCluster.Children.Add(OsBadgeFactory.Create(snap.System?.OsName ?? host.Profile.OsHint, 16));
-
-        var nameText = FleetUiPrimitives.CreateBodyStrongText(host.Name);
-        nameText.Margin = new Thickness(6, 0, 0, 0);
-        nameText.MaxWidth = 190;
-        nameText.TextTrimming = TextTrimming.CharacterEllipsis;
-        nameCluster.Children.Add(nameText);
-        titleWrap.Children.Add(nameCluster);
-
+        var badges = new List<FrameworkElement>();
         if (!string.Equals(host.EffectiveTier, HostTierHelper.Dev, StringComparison.OrdinalIgnoreCase))
-            titleWrap.Children.Add(FleetUiPrimitives.CreateTierTag(host.EffectiveTier));
-
+            badges.Add(FleetUiPrimitives.CreateTierTag(host.EffectiveTier));
         if (host.EffectiveTransportMode.IsBastionShell)
         {
-            titleWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag(
-                "堡垒机",
-                "HandoverSoftBrush",
-                "HandoverBrush",
-                bold: true,
+            badges.Add(FleetUiPrimitives.CreateSubtleTag(
+                "堡垒机", "HandoverSoftBrush", "HandoverBrush", bold: true,
                 tooltip: "堡垒机交互式通道 (Bastion Shell)"));
         }
-
         if (snap.ActiveEndpoint is not null)
-            titleWrap.Children.Add(FleetUiPrimitives.CreateLatencyPill(snap.ActiveEndpoint));
+            badges.Add(FleetUiPrimitives.CreateLatencyPill(snap.ActiveEndpoint));
 
-        leftHeader.Children.Add(titleWrap);
-
-        string addrLine = FleetUiPrimitives.BuildHostSubtitle(host, snap, connected: true);
-        var subText = FleetUiPrimitives.CreateCaptionText(addrLine, mono: true, muted: false);
-        subText.Margin = new Thickness(0, 3, 0, 0);
-        subText.TextTrimming = TextTrimming.CharacterEllipsis;
-        subText.ToolTip = addrLine;
-        leftHeader.Children.Add(subText);
-
-        topDock.Children.Add(leftHeader);
-        Grid.SetRow(topDock, 0);
-        layout.Children.Add(topDock);
+        var headerStack = BuildCardHeader(
+            host, snap, connected: true, dotBrush: "StatusOnlineBrush",
+            rightPersistent: btnTerm,
+            hoverOverlay: FleetUiPrimitives.CreateCardHeaderOverlay(card, hoverTools),
+            badges: badges);
+        Grid.SetRow(headerStack, 0);
+        layout.Children.Add(headerStack);
 
         // Row 1: 2x2 Fluent Telemetry Matrix (3px ProgressBars + Tertiary 12px labels x Primary 14px SemiBold Mono values)
         var telemetryGrid = BuildTelemetryMatrix(host, snap, cb);
@@ -292,6 +250,7 @@ internal static class FleetCardBuilder
 
         var header = new DockPanel();
         var valTb = FleetUiPrimitives.CreateBodyStrongText(valueText, mono: true);
+        valTb.Margin = new Thickness(6, 0, 0, 0);
         valTb.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, valueBrushKey);
         DockPanel.SetDock(valTb, Dock.Right);
         header.Children.Add(valTb);
@@ -418,8 +377,8 @@ internal static class FleetCardBuilder
         netGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         string liveText = net is not null
-            ? $"↓ {FleetUiPrimitives.FormatCompactSpeed(net.RxBytesPerSec)} · ↑ {FleetUiPrimitives.FormatCompactSpeed(net.TxBytesPerSec)}"
-            : "↓ — · ↑ —";
+            ? $"↓{FleetUiPrimitives.FormatCompactSpeed(net.RxBytesPerSec)} ↑{FleetUiPrimitives.FormatCompactSpeed(net.TxBytesPerSec)}"
+            : "↓— ↑—";
         var speedTb = FleetUiPrimitives.CreateCaptionText(liveText, mono: true, muted: false);
         speedTb.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
         speedTb.Margin = new Thickness(0, 0, 8, 0);
@@ -432,11 +391,12 @@ internal static class FleetCardBuilder
 
         if (net is not null)
         {
-            string totalStr = $"累计 ↓{DisplayFormatters.FormatBytes(net.RxBytesTotal)} ↑{DisplayFormatters.FormatBytes(net.TxBytesTotal)}";
-            var totalTb = FleetUiPrimitives.CreateCaptionText(totalStr, mono: true, muted: true);
+            string compactTotal = $"累计 ↓{FleetUiPrimitives.FormatCompactTraffic(net.RxBytesTotal)} ↑{FleetUiPrimitives.FormatCompactTraffic(net.TxBytesTotal)}";
+            string fullTotal = $"累计流量：↓{DisplayFormatters.FormatBytes(net.RxBytesTotal)} · ↑{DisplayFormatters.FormatBytes(net.TxBytesTotal)}";
+            var totalTb = FleetUiPrimitives.CreateCaptionText(compactTotal, mono: true, muted: true);
             totalTb.HorizontalAlignment = HorizontalAlignment.Right;
             totalTb.TextTrimming = TextTrimming.CharacterEllipsis;
-            totalTb.ToolTip = totalStr;
+            totalTb.ToolTip = fullTotal;
             Grid.SetColumn(totalTb, 1);
             netGrid.Children.Add(totalTb);
         }
@@ -458,32 +418,18 @@ internal static class FleetCardBuilder
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        // Row 0: Alert identity + status tag | group caption + hover overflow button
-        var topDock = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
-
-        var rightMeta = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(8, 0, 0, 0)
-        };
+        // Row 0: Alert identity + status tag | group caption + zero-footprint hover overflow + full-width subtitle
+        Border? hoverOverlay = null;
         if (card.ContextMenu is not null)
         {
             var hoverTools = new StackPanel { Orientation = Orientation.Horizontal };
-            var btnMore = FleetUiPrimitives.CreateOverflowMenuButton(card, host);
-            btnMore.Margin = new Thickness(0, 0, 4, 0);
-            hoverTools.Children.Add(btnMore);
-            FleetUiPrimitives.AttachHoverReveal(card, hoverTools);
-            rightMeta.Children.Add(hoverTools);
+            hoverTools.Children.Add(FleetUiPrimitives.CreateOverflowMenuButton(card, host));
+            hoverOverlay = FleetUiPrimitives.CreateCardHeaderOverlay(card, hoverTools);
         }
 
         var groupTb = FleetUiPrimitives.CreateCaptionText(DisplayFormatters.HostDisplayGroup(host), mono: false, muted: true);
-        rightMeta.Children.Add(groupTb);
-        DockPanel.SetDock(rightMeta, Dock.Right);
-        topDock.Children.Add(rightMeta);
-
-        var leftHeader = new StackPanel();
-        var titleWrap = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        groupTb.VerticalAlignment = VerticalAlignment.Top;
+        groupTb.Margin = new Thickness(0, 2, 0, 0);
 
         string dotBrush = isFpConflict || needsAuth
             ? "StatusWarnBrush"
@@ -491,23 +437,12 @@ internal static class FleetCardBuilder
                 ? "StatusDangerBrush"
                 : "StatusMutedBrush";
 
-        var nameCluster = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        nameCluster.Children.Add(FleetUiPrimitives.CreateStatusDot(dotBrush, new Thickness(0, 0, 6, 0)));
-        nameCluster.Children.Add(OsBadgeFactory.Create(snap?.System?.OsName ?? host.Profile.OsHint, 16));
-
-        var nameText = FleetUiPrimitives.CreateBodyStrongText(host.Name);
-        nameText.Margin = new Thickness(6, 0, 0, 0);
-        nameText.MaxWidth = 190;
-        nameText.TextTrimming = TextTrimming.CharacterEllipsis;
-        nameCluster.Children.Add(nameText);
-        titleWrap.Children.Add(nameCluster);
-
+        var badges = new List<FrameworkElement>();
         if (!string.Equals(host.EffectiveTier, HostTierHelper.Dev, StringComparison.OrdinalIgnoreCase))
-            titleWrap.Children.Add(FleetUiPrimitives.CreateTierTag(host.EffectiveTier));
-
+            badges.Add(FleetUiPrimitives.CreateTierTag(host.EffectiveTier));
         if (host.EffectiveTransportMode.IsBastionShell)
         {
-            titleWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag(
+            badges.Add(FleetUiPrimitives.CreateSubtleTag(
                 "堡垒机", "HandoverSoftBrush", "HandoverBrush", bold: true,
                 tooltip: "堡垒机交互式通道 (Bastion Shell)"));
         }
@@ -518,20 +453,13 @@ internal static class FleetCardBuilder
             : failed
                 ? ("StatusDangerBgBrush", "StatusDangerBrush")
                 : ("SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush");
-        titleWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag(statusLabel, tagBg, tagFg, bold: true));
+        badges.Add(FleetUiPrimitives.CreateSubtleTag(statusLabel, tagBg, tagFg, bold: true));
 
-        leftHeader.Children.Add(titleWrap);
-
-        string addrLine = FleetUiPrimitives.BuildHostSubtitle(host, snap, connected: false);
-        var subText = FleetUiPrimitives.CreateCaptionText(addrLine, mono: true, muted: false);
-        subText.Margin = new Thickness(0, 3, 0, 0);
-        subText.TextTrimming = TextTrimming.CharacterEllipsis;
-        subText.ToolTip = addrLine;
-        leftHeader.Children.Add(subText);
-
-        topDock.Children.Add(leftHeader);
-        Grid.SetRow(topDock, 0);
-        layout.Children.Add(topDock);
+        var headerStack = BuildCardHeader(
+            host, snap, connected: false, dotBrush: dotBrush,
+            rightPersistent: groupTb, hoverOverlay: hoverOverlay, badges: badges);
+        Grid.SetRow(headerStack, 0);
+        layout.Children.Add(headerStack);
 
         // Row 1: Native WPF-UI InfoBar diagnostic / guidance
         var infoBar = FleetUiPrimitives.CreateAlertInfoBar(host, snap, isFpConflict, needsAuth, failed);
@@ -578,5 +506,77 @@ internal static class FleetCardBuilder
         layout.Children.Add(footerStack);
 
         return layout;
+    }
+
+    private static StackPanel BuildCardHeader(
+        HostItem host,
+        HostSnapshot? snap,
+        bool connected,
+        string dotBrush,
+        FrameworkElement rightPersistent,
+        Border? hoverOverlay,
+        List<FrameworkElement> badges)
+    {
+        var headerStack = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+
+        // 2-column Grid (1* titleWrap + zero-footprint hover overlay | Auto sole persistent right control)
+        var topGrid = new Grid();
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var titleWrap = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, -6, -4)
+        };
+
+        var nameCluster = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 4)
+        };
+        nameCluster.Children.Add(FleetUiPrimitives.CreateStatusDot(dotBrush, new Thickness(0, 0, 6, 0)));
+        nameCluster.Children.Add(OsBadgeFactory.Create(snap?.System?.OsName ?? host.Profile.OsHint, 16));
+
+        var nameText = FleetUiPrimitives.CreateBodyStrongText(host.Name);
+        nameText.Margin = new Thickness(6, 0, 0, 0);
+        nameText.MaxWidth = 200;
+        nameText.TextTrimming = TextTrimming.CharacterEllipsis;
+        nameCluster.Children.Add(nameText);
+        titleWrap.Children.Add(nameCluster);
+
+        foreach (var badge in badges)
+        {
+            badge.Margin = new Thickness(0, 0, 6, 4);
+            titleWrap.Children.Add(badge);
+        }
+
+        Grid.SetColumn(titleWrap, 0);
+        topGrid.Children.Add(titleWrap);
+
+        if (hoverOverlay is not null)
+        {
+            Grid.SetColumn(hoverOverlay, 0);
+            topGrid.Children.Add(hoverOverlay);
+        }
+
+        rightPersistent.VerticalAlignment = VerticalAlignment.Top;
+        rightPersistent.Margin = new Thickness(8, 0, 0, 0);
+        Grid.SetColumn(rightPersistent, 1);
+        topGrid.Children.Add(rightPersistent);
+        headerStack.Children.Add(topGrid);
+
+        // Full-width subtitle below topGrid so user@ip + GPU/hardware are never squeezed by right buttons
+        string addrLine = FleetUiPrimitives.BuildHostSubtitle(host, snap, connected);
+        var subText = FleetUiPrimitives.CreateCaptionText(addrLine, mono: true, muted: false);
+        AutomationProperties.SetAutomationId(subText, $"FleetCardSub_{host.Id}");
+        subText.Margin = new Thickness(0, 4, 0, 0);
+        subText.TextTrimming = TextTrimming.CharacterEllipsis;
+        subText.ToolTip = addrLine;
+        headerStack.Children.Add(subText);
+
+        return headerStack;
     }
 }

@@ -42,24 +42,14 @@ internal static class FleetUiPrimitives
 
     public static System.Windows.Controls.TextBlock CreateBodyStrongText(string text, bool mono = false)
     {
-        var tb = new System.Windows.Controls.TextBlock
-        {
-            Text = text,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        tb.SetResourceReference(
-            FrameworkElement.StyleProperty,
-            mono ? "FluentMonoBodyStrongStyle" : "FluentBodyStrongStyle");
+        var tb = new System.Windows.Controls.TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center };
+        tb.SetResourceReference(FrameworkElement.StyleProperty, mono ? "FluentMonoBodyStrongStyle" : "FluentBodyStrongStyle");
         return tb;
     }
 
     public static System.Windows.Controls.TextBlock CreateCaptionText(string text, bool mono = false, bool muted = false)
     {
-        var tb = new System.Windows.Controls.TextBlock
-        {
-            Text = text,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        var tb = new System.Windows.Controls.TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center };
         string styleKey = (mono, muted) switch
         {
             (true, true) => "FluentMonoCaptionMutedStyle",
@@ -73,28 +63,14 @@ internal static class FleetUiPrimitives
 
     public static Ellipse CreateStatusDot(string brushKey, Thickness margin)
     {
-        var dot = new Ellipse
-        {
-            Width = StatusDotSize,
-            Height = StatusDotSize,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = margin,
-            SnapsToDevicePixels = true
-        };
+        var dot = new Ellipse { Width = StatusDotSize, Height = StatusDotSize, VerticalAlignment = VerticalAlignment.Center, Margin = margin, SnapsToDevicePixels = true };
         dot.SetResourceReference(Shape.FillProperty, brushKey);
         return dot;
     }
 
     public static ProgressBar CreateMetricBar(double? percent, string defaultFillBrushKey, double height = 3.0)
     {
-        var bar = new ProgressBar
-        {
-            Minimum = 0,
-            Maximum = 100,
-            Value = percent.HasValue ? Math.Clamp(percent.Value, 0, 100) : 0,
-            Height = height,
-            Margin = new Thickness(0, 5, 0, 0)
-        };
+        var bar = new ProgressBar { Minimum = 0, Maximum = 100, Value = percent.HasValue ? Math.Clamp(percent.Value, 0, 100) : 0, Height = height, Margin = new Thickness(0, 5, 0, 0) };
         bar.SetResourceReference(FrameworkElement.StyleProperty, "ModernProgressBar");
         bar.SetResourceReference(Control.ForegroundProperty, ResolveMetricFillBrushKey(percent, defaultFillBrushKey));
         return bar;
@@ -173,20 +149,13 @@ internal static class FleetUiPrimitives
             _ => ("SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush")
         };
         return CreateSubtleTag(
-            HostTierHelper.ShortBadge(tier),
-            bgKey,
-            fgKey,
-            mono: false,
-            bold: true,
+            HostTierHelper.ShortBadge(tier), bgKey, fgKey, mono: false, bold: true,
             tooltip: $"{HostTierHelper.DisplayName(tier)} · {HostTierHelper.PresetSubtitle(tier)}");
     }
 
     public static Border CreateLatencyPill(EndpointHit ep)
     {
-        string routePrefix = ep.Label.Equals("default", StringComparison.OrdinalIgnoreCase)
-            ? ""
-            : $"{ep.Label} ";
-
+        string routePrefix = ep.Label.Equals("default", StringComparison.OrdinalIgnoreCase) ? "" : $"{ep.Label} ";
         (string bgKey, string fgKey, string dotKey) = ep.RttMs >= 300
             ? ("StatusDangerBgBrush", "StatusDangerBrush", "StatusDangerBrush")
             : ep.RttMs >= 80
@@ -194,12 +163,7 @@ internal static class FleetUiPrimitives
                 : ("StatusOnlineBgBrush", "StatusOnlineBrush", "StatusOnlineBrush");
 
         return CreateSubtleTag(
-            $"{routePrefix}{ep.RttMs}ms",
-            bgKey,
-            fgKey,
-            mono: true,
-            bold: false,
-            dotBrushKey: dotKey,
+            $"{routePrefix}{ep.RttMs}ms", bgKey, fgKey, mono: true, bold: false, dotBrushKey: dotKey,
             tooltip: $"当前路由：{ep.Label} ({ep.Address}:{ep.Port}) · RTT {ep.RttMs}ms");
     }
 
@@ -209,15 +173,10 @@ internal static class FleetUiPrimitives
             $"{exitedCount} 退出",
             allStopped ? "StatusDangerBgBrush" : "StatusWarnBgBrush",
             allStopped ? "StatusDangerBrush" : "StatusWarnBrush",
-            mono: false,
-            bold: true,
+            mono: false, bold: true,
             tooltip: $"有 {exitedCount} 个容器异常退出 · 点击查看容器");
         pill.Cursor = Cursors.Hand;
-        pill.MouseLeftButtonDown += (_, ev) =>
-        {
-            ev.Handled = true;
-            onHostContainers(hostId);
-        };
+        pill.MouseLeftButtonDown += (_, ev) => { ev.Handled = true; onHostContainers(hostId); };
         return pill;
     }
 
@@ -255,21 +214,42 @@ internal static class FleetUiPrimitives
         return btn;
     }
 
-    public static void AttachHoverReveal(FrameworkElement container, UIElement hoverTools)
+    public static void AttachHoverReveal(FrameworkElement container, params UIElement[] targets)
     {
-        hoverTools.Opacity = 0.0;
-        hoverTools.IsHitTestVisible = false;
-
-        void UpdateVisibility()
+        void SetState(bool visible)
         {
-            bool visible = container.IsMouseOver || container.IsKeyboardFocusWithin;
-            hoverTools.Opacity = visible ? 1.0 : 0.0;
-            hoverTools.IsHitTestVisible = visible;
+            foreach (var target in targets)
+            {
+                target.Opacity = visible ? 1.0 : 0.0;
+                target.IsHitTestVisible = visible;
+            }
         }
 
-        container.MouseEnter += (_, _) => UpdateVisibility();
-        container.MouseLeave += (_, _) => UpdateVisibility();
-        container.IsKeyboardFocusWithinChanged += (_, _) => UpdateVisibility();
+        SetState(false);
+        void Update() => SetState(container.IsMouseOver || container.IsKeyboardFocusWithin);
+        container.MouseEnter += (_, _) => Update();
+        container.MouseLeave += (_, _) => Update();
+        container.IsKeyboardFocusWithinChanged += (_, _) => Update();
+    }
+
+    public static Border CreateCardHeaderOverlay(FrameworkElement card, UIElement hoverTools)
+    {
+        var backdrop = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(2, 0, 2, 0),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = hoverTools,
+            UseLayoutRounding = true,
+            SnapsToDevicePixels = true
+        };
+        backdrop.SetResourceReference(Border.BackgroundProperty, "CardBackgroundFillColorSecondaryBrush");
+        backdrop.SetResourceReference(Border.BorderBrushProperty, "CardStrokeColorDefaultBrush");
+        Panel.SetZIndex(backdrop, 2);
+        AttachHoverReveal(card, backdrop, hoverTools);
+        return backdrop;
     }
 
     public static InfoBar CreateAlertInfoBar(
@@ -277,7 +257,8 @@ internal static class FleetUiPrimitives
         HostSnapshot? snap,
         bool isFpConflict,
         bool needsAuth,
-        bool failed)
+        bool failed,
+        bool compact = false)
     {
         InfoBarSeverity severity;
         string title;
@@ -288,22 +269,23 @@ internal static class FleetUiPrimitives
         {
             var fp = FingerprintMismatchInfo.Parse(snap?.Error);
             severity = InfoBarSeverity.Warning;
-            title = "SSH 指纹冲突";
+            title = compact ? "指纹冲突" : "SSH 指纹冲突";
             message = fp is not null
-                ? $"远端公钥指纹已变更（{ShortenFingerprint(fp.Actual)}），核验并信任后恢复采集。"
-                : "远端主机公钥指纹与本地记录不一致，核验后即可恢复连接。";
+                ? (compact ? $"公钥已变更（{ShortenFingerprint(fp.Actual)}）" : $"远端公钥指纹已变更（{ShortenFingerprint(fp.Actual)}），核验并信任后恢复采集。")
+                : "远端主机公钥指纹已变更，核验后恢复连接。";
             if (fp is not null)
                 tooltip = $"期望指纹：{fp.Expected}\n实际指纹：{fp.Actual}";
         }
         else if (needsAuth)
         {
             severity = InfoBarSeverity.Warning;
-            title = "需要身份验证";
-            message = !string.IsNullOrWhiteSpace(snap?.AuthGuidance?.Summary)
+            title = compact ? "待认证" : "需要身份验证";
+            string rawMsg = !string.IsNullOrWhiteSpace(snap?.AuthGuidance?.Summary)
                 ? snap!.AuthGuidance!.Summary!
                 : snap?.AuthGuidance is not null
                     ? DisplayFormatters.FormatAuthGuidanceSummary(snap.AuthGuidance)
                     : "需要完成 2FA 验证或部署 SSH 密钥以恢复连接。";
+            message = compact ? TruncateSingleLine(rawMsg, 48) : rawMsg;
         }
         else if (failed)
         {
@@ -311,7 +293,7 @@ internal static class FleetUiPrimitives
             title = "连接失败";
             message = string.IsNullOrWhiteSpace(snap?.Error)
                 ? "无法建立 SSH 连接，请检查网络路由或端口可达性。"
-                : TruncateSingleLine(snap.Error, 96);
+                : TruncateSingleLine(snap.Error, compact ? 48 : 96);
         }
         else
         {
@@ -319,7 +301,8 @@ internal static class FleetUiPrimitives
             title = "等待首次探测";
             string hint = string.Join(" · ",
                 new[] { host.Profile.OsHint, host.Profile.Purpose }.Where(s => !string.IsNullOrWhiteSpace(s)));
-            message = string.IsNullOrWhiteSpace(hint) ? "正在建立首次连接并采集主机遥测。" : hint;
+            string rawHint = string.IsNullOrWhiteSpace(hint) ? "正在建立首次连接并采集主机遥测。" : hint;
+            message = compact ? TruncateSingleLine(rawHint, 48) : rawHint;
         }
 
         var bar = new InfoBar
@@ -328,6 +311,8 @@ internal static class FleetUiPrimitives
             Message = message,
             Severity = severity,
             FontSize = 12,
+            Padding = compact ? new Thickness(10, 4, 10, 4) : new Thickness(10, 8, 10, 8),
+            MinHeight = 0,
             IsOpen = true,
             IsClosable = false,
             ToolTip = tooltip
@@ -442,6 +427,18 @@ internal static class FleetUiPrimitives
         return $"{bps:F0} B/s";
     }
 
+    public static string FormatCompactTraffic(ulong bytes)
+    {
+        const double tib = 1024d * 1024 * 1024 * 1024;
+        const double gib = 1024d * 1024 * 1024;
+        const double mib = 1024d * 1024;
+        if (bytes >= tib) return $"{bytes / tib:F1}T";
+        if (bytes >= 100 * gib) return $"{bytes / gib:F0}G";
+        if (bytes >= gib) return $"{bytes / gib:F1}G";
+        if (bytes >= mib) return $"{bytes / mib:F0}M";
+        return $"{bytes / 1024d:F0}K";
+    }
+
     public static string FormatCompactBytes(ulong bytes)
     {
         const double tib = 1024d * 1024 * 1024 * 1024;
@@ -513,35 +510,15 @@ internal static class FleetUiPrimitives
     }
 
     public static void AttachCardFileDrop(Card target, HostItem host, Border dropOverlay, Action<HostItem, string[]> onFilesDropped)
-        => AttachFileDrop(
-            target,
-            host,
-            onEnterVisual: () =>
-            {
-                target.SetResourceReference(Control.BorderBrushProperty, "AccentFillColorDefaultBrush");
-                dropOverlay.Visibility = Visibility.Visible;
-            },
-            onResetVisual: () =>
-            {
-                target.ClearValue(Control.BorderBrushProperty);
-                dropOverlay.Visibility = Visibility.Collapsed;
-            },
+        => AttachFileDrop(target, host,
+            onEnterVisual: () => { target.SetResourceReference(Control.BorderBrushProperty, "AccentFillColorDefaultBrush"); dropOverlay.Visibility = Visibility.Visible; },
+            onResetVisual: () => { target.ClearValue(Control.BorderBrushProperty); dropOverlay.Visibility = Visibility.Collapsed; },
             onFilesDropped);
 
     public static void AttachRowFileDrop(Card target, HostItem host, Action<HostItem, string[]> onFilesDropped)
-        => AttachFileDrop(
-            target,
-            host,
-            onEnterVisual: () =>
-            {
-                target.SetResourceReference(Control.BackgroundProperty, "SubtleFillColorTertiaryBrush");
-                target.SetResourceReference(Control.BorderBrushProperty, "AccentFillColorDefaultBrush");
-            },
-            onResetVisual: () =>
-            {
-                target.ClearValue(Control.BackgroundProperty);
-                target.ClearValue(Control.BorderBrushProperty);
-            },
+        => AttachFileDrop(target, host,
+            onEnterVisual: () => { target.SetResourceReference(Control.BackgroundProperty, "SubtleFillColorTertiaryBrush"); target.SetResourceReference(Control.BorderBrushProperty, "AccentFillColorDefaultBrush"); },
+            onResetVisual: () => { target.ClearValue(Control.BackgroundProperty); target.ClearValue(Control.BorderBrushProperty); },
             onFilesDropped);
 
     private static void AttachFileDrop(

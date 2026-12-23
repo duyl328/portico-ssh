@@ -74,17 +74,29 @@ internal static class FleetViewTests
         assert(cpuValTb is not null, "GPU host card must render combined CPU · GPU value (28% · 42%)");
         assert(Math.Abs(cpuValTb!.FontSize - 14.0) < 0.01 && cpuValTb.FontWeight == FontWeights.SemiBold,
             "Metric value must use BodyStrong (14px SemiBold)");
+        assert(cpuValTb.Margin.Left >= 6.0,
+            "Metric value must keep >= 6px left margin from label to prevent narrow-column collision");
         assert(cpuValTb.FontFamily.Source.Contains("Cascadia Mono", StringComparison.OrdinalIgnoreCase)
                && Typography.GetNumeralAlignment(cpuValTb) == FontNumeralAlignment.Tabular,
             "Metric value must bind Cascadia Mono + Tabular numerals");
 
+        var subTb = FindByAutomationId<System.Windows.Controls.TextBlock>(gpuCard, "FleetCardSub_h-5090");
+        assert(subTb is not null && subTb!.Text.Contains("RTX 5090", StringComparison.Ordinal),
+            "Card subtitle must render full-width user@ip + hardware string outside the right-button grid");
+
         var cumulativeTb = gpuTexts.FirstOrDefault(tb => tb.Text.StartsWith("累计 ↓", StringComparison.Ordinal));
-        assert(cumulativeTb is not null && Math.Abs(cumulativeTb.FontSize - 12.0) < 0.01,
-            "Online host card must render cumulative RX/TX traffic at 12px Caption size");
+        assert(cumulativeTb is not null
+               && cumulativeTb.Text.Contains("↑", StringComparison.Ordinal)
+               && Math.Abs(cumulativeTb.FontSize - 12.0) < 0.01,
+            "Online host card must render compact cumulative RX/TX traffic (↓ & ↑) at 12px Caption size");
 
         var hoverTools = FindByAutomationId<Panel>(gpuCard, "FleetCardHoverTools_h-5090");
         assert(hoverTools is not null && Math.Abs(hoverTools!.Opacity) < 0.01 && !hoverTools.IsHitTestVisible,
             "Secondary card actions must start hidden (Opacity=0, IsHitTestVisible=false) until hover");
+        assert(LogicalTreeHelper.GetParent(hoverTools!) is Border overlayBorder
+               && Math.Abs(overlayBorder.Opacity) < 0.01
+               && !overlayBorder.IsHitTestVisible,
+            "Card hover tools must sit inside a zero-footprint floating overlay Border");
 
         var persistentButtons = CollectDescendants<Wpf.Ui.Controls.Button>(gpuCard)
             .Where(b => !IsDescendantOf(b, hoverTools!))
@@ -135,6 +147,9 @@ internal static class FleetViewTests
         var gpuRow = FindByAutomationId<Card>(listPanel, "FleetRow_h-5090");
         assert(gpuRow is not null && gpuRow.ContextMenu is not null,
             "List row must be a Card with preserved right-click ContextMenu");
+        var rowTitleGrid = FindByAutomationId<Grid>(gpuRow!, "FleetRowTitle_h-5090");
+        assert(rowTitleGrid is not null && rowTitleGrid!.ColumnDefinitions.Count == 3,
+            "List row identity title must use a 3-column Grid so long host names ellipsis without clipping group labels");
         var rowBars = CollectDescendants<ProgressBar>(gpuRow!);
         assert(rowBars.Count == 3 && rowBars.All(b => b.Height is >= 3.0 and <= 4.0),
             $"Online list row must render 3 slim ProgressBars (CPU, Mem, Disk), got {rowBars.Count}");
@@ -152,6 +167,8 @@ internal static class FleetViewTests
         var authRowInfoBar = FindByAutomationId<InfoBar>(listPanel, "FleetInfoBar_h-auth");
         assert(fpRowInfoBar is { IsOpen: true } && authRowInfoBar is { IsOpen: true },
             "List mode must embed ui:InfoBar for fingerprint conflict and 2FA pending hosts");
+        assert(fpRowInfoBar!.Padding.Top <= 6.0 && fpRowInfoBar.Padding.Bottom <= 6.0,
+            "List alert row InfoBar must apply compact vertical padding to match online row height");
 
         // 3. Verify static IsAuthPending classification & search/filter edge cases
         assert(!FleetView.IsAuthPending(snaps["h-5090"]), "Reachable host must not be auth-pending");

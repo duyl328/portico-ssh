@@ -195,7 +195,7 @@ internal static class FleetListBuilder
         Grid.SetColumn(identity, 0);
         grid.Children.Add(identity);
 
-        var infoBar = FleetUiPrimitives.CreateAlertInfoBar(host, snap, isFpConflict, needsAuth, failed);
+        var infoBar = FleetUiPrimitives.CreateAlertInfoBar(host, snap, isFpConflict, needsAuth, failed, compact: true);
         infoBar.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(infoBar, 2);
         grid.Children.Add(infoBar);
@@ -248,27 +248,50 @@ internal static class FleetListBuilder
         dock.Children.Add(dot);
 
         var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        titleRow.Children.Add(OsBadgeFactory.Create(snap?.System?.OsName ?? host.Profile.OsHint, 15));
+        var titleGrid = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetAutomationId(titleGrid, $"FleetRowTitle_{host.Id}");
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var osIcon = OsBadgeFactory.Create(snap?.System?.OsName ?? host.Profile.OsHint, 15);
+        osIcon.Margin = new Thickness(0, 0, 6, 0);
+        Grid.SetColumn(osIcon, 0);
+        titleGrid.Children.Add(osIcon);
 
         var nameTb = FleetUiPrimitives.CreateBodyStrongText(host.Name);
-        nameTb.Margin = new Thickness(6, 0, 0, 0);
         nameTb.TextTrimming = TextTrimming.CharacterEllipsis;
-        titleRow.Children.Add(nameTb);
+        nameTb.ToolTip = host.Name;
+        Grid.SetColumn(nameTb, 1);
+        titleGrid.Children.Add(nameTb);
 
-        titleRow.Children.Add(FleetUiPrimitives.CreateTierTag(host.EffectiveTier));
+        var trailingBadges = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        trailingBadges.Children.Add(FleetUiPrimitives.CreateTierTag(host.EffectiveTier));
 
         if (host.EffectiveTransportMode.IsBastionShell)
         {
-            titleRow.Children.Add(FleetUiPrimitives.CreateSubtleTag(
+            trailingBadges.Children.Add(FleetUiPrimitives.CreateSubtleTag(
                 "堡垒机", "HandoverSoftBrush", "HandoverBrush", bold: true,
                 tooltip: "堡垒机交互式通道 (Bastion Shell)"));
         }
 
         var groupTb = FleetUiPrimitives.CreateCaptionText(DisplayFormatters.HostDisplayGroup(host), mono: false, muted: true);
         groupTb.Margin = new Thickness(7, 0, 0, 0);
-        titleRow.Children.Add(groupTb);
-        info.Children.Add(titleRow);
+        groupTb.MaxWidth = 88;
+        groupTb.TextTrimming = TextTrimming.CharacterEllipsis;
+        trailingBadges.Children.Add(groupTb);
+
+        Grid.SetColumn(trailingBadges, 2);
+        titleGrid.Children.Add(trailingBadges);
+        info.Children.Add(titleGrid);
 
         string subtitle = FleetUiPrimitives.BuildHostSubtitle(host, snap, connected);
         var subTb = FleetUiPrimitives.CreateCaptionText(subtitle, mono: true, muted: false);
@@ -287,6 +310,7 @@ internal static class FleetListBuilder
 
         var header = new DockPanel();
         var valTb = FleetUiPrimitives.CreateBodyStrongText(percent.HasValue ? $"{percent.Value:F0}%" : "—", mono: true);
+        valTb.Margin = new Thickness(6, 0, 0, 0);
         valTb.SetResourceReference(
             System.Windows.Controls.TextBlock.ForegroundProperty,
             FleetUiPrimitives.ResolveUsageTextBrushKey(percent));
