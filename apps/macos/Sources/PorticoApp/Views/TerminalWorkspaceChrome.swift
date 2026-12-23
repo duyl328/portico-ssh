@@ -6,6 +6,7 @@ extension Notification.Name {
     static let porticoToggleTerminalSearch = Notification.Name("portico.terminal.toggleSearch")
     static let porticoToggleTerminalSplit = Notification.Name("portico.terminal.toggleSplit")
     static let porticoToggleTerminalSftpDrawer = Notification.Name("portico.terminal.toggleSftpDrawer")
+    static let porticoToggleTerminalInfoSidebar = Notification.Name("portico.terminal.toggleInfoSidebar")
     static let porticoFocusSidebarSearch = Notification.Name("portico.sidebar.focusSearch")
 }
 

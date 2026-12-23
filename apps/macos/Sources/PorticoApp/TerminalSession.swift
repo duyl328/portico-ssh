@@ -485,6 +485,22 @@ struct TerminalWorkspaceView: View {
     @State private var isSearchOpen = false
     @State private var isSftpDrawerOpen = false
     @State private var splitSessionId: UUID? = nil
+    @State private var isHostInfoOpen: Bool = {
+        if UserDefaults.standard.object(forKey: "portico.terminalHostInfoOpen") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "portico.terminalHostInfoOpen")
+    }()
+    @State private var infoSidebarWidth: CGFloat = {
+        let saved = UserDefaults.standard.double(forKey: "portico.terminalHostInfoWidth")
+        return saved > 0 ? CGFloat(saved) : TerminalSplitLayoutPolicy.defaultInfoWidth
+    }()
+    @State private var infoTopHeight: CGFloat = {
+        let saved = UserDefaults.standard.double(forKey: "portico.terminalHostInfoTopHeight")
+        return saved > 0 ? CGFloat(saved) : TerminalSplitLayoutPolicy.defaultTopInfoHeight
+    }()
+    @State private var infoDragStartSize: CGFloat? = nil
+    @State private var isInfoDividerHovered = false
 
     private var chrome: TerminalChromePalette {
         TerminalChromePalette.resolve(theme: store.terminalColorTheme, appearance: store.appearanceMode)
@@ -557,6 +573,15 @@ struct TerminalWorkspaceView: View {
 
                     if let current = store.fullScreenTerminalSession {
                         HStack(spacing: 2) {
+                            TerminalBorderlessIconButton(
+                                systemName: "sidebar.left",
+                                helpText: isHostInfoOpen ? "收起主机信息栏进入纯终端 (⌘I)" : "展开主机信息栏（宽屏左栏 / 窄屏顶栏 · ⌘I）",
+                                chrome: chrome,
+                                isActive: isHostInfoOpen
+                            ) {
+                                toggleHostInfoSidebar()
+                            }
+
                             TerminalBorderlessIconButton(
                                 systemName: "magnifyingglass",
                                 helpText: "终端内搜索 (⌘F)",
@@ -647,60 +672,59 @@ struct TerminalWorkspaceView: View {
 
             Rectangle().fill(chrome.border).frame(height: 1)
 
-            // Seamless Edge-to-Edge Terminal Canvas + Optional Split Pane + Optional Slide-Over SFTP Drawer
+            // Adaptive Layout: Wide -> Left Info + Right Terminal | Medium -> Top Info + Bottom Terminal | Compact -> Terminal Only
             if let current = store.fullScreenTerminalSession {
-                HStack(spacing: 0) {
-                    ZStack(alignment: .topTrailing) {
-                        HStack(spacing: 0) {
-                            terminalPane(session: current, isSecondary: false)
+                GeometryReader { workspaceGeo in
+                    let layoutMode = TerminalSplitLayoutPolicy.resolve(
+                        containerWidth: workspaceGeo.size.width,
+                        containerHeight: workspaceGeo.size.height,
+                        userInfoVisible: isHostInfoOpen
+                    )
+                    let clampedLeftW = TerminalSplitLayoutPolicy.clampedInfoWidth(
+                        infoSidebarWidth,
+                        containerWidth: workspaceGeo.size.width
+                    )
+                    let clampedTopH = TerminalSplitLayoutPolicy.clampedTopInfoHeight(
+                        infoTopHeight,
+                        containerHeight: workspaceGeo.size.height
+                    )
 
-                            if let secondary = splitSession {
-                                Rectangle()
-                                    .fill(chrome.border)
-                                    .frame(width: 1)
+                    Group {
+                        switch layoutMode {
+                        case .sideBySide:
+                            HStack(spacing: 0) {
+                                hostInfoSidebar(for: current, isStackedHorizontal: false)
+                                    .frame(width: clampedLeftW)
+                                    .frame(maxHeight: .infinity)
 
-                                terminalPane(session: secondary, isSecondary: true)
+                                terminalInfoDivider(
+                                    vertical: true,
+                                    currentSize: clampedLeftW,
+                                    containerExtent: workspaceGeo.size.width
+                                )
+
+                                terminalCanvasWithDrawers(current: current)
                             }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(chrome.canvasBg)
+                        case .stackedTopBottom:
+                            VStack(spacing: 0) {
+                                hostInfoSidebar(for: current, isStackedHorizontal: true)
+                                    .frame(height: clampedTopH)
+                                    .frame(maxWidth: .infinity)
 
-                        if isSearchOpen {
-                            TerminalSearchOverlayView(
-                                session: current,
-                                chrome: chrome,
-                                onClose: {
-                                    withAnimation(.easeOut(duration: 0.14)) {
-                                        isSearchOpen = false
-                                    }
-                                    current.focus()
-                                }
-                            )
-                            .padding(.top, 10)
-                            .padding(.trailing, 12)
-                            .transition(.move(edge: .top).combined(with: .opacity))
+                                terminalInfoDivider(
+                                    vertical: false,
+                                    currentSize: clampedTopH,
+                                    containerExtent: workspaceGeo.size.height
+                                )
+
+                                terminalCanvasWithDrawers(current: current)
+                            }
+                        case .terminalOnly:
+                            terminalCanvasWithDrawers(current: current)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if isSftpDrawerOpen {
-                        TerminalSlideOverSftpDrawer(
-                            store: store,
-                            coordinator: RemoteFilesCoordinator.shared,
-                            session: current,
-                            chrome: chrome,
-                            onClose: {
-                                withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                                    isSftpDrawerOpen = false
-                                }
-                            },
-                            onOpenFullFiles: {
-                                nav.openInspector(for: current.host, tab: .files)
-                                store.hideFullScreenTerminal()
-                            }
-                        )
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                    }
+                    .animation(.spring(response: 0.24, dampingFraction: 0.88), value: layoutMode)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -735,6 +759,143 @@ struct TerminalWorkspaceView: View {
                 isSftpDrawerOpen.toggle()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .porticoToggleTerminalInfoSidebar)) { _ in
+            toggleHostInfoSidebar()
+        }
+    }
+
+    private func toggleHostInfoSidebar() {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+            isHostInfoOpen.toggle()
+        }
+        UserDefaults.standard.set(isHostInfoOpen, forKey: "portico.terminalHostInfoOpen")
+    }
+
+    private func hostInfoSidebar(for session: TerminalSession, isStackedHorizontal: Bool) -> some View {
+        TerminalHostInfoSidebar(
+            store: store,
+            nav: nav,
+            host: session.host,
+            chrome: chrome,
+            isStackedHorizontal: isStackedHorizontal,
+            onOpenFullDetail: {
+                nav.openInspector(for: session.host, tab: .overview)
+                store.hideFullScreenTerminal()
+            },
+            onCollapse: { toggleHostInfoSidebar() }
+        )
+    }
+
+    private func terminalInfoDivider(vertical: Bool, currentSize: CGFloat, containerExtent: CGFloat) -> some View {
+        ZStack {
+            Rectangle()
+                .fill(isInfoDividerHovered || infoDragStartSize != nil ? chrome.activeAccentText.opacity(0.6) : chrome.border)
+                .frame(width: vertical ? 1 : nil, height: vertical ? nil : 1)
+        }
+        .frame(width: vertical ? 6 : nil, height: vertical ? nil : 6)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isInfoDividerHovered = hovering
+            if hovering {
+                (vertical ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 2)
+                .onChanged { value in
+                    if infoDragStartSize == nil { infoDragStartSize = currentSize }
+                    let base = infoDragStartSize ?? currentSize
+                    if vertical {
+                        infoSidebarWidth = TerminalSplitLayoutPolicy.clampedInfoWidth(
+                            base + value.translation.width,
+                            containerWidth: containerExtent
+                        )
+                    } else {
+                        infoTopHeight = TerminalSplitLayoutPolicy.clampedTopInfoHeight(
+                            base + value.translation.height,
+                            containerHeight: containerExtent
+                        )
+                    }
+                }
+                .onEnded { _ in
+                    infoDragStartSize = nil
+                    if vertical {
+                        UserDefaults.standard.set(Double(infoSidebarWidth), forKey: "portico.terminalHostInfoWidth")
+                    } else {
+                        UserDefaults.standard.set(Double(infoTopHeight), forKey: "portico.terminalHostInfoTopHeight")
+                    }
+                }
+        )
+        .onTapGesture(count: 2) {
+            withAnimation(.easeOut(duration: 0.16)) {
+                if vertical {
+                    infoSidebarWidth = TerminalSplitLayoutPolicy.defaultInfoWidth
+                    UserDefaults.standard.set(Double(infoSidebarWidth), forKey: "portico.terminalHostInfoWidth")
+                } else {
+                    infoTopHeight = TerminalSplitLayoutPolicy.defaultTopInfoHeight
+                    UserDefaults.standard.set(Double(infoTopHeight), forKey: "portico.terminalHostInfoTopHeight")
+                }
+            }
+        }
+    }
+
+    private func terminalCanvasWithDrawers(current: TerminalSession) -> some View {
+        HStack(spacing: 0) {
+            ZStack(alignment: .topTrailing) {
+                HStack(spacing: 0) {
+                    terminalPane(session: current, isSecondary: false)
+
+                    if let secondary = splitSession {
+                        Rectangle()
+                            .fill(chrome.border)
+                            .frame(width: 1)
+
+                        terminalPane(session: secondary, isSecondary: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(chrome.canvasBg)
+
+                if isSearchOpen {
+                    TerminalSearchOverlayView(
+                        session: current,
+                        chrome: chrome,
+                        onClose: {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                isSearchOpen = false
+                            }
+                            current.focus()
+                        }
+                    )
+                    .padding(.top, 10)
+                    .padding(.trailing, 12)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if isSftpDrawerOpen {
+                TerminalSlideOverSftpDrawer(
+                    store: store,
+                    coordinator: RemoteFilesCoordinator.shared,
+                    session: current,
+                    chrome: chrome,
+                    onClose: {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                            isSftpDrawerOpen = false
+                        }
+                    },
+                    onOpenFullFiles: {
+                        nav.openInspector(for: current.host, tab: .files)
+                        store.hideFullScreenTerminal()
+                    }
+                )
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder

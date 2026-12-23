@@ -57,4 +57,67 @@ final class TerminalWorkspaceChromeTests: XCTestCase {
         XCTAssertTrue(TerminalBufferSearchEngine.findMatches(in: buffer, query: "   ").isEmpty)
         XCTAssertTrue(TerminalBufferSearchEngine.findMatches(in: buffer, query: "nonexistent").isEmpty)
     }
+
+    func testAdaptiveTerminalSplitLayoutPolicyHandlesWideMediumAndCompactViewports() {
+        // Wide viewport -> side-by-side (left host info + right full-height terminal)
+        XCTAssertEqual(
+            TerminalSplitLayoutPolicy.resolve(containerWidth: 1180, containerHeight: 720, userInfoVisible: true),
+            .sideBySide
+        )
+        XCTAssertEqual(
+            TerminalSplitLayoutPolicy.resolve(containerWidth: 900, containerHeight: 500, userInfoVisible: true),
+            .sideBySide
+        )
+
+        // Medium width with enough height -> stacked top-bottom (top host info + bottom full-width terminal)
+        XCTAssertEqual(
+            TerminalSplitLayoutPolicy.resolve(containerWidth: 760, containerHeight: 620, userInfoVisible: true),
+            .stackedTopBottom
+        )
+
+        // Very narrow or very short viewport -> automatic collapse to terminalOnly
+        XCTAssertEqual(
+            TerminalSplitLayoutPolicy.resolve(containerWidth: 520, containerHeight: 680, userInfoVisible: true),
+            .terminalOnly
+        )
+        XCTAssertEqual(
+            TerminalSplitLayoutPolicy.resolve(containerWidth: 760, containerHeight: 400, userInfoVisible: true),
+            .terminalOnly
+        )
+
+        // User explicitly collapsed info sidebar -> always terminalOnly
+        XCTAssertEqual(
+            TerminalSplitLayoutPolicy.resolve(containerWidth: 1400, containerHeight: 900, userInfoVisible: false),
+            .terminalOnly
+        )
+
+        // Width & height clamps preserve minimum terminal breathing room
+        XCTAssertEqual(TerminalSplitLayoutPolicy.clampedInfoWidth(120, containerWidth: 1100), 250)
+        XCTAssertEqual(TerminalSplitLayoutPolicy.clampedInfoWidth(600, containerWidth: 1100), 420)
+        XCTAssertEqual(TerminalSplitLayoutPolicy.clampedInfoWidth(400, containerWidth: 780), 320)
+        XCTAssertEqual(TerminalSplitLayoutPolicy.clampedTopInfoHeight(80, containerHeight: 600), 140)
+        XCTAssertEqual(TerminalSplitLayoutPolicy.clampedTopInfoHeight(450, containerHeight: 500), 280)
+
+        // HostDetail docked terminal switches right when wide and falls back to bottom when narrow or on files/services
+        XCTAssertTrue(
+            TerminalSplitLayoutPolicy.shouldDockDetailTerminalOnRight(
+                containerWidth: 960, isServicesInspectorOpen: false, isFilesTab: false
+            )
+        )
+        XCTAssertFalse(
+            TerminalSplitLayoutPolicy.shouldDockDetailTerminalOnRight(
+                containerWidth: 820, isServicesInspectorOpen: false, isFilesTab: false
+            )
+        )
+        XCTAssertFalse(
+            TerminalSplitLayoutPolicy.shouldDockDetailTerminalOnRight(
+                containerWidth: 1200, isServicesInspectorOpen: false, isFilesTab: true
+            )
+        )
+        XCTAssertFalse(
+            TerminalSplitLayoutPolicy.shouldDockDetailTerminalOnRight(
+                containerWidth: 1200, isServicesInspectorOpen: true, isFilesTab: false
+            )
+        )
+    }
 }

@@ -408,6 +408,14 @@ struct HostDetailPaneView: View {
                     }
                 )
 
+                let dockRightOnWide = activeDockedTerminal != nil
+                    && store.fullScreenTerminalSessionId == nil
+                    && TerminalSplitLayoutPolicy.shouldDockDetailTerminalOnRight(
+                        containerWidth: bodyGeo.size.width,
+                        isServicesInspectorOpen: nav.isServicesInspectorOpen,
+                        isFilesTab: nav.hostDetailTab == .files
+                    )
+
                 VStack(spacing: 0) {
                     ZStack {
                         if nav.hostDetailTab == .files {
@@ -430,6 +438,12 @@ struct HostDetailPaneView: View {
                             )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .transition(.opacity.combined(with: .offset(y: 4)))
+                        } else if dockRightOnWide, let dockedSession = activeDockedTerminal {
+                            rightDockedTerminalSplitView(
+                                bodyWidth: bodyGeo.size.width,
+                                dockedSession: dockedSession
+                            )
+                            .transition(.opacity)
                         } else if nav.isServicesInspectorOpen && bodyGeo.size.width >= 680 {
                             // Split-pane live mode: LEFT = real-time telemetry & host context, RIGHT = full-height services & containers
                             let maxLeft = min(460, max(280, bodyGeo.size.width - 390))
@@ -578,7 +592,10 @@ struct HostDetailPaneView: View {
                     .animation(.spring(response: 0.28, dampingFraction: 0.88), value: nav.hostDetailTab)
                     .animation(.spring(response: 0.28, dampingFraction: 0.88), value: nav.isServicesInspectorOpen)
 
-                    if let dockedSession = activeDockedTerminal, store.fullScreenTerminalSessionId == nil {
+                    if let dockedSession = activeDockedTerminal,
+                       store.fullScreenTerminalSessionId == nil,
+                       !dockRightOnWide
+                    {
                         DockedHostTerminalView(
                             store: store,
                             host: host,
@@ -612,6 +629,81 @@ struct HostDetailPaneView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("此操作仅从 Portico 托管列表中移除，不会改动远端服务器或你本机的 ~/.ssh/config。")
+        }
+    }
+
+    @ViewBuilder
+    private func rightDockedTerminalSplitView(bodyWidth: CGFloat, dockedSession: TerminalSession) -> some View {
+        let clampedLeft = TerminalSplitLayoutPolicy.clampedInfoWidth(
+            leftTelemetryWidth,
+            containerWidth: bodyWidth
+        )
+        HStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    alertBanners
+
+                    if let snap = snapshot {
+                        HostSystemSpecsCard(snapshot: snap, compact: true) { text, toast in
+                            store.copyText(text, toast: toast)
+                        }
+                        HostTelemetrySection(snapshot: snap, compactColumn: true)
+                    }
+
+                    ActivePortForwardsStrip(store: store, filterHostId: host.id)
+                    HostSecurityPolicySection(store: store, host: host, compact: true)
+                    HostEndpointsOverviewCard(
+                        store: store,
+                        host: host,
+                        snapshot: snapshot,
+                        selection: selection
+                    )
+                    HostProfileOverviewCard(store: store, host: host)
+                }
+                .padding(14)
+            }
+            .frame(width: clampedLeft)
+            .frame(maxHeight: .infinity)
+
+            ZStack {
+                Rectangle()
+                    .fill(PorticoTheme.divider)
+                    .frame(width: 1)
+            }
+            .frame(width: 7)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { value in
+                        if splitDragStartWidth == nil { splitDragStartWidth = clampedLeft }
+                        let base = splitDragStartWidth ?? clampedLeft
+                        leftTelemetryWidth = TerminalSplitLayoutPolicy.clampedInfoWidth(
+                            base + value.translation.width,
+                            containerWidth: bodyWidth
+                        )
+                    }
+                    .onEnded { _ in
+                        splitDragStartWidth = nil
+                        UserDefaults.standard.set(Double(leftTelemetryWidth), forKey: Self.savedLeftTelemetryWidthKey)
+                    }
+            )
+            .onTapGesture(count: 2) {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    leftTelemetryWidth = TerminalSplitLayoutPolicy.defaultInfoWidth
+                    UserDefaults.standard.set(Double(leftTelemetryWidth), forKey: Self.savedLeftTelemetryWidthKey)
+                }
+            }
+
+            RightDockedHostTerminalView(
+                store: store,
+                host: host,
+                sessions: hostTerminalSessions,
+                activeSession: dockedSession
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

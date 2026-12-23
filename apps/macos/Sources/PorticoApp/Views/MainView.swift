@@ -556,6 +556,12 @@ struct MainView: View {
                     }
                     return nil
                 }
+                if keyChar == "i" {
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: .porticoToggleTerminalInfoSidebar, object: nil)
+                    }
+                    return nil
+                }
             }
 
             // 7. ⌘K -> Focus sidebar quick filter search box (opens sidebar if collapsed)
