@@ -57,10 +57,53 @@ enum TerminalSplitLayoutPolicy {
 
     static func shouldDockDetailTerminalOnRight(
         containerWidth: CGFloat,
-        isServicesInspectorOpen: Bool,
+        isServicesInspectorOpen _: Bool,
         isFilesTab: Bool
     ) -> Bool {
-        !isServicesInspectorOpen && !isFilesTab && containerWidth >= sideBySideMinWidth
+        HostDetailSplitLayoutPolicy.canShowSideBySide(
+            containerWidth: containerWidth,
+            leftTab: isFilesTab ? .files : .overview
+        )
+    }
+}
+
+/// Pure, unit-testable split-pane geometry rules for `HostDetailPaneView`:
+/// left pane (`Overview` / `Files`) and independent right companion pane (`Terminal` / `Services`)
+/// each enforce their own minimum widths before falling back to stacked layout on narrow viewports.
+enum HostDetailSplitLayoutPolicy {
+    static let dividerWidth: CGFloat = 7
+    static let minLeftOverviewWidth: CGFloat = 300
+    static let defaultLeftOverviewWidth: CGFloat = 340
+    static let minLeftFilesWidth: CGFloat = 420
+    static let defaultLeftFilesWidth: CGFloat = 520
+    static let minRightPaneWidth: CGFloat = 380
+
+    static func minLeftWidth(for leftTab: HostDetailTab) -> CGFloat {
+        switch leftTab {
+        case .overview: return minLeftOverviewWidth
+        case .files: return minLeftFilesWidth
+        }
+    }
+
+    static func defaultLeftWidth(for leftTab: HostDetailTab) -> CGFloat {
+        switch leftTab {
+        case .overview: return defaultLeftOverviewWidth
+        case .files: return defaultLeftFilesWidth
+        }
+    }
+
+    static func canShowSideBySide(containerWidth: CGFloat, leftTab: HostDetailTab) -> Bool {
+        containerWidth >= minLeftWidth(for: leftTab) + dividerWidth + minRightPaneWidth
+    }
+
+    static func clampedLeftWidth(
+        _ proposed: CGFloat,
+        containerWidth: CGFloat,
+        leftTab: HostDetailTab
+    ) -> CGFloat {
+        let minLeft = minLeftWidth(for: leftTab)
+        let maxLeft = max(minLeft, containerWidth - dividerWidth - minRightPaneWidth)
+        return min(maxLeft, max(minLeft, proposed)).rounded()
     }
 }
 
@@ -427,6 +470,7 @@ struct RightDockedHostTerminalView: View {
     let host: Host
     let sessions: [TerminalSession]
     @ObservedObject var activeSession: TerminalSession
+    var showCloseButton: Bool = true
 
     private var chrome: TerminalChromePalette {
         TerminalChromePalette.resolve(theme: store.terminalColorTheme, appearance: store.appearanceMode)
@@ -490,14 +534,16 @@ struct RightDockedHostTerminalView: View {
                     Task { await store.reconnectTerminalSession(activeSession) }
                 }
 
-                TerminalBorderlessIconButton(
-                    systemName: "xmark",
-                    helpText: "关闭右侧终端面板（会话仍保留或退出）",
-                    chrome: chrome,
-                    size: 24,
-                    iconSize: 10.5
-                ) {
-                    store.hideDockedTerminal(for: host.id)
+                if showCloseButton {
+                    TerminalBorderlessIconButton(
+                        systemName: "xmark",
+                        helpText: "关闭右侧终端面板（会话仍保留或退出）",
+                        chrome: chrome,
+                        size: 24,
+                        iconSize: 10.5
+                    ) {
+                        store.hideDockedTerminal(for: host.id)
+                    }
                 }
             }
             .padding(.horizontal, 10)
@@ -511,5 +557,87 @@ struct RightDockedHostTerminalView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(chrome.canvasBg)
+    }
+}
+
+/// Unified peer-tab header (`终端 | 服务`) always shown at the top of the independent
+/// right companion pane in `HostDetailPaneView`, independent of left `概览 | 文件` tabs.
+struct HostDetailRightWorkspaceTabBar: View {
+    @Binding var activeTab: HostDetailRightPaneTab
+    let terminalSessionCount: Int
+    let hasServiceAlert: Bool
+    let hasServiceFailure: Bool
+    let onSelectTab: (HostDetailRightPaneTab) -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(HostDetailRightPaneTab.allCases) { tab in
+                    let selected = activeTab == tab
+                    Button {
+                        onSelectTab(tab)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: tab.symbol)
+                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                            Text(tab.title)
+                                .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                                .fixedSize()
+
+                            if tab == .terminal && terminalSessionCount > 0 {
+                                Text("\(terminalSessionCount)")
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(selected ? PorticoTheme.textSecondary : PorticoTheme.textTertiary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(PorticoTheme.subBg, in: Capsule())
+                            } else if tab == .services && hasServiceAlert {
+                                Circle()
+                                    .fill(hasServiceFailure ? PorticoTheme.danger : PorticoTheme.warn)
+                                    .frame(width: 5.5, height: 5.5)
+                            }
+                        }
+                        .foregroundStyle(selected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 24)
+                        .background(
+                            selected ? PorticoTheme.cardBg : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+            }
+            .padding(2)
+            .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
+            )
+            .fixedSize()
+
+            Spacer(minLength: 8)
+
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(PorticoTheme.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .help("收起右侧工作区面板")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .background(PorticoTheme.workspaceBg)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(PorticoTheme.divider).frame(height: 1)
+        }
     }
 }

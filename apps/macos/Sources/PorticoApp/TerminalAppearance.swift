@@ -196,9 +196,9 @@ enum TerminalColorTheme: String, CaseIterable, Identifiable {
     }
 
     @MainActor
-    static func currentFromDefaults() -> TerminalColorTheme {
-        let raw = UserDefaults.standard.string(forKey: "portico.terminalColorTheme") ?? TerminalColorTheme.obsidian.rawValue
-        return TerminalColorTheme(rawValue: raw) ?? .obsidian
+    static func currentFromDefaults(defaults: UserDefaults = .standard) -> TerminalColorTheme {
+        let raw = defaults.string(forKey: "portico.terminalColorTheme") ?? TerminalColorTheme.auto.rawValue
+        return TerminalColorTheme(rawValue: raw) ?? .auto
     }
 
     static func currentScrollbackFromDefaults() -> Int {

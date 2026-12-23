@@ -61,9 +61,15 @@ struct RemoteFilesView: View {
     @State var deletingEntries: [RemoteFileEntry] = []
     @State var showEditsPopover = false
 
+    private struct CompactLayoutFlags: Equatable {
+        var compactToolbar: Bool = false
+        var compactStatus: Bool = false
+    }
+
     @State var hostingWindow: NSWindow?
     @State var keyMonitor: Any?
     @State var mouseMonitor: Any?
+    @State private var compactFlags = CompactLayoutFlags()
 
     var rawEntries: [RemoteFileEntry] {
         _ = coordinator.filesystemRevision
@@ -153,7 +159,7 @@ struct RemoteFilesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbarRow
+            toolbarRow(availableWidth: compactFlags.compactToolbar ? 480 : 900)
             Rectangle().fill(PorticoTheme.divider).frame(height: 1)
 
             if let err = currentDirError, !rawEntries.isEmpty {
@@ -274,6 +280,7 @@ struct RemoteFilesView: View {
                 host: host,
                 currentDir: currentDir,
                 totalItemCount: displayedEntries.count,
+                compactWidth: compactFlags.compactStatus,
                 selectedEntries: selectedEntries,
                 onPasteHere: { performPaste() },
                 onBatchCopy: { copyEntries(selectedEntries) },
@@ -281,7 +288,18 @@ struct RemoteFilesView: View {
                 onBatchDelete: { deletingEntries = selectedEntries }
             )
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
         .background(PorticoTheme.workspaceBg)
+        .onGeometryChange(for: CompactLayoutFlags.self) { proxy in
+            let w = proxy.size.width
+            return CompactLayoutFlags(
+                compactToolbar: RemoteFilesToolbarLayout.usesCompactTwoRowToolbar(forWidth: w),
+                compactStatus: w < 560
+            )
+        } action: { newFlags in
+            compactFlags = newFlags
+        }
         .background(WindowAccessorView { win in
             self.hostingWindow = win
         })

@@ -181,9 +181,11 @@ private struct GridFileTile: View {
                     entry.name,
                     query: highlightQuery,
                     useRegex: highlightUseRegex,
-                    baseColor: entry.isHidden ? PorticoTheme.textSecondary : PorticoTheme.textPrimary
+                    baseColor: entry.isHidden
+                        ? PorticoTheme.textTertiary
+                        : (isSelected ? PorticoTheme.textPrimary : PorticoTheme.textSecondary)
                 )
-                    .font(.system(size: 11.5, weight: isSelected || entry.isDirectory ? .medium : .regular))
+                    .font(.system(size: 11.5, weight: isSelected ? .medium : .regular))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                     .truncationMode(.middle)
@@ -243,6 +245,7 @@ struct RemoteFilesColumnsModeView: View {
 
     private let defaultColumnWidth: CGFloat = 228
     @State private var columnWidths: [String: CGFloat] = [:]
+    @State private var viewportHeight: CGFloat = 0
 
     private func widthBinding(for dirPath: String) -> Binding<CGFloat> {
         Binding(
@@ -312,136 +315,138 @@ struct RemoteFilesColumnsModeView: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let dirs = columnDirs
-            let colsTotalWidth = dirs.reduce(CGFloat(0)) { $0 + (columnWidths[$1] ?? defaultColumnWidth) + 7 }
-            let remainingPreviewWidth = max(340, geo.size.width - colsTotalWidth)
+        let dirs = columnDirs
 
-            ScrollViewReader { hProxy in
-                ScrollView(.horizontal, showsIndicators: true) {
-                    HStack(spacing: 0) {
-                        ForEach(Array(dirs.enumerated()), id: \.element) { idx, dirPath in
-                            let rawItems = coordinator.entries(for: host, at: dirPath)
-                            let isLoadingCol = coordinator.isLoading(hostId: host.id, path: dirPath) && rawItems.isEmpty
-                            let nextDir = (idx + 1 < dirs.count) ? dirs[idx + 1] : nil
-                            let isLastColumn = (idx == dirs.count - 1)
-                            let filtered = rawItems.filter { item in
-                                if item.isHidden && !showHidden { return false }
-                                if isLastColumn && !filterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    return RemoteFilesCoordinator.matchesSearch(entry: item, query: filterQuery, useRegex: useRegex).matched
-                                }
-                                return true
+        ScrollViewReader { hProxy in
+            ScrollView(.horizontal, showsIndicators: true) {
+                HStack(spacing: 0) {
+                    ForEach(Array(dirs.enumerated()), id: \.element) { idx, dirPath in
+                        let rawItems = coordinator.entries(for: host, at: dirPath)
+                        let isLoadingCol = coordinator.isLoading(hostId: host.id, path: dirPath) && rawItems.isEmpty
+                        let nextDir = (idx + 1 < dirs.count) ? dirs[idx + 1] : nil
+                        let isLastColumn = (idx == dirs.count - 1)
+                        let filtered = rawItems.filter { item in
+                            if item.isHidden && !showHidden { return false }
+                            if isLastColumn && !filterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                return RemoteFilesCoordinator.matchesSearch(entry: item, query: filterQuery, useRegex: useRegex).matched
                             }
-                            let visible = sortedColumnItems(filtered)
-
-                            HStack(spacing: 0) {
-                                millerColumn(
-                                    dirPath: dirPath,
-                                    width: columnWidths[dirPath] ?? defaultColumnWidth,
-                                    bodyMinHeight: max(200, geo.size.height),
-                                    items: visible,
-                                    isLoading: isLoadingCol,
-                                    highlightedPath: nextDir ?? selectedEntry?.path
-                                )
-                                ColumnResizeHandle(
-                                    width: widthBinding(for: dirPath),
-                                    minWidth: 150,
-                                    maxWidth: 460,
-                                    defaultWidth: defaultColumnWidth
-                                )
-                            }
-                            .id(dirPath)
-                            .transition(.asymmetric(
-                                insertion: .move(edge: .trailing).combined(with: .opacity),
-                                removal: .move(edge: .trailing).combined(with: .opacity)
-                            ))
+                            return true
                         }
+                        let visible = sortedColumnItems(filtered)
 
-                        if let file = selectedEntry, !file.isDirectory {
-                            RemoteFileMetadataInspectorView(
-                                file: file,
-                                computedDirSize: callbacks.computedDirSize(file),
-                                isComputingDirSize: callbacks.isComputingDirSize(file),
-                                fillRemainingCentered: true,
-                                onEdit: { callbacks.onOpen(file) },
-                                onOpenWithApp: { appURL in callbacks.onOpenWithApp(file, appURL) },
-                                onCopy: { callbacks.onCopy(file) },
-                                onCut: { callbacks.onCut(file) },
-                                onDownload: { callbacks.onDownload(file) },
-                                onChmod: { callbacks.onChmod(file) },
-                                onComputeDirSize: { callbacks.onComputeDirSize(file) },
-                                onFollowSymlink: { callbacks.onFollowSymlink(file) },
-                                onExtractArchive: { callbacks.onExtractArchive(file) },
-                                onCopyPath: { onCopyAbsolutePath(file.path) },
-                                onOpenTerminal: { onOpenTerminalAt(parentRemotePath(file.path)) }
+                        HStack(spacing: 0) {
+                            millerColumn(
+                                dirPath: dirPath,
+                                width: (columnWidths[dirPath] ?? defaultColumnWidth).rounded(),
+                                items: visible,
+                                isLoading: isLoadingCol,
+                                highlightedPath: nextDir ?? selectedEntry?.path
                             )
-                            .frame(width: remainingPreviewWidth)
-                            .frame(maxHeight: .infinity)
-                            .id("inspector-\(file.path)")
-                            .onAppear {
-                                DispatchQueue.main.async {
-                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-                                        hProxy.scrollTo("miller-trailing-end", anchor: .trailing)
-                                    }
+                            ColumnResizeHandle(
+                                width: widthBinding(for: dirPath),
+                                minWidth: 150,
+                                maxWidth: 460,
+                                defaultWidth: defaultColumnWidth
+                            )
+                        }
+                        .id(dirPath)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: .trailing).combined(with: .opacity),
+                            removal: .move(edge: .trailing).combined(with: .opacity)
+                        ))
+                    }
+
+                    if let file = selectedEntry, !file.isDirectory {
+                        RemoteFileMetadataInspectorView(
+                            file: file,
+                            computedDirSize: callbacks.computedDirSize(file),
+                            isComputingDirSize: callbacks.isComputingDirSize(file),
+                            fillRemainingCentered: true,
+                            onEdit: { callbacks.onOpen(file) },
+                            onOpenWithApp: { appURL in callbacks.onOpenWithApp(file, appURL) },
+                            onCopy: { callbacks.onCopy(file) },
+                            onCut: { callbacks.onCut(file) },
+                            onDownload: { callbacks.onDownload(file) },
+                            onChmod: { callbacks.onChmod(file) },
+                            onComputeDirSize: { callbacks.onComputeDirSize(file) },
+                            onFollowSymlink: { callbacks.onFollowSymlink(file) },
+                            onExtractArchive: { callbacks.onExtractArchive(file) },
+                            onCopyPath: { onCopyAbsolutePath(file.path) },
+                            onOpenTerminal: { onOpenTerminalAt(parentRemotePath(file.path)) }
+                        )
+                        .frame(width: 340)
+                        .frame(maxHeight: .infinity)
+                        .id("inspector-\(file.path)")
+                        .onAppear {
+                            DispatchQueue.main.async {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                                    hProxy.scrollTo("miller-trailing-end", anchor: .trailing)
                                 }
                             }
-                            .transition(.asymmetric(
-                                insertion: .move(edge: .trailing).combined(with: .opacity),
-                                removal: .opacity
-                            ))
                         }
-
-                        Color.clear
-                            .frame(width: 1, height: 1)
-                            .id("miller-trailing-end")
+                        .transition(.asymmetric(
+                            insertion: .move(edge: .trailing).combined(with: .opacity),
+                            removal: .opacity
+                        ))
                     }
-                    .animation(.spring(response: 0.25, dampingFraction: 0.88), value: dirs)
-                    .animation(.easeOut(duration: 0.18), value: selectedEntry?.path)
-                    .frame(minWidth: geo.size.width, minHeight: geo.size.height, alignment: .leading)
+
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .id("miller-trailing-end")
                 }
-                .onAppear {
-                    coordinator.ensureColumnsLoaded(host: host, dirs: dirs, client: client)
-                    DispatchQueue.main.async {
+                .animation(.spring(response: 0.25, dampingFraction: 0.88), value: dirs)
+                .animation(.easeOut(duration: 0.18), value: selectedEntry?.path)
+                .frame(height: viewportHeight > 0 ? viewportHeight : nil, alignment: .top)
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                floor(proxy.size.height)
+            } action: { newHeight in
+                if newHeight > 0 {
+                    viewportHeight = newHeight
+                }
+            }
+            .onAppear {
+                coordinator.ensureColumnsLoaded(host: host, dirs: dirs, client: client)
+                DispatchQueue.main.async {
+                    hProxy.scrollTo("miller-trailing-end", anchor: .trailing)
+                }
+            }
+            .onChange(of: dirs) { _, newDirs in
+                coordinator.ensureColumnsLoaded(host: host, dirs: newDirs, client: client)
+                DispatchQueue.main.async {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
                         hProxy.scrollTo("miller-trailing-end", anchor: .trailing)
                     }
                 }
-                .onChange(of: dirs) { _, newDirs in
-                    coordinator.ensureColumnsLoaded(host: host, dirs: newDirs, client: client)
-                    DispatchQueue.main.async {
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                            hProxy.scrollTo("miller-trailing-end", anchor: .trailing)
-                        }
+            }
+            .onChange(of: currentDir) { _, _ in
+                coordinator.ensureColumnsLoaded(host: host, dirs: columnDirs, client: client)
+                DispatchQueue.main.async {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                        hProxy.scrollTo("miller-trailing-end", anchor: .trailing)
                     }
                 }
-                .onChange(of: currentDir) { _, _ in
+            }
+            .onChange(of: selectedEntry?.path) { _, newPath in
+                guard let p = newPath, let entry = selectedEntry else { return }
+                if entry.isDirectory {
+                    let norm = normalizeRemotePath(p)
                     coordinator.ensureColumnsLoaded(host: host, dirs: columnDirs, client: client)
-                    DispatchQueue.main.async {
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                            hProxy.scrollTo("miller-trailing-end", anchor: .trailing)
-                        }
-                    }
+                    coordinator.prefetchNeighbors(host: host, around: norm, includeHidden: showHidden, client: client)
                 }
-                .onChange(of: selectedEntry?.path) { _, newPath in
-                    guard let p = newPath, let entry = selectedEntry else { return }
-                    if entry.isDirectory {
-                        let norm = normalizeRemotePath(p)
-                        coordinator.ensureColumnsLoaded(host: host, dirs: columnDirs, client: client)
-                        coordinator.prefetchNeighbors(host: host, around: norm, includeHidden: showHidden, client: client)
-                    }
-                    DispatchQueue.main.async {
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                            hProxy.scrollTo("miller-trailing-end", anchor: .trailing)
-                        }
+                DispatchQueue.main.async {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                        hProxy.scrollTo("miller-trailing-end", anchor: .trailing)
                     }
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func millerColumn(
         dirPath: String,
         width: CGFloat,
-        bodyMinHeight: CGFloat,
         items: [RemoteFileEntry],
         isLoading: Bool,
         highlightedPath: String?
@@ -476,7 +481,11 @@ struct RemoteFilesColumnsModeView: View {
                                         item.name,
                                         query: filterQuery,
                                         useRegex: useRegex,
-                                        baseColor: item.isHidden ? PorticoTheme.textSecondary : PorticoTheme.textPrimary
+                                        baseColor: cut
+                                            ? PorticoTheme.textTertiary.opacity(0.6)
+                                            : (item.isHidden
+                                                ? PorticoTheme.textTertiary
+                                                : (active ? PorticoTheme.textPrimary : PorticoTheme.textSecondary))
                                     )
                                         .font(.system(size: 12.5, weight: active ? .medium : .regular))
                                         .lineLimit(1)
@@ -496,7 +505,6 @@ struct RemoteFilesColumnsModeView: View {
                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                                         .fill(active ? PorticoTheme.navActive : Color.clear)
                                 )
-                                .opacity(cut ? 0.45 : 1.0)
                                 .contentShape(Rectangle())
                                 .id(item.path)
                                 .accessibilityElement(children: .combine)
@@ -534,10 +542,13 @@ struct RemoteFilesColumnsModeView: View {
                         }
                     }
                     .padding(6)
-                    .frame(maxWidth: .infinity, minHeight: bodyMinHeight, alignment: .top)
-                    .contentShape(Rectangle())
-                    .onTapGesture { callbacks.onClearSelection() }
+                    .frame(maxWidth: .infinity, alignment: .top)
                 }
+                .background(
+                    PorticoTheme.workspaceBg
+                        .contentShape(Rectangle())
+                        .onTapGesture { callbacks.onClearSelection() }
+                )
                 .nativeContextMenu { callbacks.onDirectoryContextMenu(dirPath) }
                 .onChange(of: highlightedPath) { _, newPath in
                     if let newPath {
@@ -548,8 +559,9 @@ struct RemoteFilesColumnsModeView: View {
                 }
             }
         }
-        .frame(width: width)
+        .frame(width: width.rounded())
         .frame(maxHeight: .infinity)
+        .background(PorticoTheme.workspaceBg)
     }
 }
 

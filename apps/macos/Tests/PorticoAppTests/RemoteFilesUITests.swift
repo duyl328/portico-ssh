@@ -218,4 +218,11 @@ final class RemoteFilesUITests: XCTestCase {
         )
         XCTAssertGreaterThanOrEqual(totalW, 1080)
     }
+
+    func testCompactSplitFilesToolbarSwitchesBelowThreshold() {
+        XCTAssertTrue(RemoteFilesToolbarLayout.usesCompactTwoRowToolbar(forWidth: 420))
+        XCTAssertTrue(RemoteFilesToolbarLayout.usesCompactTwoRowToolbar(forWidth: 520))
+        XCTAssertFalse(RemoteFilesToolbarLayout.usesCompactTwoRowToolbar(forWidth: 720))
+        XCTAssertLessThanOrEqual(RemoteFilesToolbarLayout.compactPathBarMinWidth, 80)
+    }
 }

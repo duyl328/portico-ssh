@@ -36,6 +36,28 @@ enum HostServicesSubTab: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+/// Right-hand workspace switcher when both docked terminal and services inspector are open in wide HostDetail view.
+enum HostDetailRightPaneTab: String, CaseIterable, Identifiable, Hashable {
+    case terminal
+    case services
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .terminal: return "终端"
+        case .services: return "服务"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .terminal: return "apple.terminal"
+        case .services: return "server.rack"
+        }
+    }
+}
+
 /// macOS Finder-aligned 3 display modes:
 /// - `grid`: Icon grid (⌘1) — supports 2D arrow-key navigation (↑↓←→)
 /// - `list`: Detailed columned list with horizontal guide lines & sortable headers (⌘2)

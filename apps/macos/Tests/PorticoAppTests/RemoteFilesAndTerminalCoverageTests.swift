@@ -951,14 +951,14 @@ final class RemoteFilesAndTerminalCoverageTests: XCTestCase {
         XCTAssertEqual(TerminalColorTheme.solarizedLight.resolvedPalette(appearance: .dark).background, TerminalColorTheme.solarizedLight.staticPalette.background)
 
         UserDefaultsSnapshot.withIsolatedDefaults {
-            XCTAssertEqual(TerminalColorTheme.currentFromDefaults(), .obsidian)
+            XCTAssertEqual(TerminalColorTheme.currentFromDefaults(), .auto)
             XCTAssertEqual(TerminalColorTheme.currentFontSizeFromDefaults(), 12)
             XCTAssertEqual(TerminalColorTheme.currentScrollbackFromDefaults(), 5000)
 
             UserDefaults.standard.set("nord", forKey: "portico.terminalColorTheme")
             XCTAssertEqual(TerminalColorTheme.currentFromDefaults(), .nord)
             UserDefaults.standard.set("unknown_theme", forKey: "portico.terminalColorTheme")
-            XCTAssertEqual(TerminalColorTheme.currentFromDefaults(), .obsidian)
+            XCTAssertEqual(TerminalColorTheme.currentFromDefaults(), .auto)
 
             UserDefaults.standard.set(4, forKey: "portico.terminalFontSize")
             XCTAssertEqual(TerminalColorTheme.currentFontSizeFromDefaults(), 10)

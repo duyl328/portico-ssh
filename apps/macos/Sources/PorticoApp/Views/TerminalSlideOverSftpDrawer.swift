@@ -183,74 +183,36 @@ struct TerminalSlideOverSftpDrawer: View {
     }
 
     private func drawerRow(_ entry: RemoteFileEntry) -> some View {
-        let hovered = hoveredPath == entry.path
-        return HStack(spacing: 7) {
-            Image(systemName: entry.isDirectory ? "folder.fill" : "doc.text")
-                .font(.system(size: 11))
-                .foregroundStyle(entry.isDirectory ? chrome.activeAccentText.opacity(0.9) : chrome.textMuted)
-                .frame(width: 14)
-
-            Text(entry.name)
-                .font(.system(size: 11.5))
-                .foregroundStyle(chrome.textPrimary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-
-            Spacer(minLength: 4)
-
-            if hovered {
-                Button {
+        TerminalSftpDrawerRow(
+            entry: entry,
+            chrome: chrome,
+            isHovered: hoveredPath == entry.path,
+            onHoverChanged: { isHover in
+                hoveredPath = isHover ? entry.path : (hoveredPath == entry.path ? nil : hoveredPath)
+            },
+            onTap: {
+                if entry.isDirectory {
+                    navigate(to: entry.path)
+                } else {
                     session.sendText(shellQuoted(entry.path))
                     flashToast("已插入路径")
-                } label: {
-                    Image(systemName: "text.insert")
-                        .font(.system(size: 10))
-                        .foregroundStyle(chrome.textSecondary)
-                        .frame(width: 18, height: 18)
                 }
-                .buttonStyle(.plain)
-                .help("将路径插入终端光标处")
-
-                if !entry.isDirectory {
-                    Button {
-                        Task {
-                            _ = await coordinator.enqueueDownloads(
-                                from: session.host,
-                                entries: [entry],
-                                client: store.client
-                            )
-                            flashToast("已加入下载队列")
-                        }
-                    } label: {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(chrome.textSecondary)
-                            .frame(width: 18, height: 18)
-                    }
-                    .buttonStyle(.plain)
-                    .help("下载到本地")
-                }
-            } else if !entry.isDirectory {
-                Text(formatCompactBytes(entry.sizeBytes))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(chrome.textMuted)
-            }
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 5)
-        .background(hovered ? chrome.hoverBg : SwiftUI.Color.clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .contentShape(Rectangle())
-        .onHover { isHover in
-            hoveredPath = isHover ? entry.path : (hoveredPath == entry.path ? nil : hoveredPath)
-        }
-        .onTapGesture {
-            if entry.isDirectory {
-                navigate(to: entry.path)
-            } else {
+            },
+            onInsertPath: {
                 session.sendText(shellQuoted(entry.path))
                 flashToast("已插入路径")
+            },
+            onDownload: entry.isDirectory ? nil : {
+                Task {
+                    _ = await coordinator.enqueueDownloads(
+                        from: session.host,
+                        entries: [entry],
+                        client: store.client
+                    )
+                    flashToast("已加入下载队列")
+                }
             }
-        }
+        )
     }
 
     private func navigate(to path: String) {
@@ -287,8 +249,87 @@ struct TerminalSlideOverSftpDrawer: View {
         }
         return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
+}
 
-    private func formatCompactBytes(_ bytes: UInt64) -> String {
+/// Fixed-height (`28pt`) SFTP drawer file row with zero vertical or horizontal layout shift on hover.
+struct TerminalSftpDrawerRow: View {
+    let entry: RemoteFileEntry
+    let chrome: TerminalChromePalette
+    let isHovered: Bool
+    let onHoverChanged: (Bool) -> Void
+    let onTap: () -> Void
+    let onInsertPath: () -> Void
+    let onDownload: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: entry.isDirectory ? "folder.fill" : "doc.text")
+                .font(.system(size: 11))
+                .foregroundStyle(entry.isDirectory ? chrome.activeAccentText.opacity(0.9) : chrome.textMuted)
+                .frame(width: 14)
+
+            Text(entry.name)
+                .font(.system(size: 11.5))
+                .foregroundStyle(chrome.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 4)
+
+            if !entry.isDirectory {
+                Text(Self.formatCompactBytes(entry.sizeBytes))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(chrome.textMuted)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .opacity(isHovered ? 0 : 1)
+            }
+        }
+        .padding(.horizontal, 7)
+        .frame(height: 28)
+        .background(isHovered ? chrome.hoverBg : SwiftUI.Color.clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .overlay(alignment: .trailing) {
+            HStack(spacing: 2) {
+                Button(action: onInsertPath) {
+                    Image(systemName: "text.insert")
+                        .font(.system(size: 10))
+                        .foregroundStyle(chrome.textSecondary)
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.plain)
+                .help("将路径插入终端光标处")
+
+                if let onDownload {
+                    Button(action: onDownload) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(chrome.textSecondary)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help("下载到本地")
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 5)
+            .frame(height: 24)
+            .background(
+                LinearGradient(
+                    colors: [chrome.hoverBg.opacity(0), chrome.hoverBg.opacity(0.95), chrome.hoverBg],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            )
+            .opacity(isHovered ? 1 : 0)
+            .allowsHitTesting(isHovered)
+        }
+        .contentShape(Rectangle())
+        .onHover(perform: onHoverChanged)
+        .onTapGesture(perform: onTap)
+    }
+
+    private static func formatCompactBytes(_ bytes: UInt64) -> String {
         if bytes < 1024 { return "\(bytes)B" }
         let kb = Double(bytes) / 1024.0
         if kb < 1024 { return String(format: "%.0fK", kb) }

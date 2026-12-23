@@ -346,11 +346,13 @@ extension RemoteFilesView {
             computedDirSize: { entry in coordinator.computedSize(hostId: host.id, path: entry.path) },
             isComputingDirSize: { entry in coordinator.isComputingSize(hostId: host.id, path: entry.path) },
             onSelect: { entry, mods in
+                resignTerminalFocusIfNeeded()
                 if editingPathMode { editingPathMode = false; isPathFieldFocused = false }
                 if isSearchFocused { isSearchFocused = false }
                 handleSelection(entry, modifiers: mods)
             },
             onClearSelection: {
+                resignTerminalFocusIfNeeded()
                 selectedPaths.removeAll()
                 primarySelectedPath = nil
                 if editingPathMode {
@@ -777,12 +779,45 @@ extension RemoteFilesView {
     }
 
     // MARK: - Window-Scoped Keyboard Shortcuts & Click-Outside Blur Monitor
+    /// Resigns AppKit `firstResponder` when the embedded `LocalProcessTerminalView` still holds focus
+    /// so keyboard shortcuts (`↑↓←→`, `Enter`, `F2`, `⌘C/V`, `Delete`) work immediately inside the file tree.
+    func resignTerminalFocusIfNeeded() {
+        guard let myWin = hostingWindow, let responder = myWin.firstResponder else { return }
+        let responderName = String(describing: type(of: responder))
+        if responderName.contains("TerminalView") {
+            myWin.makeFirstResponder(nil)
+        }
+    }
+
+    private func isViewInsideTerminal(_ view: NSView?) -> Bool {
+        var cursor = view
+        while let current = cursor {
+            if String(describing: type(of: current)).contains("TerminalView") {
+                return true
+            }
+            cursor = current.superview
+        }
+        return false
+    }
+
     func installKeyboardMonitor() {
         if mouseMonitor == nil {
             mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
                 guard let myWin = hostingWindow, event.window === myWin else { return event }
+                let hitView = myWin.contentView?.hitTest(event.locationInWindow)
+                let responderName = myWin.firstResponder.map { String(describing: type(of: $0)) } ?? ""
+
+                // Clicking anywhere outside the terminal resigns terminal firstResponder so the left
+                // file browser (or overview/toolbar) immediately receives keyboard navigation.
+                if responderName.contains("TerminalView"), !isViewInsideTerminal(hitView) {
+                    let isTextControl = hitView is NSTextView || hitView is NSTextField
+                    if !isTextControl {
+                        myWin.makeFirstResponder(nil)
+                    }
+                }
+
                 if editingPathMode || isSearchFocused {
-                    if let hitView = myWin.contentView?.hitTest(event.locationInWindow) {
+                    if let hitView {
                         let isTextControl = hitView is NSTextView || hitView is NSTextField
                         if !isTextControl {
                             DispatchQueue.main.async {

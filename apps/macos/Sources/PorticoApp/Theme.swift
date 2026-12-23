@@ -244,7 +244,6 @@ struct PorticoCardModifier: ViewModifier {
                 // avoiding expensive CoreAnimation offscreen alpha-blending passes during scrolling.
                 shape
                     .fill(isHovered ? PorticoTheme.cardHoverBg : PorticoTheme.cardBg)
-                    .shadow(color: Color.black.opacity(0.025), radius: 5, x: 0, y: 1.5)
             }
             .overlay {
                 shape.strokeBorder(PorticoTheme.cardBorder, lineWidth: 1)
