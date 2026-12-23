@@ -263,6 +263,15 @@ await RunTest("macOS parity: HostKeyAlias SSH command, network speed, auth guida
 
 await RunTest("Multi-monitor PerMonitorV2 text formatting & device-pixel scroll snapping", () =>
 {
+    Assert(ThemeManager.DefaultBackdrop == Wpf.Ui.Controls.WindowBackdropType.Tabbed, "DefaultBackdrop must be Mica Alt (Tabbed)");
+    Assert(ThemeManager.NormalizePreferenceMode("LIGHT") == "light", "normalize light");
+    Assert(ThemeManager.NormalizePreferenceMode("Dark") == "dark", "normalize dark");
+    Assert(ThemeManager.NormalizePreferenceMode("unknown") == "system", "normalize fallback to system");
+    Assert(ThemeManager.ResolveEffectiveTheme("light", () => AppThemeMode.Dark) == AppThemeMode.Light, "explicit light overrides system");
+    Assert(ThemeManager.ResolveEffectiveTheme("dark", () => AppThemeMode.Light) == AppThemeMode.Dark, "explicit dark overrides system");
+    Assert(ThemeManager.ResolveEffectiveTheme("system", () => AppThemeMode.Dark) == AppThemeMode.Dark, "system resolves dark");
+    Assert(ThemeManager.ResolveEffectiveTheme("system", () => AppThemeMode.Light) == AppThemeMode.Light, "system resolves light");
+
     Assert(ThemeManager.ResolveTextFormattingMode(1.0) == System.Windows.Media.TextFormattingMode.Display, "100% scale uses Display");
     Assert(ThemeManager.ResolveTextFormattingMode(1.25) == System.Windows.Media.TextFormattingMode.Display, "125% scale uses Display");
     Assert(ThemeManager.ResolveTextFormattingMode(1.5) == System.Windows.Media.TextFormattingMode.Ideal, "150% scale uses Ideal");
