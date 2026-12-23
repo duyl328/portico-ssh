@@ -385,6 +385,9 @@ public static class UiAutomationTests
 
             // 9. Verify Fluent 2 FleetView card wall & list view (zero MetricRingControl, 3px ProgressBars, InfoBars, Type Ramp)
             FleetViewTests.RunOnSta(assert);
+
+            // 10. Verify Fluent 2 HostDetailView dual-pane workbench, CardExpander, CardControl services, InfoBars & security policy
+            HostDetailViewTests.RunOnSta(assert);
         }
         finally
         {
