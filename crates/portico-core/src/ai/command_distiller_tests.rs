@@ -344,3 +344,42 @@ fn resolves_semantic_description_preferring_sanitized_task_and_falling_back_dete
     let win_build = distill_command(r"dotnet build apps\windows\Portico.sln -c Release", &wb).unwrap();
     assert_eq!(win_build.description, "以 {{config}} 配置构建 .NET 项目（{{path}}）");
 }
+
+#[test]
+fn command_store_load_upgrades_legacy_boilerplate_descriptions_preserving_user_notes() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("commands.json");
+    let legacy = r#"{
+      "version": 1,
+      "commands": [
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "name": "auto-docker-ps",
+          "description": "自动沉淀（AI 已成功执行 3 次）",
+          "risk_level": "read_only",
+          "command_template": "docker ps -a",
+          "params": [],
+          "target_tags": ["auto"]
+        },
+        {
+          "id": "22222222-2222-2222-2222-222222222222",
+          "name": "custom-health",
+          "description": "我手写的生产巡检说明",
+          "risk_level": "read_only",
+          "command_template": "docker ps -a",
+          "params": [],
+          "target_tags": []
+        }
+      ],
+      "playbooks": [],
+      "policy_rules": [],
+      "suggestions": []
+    }"#;
+    std::fs::write(&path, legacy).unwrap();
+
+    let store = CommandStore::load(path).unwrap();
+    let cmds = store.list_commands();
+    assert!(!cmds[0].description.starts_with("自动沉淀"));
+    assert!(cmds[0].description.contains("Docker"));
+    assert_eq!(cmds[1].description, "我手写的生产巡检说明");
+}

@@ -40,7 +40,7 @@ Treat every Portico host as a **native embedded machine**, not a fragile SSH hop
    - **Sync & preview**: `portico_sync` (`only_git_changed`, skips build dirs), `portico_cp`, `portico_tunnel_open` (`127.0.0.1` + TTL)
 4. **Ops & Terminal**: `portico_service`, `portico_services`, `portico_run_atomic`, `portico_save_command`, `portico_open_terminal`
 5. **Safety & `sudo` Handover**:
-   - Obey `profile.cautions`; pass short `task` intent on mutating/`sudo` calls for the approval popup.
+   - Obey `profile.cautions`; pass a brief 3-8 word `task` intent on `exec`/`exec_start`/`fs_patch`/`fs_write` calls (powers activity, approvals & distilled command purpose; omit on polls/reads).
    - **Keep `sudo`/password tasks in Portico**: never raw `ssh` or `interactive-ssh`/`issh`, skip `sudo -n`. Call `portico_exec` directly — popup offers one-click **"Run in Terminal"** (`approval.handover`, waits and returns exit code).
    - `pending_approval` -> wait; `handed_over` -> verify read-only (don't re-run); `rejected` -> stop.
 "#

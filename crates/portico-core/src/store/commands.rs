@@ -8,12 +8,23 @@ use portico_protocol::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::ai::command_intent::describe_skeleton_deterministically;
 use crate::ai::policy_matrix::scope_matches_host;
 use crate::paths::atomic_write_file;
 use crate::ssh::terminal::shell_quote;
 use crate::{CoreError, CoreResult};
 
 const COMMAND_STORE_VERSION: u32 = 1;
+
+fn is_legacy_boilerplate_description(desc: &str) -> bool {
+    let trimmed = desc.trim();
+    trimmed.is_empty()
+        || trimmed.starts_with("自动沉淀")
+        || trimmed.starts_with("固化自 ")
+        || trimmed.starts_with("收藏自 ")
+        || trimmed.starts_with("自动收藏自 ")
+        || trimmed == "AI 收藏的常用命令"
+}
 
 const fn default_command_store_version() -> u32 {
     COMMAND_STORE_VERSION
@@ -66,7 +77,25 @@ impl CommandStore {
             });
         }
         let raw = std::fs::read_to_string(&path)?;
-        let doc: CommandDocument = serde_json::from_str(&raw)?;
+        let mut doc: CommandDocument = serde_json::from_str(&raw)?;
+        for cmd in &mut doc.commands {
+            if is_legacy_boilerplate_description(&cmd.description) {
+                cmd.description = describe_skeleton_deterministically(&cmd.command_template, None);
+            }
+        }
+        for sug in &mut doc.suggestions {
+            if is_legacy_boilerplate_description(&sug.description) {
+                let sample = sug
+                    .sample_commands
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or(&sug.skeleton_template);
+                sug.description = describe_skeleton_deterministically(
+                    sample,
+                    sug.workspace.as_deref(),
+                );
+            }
+        }
         Ok(Self { path, doc })
     }
 
