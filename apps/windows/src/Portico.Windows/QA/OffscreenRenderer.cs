@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
@@ -81,7 +83,13 @@ public static partial class OffscreenRenderer
             var win = new MainWindow(dummyClient, prefs, offlineDemoMode: true)
             {
                 Width = 1280,
-                Height = 800
+                Height = 800,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -32000,
+                Top = -32000,
+                ShowInTaskbar = false,
+                ShowActivated = false,
+                WindowBackdropType = Wpf.Ui.Controls.WindowBackdropType.None
             };
             win.LoadQaFixture(
                 emptyHosts ? [] : fx.Hosts,
@@ -106,15 +114,26 @@ public static partial class OffscreenRenderer
                 fx.JitGrants,
                 fx.Services);
 
-            // Simulate Windows 11 Mica Alt backdrop behind MainWindow's transparent shell so
-            // Layer 0 (Mica Alt) -> Layer 1 (LayerFillColorDefaultBrush) -> Layer 2 (Elevated Cards)
-            // render with full visual contrast in DWM-less Session 0 offscreen captures.
+            // Show offscreen at (-32000,-32000) so WPF-UI 4.3.0 controls (AutoSuggestBox.AcquireTemplateResources)
+            // have a live Window + HwndSource during OnApplyTemplate(), and NavigationView settles its pane width.
             var bgBrush = ResolveMicaBackdropBrush(app);
             var fgBrush = ResolveBrush(app, "TextFillColorPrimaryBrush", "TextPrimaryBrush");
 
-            var root = (FrameworkElement)win.Content;
-            win.Content = null;
+            FrameworkElement root;
+            win.Show();
+            try
+            {
+                PumpUntilNavigationSettled(win);
+                root = (FrameworkElement)win.Content;
+                win.Content = null;
+            }
+            finally
+            {
+                win.Close();
+            }
 
+            // Re-parent into a brand-new 1280x800 Border after closing Session 0's 1024x768-clamped HWND
+            // so WPF performs a fresh unconstrained 1280x800 Measure/Arrange pass with zero right/bottom clipping.
             var hostBorder = new Border
             {
                 Width = 1280,
@@ -176,6 +195,30 @@ public static partial class OffscreenRenderer
         RenderMenuAndSnackbarShowcase(Path.Combine(outputDir, "26-menu-and-snackbar-dark.png"), app, fx.Hosts);
     }
 
+    private static void PumpUntilNavigationSettled(MainWindow win)
+    {
+        var nav = win.FindName("RootNavigation") as Wpf.Ui.Controls.NavigationView;
+        var sampleItem = win.FindName("NavStatus") as FrameworkElement;
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < 450)
+        {
+            win.UpdateLayout();
+            win.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            win.UpdateLayout();
+            if (nav is null || sampleItem is null)
+                break;
+            bool settled = nav.IsPaneOpen
+                ? sampleItem.ActualWidth >= 180.0
+                : sampleItem.ActualWidth > 0 && sampleItem.ActualWidth <= 52.0;
+            if (settled)
+                break;
+            Thread.Sleep(15);
+        }
+        win.UpdateLayout();
+        win.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+        win.UpdateLayout();
+    }
+
     private static void RenderDialogSnapshot(Window dlg, int width, int height, string outPath, Application app)
     {
         var root = (FrameworkElement)dlg.Content;
@@ -201,6 +244,7 @@ public static partial class OffscreenRenderer
             Child = root
         };
         TextElement.SetForeground(wrapper, fgBrush);
+        dlg.Content = wrapper;
         wrapper.Measure(new Size(width, resolvedHeight));
         wrapper.Arrange(new Rect(0, 0, width, resolvedHeight));
         wrapper.UpdateLayout();

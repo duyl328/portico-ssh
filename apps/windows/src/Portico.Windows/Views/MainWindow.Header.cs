@@ -260,7 +260,7 @@ public partial class MainWindow
 
     private void OnAddHostClick(object sender, RoutedEventArgs e) => OpenHostForm(null);
     private async void OnImportSshClick(object sender, RoutedEventArgs e) => await ImportSshConfigAsync();
-    private void OnApprovalPillClick(object sender, MouseButtonEventArgs e) => SelectSection("ai");
+    private void OnApprovalPillClick(object sender, RoutedEventArgs e) => SelectSection("ai");
     private void OnCloseDetailClick(object sender, RoutedEventArgs e) => CloseHostDetail();
     private void OnDetailEditClick(object sender, RoutedEventArgs e) { if (CurrentInspectedHost is not null) OpenHostForm(CurrentInspectedHost); }
 

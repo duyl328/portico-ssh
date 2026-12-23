@@ -148,7 +148,8 @@ internal static class MainWindowShellTests
                 "TryDismissActiveDialog must dismiss the active ContentDialog");
             PumpUntil(win, () => confirmTask.IsCompleted && !win.DialogService.IsOverlaySuspended, TimeSpan.FromSeconds(3));
 
-            assert(confirmTask.IsCompleted, "Dismissed ContentDialog task should complete");
+            assert(confirmTask.IsCompleted && !confirmTask.IsFaulted,
+                $"Dismissed ContentDialog task should complete without fault (fault={confirmTask.Exception?.GetBaseException().Message})");
             assert(!win.DialogService.IsOverlaySuspended,
                 "DialogService must resume overlay after ContentDialog closes");
             assert(activeWebView.Visibility == Visibility.Visible,

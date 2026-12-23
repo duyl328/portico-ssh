@@ -101,11 +101,11 @@
             <ui:TitleBar.TrailingContent>
                 <StackPanel x:Name="TitleTrailingPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True">
-                    <ui:Badge x:Name="ApprovalPill" Visibility="Collapsed" VerticalAlignment="Center"
-                              Appearance="Secondary" Padding="8,3" Margin="0,0,6,0" Cursor="Hand"
-                              Background="{DynamicResource StatusWarnBgBrush}"
-                              BorderBrush="Transparent" BorderThickness="0"
-                              MouseLeftButtonDown="OnApprovalPillClick">
+                    <ui:Button x:Name="ApprovalPill" Visibility="Collapsed" VerticalAlignment="Center"
+                               Appearance="Transparent" Height="28" Padding="9,0" Margin="0,0,6,0"
+                               CornerRadius="6" BorderThickness="0"
+                               Background="{DynamicResource StatusWarnBgBrush}"
+                               Click="OnApprovalPillClick">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse Width="6" Height="6" Fill="{DynamicResource StatusWarnBrush}" Margin="0,0,5,0"/>
                             <TextBlock x:Name="TxtApprovalPill" Text="待审批 AI (1)"
@@ -113,7 +113,7 @@
                                        FontWeight="SemiBold"
                                        Foreground="{DynamicResource StatusWarnBrush}"/>
                         </StackPanel>
-                    </ui:Badge>
+                    </ui:Button>
 
                     <ui:Button x:Name="BtnThemeToggle" Appearance="Transparent" BorderThickness="0" Width="32" Height="32" Padding="0" Margin="0,0,2,0"
                                Icon="{ui:SymbolIcon WeatherMoon20}"
@@ -486,7 +486,10 @@
             </ui:NavigationView.ContentOverlay>
         </ui:NavigationView>
 
-        <!-- Top-level Fluent 2 ContentDialog Host (last child of root Grid; coordinates WebView2 Airspace via FluentDialogService) -->
-        <ui:ContentDialogHost x:Name="RootContentDialogHost" Grid.Row="0" Grid.RowSpan="2" Panel.ZIndex="999"/>
+        <!-- Top-level Fluent 2 ContentDialog Host wrapped in an inert Grid so idle WPF-UI MaskLayer never intercepts HitTest/clicks -->
+        <Grid x:Name="RootContentDialogContainer" Grid.Row="0" Grid.RowSpan="2" Panel.ZIndex="999"
+              Visibility="Collapsed" IsHitTestVisible="False">
+            <ui:ContentDialogHost x:Name="RootContentDialogHost"/>
+        </Grid>
     </Grid>
 </ui:FluentWindow>

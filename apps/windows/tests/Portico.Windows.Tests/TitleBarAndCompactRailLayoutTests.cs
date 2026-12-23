@@ -76,16 +76,16 @@ internal static class TitleBarAndCompactRailLayoutTests
             assert(!searchRect.IntersectsWith(trailingRect) && searchRect.Right <= trailingRect.Left - 4.0,
                 $"At 920px, TitleSearchBox ({searchRect}) must not overlap TitleBar trailing actions ({trailingRect})");
 
-            // Real HitTest confirms ApprovalPill is clickable and never occluded by TitleSearchBox
+            // Real WPF InputHitTest (exact mouse routing path: honors Visibility, IsHitTestVisible, and Z-order)
             Point approvalCenter = new(approvalRect.Left + approvalRect.Width / 2.0, approvalRect.Top + approvalRect.Height / 2.0);
-            var approvalHit = VisualTreeHelper.HitTest(win, approvalCenter);
-            assert(approvalHit?.VisualHit is not null && IsDescendantOf(approvalHit.VisualHit, approvalPill),
-                $"HitTest on ApprovalPill at {approvalCenter} must hit ApprovalPill, not {approvalHit?.VisualHit?.GetType().Name ?? "null"}");
+            var approvalHit = win.InputHitTest(approvalCenter) as DependencyObject;
+            assert(approvalHit is not null && IsDescendantOf(approvalHit, approvalPill),
+                $"InputHitTest on ApprovalPill at {approvalCenter} must hit ApprovalPill, not {DescribeVisualPath(approvalHit)}");
 
             Point searchCenter = new(searchRect.Left + searchRect.Width / 2.0, searchRect.Top + searchRect.Height / 2.0);
-            var searchHit = VisualTreeHelper.HitTest(win, searchCenter);
-            assert(searchHit?.VisualHit is not null && IsDescendantOf(searchHit.VisualHit, searchBox),
-                $"HitTest on TitleSearchBox at {searchCenter} must hit TitleSearchBox, not {searchHit?.VisualHit?.GetType().Name ?? "null"}");
+            var searchHit = win.InputHitTest(searchCenter) as DependencyObject;
+            assert(searchHit is not null && IsDescendantOf(searchHit, searchBox),
+                $"InputHitTest on TitleSearchBox at {searchCenter} must hit TitleSearchBox, not {DescribeVisualPath(searchHit)}");
         }
         finally
         {
@@ -261,15 +261,29 @@ internal static class TitleBarAndCompactRailLayoutTests
     {
         Rect rect = GetBoundsInWindow(item, win);
         Point center = new(rect.Left + rect.Width / 2.0, rect.Top + rect.Height / 2.0);
-        var hit = VisualTreeHelper.HitTest(win, center);
-        assert(hit?.VisualHit is not null && IsDescendantOf(hit.VisualHit, item),
-            $"HitTest for {label} at {center} hit {hit?.VisualHit?.GetType().Name ?? "null"} instead of {item.Name}");
+        var hit = win.InputHitTest(center) as DependencyObject;
+        assert(hit is not null && IsDescendantOf(hit, item),
+            $"InputHitTest for {label} at {center} hit {DescribeVisualPath(hit)} instead of {item.Name}");
     }
 
     private static Rect GetBoundsInWindow(FrameworkElement element, Window win)
     {
         Point topLeft = element.TransformToAncestor(win).Transform(new Point(0, 0));
         return new Rect(topLeft, new Size(element.ActualWidth, element.ActualHeight));
+    }
+
+    private static string DescribeVisualPath(DependencyObject? node)
+    {
+        if (node is null) return "null";
+        var parts = new List<string>();
+        DependencyObject? cur = node;
+        for (int i = 0; i < 8 && cur is not null; i++)
+        {
+            string name = cur is FrameworkElement fe && !string.IsNullOrEmpty(fe.Name) ? $"#{fe.Name}" : "";
+            parts.Add($"{cur.GetType().Name}{name}");
+            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+        }
+        return string.Join(" -> ", parts);
     }
 
     private static bool IsDescendantOf(DependencyObject node, DependencyObject ancestor)

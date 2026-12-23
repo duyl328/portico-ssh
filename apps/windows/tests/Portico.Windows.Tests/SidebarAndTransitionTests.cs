@@ -4,6 +4,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Views;
@@ -128,16 +129,40 @@ internal static class SidebarAndTransitionTests
         var tt = (TranslateTransform)box.RenderTransform;
         assert(Math.Abs(tt.X) < 0.001 && Math.Abs(tt.Y) < 0.001, "SuppressAnimations must reset TranslateTransform to (0,0)");
 
-        // Native NavigationViewContentPresenter transition detection prevents double flicker
+        // Native NavigationViewContentPresenter transition detection prevents double flicker.
+        // NavigationViewContentPresenter inherits from WPF Frame, whose navigation attaches Content
+        // into the visual tree once hosted in a Window and the Dispatcher pumps the navigation queue.
         var presenter = new NavigationViewContentPresenter { Transition = Transition.FadeInWithSlide };
         var childPage = new Grid();
-        presenter.Content = childPage;
-        assert(ViewTransitionHelper.IsNativeNavigationTransitionActive(childPage),
-            "Must detect active NavigationViewContentPresenter native transition");
+        var hostWin = new Window
+        {
+            Width = 400,
+            Height = 300,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -32000,
+            Top = -32000,
+            ShowInTaskbar = false,
+            ShowActivated = false,
+            Content = presenter
+        };
+        hostWin.Show();
+        try
+        {
+            presenter.Content = childPage;
+            hostWin.UpdateLayout();
+            hostWin.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            hostWin.UpdateLayout();
+            assert(ViewTransitionHelper.IsNativeNavigationTransitionActive(childPage),
+                "Must detect active NavigationViewContentPresenter native transition");
 
-        presenter.Transition = Transition.None;
-        assert(!ViewTransitionHelper.IsNativeNavigationTransitionActive(childPage),
-            "Transition.None should not be flagged as active native transition");
+            presenter.Transition = Transition.None;
+            assert(!ViewTransitionHelper.IsNativeNavigationTransitionActive(childPage),
+                "Transition.None should not be flagged as active native transition");
+        }
+        finally
+        {
+            hostWin.Close();
+        }
     }
 
     private static List<T> CollectDescendants<T>(DependencyObject root) where T : DependencyObject

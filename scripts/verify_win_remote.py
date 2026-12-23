@@ -24,17 +24,51 @@ DEFAULT_HOST = "主 windows"
 DEFAULT_WORKSPACE = "portico-windows"
 DEFAULT_REMOTE_QA_DIR = "qa-shots-fluent2-verify"
 
-# 8 key Light/Dark visual regression screenshots covering primary shell & flagship surfaces.
-DEFAULT_KEY_PNGS: tuple[str, ...] = (
-    "01-status-cards-light.png",
-    "02-status-cards-dark.png",
-    "05-host-detail-light.png",
-    "06-host-detail-docked-term-dark.png",
-    "09-fullscreen-term-dark.png",
-    "13-ai-center-dark.png",
-    "15-settings-dark.png",
-    "15b-settings-light.png",
-)
+# Key Light/Dark visual regression screenshots per milestone (<= 8 for multimodal GapAudit).
+MILESTONE_PNGS: dict[str, tuple[str, ...]] = {
+    "M1": (
+        "01-status-cards-light.png",
+        "02-status-cards-dark.png",
+        "05-host-detail-light.png",
+        "06-host-detail-docked-term-dark.png",
+        "09-fullscreen-term-dark.png",
+        "13-ai-center-dark.png",
+        "15-settings-dark.png",
+        "15b-settings-light.png",
+    ),
+    "M2": (
+        "01-status-cards-light.png",
+        "02-status-cards-dark.png",
+        "04-status-list-dark.png",
+        "05-host-detail-light.png",
+        "06-host-detail-docked-term-dark.png",
+        "07-host-files-dark.png",
+        "09-fullscreen-term-dark.png",
+        "14-tunnels-light.png",
+    ),
+    "M3": (
+        "11-containers-dark.png",
+        "12-commands-light.png",
+        "13-ai-center-dark.png",
+        "08-vault-light.png",
+        "15-settings-dark.png",
+        "19-dialog-hostform-dark.png",
+        "20-dialog-approval-dark.png",
+        "32-dialog-approval-stg-light.png",
+    ),
+    "M4": (
+        "01-status-cards-light.png",
+        "02-status-cards-dark.png",
+        "05-host-detail-light.png",
+        "07-host-files-dark.png",
+        "09-fullscreen-term-dark.png",
+        "11-containers-dark.png",
+        "13-ai-center-dark.png",
+        "15-settings-dark.png",
+    ),
+}
+
+DEFAULT_KEY_PNGS: tuple[str, ...] = MILESTONE_PNGS["M1"]
 
 DEFAULT_PORTICO_REL_CANDIDATES: tuple[Path, ...] = (
     Path(".gemini")
@@ -327,15 +361,21 @@ def discover_remote_pngs(
     return sorted(pngs)
 
 
-def join_windows_path(root: str, *segments: str) -> str:
-    clean_root = root.rstrip("\\/")
-    clean_segs = [s.strip("\\/").replace("/", "\\") for s in segments if s]
-    return "\\".join([clean_root, *clean_segs])
+def join_sftp_path(root: str, *segments: str) -> str:
+    clean_root = root.replace("\\", "/").rstrip("/")
+    clean_segs = [s.replace("\\", "/").strip("/") for s in segments if s]
+    return "/".join([clean_root, *clean_segs])
 
 
 def parse_args(argv: Iterable[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Sync apps/windows to '主 windows', build, test, run --qa-render, and pull key PNGs."
+    )
+    parser.add_argument(
+        "--milestone",
+        choices=("M1", "M2", "M3", "M4"),
+        default="M1",
+        help="Milestone preset selecting up to 8 key Light/Dark PNGs to pull (default: M1).",
     )
     parser.add_argument(
         "--out",
@@ -386,6 +426,8 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
     parser.add_argument("--skip-sync", action="store_true", help="Skip syncing apps/windows.")
     parser.add_argument("--skip-tests", action="store_true", help="Skip Portico.Windows.Tests.exe.")
     parser.add_argument("--skip-render", action="store_true", help="Skip Portico.exe --qa-render and PNG download.")
+    parser.add_argument("--full-e2e", action="store_true", help="Also run cargo test --workspace and e2e_self_test.ps1.")
+    parser.add_argument("--install", action="store_true", help="Also run apps/windows/scripts/install.ps1 on remote host.")
     parser.add_argument("--dry-run", action="store_true", help="Print planned Portico CLI commands without executing.")
     return parser.parse_args(list(argv))
 
@@ -477,23 +519,26 @@ def main(argv: Iterable[str] | None = None) -> int:
                 dry_run=args.dry_run,
             )
 
-        # 4. Remote Portico.exe --qa-render
+        # 4. Remote Portico.exe --qa-render (WinExe MUST be awaited synchronously via Start-Process -Wait)
         if not args.skip_render:
+            remote_qa_dir = args.remote_qa_dir
             try:
                 run_remote_exec(
                     cli=cli,
                     host=args.host,
                     workspace=args.workspace,
                     remote_cmd=(
-                        r".\apps\windows\src\Portico.Windows\bin\Release\net10.0-windows\Portico.exe "
-                        f"--qa-render {args.remote_qa_dir}"
+                        f"if (Test-Path '{remote_qa_dir}') {{ Remove-Item -Recurse -Force '{remote_qa_dir}' }}; "
+                        "$p = Start-Process -FilePath '.\\apps\\windows\\src\\Portico.Windows\\bin\\Release\\net10.0-windows\\Portico.exe' "
+                        f"-ArgumentList @('--qa-render', '{remote_qa_dir}') -NoNewWindow -PassThru -Wait; "
+                        "exit $p.ExitCode"
                     ),
                     step="qa-render",
                     timeout_secs=args.timeout,
                     dry_run=args.dry_run,
                 )
             except RemoteStepError as exc:
-                qa_err = fetch_qa_error_log(cli, args.host, args.workspace, args.remote_qa_dir, args.timeout)
+                qa_err = fetch_qa_error_log(cli, args.host, args.workspace, remote_qa_dir, args.timeout)
                 if qa_err:
                     exc.details = f"{exc.details}\nqa-error.log:\n{qa_err}".strip()
                 raise
@@ -503,10 +548,10 @@ def main(argv: Iterable[str] | None = None) -> int:
                 selected_pngs = [p.strip() for p in args.pngs.split(",") if p.strip()]
             elif args.all_pngs and not args.dry_run:
                 selected_pngs = discover_remote_pngs(
-                    cli, args.host, args.workspace, args.remote_qa_dir, args.timeout
+                    cli, args.host, args.workspace, remote_qa_dir, args.timeout
                 )
             else:
-                selected_pngs = list(DEFAULT_KEY_PNGS)
+                selected_pngs = list(MILESTONE_PNGS.get(args.milestone, DEFAULT_KEY_PNGS))
 
             if not selected_pngs:
                 raise RemoteStepError(
@@ -521,12 +566,13 @@ def main(argv: Iterable[str] | None = None) -> int:
             print(f"[STEP] pull-pngs: pulling {len(selected_pngs)} PNG(s) into {out_dir}")
             pulled: list[tuple[str, int]] = []
             for png in selected_pngs:
-                remote_png_path = join_windows_path(remote_root, args.remote_qa_dir, png)
+                remote_png_path = join_sftp_path(remote_root, remote_qa_dir, png)
+                local_file = out_dir / png
                 cp_cmd = [
                     str(cli),
                     "cp",
                     f"{args.host}:{remote_png_path}",
-                    str(out_dir),
+                    str(local_file),
                     "--conflict",
                     "overwrite",
                     "--json",
@@ -546,7 +592,6 @@ def main(argv: Iterable[str] | None = None) -> int:
                         message=f"Failed to download {png} from {args.host}:{remote_png_path}",
                         details=extract_exec_details(stdout, stderr, parsed),
                     )
-                local_file = out_dir / png
                 if not local_file.is_file() or local_file.stat().st_size == 0:
                     raise RemoteStepError(
                         step=f"pull:{png}",
@@ -558,6 +603,37 @@ def main(argv: Iterable[str] | None = None) -> int:
             if not args.dry_run:
                 for png, size in pulled:
                     print(f"       [OK] {png} ({size:,} bytes)")
+
+        if args.full_e2e:
+            run_remote_exec(
+                cli=cli,
+                host=args.host,
+                workspace=args.workspace,
+                remote_cmd=r"$env:Path = \"$env:USERPROFILE\.cargo\bin;\" + $env:Path; cargo test --workspace",
+                step="cargo-test",
+                timeout_secs=max(args.timeout, 360),
+                dry_run=args.dry_run,
+            )
+            run_remote_exec(
+                cli=cli,
+                host=args.host,
+                workspace=args.workspace,
+                remote_cmd=r".\apps\windows\scripts\e2e_self_test.ps1",
+                step="e2e-self-test",
+                timeout_secs=args.timeout,
+                dry_run=args.dry_run,
+            )
+
+        if args.install:
+            run_remote_exec(
+                cli=cli,
+                host=args.host,
+                workspace=args.workspace,
+                remote_cmd=r"$env:Path = \"$env:USERPROFILE\.cargo\bin;\" + $env:Path; .\apps\windows\scripts\install.ps1",
+                step="install",
+                timeout_secs=max(args.timeout, 360),
+                dry_run=args.dry_run,
+            )
 
         print("[PASS] Remote Windows verification completed successfully.")
         return 0

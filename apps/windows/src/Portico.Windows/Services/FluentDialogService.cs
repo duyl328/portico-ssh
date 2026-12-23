@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Wpf.Ui;
 using Wpf.Ui.Controls;
@@ -129,6 +130,15 @@ public interface IFluentDialogService
 /// </summary>
 public sealed class FluentDialogService : IFluentDialogService
 {
+    private static readonly Geometry EmptyClip = CreateEmptyClip();
+
+    private static Geometry CreateEmptyClip()
+    {
+        var g = new RectangleGeometry(new Rect(0, 0, 0, 0));
+        g.Freeze();
+        return g;
+    }
+
     private readonly IContentDialogService _contentDialogService;
     private readonly Func<FluentDialogOptions?, ContentDialog?, CancellationToken, Task<ContentDialogResult>>? _testPresenter;
     private readonly SemaphoreSlim _queueGate = new(1, 1);
@@ -136,6 +146,8 @@ public sealed class FluentDialogService : IFluentDialogService
     private readonly List<Action<bool>> _overlayParticipants = new();
 
     private Dispatcher? _hostDispatcher;
+    private ContentDialogHost? _dialogHost;
+    private FrameworkElement? _hostContainer;
     private bool _hostAttached;
     private int _waitingDialogs;
     private int _activeDialogs;
@@ -169,8 +181,25 @@ public sealed class FluentDialogService : IFluentDialogService
     {
         ArgumentNullException.ThrowIfNull(dialogHost);
         _contentDialogService.SetDialogHost(dialogHost);
+        var container = dialogHost.Parent is FrameworkElement parentFe && parentFe.Name == "RootContentDialogContainer"
+            ? parentFe
+            : null;
+        if (container is not null)
+        {
+            container.IsHitTestVisible = false;
+            container.Visibility = Visibility.Collapsed;
+            container.Clip = EmptyClip;
+        }
+        else
+        {
+            dialogHost.IsHitTestVisible = false;
+            dialogHost.Visibility = Visibility.Collapsed;
+            dialogHost.Clip = EmptyClip;
+        }
         lock (_stateLock)
         {
+            _dialogHost = dialogHost;
+            _hostContainer = container;
             _hostDispatcher = dialogHost.Dispatcher;
             _hostAttached = true;
         }
@@ -400,6 +429,21 @@ public sealed class FluentDialogService : IFluentDialogService
         }
     }
 
+    private void RunOnHostDispatcher(Action action)
+    {
+        Dispatcher? dispatcher;
+        lock (_stateLock)
+            dispatcher = _hostDispatcher;
+
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            action();
+            return;
+        }
+
+        dispatcher.Invoke(action);
+    }
+
     private Task<ContentDialogResult> InvokeOnHostDispatcherAsync(Func<Task<ContentDialogResult>> action)
     {
         Dispatcher? dispatcher;
@@ -483,23 +527,53 @@ public sealed class FluentDialogService : IFluentDialogService
             _currentDialog = dialog;
         }
 
+        if (_hostContainer is not null)
+        {
+            _hostContainer.Clip = null;
+            _hostContainer.Visibility = Visibility.Visible;
+            _hostContainer.IsHitTestVisible = true;
+            _hostContainer.UpdateLayout();
+        }
+        else if (_dialogHost is not null)
+        {
+            _dialogHost.Clip = null;
+            _dialogHost.Visibility = Visibility.Visible;
+            _dialogHost.IsHitTestVisible = true;
+        }
+
         try
         {
             return await _contentDialogService.ShowAsync(dialog, cancellationToken);
         }
         finally
         {
+            RunOnHostDispatcher(() =>
+            {
+                if (_hostContainer is not null)
+                {
+                    _hostContainer.IsHitTestVisible = false;
+                    _hostContainer.Visibility = Visibility.Collapsed;
+                    _hostContainer.Clip = EmptyClip;
+                }
+                else if (_dialogHost is not null)
+                {
+                    _dialogHost.IsHitTestVisible = false;
+                    _dialogHost.Visibility = Visibility.Collapsed;
+                    _dialogHost.Clip = EmptyClip;
+                }
+
+                if (keyDownHandler is not null)
+                    dialog.KeyDown -= keyDownHandler;
+
+                if (closingHandler is not null)
+                    dialog.Closing -= closingHandler;
+            });
+
             lock (_stateLock)
             {
                 if (ReferenceEquals(_currentDialog, dialog))
                     _currentDialog = null;
             }
-
-            if (keyDownHandler is not null)
-                dialog.KeyDown -= keyDownHandler;
-
-            if (closingHandler is not null)
-                dialog.Closing -= closingHandler;
         }
     }
 
