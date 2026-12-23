@@ -38,7 +38,7 @@ public partial class FilesView
             if (e.Data.GetDataPresent(RemoteEntryDragFormat) || e.Data.GetDataPresent(DataFormats.FileDrop))
             {
                 DropOverlayBorder.Visibility = Visibility.Collapsed;
-                target.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
+                target.SetResourceReference(Border.BackgroundProperty, "SubtleFillColorSecondaryBrush");
                 e.Effects = e.Data.GetDataPresent(RemoteEntryDragFormat) ? DragDropEffects.Move : DragDropEffects.Copy;
                 e.Handled = true;
             }
@@ -73,7 +73,7 @@ public partial class FilesView
     private static void RestoreEntryBackground(Border target, bool selected)
     {
         if (selected)
-            target.SetResourceReference(Border.BackgroundProperty, "NavSelectedBgBrush");
+            target.SetResourceReference(Border.BackgroundProperty, "AccentSubtleBgBrush");
         else
             target.Background = Brushes.Transparent;
     }

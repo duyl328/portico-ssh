@@ -1,13 +1,8 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
-using System.Windows.Media;
-using System.Windows.Shapes;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
-using UiButton = Wpf.Ui.Controls.Button;
-using ControlAppearance = Wpf.Ui.Controls.ControlAppearance;
 
 namespace Portico.Windows.Views;
 
@@ -16,6 +11,9 @@ public partial class TunnelsView : UserControl
     private DaemonClient? _client;
     private HostItem? _host;
     private string _mode = "local";
+    private bool _showSystemPorts;
+    private List<PortForwardRuleStatusModel> _lastRules = new();
+    private List<ListeningPort> _lastPorts = new();
 
     public event Action<string>? ToastRequested;
 
@@ -31,6 +29,7 @@ public partial class TunnelsView : UserControl
     {
         _host = host;
         TxtHeader.Text = host is null ? "端口转发与动态代理" : $"端口转发与代理 · {host.Name}";
+        UpdateModeUi();
     }
 
     public void LoadFixture(List<PortForwardRuleStatusModel> rules, List<TunnelInfo> tunnels, List<ListeningPort> ports)
@@ -79,286 +78,63 @@ public partial class TunnelsView : UserControl
 
     private void RenderSavedRules(List<PortForwardRuleStatusModel> rules)
     {
+        _lastRules = rules;
         SavedRulesPanel.Children.Clear();
         var visible = _host is null
             ? rules
             : rules.Where(r => string.Equals(r.Rule.HostId, _host.Id, StringComparison.OrdinalIgnoreCase)).ToList();
-        TxtSavedRulesTitle.Text = $"已保存的持久转发规则（{visible.Count}）";
+        TxtSavedRulesTitle.Text = $"已保存的持久转发规则 ({visible.Count})";
 
-        if (visible.Count == 0)
-        {
-            var empty = MakeText("暂无持久转发规则。勾选「保存为持久规则」后，重启 Portico 或休眠唤醒均可自动恢复。", 12, "TextTertiaryBrush");
-            empty.TextWrapping = TextWrapping.Wrap;
-            empty.Margin = new Thickness(0, 4, 0, 4);
-            SavedRulesPanel.Children.Add(empty);
-            return;
-        }
-
-        for (int i = 0; i < visible.Count; i++)
-        {
-            if (i > 0) SavedRulesPanel.Children.Add(MakeDivider());
-            var item = visible[i];
-            var r = item.Rule;
-            var row = MakeHoverRow();
-
-            var dock = new DockPanel();
-            var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-            var btnCopy = MakeActionBtn("复制地址", ControlAppearance.Secondary, new Thickness(0, 0, 5, 0));
-            btnCopy.Click += (_, _) =>
-            {
-                string val = string.IsNullOrWhiteSpace(item.AccessUrl) ? r.RouteDescription : item.AccessUrl;
-                Clipboard.SetText(val);
-                ToastRequested?.Invoke($"已复制 {val}");
-            };
-            btns.Children.Add(btnCopy);
-
-            var btnAuto = MakeActionBtn(r.AutoStart ? "自启: 开" : "自启: 关", ControlAppearance.Secondary, new Thickness(0, 0, 5, 0));
-            btnAuto.ToolTip = "切换重启或休眠唤醒后是否自动恢复此转发规则";
-            btnAuto.Click += async (_, _) => await ToggleRuleAutoStartAsync(r.Id, !r.AutoStart);
-            btns.Children.Add(btnAuto);
-
-            var btnToggle = MakeActionBtn(item.Active ? "停止" : "启动",
-                item.Active ? ControlAppearance.Secondary : ControlAppearance.Primary, new Thickness(0, 0, 5, 0));
-            btnToggle.Click += async (_, _) => await ToggleRuleAsync(r.Id, item.Active);
-            btns.Children.Add(btnToggle);
-
-            var btnDel = MakeActionBtn("删除", ControlAppearance.Secondary);
-            btnDel.SetResourceReference(Control.ForegroundProperty, "BadgeDangerFgBrush");
-            btnDel.Click += async (_, _) => await DeleteRuleAsync(r.Id);
-            btns.Children.Add(btnDel);
-
-            DockPanel.SetDock(btns, Dock.Right);
-            dock.Children.Add(btns);
-
-            var info = new StackPanel { Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
-            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-            var nameTxt = MakeText(string.IsNullOrWhiteSpace(r.Label) ? r.KindLabel : r.Label, 12.5, "TextPrimaryBrush", FontWeights.SemiBold);
-            nameTxt.Margin = new Thickness(0, 0, 6, 0);
-            nameTxt.VerticalAlignment = VerticalAlignment.Center;
-            titleRow.Children.Add(nameTxt);
-
-            // Calm active status pill (neutral LatencyPillBg + 5px emerald dot)
-            if (item.Active)
-                titleRow.Children.Add(BuildPill("运行中", "LatencyPillBgBrush", "LatencyPillFgBrush", "StatusOnlineBrush"));
-            else
-                titleRow.Children.Add(BuildPill("已停止", "LatencyPillBgBrush", "TextTertiaryBrush"));
-
-            titleRow.Children.Add(BuildPill(r.KindFlag, "LatencyPillBgBrush", "GpuAccentBrush", mono: true));
-
-            if (r.AutoStart)
-                titleRow.Children.Add(BuildPill("自动恢复", "LatencyPillBgBrush", "TextSecondaryBrush"));
-
-            info.Children.Add(titleRow);
-
-            string sub = $"{r.RouteDescription}" + (item.Active && item.ActiveConnections > 0 ? $" · {item.ActiveConnections} 活跃连接" : "");
-            var subTxt = MakeText(sub, 11.5, "TextSecondaryBrush", tabular: true);
-            subTxt.Margin = new Thickness(0, 3, 0, 0);
-            subTxt.TextTrimming = TextTrimming.CharacterEllipsis;
-            info.Children.Add(subTxt);
-
-            if (!string.IsNullOrWhiteSpace(item.LastError))
-            {
-                var errTxt = MakeText(item.LastError, 11, "BadgeDangerFgBrush");
-                errTxt.Margin = new Thickness(0, 2, 0, 0);
-                errTxt.TextWrapping = TextWrapping.Wrap;
-                info.Children.Add(errTxt);
-            }
-
-            dock.Children.Add(info);
-            row.Child = dock;
-            SavedRulesPanel.Children.Add(row);
-        }
+        TunnelsRowBuilder.PopulatePersistentRules(
+            SavedRulesPanel,
+            visible,
+            new TunnelRuleCallbacks(
+                OnToggleActive: (id, active) => _ = ToggleRuleAsync(id, active),
+                OnToggleAutoStart: (id, next) => _ = ToggleRuleAutoStartAsync(id, next),
+                OnCopyAddress: val => { Clipboard.SetText(val); ToastRequested?.Invoke($"已复制 {val}"); },
+                OnDelete: id => _ = DeleteRuleAsync(id)));
     }
 
     private void RenderTunnels(List<TunnelInfo> tunnels)
     {
         TunnelsPanel.Children.Clear();
-        TxtTempTunnelsTitle.Text = $"临时回环隧道（{tunnels.Count}）";
-        if (tunnels.Count == 0)
-        {
-            var empty = MakeText("当前无临时隧道。", 12, "TextTertiaryBrush");
-            empty.Margin = new Thickness(0, 4, 0, 4);
-            TunnelsPanel.Children.Add(empty);
-            return;
-        }
+        TxtTempTunnelsTitle.Text = $"临时回环隧道 ({tunnels.Count})";
 
-        for (int i = 0; i < tunnels.Count; i++)
-        {
-            if (i > 0) TunnelsPanel.Children.Add(MakeDivider());
-            var t = tunnels[i];
-            var row = MakeHoverRow();
-            var dock = new DockPanel();
-            var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-            var btnOpen = MakeActionBtn("浏览器打开", ControlAppearance.Secondary, new Thickness(0, 0, 6, 0));
-            btnOpen.Click += (_, _) =>
-            {
-                try { Process.Start(new ProcessStartInfo($"http://127.0.0.1:{t.LocalPort}") { UseShellExecute = true }); }
-                catch { }
-            };
-            var btnClose = MakeActionBtn("关闭", ControlAppearance.Secondary);
-            btnClose.SetResourceReference(Control.ForegroundProperty, "BadgeDangerFgBrush");
-            btnClose.Click += async (_, _) => await CloseTunnelAsync(t.Id);
-            btns.Children.Add(btnOpen);
-            btns.Children.Add(btnClose);
-            DockPanel.SetDock(btns, Dock.Right);
-            dock.Children.Add(btns);
-
-            var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            sp.Children.Add(MakeText($"127.0.0.1:{t.LocalPort} → {t.HostName} ({t.RemoteHost}:{t.RemotePort})",
-                12.5, "TextPrimaryBrush", FontWeights.SemiBold, tabular: true));
-            var meta = MakeText(t.TtlSecs is not null ? $"TTL {t.TtlSecs}s · id {t.Id}" : $"id {t.Id}",
-                11, "TextTertiaryBrush", tabular: true);
-            meta.Margin = new Thickness(0, 2, 0, 0);
-            sp.Children.Add(meta);
-            dock.Children.Add(sp);
-            row.Child = dock;
-            TunnelsPanel.Children.Add(row);
-        }
+        TunnelsRowBuilder.PopulateEphemeralTunnels(
+            TunnelsPanel,
+            tunnels,
+            new EphemeralTunnelCallbacks(
+                OnOpenInBrowser: localPort =>
+                {
+                    try { Process.Start(new ProcessStartInfo($"http://127.0.0.1:{localPort}") { UseShellExecute = true }); }
+                    catch (Exception ex) { ToastRequested?.Invoke($"打开浏览器失败: {ex.Message}"); }
+                },
+                OnCopyAddress: addr => { Clipboard.SetText(addr); ToastRequested?.Invoke($"已复制 {addr}"); },
+                OnClose: id => _ = CloseTunnelAsync(id)));
     }
-
-    private static readonly HashSet<int> SystemPorts = [22, 53, 68, 111, 135, 139, 445, 631, 5353];
-    private bool _showSystemPorts;
-    private List<ListeningPort> _lastPorts = new();
 
     private void RenderPorts(List<ListeningPort> ports)
     {
         _lastPorts = ports;
         PortsPanel.Children.Clear();
-        if (ports.Count == 0)
-        {
-            var empty = MakeText(_host is null ? "请先选择主机以探测监听端口。" : "未探测到远端 TCP 监听端口。", 12, "TextTertiaryBrush");
-            empty.Margin = new Thickness(0, 4, 0, 4);
-            PortsPanel.Children.Add(empty);
-            return;
-        }
 
-        int hiddenCount = ports.Count(p => SystemPorts.Contains(p.Port) || string.Equals(p.Process, "sshd", StringComparison.OrdinalIgnoreCase));
-        var visible = _showSystemPorts
-            ? ports
-            : ports.Where(p => !SystemPorts.Contains(p.Port) && !string.Equals(p.Process, "sshd", StringComparison.OrdinalIgnoreCase)).ToList();
-
-        if (hiddenCount > 0)
-        {
-            var chk = new CheckBox
-            {
-                Content = _showSystemPorts ? $"已显示系统端口（含 {hiddenCount} 个系统/SSH 端口）" : $"显示被隐藏的 {hiddenCount} 个系统端口（22/53/5353 等）",
-                IsChecked = _showSystemPorts,
-                FontSize = 11.5,
-                Margin = new Thickness(0, 2, 0, 8)
-            };
-            chk.SetResourceReference(CheckBox.ForegroundProperty, "TextSecondaryBrush");
-            chk.Checked += (_, _) => { _showSystemPorts = true; RenderPorts(_lastPorts); };
-            chk.Unchecked += (_, _) => { _showSystemPorts = false; RenderPorts(_lastPorts); };
-            PortsPanel.Children.Add(chk);
-        }
-
-        var ordered = visible.OrderBy(x => x.Port).ToList();
-        for (int i = 0; i < ordered.Count; i++)
-        {
-            if (i > 0) PortsPanel.Children.Add(MakeDivider());
-            var p = ordered[i];
-            bool localBusy = !HostMergeHelper.IsLocalPortAvailable(p.Port);
-            int suggestedPort = localBusy ? HostMergeHelper.SuggestAvailableLocalPort(p.Port) : p.Port;
-            var row = MakeHoverRow();
-            var dock = new DockPanel();
-
-            var btnFwd = MakeActionBtn(localBusy ? $"换 :{suggestedPort} 映射" : "映射 (-L)", ControlAppearance.Secondary);
-            btnFwd.ToolTip = localBusy ? $"本机 :{p.Port} 已被占用，将自动改用空闲端口 :{suggestedPort}" : $"映射到本机 :{p.Port}";
-            int remotePort = p.Port;
-            string? svcName = p.Container ?? p.Process;
-            btnFwd.Click += async (_, _) => await OpenQuickLocalTunnelAsync(suggestedPort, remotePort, svcName);
-            DockPanel.SetDock(btnFwd, Dock.Right);
-            dock.Children.Add(btnFwd);
-
-            var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            string label = $":{p.Port} ({p.Proto})";
-            if (!string.IsNullOrWhiteSpace(p.Container)) label += $" · docker:{p.Container}";
-            else if (!string.IsNullOrWhiteSpace(p.Process)) label += $" · {p.Process}";
-
-            var portTxt = MakeText(label, 12.5, "TextPrimaryBrush", FontWeights.SemiBold, tabular: true);
-            portTxt.VerticalAlignment = VerticalAlignment.Center;
-            titleRow.Children.Add(portTxt);
-
-            if (localBusy)
-                titleRow.Children.Add(BuildPill("本机占用", "BadgeWarnBgBrush", "BadgeWarnFgBrush", margin: new Thickness(6, 0, 0, 0)));
-
-            sp.Children.Add(titleRow);
-
-            var bindTxt = MakeText($"监听 {p.BindAddress}" + (p.Pid is not null ? $" · pid {p.Pid}" : ""),
-                11, "TextTertiaryBrush", tabular: true);
-            bindTxt.Margin = new Thickness(0, 2, 0, 0);
-            sp.Children.Add(bindTxt);
-            dock.Children.Add(sp);
-            row.Child = dock;
-            PortsPanel.Children.Add(row);
-        }
-    }
-
-    private Border MakeHoverRow()
-    {
-        var row = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(6, 8, 6, 8), Background = Brushes.Transparent };
-        row.MouseEnter += (_, _) => row.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
-        row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
-        return row;
-    }
-
-    private Border BuildPill(string text, string bgKey, string fgKey, string? dotKey = null, bool mono = false, Thickness? margin = null)
-    {
-        var pill = new Border
-        {
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(6, 1.5, 6, 1.5),
-            Margin = margin ?? new Thickness(0, 0, 5, 0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        pill.SetResourceReference(Border.BackgroundProperty, bgKey);
-
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (dotKey is not null)
-        {
-            var dot = new Ellipse { Width = 5, Height = 5, Margin = new Thickness(0, 0, 4.5, 0), VerticalAlignment = VerticalAlignment.Center };
-            dot.SetResourceReference(Shape.FillProperty, dotKey);
-            row.Children.Add(dot);
-        }
-        var tb = MakeText(text, 10.5, fgKey, FontWeights.Medium, mono: mono, tabular: true);
-        tb.VerticalAlignment = VerticalAlignment.Center;
-        row.Children.Add(tb);
-        pill.Child = row;
-        return pill;
-    }
-
-    private TextBlock MakeText(string text, double size, string fgKey, FontWeight? weight = null, bool mono = false, bool tabular = false)
-    {
-        var tb = new TextBlock
-        {
-            Text = text,
-            FontSize = size,
-            FontWeight = weight ?? FontWeights.Normal
-        };
-        if (mono) tb.FontFamily = (FontFamily)FindResource("MonoFont");
-        if (tabular) Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
-        tb.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
-        return tb;
-    }
-
-    private static UiButton MakeActionBtn(string label, ControlAppearance appearance, Thickness? margin = null) => new()
-    {
-        Content = label,
-        Appearance = appearance,
-        Padding = new Thickness(9, 3, 9, 3),
-        FontSize = 11,
-        Margin = margin ?? new Thickness(0)
-    };
-
-    private static Border MakeDivider()
-    {
-        var sep = new Border { Height = 1 };
-        sep.SetResourceReference(Border.BackgroundProperty, "CardDividerBrush");
-        return sep;
+        TunnelsRowBuilder.PopulateRemotePorts(
+            PortsPanel,
+            ports,
+            hasHost: _host is not null,
+            showSystemPorts: _showSystemPorts,
+            new RemotePortCallbacks(
+                OnToggleShowSystemPorts: show => { _showSystemPorts = show; RenderPorts(_lastPorts); },
+                OnQuickMapLocal: (localPort, remotePort, svcName) => _ = OpenQuickLocalTunnelAsync(localPort, remotePort, svcName),
+                OnPrefillForm: (localPort, remotePort, svcName) =>
+                {
+                    ModeLocalRadio.IsChecked = true;
+                    LocalPortBox.Text = localPort.ToString();
+                    RemoteHostBox.Text = "127.0.0.1";
+                    RemotePortBox.Text = remotePort.ToString();
+                    if (!string.IsNullOrWhiteSpace(svcName)) LabelBox.Text = $"{svcName} :{remotePort}";
+                    LocalPortBox.Focus();
+                }));
     }
 
     private async Task OpenQuickLocalTunnelAsync(int localPort, int remotePort, string? serviceName)
@@ -437,7 +213,11 @@ public partial class TunnelsView : UserControl
             ToastRequested?.Invoke(currentlyActive ? "已停止转发规则" : "已启动转发规则");
             await RefreshAsync();
         }
-        catch (Exception ex) { ToastRequested?.Invoke($"规则操作失败: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            ToastRequested?.Invoke($"规则操作失败: {ex.Message}");
+            RenderSavedRules(_lastRules);
+        }
     }
 
     private async Task DeleteRuleAsync(string id)
@@ -466,24 +246,33 @@ public partial class TunnelsView : UserControl
 
     private void UpdateModeUi()
     {
-        if (!IsInitialized || ModeLocalRadio is null || RemoteFieldsPanel is null || SocksPreviewBar is null) return;
+        if (!IsInitialized || ModeLocalRadio is null || RemoteHostField is null || SocksPreviewBar is null) return;
         _mode = ModeSocks5Radio.IsChecked == true ? "dynamic_socks5"
             : ModeRemoteRadio.IsChecked == true ? "remote" : "local";
 
-        RemoteFieldsPanel.Visibility = _mode == "dynamic_socks5" ? Visibility.Collapsed : Visibility.Visible;
-        SocksPreviewBar.Visibility = _mode == "dynamic_socks5" ? Visibility.Visible : Visibility.Collapsed;
+        bool isSocks = _mode == "dynamic_socks5";
+        RemoteHostField.Visibility = isSocks ? Visibility.Collapsed : Visibility.Visible;
+        RemotePortField.Visibility = isSocks ? Visibility.Collapsed : Visibility.Visible;
+        RemoteHostGapCol.Width = isSocks ? new GridLength(0) : new GridLength(10);
+        RemoteHostCol.Width = isSocks ? new GridLength(0) : new GridLength(1.1, GridUnitType.Star);
+        RemotePortGapCol.Width = isSocks ? new GridLength(0) : new GridLength(10);
+        RemotePortCol.Width = isSocks ? new GridLength(0) : new GridLength(116);
+
+        SocksPreviewBar.Visibility = isSocks ? Visibility.Visible : Visibility.Collapsed;
         TxtLocalPortLabel.Text = _mode == "remote" ? "本机目标端口" : "本地监听端口";
         TxtRemotePortLabel.Text = _mode == "remote" ? "远端暴露端口" : "远端目标端口";
+
+        string targetLabel = _host is null ? "远端" : _host.Name;
         TxtModeHint.Text = _mode switch
         {
-            "dynamic_socks5" => "开启本地 SOCKS5 代理（支持远端 DNS 解析 socks5h）",
-            "remote" => "将本机服务暴露到远端主机端口（SSH -R）",
-            _ => "将远端服务安全映射到本机端口访问（SSH -L）"
+            "dynamic_socks5" => $"通过 {targetLabel} 开启本地 SOCKS5 代理（支持远端 DNS 解析 socks5h）",
+            "remote" => $"将本机服务暴露到 {targetLabel} 的指定端口（SSH -R）",
+            _ => $"将 {targetLabel} 的远端服务安全映射到本地端口访问（SSH -L）"
         };
 
-        if (_mode == "dynamic_socks5" && LocalPortBox.Text == "8080")
+        if (isSocks && LocalPortBox.Text == "8080")
             LocalPortBox.Text = "1080";
-        else if (_mode != "dynamic_socks5" && LocalPortBox.Text == "1080")
+        else if (!isSocks && LocalPortBox.Text == "1080")
             LocalPortBox.Text = "8080";
 
         UpdateOptionsUi();

@@ -388,6 +388,9 @@ public static class UiAutomationTests
 
             // 10. Verify Fluent 2 HostDetailView dual-pane workbench, CardExpander, CardControl services, InfoBars & security policy
             HostDetailViewTests.RunOnSta(assert);
+
+            // 11. Verify Fluent 2 FilesView (BreadcrumbBar, inspector, cross-host transfer bar) & TunnelsView (3 panels, CardControl + ToggleSwitch)
+            FilesAndTunnelsViewTests.RunOnSta(assert);
         }
         finally
         {
