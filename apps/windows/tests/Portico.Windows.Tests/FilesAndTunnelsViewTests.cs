@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
+using System.Windows.Threading;
 using Portico.Windows.Models;
 using Portico.Windows.Views;
 using Wpf.Ui.Controls;
@@ -51,69 +52,98 @@ internal static class FilesAndTunnelsViewTests
 
         filesView.LoadFixture(host1, "/srv/portico-prod", entries, jobs);
 
-        // 1. Native ui:BreadcrumbBar populated with segments & edit-mode toggle works cleanly
-        var breadcrumbBar = filesView.FindName("PathBreadcrumbBar") as BreadcrumbBar;
-        assert(breadcrumbBar is not null, "FilesView must use native ui:BreadcrumbBar for path navigation");
-        var segments = breadcrumbBar!.ItemsSource?.Cast<object>().ToList() ?? [];
-        assert(segments.Count == 3, $"Expected 3 breadcrumb segments ('/', 'srv', 'portico-prod'), got {segments.Count}");
+        var win = new Window
+        {
+            Width = 1080,
+            Height = 700,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -32000,
+            Top = -32000,
+            ShowInTaskbar = false,
+            ShowActivated = false,
+            Content = filesView
+        };
 
-        var breadcrumbBorder = (UIElement)filesView.FindName("BreadcrumbBorder")!;
-        var pathEditorPanel = (UIElement)filesView.FindName("PathEditorPanel")!;
-        var pathBox = (TextBox)filesView.FindName("PathBox")!;
-        assert(breadcrumbBorder.Visibility == Visibility.Visible && pathEditorPanel.Visibility == Visibility.Collapsed,
-            "FilesView must default to BreadcrumbBar display mode");
+        win.Show();
+        FlushDispatcher(win);
 
-        filesView.BeginPathEdit();
-        assert(breadcrumbBorder.Visibility == Visibility.Collapsed
-               && pathEditorPanel.Visibility == Visibility.Visible
-               && pathBox.Text == "/srv/portico-prod",
-            "BeginPathEdit must reveal PathEditorPanel pre-filled with current path");
-        filesView.EndPathEdit();
-        assert(breadcrumbBorder.Visibility == Visibility.Visible && pathEditorPanel.Visibility == Visibility.Collapsed,
-            "EndPathEdit must restore BreadcrumbBar display mode");
+        try
+        {
+            // 1. Native ui:BreadcrumbBar populated with segments after real off-screen Window load & edit-mode toggle works cleanly
+            var breadcrumbBar = filesView.FindName("PathBreadcrumbBar") as BreadcrumbBar;
+            assert(breadcrumbBar is not null, "FilesView must use native ui:BreadcrumbBar for path navigation");
+            var segments = breadcrumbBar!.ItemsSource?.Cast<BreadcrumbSegment>().ToList() ?? [];
+            assert(segments.Count == 3, $"Expected 3 breadcrumb segments ('/', 'srv', 'portico-prod'), got {segments.Count}");
+            assert(segments[^1].IsLast && segments[^1].Label == "portico-prod",
+                "Last breadcrumb segment must be marked IsLast == true");
 
-        // 2. Directory filter + recursive search toggle + hidden dotfile filter
-        var listPanel = (Panel)filesView.FindName("ListEntriesPanel")!;
-        var initialRows = listPanel.Children.OfType<Border>().Where(b => AutomationProperties.GetAutomationId(b).StartsWith("FileRow_")).ToList();
-        assert(initialRows.Count == 3, $"Hidden '.env' should be excluded by default; expected 3 rows, got {initialRows.Count}");
+            var breadcrumbBorder = (UIElement)filesView.FindName("BreadcrumbBorder")!;
+            var pathEditorPanel = (UIElement)filesView.FindName("PathEditorPanel")!;
+            var pathBox = (TextBox)filesView.FindName("PathBox")!;
+            assert(breadcrumbBorder.Visibility == Visibility.Visible && pathEditorPanel.Visibility == Visibility.Collapsed,
+                "FilesView must default to BreadcrumbBar display mode");
 
-        var searchBox = (Wpf.Ui.Controls.TextBox)filesView.FindName("SearchBox")!;
-        searchBox.Text = "compose";
-        var filteredRows = listPanel.Children.OfType<Border>().Where(b => AutomationProperties.GetAutomationId(b).StartsWith("FileRow_")).ToList();
-        assert(filteredRows.Count == 1, $"Filtering 'compose' must narrow to 1 row, got {filteredRows.Count}");
-        searchBox.Text = "";
+            filesView.BeginPathEdit();
+            FlushDispatcher(win);
+            assert(breadcrumbBorder.Visibility == Visibility.Collapsed
+                   && pathEditorPanel.Visibility == Visibility.Visible
+                   && pathBox.Text == "/srv/portico-prod",
+                "BeginPathEdit must reveal PathEditorPanel pre-filled with current path");
+            filesView.EndPathEdit();
+            FlushDispatcher(win);
+            assert(breadcrumbBorder.Visibility == Visibility.Visible && pathEditorPanel.Visibility == Visibility.Collapsed,
+                "EndPathEdit must restore BreadcrumbBar display mode");
+            var restoredSegments = breadcrumbBar.ItemsSource?.Cast<BreadcrumbSegment>().ToList() ?? [];
+            assert(restoredSegments.Count == 3 && restoredSegments[^1].IsLast,
+                $"EndPathEdit must restore 3 breadcrumb segments, got {restoredSegments.Count}");
 
-        var btnRecursive = (Wpf.Ui.Controls.Button)filesView.FindName("BtnRecursiveToggle")!;
-        btnRecursive.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, btnRecursive));
-        assert(btnRecursive.Content?.ToString() == "递归: 开", "Clicking recursive toggle must switch label to '递归: 开'");
-        btnRecursive.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, btnRecursive));
-        assert(btnRecursive.Content?.ToString() == "递归: 关", "Clicking recursive toggle again must restore '递归: 关'");
+            // 2. Directory filter + recursive search toggle + hidden dotfile filter
+            var listPanel = (Panel)filesView.FindName("ListEntriesPanel")!;
+            var initialRows = listPanel.Children.OfType<Border>().Where(b => AutomationProperties.GetAutomationId(b).StartsWith("FileRow_")).ToList();
+            assert(initialRows.Count == 3, $"Hidden '.env' should be excluded by default; expected 3 rows, got {initialRows.Count}");
 
-        // 3. Right Single-File Property Inspector has Open/Edit, Download, Copy Path, Cross-Host Transfer
-        var inspectorPane = (UIElement)filesView.FindName("InspectorPane")!;
-        var inspectorContent = (Panel)filesView.FindName("InspectorContent")!;
-        assert(inspectorPane.Visibility == Visibility.Visible, "FilesView LoadFixture must open right property inspector");
-        assert(FindByAutomationId<Wpf.Ui.Controls.Button>(inspectorContent, "BtnInspectorOpenEdit") is not null
-               && FindByAutomationId<Wpf.Ui.Controls.Button>(inspectorContent, "BtnInspectorDownload") is not null
-               && FindByAutomationId<Wpf.Ui.Controls.Button>(inspectorContent, "BtnInspectorCopyPath") is not null
-               && FindByAutomationId<Wpf.Ui.Controls.Button>(inspectorContent, "BtnInspectorCrossTransfer") is { IsEnabled: true },
-            "Right inspector must expose Open/Edit, Download, Copy Path, and enabled Cross-Host Direct Transfer");
+            var searchBox = (Wpf.Ui.Controls.TextBox)filesView.FindName("SearchBox")!;
+            searchBox.Text = "compose";
+            var filteredRows = listPanel.Children.OfType<Border>().Where(b => AutomationProperties.GetAutomationId(b).StartsWith("FileRow_")).ToList();
+            assert(filteredRows.Count == 1, $"Filtering 'compose' must narrow to 1 row, got {filteredRows.Count}");
+            searchBox.Text = "";
 
-        // 4. Bottom Cross-Host Resumable Transfer Drawer renders running (Pause/Cancel) + paused (Resume/Cancel) + slim bars
-        var transferDrawer = (UIElement)filesView.FindName("TransferDrawer")!;
-        var transfersPanel = (Panel)filesView.FindName("TransfersPanel")!;
-        assert(transferDrawer.Visibility == Visibility.Visible, "TransferDrawer must be visible with active transfer jobs");
-        assert(FindByAutomationId<Wpf.Ui.Controls.Button>(transfersPanel, "BtnTransferPause_tr-1") is not null
-               && FindByAutomationId<Wpf.Ui.Controls.Button>(transfersPanel, "BtnTransferResume_tr-2") is not null
-               && FindByAutomationId<Wpf.Ui.Controls.Button>(transfersPanel, "BtnTransferCancel_tr-1") is not null
-               && filesView.FindName("BtnClearTransfers") is Wpf.Ui.Controls.Button,
-            "TransferDrawer must expose Pause, Resume, Cancel, and Clear Finished controls");
-        var transferBars = CollectDescendants<ProgressBar>(transfersPanel);
-        assert(transferBars.Count == 2 && transferBars.All(b => b.Height is >= 3.0 and <= 4.0),
-            "TransferDrawer progress bars must use 3-4px slim Fluent ModernProgressBar");
+            var btnRecursive = (Wpf.Ui.Controls.Button)filesView.FindName("BtnRecursiveToggle")!;
+            btnRecursive.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, btnRecursive));
+            assert(btnRecursive.Content?.ToString() == "递归: 开", "Clicking recursive toggle must switch label to '递归: 开'");
+            btnRecursive.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, btnRecursive));
+            assert(btnRecursive.Content?.ToString() == "递归: 关", "Clicking recursive toggle again must restore '递归: 关'");
 
-        // 5. Strict 5-level Type Ramp in FilesView
-        VerifyTypeRamp(filesView, "FilesView (list + inspector + transfers)", assert);
+            // 3. Right Single-File Property Inspector has Open/Edit, Download, Copy Path, Cross-Host Transfer
+            var inspectorPane = (UIElement)filesView.FindName("InspectorPane")!;
+            var inspectorContent = (Panel)filesView.FindName("InspectorContent")!;
+            assert(inspectorPane.Visibility == Visibility.Visible, "FilesView LoadFixture must open right property inspector");
+            assert(FindByAutomationId<Wpf.Ui.Controls.Button>(inspectorContent, "BtnInspectorOpenEdit") is not null
+                   && FindByAutomationId<Wpf.Ui.Controls.Button>(inspectorContent, "BtnInspectorDownload") is not null
+                   && FindByAutomationId<Wpf.Ui.Controls.Button>(inspectorContent, "BtnInspectorCopyPath") is not null
+                   && FindByAutomationId<Wpf.Ui.Controls.Button>(inspectorContent, "BtnInspectorCrossTransfer") is { IsEnabled: true },
+                "Right inspector must expose Open/Edit, Download, Copy Path, and enabled Cross-Host Direct Transfer");
+
+            // 4. Bottom Cross-Host Resumable Transfer Drawer renders running (Pause/Cancel) + paused (Resume/Cancel) + slim bars
+            var transferDrawer = (UIElement)filesView.FindName("TransferDrawer")!;
+            var transfersPanel = (Panel)filesView.FindName("TransfersPanel")!;
+            assert(transferDrawer.Visibility == Visibility.Visible, "TransferDrawer must be visible with active transfer jobs");
+            assert(FindByAutomationId<Wpf.Ui.Controls.Button>(transfersPanel, "BtnTransferPause_tr-1") is not null
+                   && FindByAutomationId<Wpf.Ui.Controls.Button>(transfersPanel, "BtnTransferResume_tr-2") is not null
+                   && FindByAutomationId<Wpf.Ui.Controls.Button>(transfersPanel, "BtnTransferCancel_tr-1") is not null
+                   && filesView.FindName("BtnClearTransfers") is Wpf.Ui.Controls.Button,
+                "TransferDrawer must expose Pause, Resume, Cancel, and Clear Finished controls");
+            var transferBars = CollectDescendants<ProgressBar>(transfersPanel);
+            assert(transferBars.Count == 2 && transferBars.All(b => b.Height is >= 3.0 and <= 4.0),
+                "TransferDrawer progress bars must use 3-4px slim Fluent ModernProgressBar");
+
+            // 5. Strict 5-level Type Ramp in FilesView
+            VerifyTypeRamp(filesView, "FilesView (list + inspector + transfers)", assert);
+        }
+        finally
+        {
+            win.Close();
+        }
     }
 
     private static void VerifyTunnelsView(Action<bool, string> assert)
@@ -248,23 +278,38 @@ internal static class FilesAndTunnelsViewTests
     private static List<T> CollectDescendants<T>(DependencyObject root) where T : DependencyObject
     {
         var result = new List<T>();
+        var visited = new HashSet<DependencyObject>();
         var queue = new Queue<DependencyObject>();
-        queue.Enqueue(root);
+        if (visited.Add(root))
+            queue.Enqueue(root);
+
         while (queue.Count > 0)
         {
             var cur = queue.Dequeue();
             if (cur is T match)
                 result.Add(match);
 
+            if (cur is CardControl cc && cc.Header is DependencyObject cardHeader && visited.Add(cardHeader))
+                queue.Enqueue(cardHeader);
+            if (cur is CardExpander ce && ce.Header is DependencyObject expHeader && visited.Add(expHeader))
+                queue.Enqueue(expHeader);
+
             if (cur is FrameworkElement fe)
             {
                 foreach (object child in LogicalTreeHelper.GetChildren(fe))
                 {
-                    if (child is DependencyObject dep)
+                    if (child is DependencyObject dep && visited.Add(dep))
                         queue.Enqueue(dep);
                 }
             }
         }
         return result;
+    }
+
+    private static void FlushDispatcher(Window win)
+    {
+        win.UpdateLayout();
+        win.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+        win.UpdateLayout();
     }
 }

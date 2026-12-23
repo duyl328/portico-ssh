@@ -394,6 +394,9 @@ public static class UiAutomationTests
 
             // 12. Verify Fluent 2 TerminalView cockpit, CONPTY status bar + 4-tier AI switcher, GPU mini-telemetry drawer & Follow Theme live sync
             TerminalViewTests.RunOnSta(app, assert);
+
+            // 13. Verify FilesView BreadcrumbBar Collapsed/Loaded/Visible/PathEdit/HostSwitch lifecycle regression
+            FilesBreadcrumbLifecycleTests.RunOnSta(assert);
         }
         finally
         {

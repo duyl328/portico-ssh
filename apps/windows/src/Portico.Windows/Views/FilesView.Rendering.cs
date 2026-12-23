@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using SymbolIcon = Wpf.Ui.Controls.SymbolIcon;
@@ -15,7 +16,67 @@ public partial class FilesView
     private void RenderBreadcrumbs()
     {
         PathBox.Text = _currentPath;
-        PathBreadcrumbBar.ItemsSource = BuildBreadcrumbSegments(_currentPath);
+        _breadcrumbSegments = BuildBreadcrumbSegments(_currentPath);
+        SyncBreadcrumbItems();
+    }
+
+    private void OnBreadcrumbBarLoaded(object sender, RoutedEventArgs e)
+    {
+        QueueBreadcrumbSync(markReady: true);
+    }
+
+    private void OnBreadcrumbBarUnloaded(object sender, RoutedEventArgs e)
+    {
+        _breadcrumbReady = false;
+    }
+
+    private void OnBreadcrumbBarIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (!PathBreadcrumbBar.IsVisible)
+        {
+            if (IsSelfOrAncestorHidden(PathBreadcrumbBar) && PathBreadcrumbBar.ItemsSource is not null)
+                PathBreadcrumbBar.ItemsSource = null;
+            return;
+        }
+
+        if (PathBreadcrumbBar.IsLoaded)
+            QueueBreadcrumbSync(markReady: true);
+    }
+
+    private void QueueBreadcrumbSync(bool markReady)
+    {
+        if (_breadcrumbSyncQueued) return;
+        _breadcrumbSyncQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            _breadcrumbSyncQueued = false;
+            if (markReady && PathBreadcrumbBar.IsLoaded)
+                _breadcrumbReady = true;
+            SyncBreadcrumbItems();
+        }));
+    }
+
+    private void SyncBreadcrumbItems()
+    {
+        if (!_breadcrumbReady || !PathBreadcrumbBar.IsLoaded || !PathBreadcrumbBar.IsVisible || _breadcrumbSegments.Count == 0)
+        {
+            if (PathBreadcrumbBar.ItemsSource is not null && (!PathBreadcrumbBar.IsLoaded || IsSelfOrAncestorHidden(PathBreadcrumbBar) || _breadcrumbSegments.Count == 0))
+                PathBreadcrumbBar.ItemsSource = null;
+            return;
+        }
+
+        if (!ReferenceEquals(PathBreadcrumbBar.ItemsSource, _breadcrumbSegments))
+            PathBreadcrumbBar.ItemsSource = _breadcrumbSegments;
+    }
+
+    private static bool IsSelfOrAncestorHidden(DependencyObject element)
+    {
+        for (DependencyObject? cur = element; cur is not null; cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur))
+        {
+            if (cur is UIElement ue && ue.Visibility != Visibility.Visible)
+                return true;
+        }
+        return false;
     }
 
     internal static List<BreadcrumbSegment> BuildBreadcrumbSegments(string currentPath)
