@@ -218,19 +218,30 @@ struct AiCommandsRegistryView: View {
                                 }
 
                                 ForEach(recentEvents) { ev in
+                                    let purpose = AiCommandPurposeFormatter.resolve(
+                                        command: ev.command,
+                                        explicit: ev.cleanTask
+                                    )
                                     HStack(spacing: 12) {
-                                        VStack(alignment: .leading, spacing: 3) {
+                                        VStack(alignment: .leading, spacing: 4) {
                                             HStack(spacing: 6) {
+                                                AiAgentBadgePill(
+                                                    agentKind: ev.resolvedAgentKind,
+                                                    displayName: ev.agentDisplayName,
+                                                    sessionLabel: ev.resolvedSessionTag,
+                                                    compact: true
+                                                )
                                                 if let h = ev.host {
                                                     Text(h)
                                                         .font(.system(size: 11.5, weight: .semibold))
                                                         .foregroundStyle(PorticoTheme.textPrimary)
                                                 }
                                                 riskBadge(ev.risk)
-                                                Text(ev.source)
-                                                    .font(.system(size: 10.5))
-                                                    .foregroundStyle(PorticoTheme.textTertiary)
                                             }
+                                            Text(purpose)
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundStyle(PorticoTheme.textPrimary.opacity(0.9))
+                                                .lineLimit(1)
                                             Text(ev.command)
                                                 .font(PorticoTheme.monoSmall)
                                                 .foregroundStyle(PorticoTheme.textSecondary)
@@ -251,7 +262,7 @@ struct AiCommandsRegistryView: View {
                                                 Task {
                                                     _ = await store.saveAtomicCommand(
                                                         name: autoName,
-                                                        description: "收藏自 \(ev.source) @ \(ev.host ?? "主机")",
+                                                        description: purpose,
                                                         riskLevel: ev.risk,
                                                         template: ev.command,
                                                         params: [],
@@ -304,11 +315,15 @@ struct AiCommandsRegistryView: View {
                         }
                     }
                 }
-                if !cmd.description.isEmpty {
-                    Text(cmd.description)
-                        .font(.system(size: 12))
-                        .foregroundStyle(PorticoTheme.textSecondary)
-                }
+                Text(
+                    AiCommandPurposeFormatter.resolve(
+                        command: cmd.command_template,
+                        explicit: cmd.description
+                    )
+                )
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(PorticoTheme.textPrimary.opacity(0.88))
+                .lineLimit(2)
                 Text(cmd.command_template)
                     .font(PorticoTheme.monoSmall)
                     .foregroundStyle(PorticoTheme.textTertiary)

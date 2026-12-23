@@ -83,9 +83,11 @@ class CommandsPolicySection(Gtk.Box):
             for c in self._commands:
                 cid = c.get("id", "")
                 cname = c.get("name", "cmd")
-                desc = c.get("description") or c.get("command_template") or ""
+                raw_desc = (c.get("description") or "").strip()
+                tmpl = (c.get("command_template") or "").strip()
+                subtitle = f"{raw_desc} · {tmpl}" if (raw_desc and tmpl and raw_desc != tmpl) else (raw_desc or tmpl)
                 risk = str(c.get("risk_level", "read_only")).upper()
-                row = Adw.ActionRow(title=f"{cname} [{risk}]", subtitle=desc)
+                row = Adw.ActionRow(title=f"{cname} [{risk}]", subtitle=subtitle)
 
                 btn_run = Gtk.Button(label="Run")
                 btn_run.set_valign(Gtk.Align.CENTER)

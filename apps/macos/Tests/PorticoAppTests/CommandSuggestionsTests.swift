@@ -58,6 +58,14 @@ final class CommandSuggestionsTests: XCTestCase {
         XCTAssertEqual(decoded.inferred_params[0].default_value, "release")
         XCTAssertEqual(decoded.friction_score, 13)
         XCTAssertEqual(decoded.prevented_retries, 2)
+        XCTAssertEqual(
+            AiCommandPurposeFormatter.resolve(command: "docker ps -a", explicit: "自动沉淀（AI 已成功执行 3 次）"),
+            "查看 Docker 容器运行状态"
+        )
+        XCTAssertEqual(
+            AiCommandPurposeFormatter.resolve(command: "docker ps -a", explicit: "排查线上掉线容器"),
+            "排查线上掉线容器"
+        )
     }
 
     func testPollingScheduleTriggersCommandRefreshOnExecAndExecPoll() {
