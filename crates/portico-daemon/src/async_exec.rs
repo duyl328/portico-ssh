@@ -28,6 +28,14 @@ use crate::state::DaemonState;
 const MAX_STORED_JOBS: usize = 32;
 const MAX_LINES_PER_JOB: usize = 4000;
 
+#[derive(Debug, Clone)]
+pub(crate) struct AsyncDistillMeta {
+    pub session_id: Option<String>,
+    pub host_name: String,
+    pub workspace: Option<String>,
+    pub raw_command: String,
+}
+
 struct AsyncJobEntry {
     job_id: String,
     host: String,
@@ -42,6 +50,8 @@ struct AsyncJobEntry {
     raw_stdout: Vec<u8>,
     raw_stderr: Vec<u8>,
     error_reason: Option<String>,
+    distill_meta: Option<AsyncDistillMeta>,
+    distill_recorded: bool,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -284,6 +294,12 @@ async fn handle_start(
         ))
     };
     let timeout = Duration::from_secs(req.timeout_secs.unwrap_or(3600).clamp(5, 14_400));
+    let distill_meta = Some(AsyncDistillMeta {
+        session_id: req.session_id.clone(),
+        host_name: host.name.clone(),
+        workspace: req.workspace.clone().or(req.cwd.clone()),
+        raw_command: req.command.clone(),
+    });
     let (job_id, _done) = spawn_streaming_job_inner(
         state,
         &host,
@@ -292,6 +308,7 @@ async fn handle_start(
         effective_risk,
         timeout,
         sudo_responder,
+        distill_meta,
     )
     .await?;
 
@@ -350,9 +367,48 @@ pub(crate) async fn spawn_streaming_job_with_stdin(
     risk: RiskLevel,
     timeout: Duration,
 ) -> Result<(String, Arc<Notify>), CoreError> {
-    spawn_streaming_job_inner(state, host, exec_cmd, stdin_payload, risk, timeout, None).await
+    spawn_streaming_job_inner(state, host, exec_cmd, stdin_payload, risk, timeout, None, None).await
 }
 
+/// Arms an auto-promoted async `ai.exec` job so its completion feeds FrictionRadar &
+/// CommandDistiller exactly once (including if it finished right before arming).
+pub(crate) async fn arm_job_for_distill(
+    state: &Arc<DaemonState>,
+    job_id: &str,
+    meta: AsyncDistillMeta,
+) {
+    let already_finished = {
+        let mut map = state.async_jobs.jobs.lock().await;
+        let Some(entry) = map.get_mut(job_id) else {
+            return;
+        };
+        if !entry.running && !entry.distill_recorded {
+            entry.distill_recorded = true;
+            let succeeded =
+                !entry.timed_out && entry.error_reason.is_none() && entry.exit_code == Some(0);
+            let err_text = build_async_error_text(entry);
+            Some((meta, succeeded, entry.exit_code.map(i64::from), err_text))
+        } else {
+            entry.distill_meta = Some(meta);
+            None
+        }
+    };
+    if let Some((m, succeeded, code, err_text)) = already_finished {
+        crate::activity_hook::record_exec_outcome_for_dictionary(
+            state,
+            m.session_id.as_deref(),
+            Some(&m.host_name),
+            m.workspace.as_deref(),
+            &m.raw_command,
+            succeeded,
+            code,
+            &err_text,
+        )
+        .await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn spawn_streaming_job_inner(
     state: &Arc<DaemonState>,
     host: &Host,
@@ -361,6 +417,7 @@ async fn spawn_streaming_job_inner(
     risk: RiskLevel,
     timeout: Duration,
     mut sudo_responder: Option<SudoStdinResponder>,
+    distill_meta: Option<AsyncDistillMeta>,
 ) -> Result<(String, Arc<Notify>), CoreError> {
     let auth = {
         let vault = state.vault.read().await;
@@ -417,6 +474,8 @@ async fn spawn_streaming_job_inner(
                 raw_stdout: Vec::new(),
                 raw_stderr: Vec::new(),
                 error_reason: None,
+                distill_meta,
+                distill_recorded: false,
                 handle: None,
             },
         );
@@ -522,7 +581,7 @@ async fn spawn_streaming_job_inner(
             let _ = channel.close().await;
         }
 
-        {
+        let finish_distill = {
             let mut map = state_bg.async_jobs.jobs.lock().await;
             if let Some(entry) = map.get_mut(&job_id_bg) {
                 if !entry.pending_line.trim().is_empty() {
@@ -542,7 +601,35 @@ async fn spawn_streaming_job_inner(
                 } else if timed_out {
                     entry.error_reason = Some(format!("timed out after {}s", timeout.as_secs()));
                 }
+                if !entry.distill_recorded {
+                    if let Some(meta) = entry.distill_meta.take() {
+                        entry.distill_recorded = true;
+                        let succeeded =
+                            !timed_out && !sudo_repeat_blocked && exit_code == Some(0);
+                        let err_text = build_async_error_text(entry);
+                        Some((meta, succeeded, exit_code.map(i64::from), err_text))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
             }
+        };
+        if let Some((meta, succeeded, code, err_text)) = finish_distill {
+            crate::activity_hook::record_exec_outcome_for_dictionary(
+                &state_bg,
+                meta.session_id.as_deref(),
+                Some(&meta.host_name),
+                meta.workspace.as_deref(),
+                &meta.raw_command,
+                succeeded,
+                code,
+                &err_text,
+            )
+            .await;
         }
         done_bg.notify_waiters();
     });
@@ -658,6 +745,21 @@ async fn handle_cancel(
         entry.error_reason = Some("cancelled by caller".into());
     }
     handle_poll(state, job_id, 0, 20).await
+}
+
+fn build_async_error_text(entry: &AsyncJobEntry) -> String {
+    let mut parts = Vec::new();
+    if let Some(ref reason) = entry.error_reason {
+        parts.push(reason.clone());
+    }
+    let stderr = String::from_utf8_lossy(&entry.raw_stderr);
+    for line in stderr.lines().rev().take(8) {
+        parts.push(line.to_string());
+    }
+    for line in entry.lines.iter().rev().take(8) {
+        parts.push(line.clone());
+    }
+    parts.join("\n")
 }
 
 fn push_streaming_text(entry: &mut AsyncJobEntry, chunk: &str) {

@@ -11,6 +11,12 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk  # type: ignore[import-untyped]
 
 from portico_linux.daemon import DaemonClient
+from portico_linux.models import (
+    collect_session_summaries,
+    event_session_key,
+    format_agent_badge,
+    group_activity_events,
+)
 from portico_linux.telemetry import export_diagnostic_bundle
 from portico_linux.views.commands_policy_view import CommandsPolicySection
 
@@ -37,6 +43,8 @@ class AiCenterView(Gtk.ScrolledWindow):
         self._on_approvals_changed = on_approvals_changed
         self._approvals: list[dict[str, Any]] = []
         self._activity: dict[str, Any] = {}
+        self._selected_session_key: str | None = None
+        self._group_by_session: bool = True
         self._commands: list[dict[str, Any]] = []
         self._playbooks: list[dict[str, Any]] = []
         self._policies: list[dict[str, Any]] = []
@@ -245,38 +253,111 @@ class AiCenterView(Gtk.ScrolledWindow):
             self._commands_section.unparent()
         self._root.append(self._commands_section)
 
-        # Recent audited AI calls
+        # Recent audited AI calls with Agent / Session attribution & filtering
         events = self._activity.get("recent_events") or self._activity.get("events") or []
         sessions = self._activity.get("active_sessions") or self._activity.get("sessions") or []
         act_group = Adw.PreferencesGroup(
             title=f"Recent AI Activity ({len(events)})",
             description=f"{len(sessions)} active AI session(s) connected to porticod.",
         )
-        if not events:
+
+        # Agent/session filter & grouping bar
+        session_summaries = collect_session_summaries(sessions, events)
+        if session_summaries:
+            filter_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            filter_box.set_margin_bottom(8)
+            btn_all = Gtk.Button(label=f"All ({len(events)})")
+            btn_all.add_css_class(
+                "suggested-action" if self._selected_session_key is None else "flat"
+            )
+            btn_all.connect("clicked", lambda _b: self._select_session_filter(None))
+            filter_box.append(btn_all)
+
+            for summ in session_summaries[:6]:
+                key = summ["key"]
+                prefix = "● " if summ["online"] else ""
+                btn = Gtk.Button(label=f"{prefix}{summ['label']} ({summ['count']})")
+                btn.add_css_class(
+                    "suggested-action" if self._selected_session_key == key else "flat"
+                )
+                btn.connect("clicked", lambda _b, k=key: self._select_session_filter(k))
+                filter_box.append(btn)
+
+            btn_mode = Gtk.Button(
+                label="Grouped" if self._group_by_session else "Timeline"
+            )
+            btn_mode.add_css_class("flat")
+            btn_mode.connect("clicked", lambda _b: self._toggle_group_mode())
+            filter_box.append(btn_mode)
+            act_group.add(filter_box)
+
+        filtered_events = [
+            ev
+            for ev in events
+            if self._selected_session_key is None
+            or event_session_key(ev) == self._selected_session_key
+        ]
+
+        if not filtered_events:
             act_group.add(
                 Adw.ActionRow(
                     title="No recent AI calls recorded",
-                    subtitle="Calls via `portico ai` and `portico mcp` appear here in real time.",
+                    subtitle="Calls via `portico` CLI and `portico mcp` appear here grouped by Agent & session.",
                 )
             )
+        elif self._group_by_session:
+            for key, items in group_activity_events(filtered_events[:35]):
+                first = items[0]
+                badge = format_agent_badge(first)
+                header_row = Adw.ActionRow(
+                    title=f"{badge} ({len(items)} calls)",
+                    subtitle=f"Session {first.get('session_id') or key}",
+                )
+                act_group.add(header_row)
+                for ev in items[:10]:
+                    act_group.add(self._build_activity_row(ev, include_agent=False))
         else:
-            for ev in events[:20]:
-                method = ev.get("method") or ev.get("tool") or "rpc"
-                host = ev.get("host") or ev.get("host_name") or "fleet"
-                dur = ev.get("duration_ms")
-                status = ev.get("status") or ("ok" if not ev.get("error") else "error")
-                title = f"{method} -> {host}"
-                sub = f"{status}" + (f" · {dur}ms" if dur is not None else "")
-                if ev.get("summary"):
-                    sub += f" · {ev['summary']}"
-                row = Adw.ActionRow(title=title, subtitle=sub)
-                pill = Gtk.Label(label=status)
-                pill.add_css_class("portico-pill")
-                pill.add_css_class("portico-pill-ok" if status == "ok" else "portico-pill-warn")
-                pill.set_valign(Gtk.Align.CENTER)
-                row.add_suffix(pill)
-                act_group.add(row)
+            for ev in filtered_events[:25]:
+                act_group.add(self._build_activity_row(ev, include_agent=True))
         self._root.append(act_group)
+
+    def _build_activity_row(
+        self, ev: dict[str, Any], *, include_agent: bool
+    ) -> Adw.ActionRow:
+        action = ev.get("action") or ev.get("method") or ev.get("tool") or "rpc"
+        host = ev.get("host") or ev.get("host_name") or "fleet"
+        cmd = (ev.get("command") or "").strip()
+        task = (ev.get("task") or "").strip()
+        dur = ev.get("duration_ms")
+        status = ev.get("status") or ("ok" if not ev.get("error") else "error")
+        badge = format_agent_badge(ev)
+        prefix = f"[{badge}] " if include_agent else ""
+        title = f"{prefix}{action} -> {host}"
+        if cmd:
+            title += f": {cmd[:72]}"
+        parts = [str(status)]
+        if dur is not None:
+            parts.append(f"{dur}ms")
+        if task:
+            parts.append(f"Task: {task}")
+        summary = ev.get("result_summary") or ev.get("summary")
+        if summary:
+            parts.append(str(summary))
+        row = Adw.ActionRow(title=title, subtitle=" · ".join(parts))
+        pill = Gtk.Label(label=str(status))
+        pill.add_css_class("portico-pill")
+        pill.add_css_class("portico-pill-ok" if status == "ok" else "portico-pill-warn")
+        pill.set_valign(Gtk.Align.CENTER)
+        row.add_suffix(pill)
+        return row
+
+    def _select_session_filter(self, key: str | None) -> None:
+        self._selected_session_key = None if self._selected_session_key == key else key
+        self._rebuild()
+
+    def _toggle_group_mode(self) -> None:
+        self._group_by_session = not self._group_by_session
+        self._rebuild()
 
     def _run_atomic(self, cmd_name: str) -> None:
         if not self._host:

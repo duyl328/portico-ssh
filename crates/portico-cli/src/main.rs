@@ -61,7 +61,7 @@ pub enum Command {
     #[command(hide = true)]
     Ai(commands::ai::AiArgs),
     /// Run a standard stdio MCP (Model Context Protocol) server backed by porticod
-    Mcp,
+    Mcp(commands::mcp::McpArgs),
     /// Manage user-defined atomic commands, composed playbooks, and safety policy rules
     Cmd(commands::cmd::CmdArgs),
     /// Manage scoped 3D safety policy rules (`add`, `list`, `remove` with `--scope` and `--effect`)
@@ -120,7 +120,7 @@ async fn main() {
             Command::EnrollKey(args) => commands::connect::run_enroll_key(args, &paths, json).await,
             Command::Remote(action) => commands::ai::run_remote(action, pretty, &paths, json).await,
             Command::Ai(args) => commands::ai::run(args, &paths, json).await,
-            Command::Mcp => commands::mcp::run(&paths).await,
+            Command::Mcp(args) => commands::mcp::run(args, &paths).await,
             Command::Cmd(args) => commands::cmd::run_cmd(args, &paths, json).await,
             Command::Policy(args) => commands::policy::run_policy(args, &paths, json).await,
             Command::Jit(args) => commands::policy::run_jit(args, &paths, json).await,

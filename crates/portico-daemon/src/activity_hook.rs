@@ -1,15 +1,23 @@
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use chrono::Utc;
+use portico_core::ai::{derive_session_label, normalize_agent_kind};
 use portico_core::CoreError;
-use portico_protocol::{AiActivityEntry, CreateAtomicCommandInput, RiskLevel};
+use portico_core::ai::{
+    CommandBucket, CommandTrack, FrictionBucketKey, distill_command, normalize_os_family,
+};
+use portico_core::store::UpsertSuggestionInput;
+use portico_protocol::{AiActivityEntry, InferredParamSpec, RiskLevel};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::state::DaemonState;
+
+#[path = "activity_format.rs"]
+mod activity_format;
+
+use activity_format::{extract_result_details, summarize_request_command};
 
 const AUTO_PROMOTE_THRESHOLD: u32 = 2;
 
@@ -26,6 +34,12 @@ pub async fn dispatch(
                 client_name: String,
                 #[serde(default)]
                 client_version: Option<String>,
+                #[serde(default)]
+                agent_kind: Option<String>,
+                #[serde(default)]
+                session_label: Option<String>,
+                #[serde(default)]
+                cwd: Option<String>,
                 #[serde(default = "default_mcp")]
                 transport: String,
                 #[serde(default)]
@@ -35,7 +49,15 @@ pub async fn dispatch(
                 .map_err(|e| CoreError::InvalidInput(format!("invalid params: {e}")))?;
             let sess = state
                 .ai_activity
-                .register_session(p.client_name, p.client_version, p.transport, p.pid)
+                .register_session(
+                    p.client_name,
+                    p.client_version,
+                    p.agent_kind,
+                    p.session_label,
+                    p.cwd,
+                    p.transport,
+                    p.pid,
+                )
                 .await;
             Ok(serde_json::to_value(sess)?)
         }
@@ -89,7 +111,8 @@ pub async fn dispatch(
     }
 }
 
-/// Automatically records an audit event for any `ai.*` tool RPC (excluding internal session/activity polls).
+/// Automatically records an audit event for any `ai.*` tool RPC (excluding internal session/activity polls)
+/// and feeds `ai.exec` outcomes into the Self-Evolving Command Dictionary (Skeletonizer + Friction Radar).
 pub async fn record_ai_rpc_call(
     state: &Arc<DaemonState>,
     method: &str,
@@ -112,13 +135,35 @@ pub async fn record_ai_rpc_call(
     let session_id = params
         .get("_ai_session_id")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_string);
     let source = params
         .get("_ai_source")
         .or_else(|| params.get("source"))
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| "cli-ai".into());
+    let agent_kind = params
+        .get("_ai_agent_kind")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_agent_kind)
+        .or_else(|| Some(normalize_agent_kind(&source)));
+    let session_label = derive_session_label(
+        params.get("_ai_session_label").and_then(|v| v.as_str()),
+        params.get("_ai_cwd").and_then(|v| v.as_str()),
+        None,
+    );
+    let task = params
+        .get("task")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let host = params
         .get("host")
@@ -132,6 +177,13 @@ pub async fn record_ai_rpc_call(
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
         });
+    let workspace = params
+        .get("workspace")
+        .or_else(|| params.get("cwd"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let command = summarize_request_command(&action, params);
 
@@ -146,15 +198,24 @@ pub async fn record_ai_rpc_call(
         ),
     };
 
-    let should_consider_promote = action == "exec"
-        && status == "ok"
-        && result
-            .as_ref()
-            .ok()
-            .and_then(|v| v.get("exit_code"))
-            .and_then(|v| v.as_i64())
-            == Some(0);
-    let cmd_for_promote = command.clone();
+    let exit_code = result
+        .as_ref()
+        .ok()
+        .and_then(|v| v.get("exit_code"))
+        .and_then(|v| v.as_i64());
+    let is_exec = action == "exec";
+    let is_exec_success = is_exec && status == "ok" && exit_code == Some(0);
+    let is_exec_failure =
+        is_exec && (status == "error" || (status == "ok" && exit_code.is_some_and(|c| c != 0)));
+
+    let session_for_distill = session_id.clone();
+    let host_for_distill = host.clone();
+    let cmd_for_distill = command.clone();
+    let error_text_for_friction = if is_exec_failure {
+        extract_friction_error_text(result, &result_summary, &result_preview)
+    } else {
+        String::new()
+    };
 
     state
         .ai_activity
@@ -163,6 +224,9 @@ pub async fn record_ai_rpc_call(
             timestamp: Utc::now(),
             session_id,
             source,
+            agent_kind,
+            session_label,
+            task,
             host,
             action,
             command,
@@ -175,440 +239,230 @@ pub async fn record_ai_rpc_call(
         })
         .await;
 
-    if should_consider_promote {
-        maybe_auto_promote_command(state, &cmd_for_promote).await;
+    if is_exec_failure {
+        record_exec_outcome_for_dictionary(
+            state,
+            session_for_distill.as_deref(),
+            host_for_distill.as_deref(),
+            workspace.as_deref(),
+            &cmd_for_distill,
+            false,
+            exit_code,
+            &error_text_for_friction,
+        )
+        .await;
+    } else if is_exec_success {
+        record_exec_outcome_for_dictionary(
+            state,
+            session_for_distill.as_deref(),
+            host_for_distill.as_deref(),
+            workspace.as_deref(),
+            &cmd_for_distill,
+            true,
+            exit_code,
+            "",
+        )
+        .await;
     }
 }
 
-async fn maybe_auto_promote_command(state: &Arc<DaemonState>, raw_cmd: &str) {
-    let normalized = normalize_command_for_promote(raw_cmd);
-    if !is_auto_promotable_command(&normalized) {
-        return;
-    }
-    let count = state.ai_activity.increment_command_count(&normalized).await;
-    if count < AUTO_PROMOTE_THRESHOLD {
-        return;
-    }
-
-    let mut commands = state.commands.write().await;
-    let already_exists = commands
-        .list_commands()
-        .iter()
-        .any(|c| normalize_command_for_promote(&c.command_template) == normalized);
-    if already_exists {
-        return;
-    }
-
-    let base_name = build_auto_command_name(&normalized);
-    let name = if commands.find_command(&base_name).is_some() {
-        let mut h = DefaultHasher::new();
-        normalized.hash(&mut h);
-        format!("{base_name}-{:04x}", h.finish() & 0xffff)
+/// Unified ingestion hook called by both synchronous `ai.exec` and background `async_exec`
+/// completions so long-running builds/tests feed FrictionRadar and CommandDistiller identically.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_exec_outcome_for_dictionary(
+    state: &Arc<DaemonState>,
+    session_id: Option<&str>,
+    host_hint: Option<&str>,
+    workspace: Option<&str>,
+    raw_cmd: &str,
+    succeeded: bool,
+    exit_code: Option<i64>,
+    error_text: &str,
+) {
+    if !succeeded {
+        let bucket = resolve_command_bucket(state, host_hint, workspace).await;
+        let fkey = FrictionBucketKey::new(
+            session_id,
+            bucket.host_name.as_deref().or(host_hint),
+            bucket.workspace.as_deref(),
+        );
+        state.friction_radar.lock().await.record_failure(
+            fkey,
+            raw_cmd,
+            exit_code,
+            error_text,
+            Utc::now(),
+        );
     } else {
-        base_name
+        maybe_auto_promote_command(state, session_id, host_hint, workspace, raw_cmd).await;
+    }
+}
+
+/// Dual-track Self-Evolving Command Dictionary ingestion:
+/// - Track A (`ReadOnlyAutoPromote`): parameterized skeleton auto-promotes silently after threshold.
+/// - Track B (`ControlledSuggestion`): NEVER enters `atomic_commands` silently; persisted into
+///   `command_suggestions` with Friction Radar scoring for explicit user review.
+async fn maybe_auto_promote_command(
+    state: &Arc<DaemonState>,
+    session_id: Option<&str>,
+    host_hint: Option<&str>,
+    workspace: Option<&str>,
+    raw_cmd: &str,
+) {
+    let bucket = resolve_command_bucket(state, host_hint, workspace).await;
+    let fkey = FrictionBucketKey::new(
+        session_id,
+        bucket.host_name.as_deref().or(host_hint),
+        bucket.workspace.as_deref(),
+    );
+    let friction = state
+        .friction_radar
+        .lock()
+        .await
+        .correlate_success(&fkey, raw_cmd, Utc::now());
+
+    let Some(distilled) = distill_command(raw_cmd, &bucket) else {
+        return;
     };
 
-    let _ = commands.add_command(CreateAtomicCommandInput {
-        name,
-        description: format!("自动沉淀（AI 已成功执行 {count} 次）"),
-        risk_level: RiskLevel::ReadOnly,
-        command_template: normalized,
-        params: Vec::new(),
-        target_tags: vec!["auto".into()],
-    });
-}
+    let counter_key = format!("skel:{}", distilled.skeleton_hash);
+    let count = state.ai_activity.increment_command_count(&counter_key).await;
 
-fn normalize_command_for_promote(raw: &str) -> String {
-    raw.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn is_auto_promotable_command(cmd: &str) -> bool {
-    if cmd.len() < 10 || cmd.len() > 220 || cmd.contains('\n') || cmd.contains('\r') {
-        return false;
-    }
-    let lower = cmd.to_ascii_lowercase();
-    // Never auto-save commands containing credentials, tokens, or ephemeral temp paths.
-    for blocked in [
-        "password",
-        "passwd",
-        "secret",
-        "token=",
-        "api_key",
-        "apikey",
-        "authorization:",
-        "bearer ",
-        "-----begin",
-        "/tmp/",
-        "/var/tmp/",
-    ] {
-        if lower.contains(blocked) {
-            return false;
+    match distilled.track {
+        CommandTrack::ReadOnlyAutoPromote => {
+            if count < AUTO_PROMOTE_THRESHOLD {
+                return;
+            }
+            let mut commands = state.commands.write().await;
+            let params = distilled
+                .inferred_params
+                .iter()
+                .map(InferredParamSpec::to_param_spec)
+                .collect();
+            let mut tags = vec!["auto".to_string()];
+            if !distilled.os_family.is_empty() {
+                tags.push(distilled.os_family.clone());
+            }
+            let _ = commands.upsert_auto_readonly_command(
+                &distilled.suggested_name,
+                &distilled.skeleton_template,
+                &distilled.skeleton_hash,
+                params,
+                tags,
+                format!("自动沉淀（AI 已成功执行 {count} 次）"),
+            );
         }
-    }
-    // Only auto-distill strictly read-only / diagnostic commands; never auto-save mutations.
-    for mutating in [
-        "sudo ",
-        "rm ",
-        "mv ",
-        "cp ",
-        "chmod ",
-        "chown ",
-        "dd ",
-        "mkfs",
-        "reboot",
-        "shutdown",
-        "kill ",
-        "pkill ",
-        "killall ",
-        "tee ",
-        " >",
-        ">>",
-        "git push",
-        "git reset",
-        "git checkout",
-        "docker rm",
-        "docker stop",
-        "docker kill",
-        "docker restart",
-        "systemctl restart",
-        "systemctl stop",
-        "systemctl start",
-        "apt install",
-        "apt remove",
-        "yum install",
-        "pip install",
-        "npm install",
-    ] {
-        if lower.contains(mutating) {
-            return false;
-        }
-    }
-    // Skip trivial one-word / noisy shell lookups.
-    let first = lower.split_whitespace().next().unwrap_or("");
-    if matches!(
-        first,
-        "ls" | "ll"
-            | "pwd"
-            | "whoami"
-            | "id"
-            | "uname"
-            | "date"
-            | "echo"
-            | "printf"
-            | "cd"
-            | "cat"
-            | "head"
-            | "tail"
-            | "true"
-            | "false"
-            | "sleep"
-            | "which"
-            | "type"
-            | "hostname"
-            | "clear"
-            | "exit"
-    ) {
-        return false;
-    }
-    true
-}
+        CommandTrack::ControlledSuggestion(inferred_risk) => {
+            if count < AUTO_PROMOTE_THRESHOLD && friction.prevented_retries == 0 {
+                return;
+            }
+            let mut commands = state.commands.write().await;
+            let already_queued = commands
+                .list_suggestions(None, None, None)
+                .iter()
+                .any(|s| s.skeleton_hash == distilled.skeleton_hash);
+            let success_increment = if already_queued { 1 } else { count.max(1) };
 
-fn build_auto_command_name(cmd: &str) -> String {
-    let tokens: Vec<String> = cmd
-        .split_whitespace()
-        .map(|tok| {
-            tok.chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .collect::<String>()
-                .to_ascii_lowercase()
-        })
-        .filter(|t| !t.is_empty() && t.len() >= 2 && !t.chars().all(|c| c.is_ascii_digit()))
-        .take(2)
-        .collect();
-    if tokens.is_empty() {
-        let mut h = DefaultHasher::new();
-        cmd.hash(&mut h);
-        format!("auto-cmd-{:04x}", h.finish() & 0xffff)
-    } else {
-        let slug = tokens.join("-");
-        let clipped: String = slug.chars().take(28).collect();
-        format!("auto-{clipped}")
+            let _ = commands.upsert_suggestion(UpsertSuggestionInput {
+                skeleton_hash: distilled.skeleton_hash,
+                suggested_name: distilled.suggested_name,
+                host_id: bucket.host_id,
+                host_name: bucket.host_name,
+                os_family: distilled.os_family,
+                workspace: bucket.workspace,
+                skeleton_template: distilled.skeleton_template,
+                inferred_params: distilled.inferred_params,
+                inferred_risk,
+                success_increment,
+                prevented_retries_increment: friction.prevented_retries,
+                shell_friction_bonus_increment: friction.shell_friction_bonus,
+                sample_command: distilled.sanitized_sample,
+            });
+        }
     }
 }
 
-fn summarize_request_command(action: &str, params: &Value) -> String {
-    let str_field = |k: &str| params.get(k).and_then(|v| v.as_str()).unwrap_or("");
-    match action {
-        "overview" => {
-            if params.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false) {
-                "overview --refresh".into()
-            } else {
-                "overview".into()
+async fn resolve_command_bucket(
+    state: &Arc<DaemonState>,
+    host_hint: Option<&str>,
+    workspace: Option<&str>,
+) -> CommandBucket {
+    let mut host_id = None;
+    let mut host_name = host_hint.map(str::to_string);
+    let mut os_raw = String::new();
+
+    if let Some(hint) = host_hint {
+        let found = {
+            let hosts = state.hosts.read().await;
+            hosts.find(hint).cloned().or_else(|| {
+                let needle = hint.trim().to_ascii_lowercase();
+                hosts
+                    .list()
+                    .iter()
+                    .find(|h| {
+                        h.name.to_ascii_lowercase().contains(&needle)
+                            || h.alias
+                                .as_deref()
+                                .map(|a| a.to_ascii_lowercase().contains(&needle))
+                                .unwrap_or(false)
+                    })
+                    .cloned()
+            })
+        };
+        if let Some(h) = found {
+            host_id = Some(h.id);
+            host_name = Some(h.name.clone());
+            if let Some(ref os_hint) = h.profile.os_hint {
+                os_raw = os_hint.clone();
+            }
+            if os_raw.is_empty() {
+                if let Some(snap_os) = state
+                    .snapshots
+                    .read()
+                    .await
+                    .get(&h.id)
+                    .and_then(|s| s.system_info.as_ref())
+                    .and_then(|i| i.os_name.clone())
+                {
+                    os_raw = snap_os;
+                }
             }
         }
-        "inspect" => format!("inspect {}", str_field("host")),
-        "service" => format!("service {}", str_field("service")),
-        "fs_list" => {
-            let p = str_field("path");
-            if p.is_empty() {
-                "ls .".into()
-            } else {
-                format!("ls {p}")
-            }
-        }
-        "fs_read" => {
-            let p = str_field("path");
-            let start = params.get("start").and_then(|v| v.as_u64()).unwrap_or(1);
-            let count = params.get("count").and_then(|v| v.as_u64()).unwrap_or(80);
-            format!("read {p} ({start}..+{count})")
-        }
-        "fs_search" => {
-            let pat = str_field("pattern");
-            let p = str_field("path");
-            if p.is_empty() {
-                format!("search \"{pat}\"")
-            } else {
-                format!("search \"{pat}\" in {p}")
-            }
-        }
-        "fs_patch" => format!("patch {}", str_field("path")),
-        "fs_write" => format!("write {}", str_field("path")),
-        "fs_undo" => format!("undo {}", str_field("path")),
-        "repo_status" => {
-            let ws = str_field("workspace");
-            let p = str_field("path");
-            if !ws.is_empty() {
-                format!("repo-status [{ws}]")
-            } else if !p.is_empty() {
-                format!("repo-status {p}")
-            } else {
-                "repo-status".into()
-            }
-        }
-        "tunnel_open" => {
-            let rp = params.get("remote_port").and_then(|v| v.as_u64()).unwrap_or(0);
-            let rh = params
-                .get("remote_host")
-                .and_then(|v| v.as_str())
-                .unwrap_or("127.0.0.1");
-            format!("tunnel {rh}:{rp}")
-        }
-        "tunnel_close" => format!("tunnel-close {}", str_field("id")),
-        "tunnel_list" => "tunnel-list".into(),
-        "read_output" => format!(
-            "read-output {} (start={})",
-            str_field("output_ref"),
-            params.get("start_line").and_then(|v| v.as_u64()).unwrap_or(1)
-        ),
-        "run_atomic" => format!("run-atomic {}", str_field("command")),
-        "exec" | "exec_start" => str_field("command").to_string(),
-        "exec_poll" => format!("poll {}", str_field("job_id")),
-        "exec_cancel" => format!("cancel {}", str_field("job_id")),
-        "remote.cp" | "cp" => format!(
-            "cp {} {} <-> {}",
-            str_field("direction"),
-            str_field("local_path"),
-            str_field("remote_path")
-        ),
-        "remote.sync" | "sync" => format!(
-            "sync {} -> {}",
-            str_field("local_dir"),
-            if !str_field("workspace").is_empty() {
-                str_field("workspace")
-            } else {
-                str_field("remote_dir")
-            }
-        ),
-        _ => action.to_string(),
+    }
+
+    CommandBucket {
+        host_id,
+        host_name,
+        os_family: normalize_os_family(&os_raw),
+        workspace: workspace.map(str::to_string),
     }
 }
 
-fn extract_result_details(
-    action: &str,
-    val: &Value,
-) -> (RiskLevel, String, String, Vec<String>, Option<String>) {
-    let risk = val
-        .get("risk")
-        .and_then(|v| serde_json::from_value::<RiskLevel>(v.clone()).ok())
-        .unwrap_or_else(|| match action {
-            "fs_patch" | "fs_write" | "fs_undo" | "remote.cp" | "cp" | "remote.sync" | "sync" => {
-                RiskLevel::Controlled
-            }
-            _ => RiskLevel::ReadOnly,
-        });
-    let status = val
-        .get("status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("ok")
-        .to_string();
-    let output_ref = val
-        .get("output_ref")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-
-    match action {
-        "overview" => {
-            let online = val.get("online").and_then(|v| v.as_u64()).unwrap_or(0);
-            let total = val.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
-            let preview = val
-                .get("hosts")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .map(|h| {
-                            let name = h.get("name").and_then(|v| v.as_str()).unwrap_or("?");
-                            let up = h.get("up").and_then(|v| v.as_bool()).unwrap_or(false);
-                            let via = h.get("via").and_then(|v| v.as_str()).unwrap_or("offline");
-                            let disk = h
-                                .get("disk")
-                                .and_then(|v| v.as_u64())
-                                .map(|d| format!(" disk={d}%"))
-                                .unwrap_or_default();
-                            format!("{} {} ({via}){disk}", if up { "●" } else { "○" }, name)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            (risk, status, format!("{online}/{total} online"), preview, None)
-        }
-        "inspect" => {
-            let os = val.get("os").and_then(|v| v.as_str()).unwrap_or("unknown");
-            let mem = val.get("mem_summary").and_then(|v| v.as_str()).unwrap_or("-");
-            let mut preview = vec![format!("OS: {os}"), format!("Mem: {mem}")];
-            if let Some(disks) = val.get("disks").and_then(|v| v.as_array()) {
-                for d in disks.iter().take(4) {
-                    if let Some(s) = d.as_str() {
-                        preview.push(format!("Disk: {s}"));
-                    }
+fn extract_friction_error_text(
+    result: &Result<Value, CoreError>,
+    summary: &str,
+    preview: &[String],
+) -> String {
+    let mut parts = Vec::new();
+    if !summary.is_empty() {
+        parts.push(summary.to_string());
+    }
+    if let Ok(val) = result {
+        if let Some(errs) = val.get("errors").and_then(|v| v.as_array()) {
+            for e in errs.iter().take(6) {
+                if let Some(s) = e.as_str() {
+                    parts.push(s.to_string());
                 }
             }
-            if let Some(c) = val.get("containers_summary").and_then(|v| v.as_str()) {
-                preview.push(format!("Docker: {c}"));
-            }
-            (risk, status, format!("{os} · Mem {mem}"), preview, None)
         }
-        "service" => {
-            let kind = val.get("kind").and_then(|v| v.as_str()).unwrap_or("unknown");
-            let st = val.get("state").and_then(|v| v.as_str()).unwrap_or("unknown");
-            let mut preview = Vec::new();
-            if let Some(errs) = val.get("errors_recent").and_then(|v| v.as_array()) {
-                for e in errs.iter().take(5) {
-                    if let Some(s) = e.as_str() {
-                        preview.push(s.to_string());
-                    }
-                }
-            }
-            if let Some(tail) = val.get("tail").and_then(|v| v.as_array()) {
-                for l in tail.iter().take(10) {
-                    if let Some(s) = l.as_str() {
-                        preview.push(s.to_string());
-                    }
-                }
-            }
-            (risk, status, format!("{kind} · {st}"), preview, output_ref)
-        }
-        "fs_search" => {
-            let tool = val.get("tool_used").and_then(|v| v.as_str()).unwrap_or("grep");
-            let hits = val.get("total_hits").and_then(|v| v.as_u64()).unwrap_or(0);
-            let preview = val
-                .get("hits")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .take(12)
-                        .map(|h| {
-                            format!(
-                                "{}:{}: {}",
-                                h.get("path").and_then(|v| v.as_str()).unwrap_or(""),
-                                h.get("line").and_then(|v| v.as_u64()).unwrap_or(0),
-                                h.get("text").and_then(|v| v.as_str()).unwrap_or("")
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            (risk, status, format!("{hits} hits via {tool}"), preview, None)
-        }
-        "fs_patch" | "fs_write" | "fs_undo" => {
-            let reps = val.get("replacements").and_then(|v| v.as_u64()).unwrap_or(0);
-            let reason = val.get("reason").and_then(|v| v.as_str());
-            let summary = reason
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("{status} · {reps} replacement(s)"));
-            let mut preview = Vec::new();
-            if let Some(bak) = val.get("backup_path").and_then(|v| v.as_str()) {
-                preview.push(format!("backup: {bak}"));
-            }
-            if let Some(h) = val.get("new_hash").and_then(|v| v.as_str()) {
-                preview.push(format!("new_hash: {h}"));
-            }
-            if let Some(r) = reason {
-                preview.push(r.to_string());
-            }
-            (risk, status, summary, preview, None)
-        }
-        "repo_status" => {
-            let branch = val.get("branch").and_then(|v| v.as_str()).unwrap_or("-");
-            let dirty = val
-                .get("dirty_files")
-                .and_then(|v| v.as_array())
-                .map(Vec::len)
-                .unwrap_or(0);
-            let mut preview = vec![format!("branch: {branch}")];
-            if let Some(files) = val.get("dirty_files").and_then(|v| v.as_array()) {
-                for f in files.iter().take(8) {
-                    if let Some(s) = f.as_str() {
-                        preview.push(s.to_string());
-                    }
-                }
-            }
-            if let Some(tree) = val.get("tree").and_then(|v| v.as_array()) {
-                for t in tree.iter().take(8) {
-                    if let Some(s) = t.as_str() {
-                        preview.push(s.to_string());
-                    }
-                }
-            }
-            (risk, status, format!("branch={branch} · {dirty} dirty"), preview, None)
-        }
-        "tunnel_open" | "tunnel_close" => {
-            let local = val.get("local_addr").and_then(|v| v.as_str()).unwrap_or("");
-            let rport = val.get("remote_port").and_then(|v| v.as_u64()).unwrap_or(0);
-            let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            (
-                risk,
-                status,
-                format!("{local} -> :{rport} ({id})"),
-                vec![format!("tunnel {id}: {local} -> remote:{rport}")],
-                None,
-            )
-        }
-        _ => {
-            let summary = val
-                .get("summary")
-                .or_else(|| val.get("reason"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| status.clone());
-            let mut preview = Vec::new();
-            if let Some(hash) = val.get("content_hash").and_then(|v| v.as_str()) {
-                preview.push(format!("content_hash: {hash}"));
-            }
-            if let Some(lines) = val.get("lines").and_then(|v| v.as_array()) {
-                for l in lines.iter().take(14) {
-                    if let Some(s) = l.as_str() {
-                        preview.push(s.to_string());
-                    }
-                }
-            }
-            if preview.is_empty() {
-                if let Some(r) = val.get("reason").and_then(|v| v.as_str()) {
-                    preview.push(r.to_string());
-                }
-            }
-            (risk, status, summary, preview, output_ref)
+        if let Some(reason) = val.get("reason").and_then(|v| v.as_str()) {
+            parts.push(reason.to_string());
         }
     }
+    for line in preview.iter().take(6) {
+        parts.push(line.clone());
+    }
+    parts.join("\n")
 }
 
 fn default_mcp() -> String {
@@ -617,34 +471,4 @@ fn default_mcp() -> String {
 
 const fn default_limit() -> usize {
     50
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn auto_promote_filter_keeps_safe_reusable_and_blocks_noise_or_mutations() {
-        assert!(is_auto_promotable_command("df -h / && free -h"));
-        assert!(is_auto_promotable_command("docker ps --format '{{.Names}} {{.Status}}'"));
-        assert!(is_auto_promotable_command("nvidia-smi --query-gpu=name,utilization.gpu --format=csv"));
-
-        // Trivial or too short
-        assert!(!is_auto_promotable_command("ls -la /var/log"));
-        assert!(!is_auto_promotable_command("pwd"));
-        assert!(!is_auto_promotable_command("echo hello world"));
-        // Secrets or ephemeral paths
-        assert!(!is_auto_promotable_command("curl -H 'Authorization: Bearer xyz' http://127.0.0.1:8080"));
-        assert!(!is_auto_promotable_command("grep ERROR /tmp/oneoff.log"));
-        // Mutating / destructive
-        assert!(!is_auto_promotable_command("sudo systemctl restart nginx"));
-        assert!(!is_auto_promotable_command("docker restart my-web"));
-        assert!(!is_auto_promotable_command("rm -rf ./dist/old"));
-    }
-
-    #[test]
-    fn builds_clean_auto_command_slugs() {
-        assert_eq!(build_auto_command_name("df -h / && free -h"), "auto-df-free");
-        assert_eq!(build_auto_command_name("docker ps --format table"), "auto-docker-ps");
-    }
 }

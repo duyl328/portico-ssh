@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import PorticoApp
 
@@ -137,7 +139,241 @@ final class PageAndFeatureCoverageTests: XCTestCase {
         XCTAssertEqual(snap.active_sessions.count, 1)
         XCTAssertEqual(snap.recent_events.count, 1)
         XCTAssertEqual(snap.recent_events[0].action, "ai.exec_start")
+        XCTAssertEqual(snap.recent_events[0].resolvedAgentKind, "antigravity")
+        XCTAssertEqual(snap.recent_events[0].agentDisplayName, "Antigravity")
         XCTAssertEqual(snap.total_calls, 12)
+    }
+
+    func testAiActivityOrganizerGroupsSessionsFiltersAndCollapsesPolls() {
+        let snap = AiActivitySnapshotModel(
+            active_sessions: [
+                AiClientSessionModel(
+                    session_id: "ai_1111aaaa",
+                    client_name: "Antigravity",
+                    agent_kind: "antigravity",
+                    session_label: "portico-ssh",
+                    transport: "mcp",
+                    connected_at: "2026-12-23T08:00:00Z",
+                    last_seen_at: "2026-12-23T08:05:00Z",
+                    last_host: "5090",
+                    call_count: 3
+                ),
+                AiClientSessionModel(
+                    session_id: "ai_2222bbbb",
+                    client_name: "codex-cli",
+                    agent_kind: "codex",
+                    session_label: "api-server",
+                    transport: "mcp",
+                    connected_at: "2026-12-23T08:01:00Z",
+                    last_seen_at: "2026-12-23T08:04:00Z",
+                    last_host: "prod-1",
+                    call_count: 1
+                )
+            ],
+            recent_events: [
+                AiActivityEntryModel(
+                    id: "e1",
+                    timestamp: "2026-12-23T08:05:00Z",
+                    session_id: "ai_1111aaaa",
+                    source: "Antigravity",
+                    agent_kind: "antigravity",
+                    session_label: "portico-ssh",
+                    task: nil,
+                    host: "5090",
+                    action: "exec_poll",
+                    command: "poll job_1",
+                    risk: "read_only",
+                    status: "ok",
+                    duration_ms: 10,
+                    result_summary: "running"
+                ),
+                AiActivityEntryModel(
+                    id: "e2",
+                    timestamp: "2026-12-23T08:04:55Z",
+                    session_id: "ai_1111aaaa",
+                    source: "Antigravity",
+                    agent_kind: "antigravity",
+                    session_label: "portico-ssh",
+                    task: nil,
+                    host: "5090",
+                    action: "exec_poll",
+                    command: "poll job_1",
+                    risk: "read_only",
+                    status: "ok",
+                    duration_ms: 12,
+                    result_summary: "running"
+                ),
+                AiActivityEntryModel(
+                    id: "e3",
+                    timestamp: "2026-12-23T08:04:00Z",
+                    session_id: "ai_2222bbbb",
+                    source: "codex-cli",
+                    agent_kind: "codex",
+                    session_label: "api-server",
+                    task: "重启测试服务",
+                    host: "prod-1",
+                    action: "exec",
+                    command: "systemctl status api",
+                    risk: "read_only",
+                    status: "ok",
+                    duration_ms: 45,
+                    result_summary: "active"
+                )
+            ],
+            total_calls: 3
+        )
+
+        let all = AiActivityOrganizer.organize(snapshot: snap, selectedSessionKey: nil, selectedHost: nil)
+        XCTAssertEqual(all.sessions.count, 2)
+        XCTAssertEqual(all.hosts, ["5090", "prod-1"])
+        // Consecutive exec_poll events for job_1 collapse into a single item with repeatCount == 2.
+        XCTAssertEqual(all.timelineItems.count, 2)
+        XCTAssertEqual(all.timelineItems[0].repeatCount, 2)
+        XCTAssertEqual(all.timelineItems[0].totalDurationMs, 22)
+        XCTAssertEqual(all.groups.count, 2)
+        XCTAssertEqual(all.groups[0].summary.displayName, "Antigravity")
+        XCTAssertEqual(all.groups[0].summary.sessionLabel, "portico-ssh")
+        XCTAssertEqual(all.groups[1].summary.displayName, "Codex")
+        XCTAssertEqual(all.groups[1].items[0].primary.cleanTask, "重启测试服务")
+
+        // Filter to codex session only
+        let filtered = AiActivityOrganizer.organize(
+            snapshot: snap,
+            selectedSessionKey: "sess:ai_2222bbbb",
+            selectedHost: nil
+        )
+        XCTAssertEqual(filtered.groups.count, 1)
+        XCTAssertEqual(filtered.timelineItems.count, 1)
+        XCTAssertEqual(filtered.timelineItems[0].primary.id, "e3")
+
+        // Filter by host only
+        let hostFiltered = AiActivityOrganizer.organize(
+            snapshot: snap,
+            selectedSessionKey: nil,
+            selectedHost: "5090"
+        )
+        XCTAssertEqual(hostFiltered.groups.count, 1)
+        XCTAssertEqual(hostFiltered.groups[0].summary.displayName, "Antigravity")
+        XCTAssertEqual(hostFiltered.timelineItems.count, 1)
+    }
+
+    func testAiActivityOrganizerIsolatesSameBrandSessionsNeverCrossCollapsesPollsAndHandlesLegacyCli() {
+        let snap = AiActivitySnapshotModel(
+            active_sessions: [],
+            recent_events: [
+                // Two concurrent Codex sessions polling the same job name must NEVER merge
+                AiActivityEntryModel(
+                    id: "c1",
+                    timestamp: "2026-12-23T09:00:02Z",
+                    session_id: "ai_codex_a",
+                    source: "codex-cli",
+                    agent_kind: "codex",
+                    session_label: "repo-alpha",
+                    host: "5090",
+                    action: "exec_poll",
+                    command: "poll job_9",
+                    risk: "read_only",
+                    status: "ok",
+                    duration_ms: 8,
+                    result_summary: "running"
+                ),
+                AiActivityEntryModel(
+                    id: "c2",
+                    timestamp: "2026-12-23T09:00:01Z",
+                    session_id: "ai_codex_b",
+                    source: "codex-cli",
+                    agent_kind: "codex",
+                    session_label: "repo-beta",
+                    host: "5090",
+                    action: "exec_poll",
+                    command: "poll job_9",
+                    risk: "read_only",
+                    status: "ok",
+                    duration_ms: 9,
+                    result_summary: "running"
+                ),
+                // Legacy CLI event without session_id or agent_kind
+                AiActivityEntryModel(
+                    id: "legacy1",
+                    timestamp: "2026-12-23T08:59:00Z",
+                    session_id: nil,
+                    source: "cli-ai",
+                    agent_kind: nil,
+                    session_label: nil,
+                    host: "prod-1",
+                    action: "overview",
+                    command: "overview",
+                    risk: "read_only",
+                    status: "ok",
+                    duration_ms: 15,
+                    result_summary: "2/2 online"
+                )
+            ],
+            total_calls: 3
+        )
+
+        let res = AiActivityOrganizer.organize(snapshot: snap, selectedSessionKey: nil, selectedHost: nil)
+        XCTAssertEqual(res.sessions.count, 3)
+        XCTAssertEqual(res.groups.count, 3)
+        XCTAssertEqual(res.timelineItems.count, 3, "Adjacent polls from different sessions must not collapse")
+        XCTAssertTrue(res.groups.contains { $0.summary.sessionLabel == "repo-alpha" })
+        XCTAssertTrue(res.groups.contains { $0.summary.sessionLabel == "repo-beta" })
+        XCTAssertTrue(res.groups.contains { $0.summary.agentKind == "cli" && $0.summary.displayName == "CLI" })
+    }
+
+    @MainActor
+    func testAiActivitySheetRendersOffscreenWithAttributedSessionsAndTaskIntent() throws {
+        let store = AppStore()
+        store.securityPolicyState.rpcInterceptor = { method, _ in
+            throw DaemonError.rpcError(code: "test_offline", message: method)
+        }
+        store.aiActivity = AiActivitySnapshotModel(
+            active_sessions: [
+                AiClientSessionModel(
+                    session_id: "ai_render01",
+                    client_name: "Antigravity",
+                    agent_kind: "antigravity",
+                    session_label: "portico-ssh",
+                    transport: "mcp",
+                    connected_at: "2026-12-23T08:00:00Z",
+                    last_seen_at: "2026-12-23T08:05:00Z",
+                    last_host: "5090",
+                    call_count: 5
+                )
+            ],
+            recent_events: [
+                AiActivityEntryModel(
+                    id: "ev-render-1",
+                    timestamp: "2026-12-23T08:05:00Z",
+                    session_id: "ai_render01",
+                    source: "Antigravity",
+                    agent_kind: "antigravity",
+                    session_label: "portico-ssh",
+                    task: "巡检 GPU 负载",
+                    host: "5090",
+                    action: "exec",
+                    command: "nvidia-smi",
+                    risk: "read_only",
+                    status: "ok",
+                    duration_ms: 33,
+                    result_summary: "GPU 12%"
+                )
+            ],
+            total_calls: 5
+        )
+
+        let view = AiActivitySheet(store: store, isEmbeddedPage: true)
+        let hostView = NSHostingView(rootView: view)
+        hostView.frame = NSRect(x: 0, y: 0, width: 920, height: 600)
+        hostView.layoutSubtreeIfNeeded()
+        guard let rep = hostView.bitmapImageRepForCachingDisplay(in: hostView.bounds) else {
+            XCTFail("Failed to allocate bitmap image rep for AiActivitySheet")
+            return
+        }
+        hostView.cacheDisplay(in: hostView.bounds, to: rep)
+        let png = rep.representation(using: .png, properties: [:])
+        XCTAssertNotNil(png)
+        XCTAssertGreaterThan(png?.count ?? 0, 1000)
     }
 
     func testWindowNavigationCoversEverySidebarSectionAndMasterDetailTransition() {

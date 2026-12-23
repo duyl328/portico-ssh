@@ -24,14 +24,27 @@ struct AiActivitySheet: View {
     @State private var activeTab: Tab = .activity
     @State private var selectedEventId: String?
     @State private var prefillCommandTemplate: String?
+    @State private var selectedSessionKey: String?
+    @State private var selectedHost: String?
+    @State private var feedMode: AiActivityFeedMode = .groupedBySession
+    @State private var collapsedGroupKeys: Set<String> = []
+
+    private var organized: AiActivityOrganizedResult {
+        AiActivityOrganizer.organize(
+            snapshot: store.aiActivity,
+            selectedSessionKey: selectedSessionKey,
+            selectedHost: selectedHost
+        )
+    }
 
     private var selectedEvent: AiActivityEntryModel? {
+        let visibleEvents = organized.timelineItems.map(\.primary)
         if let id = selectedEventId,
-           let found = store.aiActivity.recent_events.first(where: { $0.id == id })
+           let found = visibleEvents.first(where: { $0.id == id })
         {
             return found
         }
-        return store.aiActivity.recent_events.first
+        return visibleEvents.first
     }
 
     var body: some View {
@@ -116,10 +129,27 @@ struct AiActivitySheet: View {
         AiCommandsRegistryView(store: store, prefillTemplate: $prefillCommandTemplate)
     }
 
-    // MARK: - Tab 1: Active Sessions + Chronological Activity Inspector
+    // MARK: - Tab 1: Active Sessions + Attributed Activity Inspector
     private var activityContent: some View {
-        VStack(spacing: 0) {
-            activeSessionsStrip
+        let result = organized
+        return VStack(spacing: 0) {
+            AiSessionFilterBar(
+                sessions: result.sessions,
+                hosts: result.hosts,
+                totalCalls: store.aiActivity.recent_events.count,
+                selectedSessionKey: $selectedSessionKey,
+                selectedHost: $selectedHost,
+                feedMode: $feedMode,
+                pendingCount: store.pendingApprovals.count,
+                hasEvents: !store.aiActivity.recent_events.isEmpty,
+                onOpenApprovals: {
+                    if !isEmbeddedPage { dismiss() }
+                    store.openPendingApprovalSheet()
+                },
+                onClearLog: {
+                    Task { await store.clearAiActivityLog() }
+                }
+            )
             Rectangle().fill(PorticoTheme.divider).frame(height: 1)
 
             if store.aiActivity.recent_events.isEmpty {
@@ -130,17 +160,29 @@ struct AiActivitySheet: View {
                     Text("暂无 AI 调用记录")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(PorticoTheme.textSecondary)
-                    Text("当 Codex、Claude Code 或 Antigravity 通过 Portico MCP / CLI 查询或操作主机时，指令与返回摘要会实时呈现在这里。")
+                    Text("当 Codex、Claude Code、Cursor 或 Antigravity 通过 Portico MCP / CLI 查询或操作主机时，会按 Agent 与会话自动归因并呈现在这里。")
                         .font(.system(size: 12))
                         .foregroundStyle(PorticoTheme.textTertiary)
                         .multilineTextAlignment(.center)
-                        .frame(maxWidth: 420)
+                        .frame(maxWidth: 440)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if result.timelineItems.isEmpty {
+                VStack(spacing: 8) {
+                    Text("当前筛选条件下暂无调用记录")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(PorticoTheme.textSecondary)
+                    Button("重置筛选") {
+                        selectedSessionKey = nil
+                        selectedHost = nil
+                    }
+                    .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack(spacing: 0) {
-                    eventListColumn
-                        .frame(width: 310)
+                    eventListColumn(result: result)
+                        .frame(width: 340)
                     Rectangle().fill(PorticoTheme.divider).frame(width: 1)
                     eventDetailColumn
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -149,144 +191,98 @@ struct AiActivitySheet: View {
         }
     }
 
-    private var activeSessionsStrip: some View {
-        HStack(spacing: 10) {
-            if store.aiActivity.active_sessions.isEmpty {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(PorticoTheme.textTertiary.opacity(0.45))
-                        .frame(width: 6, height: 6)
-                    Text("当前无常驻 MCP 连接（CLI 一次性调用仍会自动记录）")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(PorticoTheme.textTertiary)
-                }
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(store.aiActivity.active_sessions) { sess in
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(PorticoTheme.healthy)
-                                    .frame(width: 6.5, height: 6.5)
-                                Text(sess.client_name)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(PorticoTheme.textPrimary)
-                                if let ver = sess.client_version {
-                                    Text(ver)
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundStyle(PorticoTheme.textTertiary)
-                                }
-                                if let host = sess.last_host {
-                                    Text("· \(host)")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(PorticoTheme.textSecondary)
-                                }
-                                Text("\(sess.call_count) 次")
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(PorticoTheme.textTertiary)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(PorticoTheme.subBg, in: Capsule())
-                            .overlay(Capsule().strokeBorder(PorticoTheme.healthy.opacity(0.35), lineWidth: 1))
-                        }
-                    }
-                }
-            }
-
-            Spacer()
-
-            if !store.pendingApprovals.isEmpty {
-                Button {
-                    if !isEmbeddedPage { dismiss() }
-                    store.openPendingApprovalSheet()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "shield.lefthalf.filled")
-                            .font(.system(size: 11))
-                        Text("处理待审批 (\(store.pendingApprovals.count))")
-                    }
-                }
-                .buttonStyle(TahoePrimaryButtonStyle(compact: true))
-            }
-
-            if !store.aiActivity.recent_events.isEmpty {
-                Button("清空") {
-                    Task { await store.clearAiActivityLog() }
-                }
-                .buttonStyle(TahoeSecondaryButtonStyle(compact: true))
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-        .background(PorticoTheme.subBg.opacity(0.55))
-    }
-
-    private var eventListColumn: some View {
+    private func eventListColumn(result: AiActivityOrganizedResult) -> some View {
         ScrollView {
-            LazyVStack(spacing: 4) {
-                ForEach(store.aiActivity.recent_events) { item in
-                    let isSelected = selectedEvent?.id == item.id
-                    Button {
-                        selectedEventId = item.id
-                    } label: {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                if feedMode == .groupedBySession {
+                    ForEach(result.groups) { group in
+                        let isCollapsed = collapsedGroupKeys.contains(group.id)
                         VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(statusColor(for: item))
-                                    .frame(width: 6.5, height: 6.5)
-                                Text(item.actionDisplayLabel)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(PorticoTheme.textPrimary)
-                                    .help(item.action)
-                                if let host = item.host {
-                                    Text(host)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(PorticoTheme.textSecondary)
-                                        .lineLimit(1)
+                            sessionGroupHeader(group: group, isCollapsed: isCollapsed)
+                            if !isCollapsed {
+                                ForEach(group.items) { displayItem in
+                                    AiActivityRowCard(
+                                        displayItem: displayItem,
+                                        isSelected: selectedEvent?.id == displayItem.primary.id,
+                                        showAgentBadge: false,
+                                        statusColor: statusColor(for: displayItem.primary),
+                                        timeText: shortTime(displayItem.primary.timestamp),
+                                        onSelect: { selectedEventId = displayItem.primary.id }
+                                    )
                                 }
-                                Spacer()
-                                Text("\(item.duration_ms)ms")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(PorticoTheme.textTertiary)
-                            }
-
-                            Text(item.command)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(PorticoTheme.textSecondary)
-                                .lineLimit(1)
-
-                            HStack {
-                                Text(item.source)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(PorticoTheme.textTertiary)
-                                Spacer()
-                                Text(shortTime(item.timestamp))
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(PorticoTheme.textTertiary)
                             }
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(
-                            isSelected ? PorticoTheme.navActive : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .padding(.bottom, 6)
                     }
-                    .buttonStyle(.plain)
+                } else {
+                    ForEach(result.timelineItems) { displayItem in
+                        AiActivityRowCard(
+                            displayItem: displayItem,
+                            isSelected: selectedEvent?.id == displayItem.primary.id,
+                            showAgentBadge: true,
+                            statusColor: statusColor(for: displayItem.primary),
+                            timeText: shortTime(displayItem.primary.timestamp),
+                            onSelect: { selectedEventId = displayItem.primary.id }
+                        )
+                    }
                 }
             }
             .padding(10)
         }
     }
 
+    private func sessionGroupHeader(group: AiActivitySessionGroup, isCollapsed: Bool) -> some View {
+        Button {
+            if isCollapsed {
+                collapsedGroupKeys.remove(group.id)
+            } else {
+                collapsedGroupKeys.insert(group.id)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+                    .frame(width: 10)
+                AiAgentBadgePill(
+                    agentKind: group.summary.agentKind,
+                    displayName: group.summary.displayName,
+                    sessionLabel: group.summary.sessionLabel,
+                    isOnline: group.summary.isOnline,
+                    compact: true
+                )
+                if let host = group.summary.lastHost {
+                    Text(host)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(PorticoTheme.textTertiary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Text("\(group.items.count) 条")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(PorticoTheme.textTertiary)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
+            .background(PorticoTheme.subBg.opacity(0.75), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
     private var eventDetailColumn: some View {
         Group {
             if let item = selectedEvent {
                 VStack(alignment: .leading, spacing: 14) {
-                    // Metadata strip
+                    // Attribution + Metadata strip
                     HStack(spacing: 8) {
+                        AiAgentBadgePill(
+                            agentKind: item.resolvedAgentKind,
+                            displayName: item.agentDisplayName,
+                            sessionLabel: item.resolvedSessionTag,
+                            compact: false
+                        )
+
                         Text(item.riskLabel)
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(riskColor(for: item))
@@ -309,9 +305,34 @@ struct AiActivitySheet: View {
 
                         Spacer()
 
-                        Text("\(item.source) · \(shortTime(item.timestamp)) · \(item.duration_ms)ms")
+                        Text("\(shortTime(item.timestamp)) · \(item.duration_ms)ms")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(PorticoTheme.textTertiary)
+                    }
+
+                    if let task = item.cleanTask {
+                        HStack(spacing: 6) {
+                            Image(systemName: "text.quote")
+                                .font(.system(size: 11))
+                                .foregroundStyle(PorticoTheme.textSecondary)
+                            Text("任务意图：\(task)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(PorticoTheme.textPrimary)
+                                .textSelection(.enabled)
+                            Spacer()
+                            if let sid = item.session_id {
+                                Text(sid)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(PorticoTheme.textTertiary)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(PorticoTheme.subBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(PorticoTheme.divider, lineWidth: 1)
+                        )
                     }
 
                     // Invoked command

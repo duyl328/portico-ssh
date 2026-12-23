@@ -94,9 +94,84 @@ public static class UiAutomationTests
             }
         };
 
+        var sampleActivity = new AiActivitySnapshot
+        {
+            TotalCalls = 3,
+            ActiveSessions =
+            [
+                new AiClientSession
+                {
+                    SessionId = "ai_1111aaaa",
+                    ClientName = "Antigravity",
+                    AgentKind = "antigravity",
+                    SessionLabel = "portico-ssh",
+                    Transport = "mcp",
+                    CallCount = 2
+                },
+                new AiClientSession
+                {
+                    SessionId = "ai_2222bbbb",
+                    ClientName = "codex-cli",
+                    AgentKind = "codex",
+                    SessionLabel = "api-srv",
+                    Transport = "mcp",
+                    CallCount = 1
+                }
+            ],
+            RecentEvents =
+            [
+                new AiActivityEvent
+                {
+                    Id = "e1",
+                    Timestamp = "2026-12-23T08:05:00Z",
+                    SessionId = "ai_1111aaaa",
+                    Source = "Antigravity",
+                    AgentKind = "antigravity",
+                    SessionLabel = "portico-ssh",
+                    Host = "prod-api",
+                    Action = "exec_poll",
+                    Command = "poll job_1",
+                    Status = "ok",
+                    DurationMs = 11,
+                    ResultSummary = "running"
+                },
+                new AiActivityEvent
+                {
+                    Id = "e2",
+                    Timestamp = "2026-12-23T08:04:55Z",
+                    SessionId = "ai_1111aaaa",
+                    Source = "Antigravity",
+                    AgentKind = "antigravity",
+                    SessionLabel = "portico-ssh",
+                    Host = "prod-api",
+                    Action = "exec_poll",
+                    Command = "poll job_1",
+                    Status = "ok",
+                    DurationMs = 14,
+                    ResultSummary = "running"
+                },
+                new AiActivityEvent
+                {
+                    Id = "e3",
+                    Timestamp = "2026-12-23T08:04:00Z",
+                    SessionId = "ai_2222bbbb",
+                    Source = "codex-cli",
+                    AgentKind = "codex",
+                    SessionLabel = "api-srv",
+                    Task = "检查生产 API 服务状态",
+                    Host = "prod-api",
+                    Action = "exec",
+                    Command = "systemctl status api",
+                    Status = "ok",
+                    DurationMs = 39,
+                    ResultSummary = "active (running)"
+                }
+            ]
+        };
+
         win.LoadQaFixture(
             hosts, snaps, null, "status", "overview", false, false,
-            [], [], [], new AiActivitySnapshot(), [], [], [], []);
+            [], [], [], sampleActivity, [], [], [], []);
 
         // Show off-screen so real WPF HwndSource, control templates, VisualTreeHelper.HitTest, and AutomationPeers are active!
         win.Show();
@@ -262,6 +337,37 @@ public static class UiAutomationTests
             assert(promptsPanel is not null && promptsPanel.Children.Count == 2,
                 $"KbiChallengeDialog must render 2 prompt rows, got {promptsPanel?.Children.Count}");
             kbiDlg.Close();
+
+            // Verify CommandSuggestionsBanner stays collapsed when empty and surfaces pending items cleanly
+            if (win.FindName("CommandsView") is CommandsView cmdView)
+            {
+                var banner = cmdView.FindName("SuggestionsBanner") as CommandSuggestionsBanner;
+                assert(banner is not null && banner.Visibility == Visibility.Collapsed,
+                    "CommandSuggestionsBanner must be Collapsed when there are no pending suggestions");
+                cmdView.LoadSuggestionsFixture([
+                    new CommandSuggestionItem
+                    {
+                        Id = "sug-1",
+                        SuggestedName = "cmd-dotnet-build",
+                        HostName = "主 windows",
+                        OsFamily = "windows",
+                        SkeletonTemplate = "dotnet build {{path}} -c {{config}}",
+                        InferredRisk = "controlled",
+                        SuccessCount = 4,
+                        PreventedRetries = 3,
+                        FrictionScore = 18,
+                        Status = "pending"
+                    }
+                ]);
+                FlushDispatcher(win);
+                assert(banner!.Visibility == Visibility.Visible && banner.PendingCount == 1,
+                    "CommandSuggestionsBanner must become Visible when pending suggestions exist");
+                var toggleBtn = banner.FindName("BtnToggleExpand") as ButtonBase;
+                assert(toggleBtn is not null, "CommandSuggestionsBanner must expose collapse toggle");
+                InvokeButtonBase(toggleBtn!);
+                FlushDispatcher(win);
+                assert(!banner.IsExpanded, "CommandSuggestionsBanner should collapse on toggle click");
+            }
         }
         finally
         {

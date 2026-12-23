@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use clap::{Args, Subcommand};
-use portico_core::ai::{NativePromptDecision, prompt_approval_native};
+use portico_core::ai::{
+    NativePromptDecision, detect_caller_attribution_from_env, normalize_agent_kind,
+    prompt_approval_native,
+};
 use portico_core::AppPaths;
 use portico_protocol::{
     AiActivitySnapshot, AiApprovalMode, AiApprovalPolicyConfig, AiAsyncJobStartRequest,
@@ -120,6 +123,9 @@ pub enum RemoteAction {
         approval_id: Option<Uuid>,
         #[arg(long)]
         source: Option<String>,
+        /// Brief human-readable intent shown in AI activity & approval popups
+        #[arg(long)]
+        task: Option<String>,
     },
     /// Roll back a remote file from its `.portico.bak` backup (L2 controlled)
     FsUndo {
@@ -133,6 +139,8 @@ pub enum RemoteAction {
         approval_id: Option<Uuid>,
         #[arg(long)]
         source: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
     },
     /// Compact project snapshot: git branch, short status, diff stat, and 2-level tree
     #[command(alias = "repo")]
@@ -172,6 +180,8 @@ pub enum RemoteAction {
         approval_id: Option<Uuid>,
         #[arg(long)]
         source: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
     },
     /// Execute a policy-gated remote command with automatic output compaction & streaming timeout
     #[command(alias = "x")]
@@ -208,6 +218,8 @@ pub enum RemoteAction {
         no_wait: bool,
         #[arg(long)]
         source: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
     },
     /// Start a long-running remote command asynchronously (returns job_id for incremental polling)
     #[command(alias = "start")]
@@ -227,6 +239,8 @@ pub enum RemoteAction {
         approval_id: Option<Uuid>,
         #[arg(long)]
         source: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
     },
     /// Sync a local directory (or git-changed files) into a remote workspace/dir via compressed SFTP
     Sync {
@@ -304,18 +318,59 @@ pub async fn run(args: AiArgs, paths: &AppPaths, global_json: bool) -> CliResult
             let res: AiHostServicesReport = client
                 .call(
                     "remote.services",
-                    json!({
-                        "host": host,
-                        "mode": mode,
-                        "include_system": include_system,
-                        "query": query,
-                        "max_items": max_items,
-                    }),
+                    with_cli_attribution(
+                        json!({
+                            "host": host,
+                            "mode": mode,
+                            "include_system": include_system,
+                            "query": query,
+                            "max_items": max_items,
+                        }),
+                        None,
+                    ),
                 )
                 .await?;
             emit_ai(&res, pretty)
         }
     }
+}
+
+fn with_cli_attribution(params: serde_json::Value, explicit_source: Option<&str>) -> serde_json::Value {
+    let detected = detect_caller_attribution_from_env();
+    with_cli_attribution_from(params, explicit_source, detected)
+}
+
+fn with_cli_attribution_from(
+    mut params: serde_json::Value,
+    explicit_source: Option<&str>,
+    detected: portico_core::ai::CallerAttribution,
+) -> serde_json::Value {
+    let resolved_source = explicit_source
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or(detected.source);
+    let resolved_kind = normalize_agent_kind(&resolved_source);
+
+    if let Some(obj) = params.as_object_mut() {
+        obj.entry("_ai_source".to_string())
+            .or_insert_with(|| json!(resolved_source));
+        obj.entry("_ai_agent_kind".to_string())
+            .or_insert_with(|| json!(resolved_kind));
+        if let Some(sid) = detected.session_id {
+            obj.entry("_ai_session_id".to_string())
+                .or_insert_with(|| json!(sid));
+        }
+        if let Some(lbl) = detected.session_label {
+            obj.entry("_ai_session_label".to_string())
+                .or_insert_with(|| json!(lbl));
+        }
+        if let Some(cwd) = detected.cwd {
+            obj.entry("_ai_cwd".to_string())
+                .or_insert_with(|| json!(cwd));
+        }
+    }
+    params
 }
 
 pub async fn run_remote(
@@ -330,7 +385,10 @@ pub async fn run_remote(
     match action {
         RemoteAction::Overview { refresh } => {
             let res: AiFleetOverview = client
-                .call("fleet.overview", json!({ "refresh": refresh }))
+                .call(
+                    "fleet.overview",
+                    with_cli_attribution(json!({ "refresh": refresh }), None),
+                )
                 .await?;
             emit_ai(&res, pretty)
         }
@@ -342,18 +400,24 @@ pub async fn run_remote(
             let res: AiHostInspect = client
                 .call(
                     "host.inspect",
-                    json!({
-                        "host": host,
-                        "refresh": !no_refresh,
-                        "full_containers": full_containers
-                    }),
+                    with_cli_attribution(
+                        json!({
+                            "host": host,
+                            "refresh": !no_refresh,
+                            "full_containers": full_containers
+                        }),
+                        None,
+                    ),
                 )
                 .await?;
             emit_ai(&res, pretty)
         }
         RemoteAction::Service { host, service } => {
             let res: AiServiceReport = client
-                .call("host.service", json!({ "host": host, "service": service }))
+                .call(
+                    "host.service",
+                    with_cli_attribution(json!({ "host": host, "service": service }), None),
+                )
                 .await?;
             emit_ai(&res, pretty)
         }
@@ -365,7 +429,10 @@ pub async fn run_remote(
             let res: AiExecResponse = client
                 .call(
                     "remote.fs_list",
-                    json!({ "host": host, "path": path, "workspace": workspace }),
+                    with_cli_attribution(
+                        json!({ "host": host, "path": path, "workspace": workspace }),
+                        None,
+                    ),
                 )
                 .await?;
             emit_ai(&res, pretty)
@@ -380,7 +447,10 @@ pub async fn run_remote(
             let res: AiExecResponse = client
                 .call(
                     "remote.fs_read",
-                    json!({ "host": host, "path": path, "workspace": workspace, "start": start, "count": count }),
+                    with_cli_attribution(
+                        json!({ "host": host, "path": path, "workspace": workspace, "start": start, "count": count }),
+                        None,
+                    ),
                 )
                 .await?;
             emit_ai(&res, pretty)
@@ -402,7 +472,10 @@ pub async fn run_remote(
                 max_results,
             };
             let res: AiFsSearchResponse = client
-                .call("remote.fs_search", serde_json::to_value(req)?)
+                .call(
+                    "remote.fs_search",
+                    with_cli_attribution(serde_json::to_value(req)?, None),
+                )
                 .await?;
             emit_ai(&res, pretty)
         }
@@ -416,7 +489,10 @@ pub async fn run_remote(
             expected_hash,
             approval_id,
             source,
+            task,
         } => {
+            let explicit_source = source.clone();
+            let detected = detect_caller_attribution_from_env();
             let req = AiFsPatchRequest {
                 host,
                 path,
@@ -427,12 +503,15 @@ pub async fn run_remote(
                 edits: Vec::new(),
                 expected_hash,
                 approval_id,
-                source: source.or_else(|| Some("cli".into())),
-                task: None,
+                source: source.or(Some(detected.source)),
+                task,
                 wait_approval_secs: Some(120),
             };
             let res: AiFsPatchResponse = client
-                .call("remote.fs_patch", serde_json::to_value(req)?)
+                .call(
+                    "remote.fs_patch",
+                    with_cli_attribution(serde_json::to_value(req)?, explicit_source.as_deref()),
+                )
                 .await?;
             emit_ai(&res, pretty)
         }
@@ -443,19 +522,25 @@ pub async fn run_remote(
             backup_path,
             approval_id,
             source,
+            task,
         } => {
+            let explicit_source = source.clone();
+            let detected = detect_caller_attribution_from_env();
             let req = AiFsUndoRequest {
                 host,
                 path,
                 workspace,
                 backup_path,
                 approval_id,
-                source: source.or_else(|| Some("cli".into())),
-                task: None,
+                source: source.or(Some(detected.source)),
+                task,
                 wait_approval_secs: Some(120),
             };
             let res: AiFsPatchResponse = client
-                .call("remote.fs_undo", serde_json::to_value(req)?)
+                .call(
+                    "remote.fs_undo",
+                    with_cli_attribution(serde_json::to_value(req)?, explicit_source.as_deref()),
+                )
                 .await?;
             emit_ai(&res, pretty)
         }
@@ -467,7 +552,10 @@ pub async fn run_remote(
             let res: AiRepoStatusResponse = client
                 .call(
                     "remote.repo_status",
-                    json!({ "host": host, "path": path, "workspace": workspace }),
+                    with_cli_attribution(
+                        json!({ "host": host, "path": path, "workspace": workspace }),
+                        None,
+                    ),
                 )
                 .await?;
             emit_ai(&res, pretty)
@@ -489,17 +577,22 @@ pub async fn run_remote(
                 label,
             };
             let res: AiTunnelInfo = client
-                .call("tunnel.open", serde_json::to_value(req)?)
+                .call(
+                    "tunnel.open",
+                    with_cli_attribution(serde_json::to_value(req)?, None),
+                )
                 .await?;
             emit_ai(&res, pretty)
         }
         RemoteAction::TunnelList => {
-            let res: Vec<AiTunnelInfo> = client.call("tunnel.list", json!({})).await?;
+            let res: Vec<AiTunnelInfo> = client
+                .call("tunnel.list", with_cli_attribution(json!({}), None))
+                .await?;
             emit_ai(&res, pretty)
         }
         RemoteAction::TunnelClose { id } => {
             let res: AiTunnelInfo = client
-                .call("tunnel.close", json!({ "id": id }))
+                .call("tunnel.close", with_cli_attribution(json!({ "id": id }), None))
                 .await?;
             emit_ai(&res, pretty)
         }
@@ -509,19 +602,25 @@ pub async fn run_remote(
             params,
             approval_id,
             source,
+            task,
         } => {
+            let explicit_source = source.clone();
+            let detected = detect_caller_attribution_from_env();
             let parsed = parse_kv_params(&params)?;
             let req = AiRunAtomicRequest {
                 host,
                 command,
                 params: parsed,
                 approval_id,
-                source: source.or_else(|| Some("cli".into())),
-                task: None,
+                source: source.or(Some(detected.source)),
+                task,
                 wait_approval_secs: Some(120),
             };
             let res: AiExecResponse = client
-                .call("cmd.run", serde_json::to_value(req)?)
+                .call(
+                    "cmd.run",
+                    with_cli_attribution(serde_json::to_value(req)?, explicit_source.as_deref()),
+                )
                 .await?;
             emit_ai(&res, pretty)
         }
@@ -540,7 +639,10 @@ pub async fn run_remote(
             prompt,
             no_wait,
             source,
+            task,
         } => {
+            let explicit_source = source.clone();
+            let detected = detect_caller_attribution_from_env();
             let parsed_env = parse_kv_params(&env)?;
             let mut req = AiExecRequest {
                 host,
@@ -553,12 +655,16 @@ pub async fn run_remote(
                 env: parsed_env,
                 auto_async: if auto_async { Some(true) } else { None },
                 approval_id,
-                source: source.or_else(|| Some("cli".into())),
-                task: None,
+                source: source.or(Some(detected.source)),
+                task,
                 wait_approval_secs: if prompt || no_wait { Some(0) } else { Some(120) },
+                session_id: None,
             };
             let res: AiExecResponse = client
-                .call("exec.run", serde_json::to_value(&req)?)
+                .call(
+                    "exec.run",
+                    with_cli_attribution(serde_json::to_value(&req)?, explicit_source.as_deref()),
+                )
                 .await?;
             if prompt && res.status == AiExecStatus::PendingApproval {
                 if let Some(pending_id) = res.approval_id {
@@ -581,7 +687,13 @@ pub async fn run_remote(
                                 .await?;
                             req.approval_id = Some(pending_id);
                             let final_res: AiExecResponse = client
-                                .call("exec.run", serde_json::to_value(&req)?)
+                                .call(
+                                    "exec.run",
+                                    with_cli_attribution(
+                                        serde_json::to_value(&req)?,
+                                        explicit_source.as_deref(),
+                                    ),
+                                )
                                 .await?;
                             return emit_exec_result(&final_res, pretty, propagate_exit_code);
                         }
@@ -618,7 +730,10 @@ pub async fn run_remote(
             timeout_secs,
             approval_id,
             source,
+            task,
         } => {
+            let explicit_source = source.clone();
+            let detected = detect_caller_attribution_from_env();
             let parsed_env = parse_kv_params(&env)?;
             let req = AiAsyncJobStartRequest {
                 host,
@@ -628,12 +743,16 @@ pub async fn run_remote(
                 env: parsed_env,
                 timeout_secs,
                 approval_id,
-                source: source.or_else(|| Some("cli".into())),
-                task: None,
+                source: source.or(Some(detected.source)),
+                task,
                 wait_approval_secs: Some(120),
+                session_id: None,
             };
             let res: AiAsyncJobStatus = client
-                .call("exec.start", serde_json::to_value(req)?)
+                .call(
+                    "exec.start",
+                    with_cli_attribution(serde_json::to_value(req)?, explicit_source.as_deref()),
+                )
                 .await?;
             emit_ai(&res, pretty)
         }
@@ -658,7 +777,10 @@ pub async fn run_remote(
                 dry_run,
             };
             let res: RemoteSyncResponse = client
-                .call("remote.sync", serde_json::to_value(req)?)
+                .call(
+                    "remote.sync",
+                    with_cli_attribution(serde_json::to_value(req)?, None),
+                )
                 .await?;
             emit_ai(&res, pretty)
         }
@@ -670,14 +792,20 @@ pub async fn run_remote(
             let res: AiAsyncJobStatus = client
                 .call(
                     "exec.poll",
-                    json!({ "job_id": job_id, "cursor": cursor, "max_lines": max_lines }),
+                    with_cli_attribution(
+                        json!({ "job_id": job_id, "cursor": cursor, "max_lines": max_lines }),
+                        None,
+                    ),
                 )
                 .await?;
             emit_ai(&res, pretty)
         }
         RemoteAction::ExecCancel { job_id } => {
             let res: AiAsyncJobStatus = client
-                .call("exec.cancel", json!({ "job_id": job_id }))
+                .call(
+                    "exec.cancel",
+                    with_cli_attribution(json!({ "job_id": job_id }), None),
+                )
                 .await?;
             emit_ai(&res, pretty)
         }
@@ -689,7 +817,10 @@ pub async fn run_remote(
             let res: AiOutputPage = client
                 .call(
                     "exec.read_output",
-                    json!({ "output_ref": output_ref, "start_line": start, "count": count }),
+                    with_cli_attribution(
+                        json!({ "output_ref": output_ref, "start_line": start, "count": count }),
+                        None,
+                    ),
                 )
                 .await?;
             emit_ai(&res, pretty)
@@ -785,10 +916,11 @@ fn parse_kv_params(items: &[String]) -> CliResult<BTreeMap<String, String>> {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use serde_json::json;
 
     use crate::{Cli, Command};
 
-    use super::{AiAction, RemoteAction};
+    use super::{AiAction, RemoteAction, with_cli_attribution_from};
 
     #[test]
     fn inspect_cli_parses_full_containers_flag() {
@@ -999,5 +1131,62 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn cli_parses_mcp_client_label_and_exec_task_flags_and_injects_attribution() {
+        let mcp_parsed = Cli::try_parse_from([
+            "pssh",
+            "mcp",
+            "--client",
+            "codex",
+            "--label",
+            "api-service",
+        ])
+        .unwrap();
+        match mcp_parsed.command {
+            Command::Mcp(args) => {
+                assert_eq!(args.client.as_deref(), Some("codex"));
+                assert_eq!(args.label.as_deref(), Some("api-service"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let exec_parsed = Cli::try_parse_from([
+            "pssh",
+            "exec",
+            "5090",
+            "uptime",
+            "--source",
+            "cursor",
+            "--task",
+            "检查服务器负载",
+        ])
+        .unwrap();
+        match exec_parsed.command {
+            Command::Remote(RemoteAction::Exec { source, task, .. }) => {
+                assert_eq!(source.as_deref(), Some("cursor"));
+                assert_eq!(task.as_deref(), Some("检查服务器负载"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // Verify attribution helper attaches detected session & honors explicit --source override
+        let detected = portico_core::ai::CallerAttribution {
+            source: "codex".into(),
+            agent_kind: "codex".into(),
+            session_id: Some("thread-12345".into()),
+            session_label: Some("portico-ssh".into()),
+            cwd: Some("/Users/dev/portico-ssh".into()),
+        };
+        let injected = with_cli_attribution_from(json!({ "refresh": false }), None, detected.clone());
+        assert_eq!(injected["_ai_source"], json!("codex"));
+        assert_eq!(injected["_ai_agent_kind"], json!("codex"));
+        assert_eq!(injected["_ai_session_id"], json!("thread-12345"));
+        assert_eq!(injected["_ai_session_label"], json!("portico-ssh"));
+
+        let overridden = with_cli_attribution_from(json!({ "host": "5090" }), Some("Claude Desktop"), detected);
+        assert_eq!(overridden["_ai_source"], json!("Claude Desktop"));
+        assert_eq!(overridden["_ai_agent_kind"], json!("claude-code"));
     }
 }

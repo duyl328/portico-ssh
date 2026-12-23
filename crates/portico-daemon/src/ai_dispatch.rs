@@ -283,6 +283,12 @@ pub async fn dispatch(
             let removed = cmds.remove_policy_rule(p.id)?;
             Ok(serde_json::to_value(removed)?)
         }
+        "cmd.suggestion_list"
+        | "cmd.suggestion_accept"
+        | "cmd.suggestion_dismiss"
+        | "cmd.suggestion_export_script" => {
+            crate::suggestion_dispatch::dispatch(state, method, params).await
+        }
 
         // --- Auto-Detection & Incremental Agent Installer ---
         "agent.detect" => {
@@ -366,6 +372,7 @@ async fn handle_run_atomic(
             source: req.source.or_else(|| Some(format!("atomic:{}", req.command))),
             task: req.task,
             wait_approval_secs: req.wait_approval_secs,
+            session_id: None,
         },
         Some(declared_risk),
     )
@@ -615,6 +622,17 @@ async fn execute_controlled(
                 if let Some(out) = completed {
                     Ok(out)
                 } else {
+                    crate::async_exec::arm_job_for_distill(
+                        state,
+                        &job_id,
+                        crate::async_exec::AsyncDistillMeta {
+                            session_id: req.session_id.clone(),
+                            host_name: host.name.clone(),
+                            workspace: req.workspace.clone().or(req.cwd.clone()),
+                            raw_command: req.command.clone(),
+                        },
+                    )
+                    .await;
                     let (lines, total_lines) = crate::async_exec::snapshot_running_job(
                         state,
                         &job_id,

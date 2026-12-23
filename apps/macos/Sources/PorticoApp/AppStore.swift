@@ -185,6 +185,7 @@ final class AppStore: ObservableObject {
     @Published var aiActivity: AiActivitySnapshotModel = .empty
     @Published var detectedAgents: [DetectedAgentModel] = []
     @Published var atomicCommands: [AtomicCommandModel] = []
+    @Published var commandSuggestions: [CommandSuggestionModel] = []
     @Published var playbooks: [PlaybookModel] = []
     @Published var policyRules: [PolicyRuleModel] = []
     @Published var busyAgentIds: Set<String> = []

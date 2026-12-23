@@ -54,6 +54,66 @@ struct AtomicCommandModel: Codable, Equatable, Identifiable {
     let target_tags: [String]?
 }
 
+struct InferredParamSpecModel: Codable, Equatable, Hashable {
+    var name: String
+    var description: String
+    var required: Bool
+    var default_value: String?
+    var sample_values: [String]?
+
+    func toAtomicParamSpec() -> AtomicParamSpecModel {
+        AtomicParamSpecModel(
+            name: name,
+            description: description,
+            required: required,
+            default_value: default_value
+        )
+    }
+}
+
+struct CommandSuggestionModel: Codable, Equatable, Identifiable {
+    let id: String
+    let skeleton_hash: String
+    let suggested_name: String
+    let host_id: String?
+    let host_name: String?
+    let os_family: String
+    let workspace: String?
+    let skeleton_template: String
+    let inferred_params: [InferredParamSpecModel]
+    let inferred_risk: String
+    let success_count: UInt32
+    let prevented_retries: UInt32
+    let shell_friction_bonus: UInt32?
+    let friction_score: UInt32
+    let sample_commands: [String]
+    let last_seen_at: String
+    let status: String
+    let accepted_command_id: String?
+}
+
+struct CommandSuggestionAcceptResultModel: Codable, Equatable {
+    let suggestion: CommandSuggestionModel
+    let command: AtomicCommandModel
+}
+
+struct CreateAtomicCommandPayloadModel: Codable, Equatable {
+    let name: String
+    let description: String
+    let risk_level: String
+    let command_template: String
+    let params: [AtomicParamSpecModel]?
+    let target_tags: [String]?
+}
+
+struct CommandSuggestionExportResultModel: Codable, Equatable {
+    let suggestion_id: String
+    let shell: String
+    let filename: String
+    let script_content: String
+    let atomic_command: CreateAtomicCommandPayloadModel
+}
+
 struct PlaybookStepModel: Codable, Equatable, Hashable {
     let command_id: String
     let stop_on_error: Bool?
@@ -724,10 +784,67 @@ struct AiApprovalPolicyConfigModel: Codable, Equatable {
     let mode: AiApprovalModeModel
 }
 
+enum AiAgentIdentity {
+    static func normalize(_ raw: String) -> String {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.isEmpty { return "mcp" }
+        if lower.contains("antigravity") || lower == "agy" || lower.hasPrefix("agy-") { return "antigravity" }
+        if lower.contains("codex") { return "codex" }
+        if lower.contains("claude") { return "claude-code" }
+        if lower.contains("cursor") { return "cursor" }
+        if lower.contains("gemini") { return "gemini-cli" }
+        if lower.contains("windsurf") || lower.contains("codeium") { return "windsurf" }
+        if lower.contains("opencode") { return "opencode" }
+        if lower.contains("cline") || lower.contains("roo") { return "cline" }
+        if lower == "zed" || lower.hasPrefix("zed-") || lower.contains("zed-editor") { return "zed" }
+        if lower == "cli" || lower == "cli-ai" || lower == "pssh" || lower == "portico" { return "cli" }
+        if lower == "mcp" || lower == "mcp-client" || lower == "ai client" { return "mcp" }
+        if lower.contains("macos") || lower.contains("windows") || lower.contains("linux-gtk") { return "portico-app" }
+        return lower
+    }
+
+    static func displayName(kind: String, fallback: String) -> String {
+        switch kind {
+        case "antigravity": return "Antigravity"
+        case "codex": return "Codex"
+        case "claude-code": return "Claude Code"
+        case "cursor": return "Cursor"
+        case "gemini-cli": return "Gemini CLI"
+        case "windsurf": return "Windsurf"
+        case "opencode": return "OpenCode"
+        case "cline": return "Cline"
+        case "zed": return "Zed"
+        case "portico-app": return "Portico App"
+        case "cli": return "CLI"
+        case "mcp":
+            let cleaned = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (cleaned.isEmpty || cleaned.lowercased() == "mcp") ? "MCP" : cleaned
+        default:
+            let cleaned = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleaned.isEmpty ? kind : cleaned
+        }
+    }
+
+    static func shortSessionTag(sessionLabel: String?, sessionId: String?) -> String? {
+        if let lbl = sessionLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !lbl.isEmpty {
+            return lbl
+        }
+        if let sid = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+            let core = sid.hasPrefix("ai_") ? String(sid.dropFirst(3)) : sid
+            let prefix = String(core.prefix(6))
+            return prefix.isEmpty ? nil : "#\(prefix)"
+        }
+        return nil
+    }
+}
+
 struct AiClientSessionModel: Codable, Identifiable, Equatable {
     let session_id: String
     let client_name: String
     let client_version: String?
+    let agent_kind: String?
+    let session_label: String?
+    let cwd: String?
     let transport: String
     let pid: UInt32?
     let connected_at: String
@@ -735,7 +852,50 @@ struct AiClientSessionModel: Codable, Identifiable, Equatable {
     let last_host: String?
     let call_count: UInt64
 
+    init(
+        session_id: String,
+        client_name: String,
+        client_version: String? = nil,
+        agent_kind: String? = nil,
+        session_label: String? = nil,
+        cwd: String? = nil,
+        transport: String,
+        pid: UInt32? = nil,
+        connected_at: String,
+        last_seen_at: String,
+        last_host: String? = nil,
+        call_count: UInt64
+    ) {
+        self.session_id = session_id
+        self.client_name = client_name
+        self.client_version = client_version
+        self.agent_kind = agent_kind
+        self.session_label = session_label
+        self.cwd = cwd
+        self.transport = transport
+        self.pid = pid
+        self.connected_at = connected_at
+        self.last_seen_at = last_seen_at
+        self.last_host = last_host
+        self.call_count = call_count
+    }
+
     var id: String { session_id }
+
+    var resolvedAgentKind: String {
+        if let k = agent_kind?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty {
+            return AiAgentIdentity.normalize(k)
+        }
+        return AiAgentIdentity.normalize(client_name)
+    }
+
+    var agentDisplayName: String {
+        AiAgentIdentity.displayName(kind: resolvedAgentKind, fallback: client_name)
+    }
+
+    var resolvedSessionTag: String? {
+        AiAgentIdentity.shortSessionTag(sessionLabel: session_label, sessionId: session_id)
+    }
 }
 
 struct AiActivityEntryModel: Codable, Identifiable, Equatable {
@@ -743,6 +903,9 @@ struct AiActivityEntryModel: Codable, Identifiable, Equatable {
     let timestamp: String
     let session_id: String?
     let source: String
+    let agent_kind: String?
+    let session_label: String?
+    let task: String?
     let host: String?
     let action: String
     let command: String
@@ -753,7 +916,73 @@ struct AiActivityEntryModel: Codable, Identifiable, Equatable {
     let result_preview: [String]?
     let output_ref: String?
 
+    init(
+        id: String,
+        timestamp: String,
+        session_id: String? = nil,
+        source: String,
+        agent_kind: String? = nil,
+        session_label: String? = nil,
+        task: String? = nil,
+        host: String? = nil,
+        action: String,
+        command: String,
+        risk: String,
+        status: String,
+        duration_ms: UInt64,
+        result_summary: String,
+        result_preview: [String]? = nil,
+        output_ref: String? = nil
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.session_id = session_id
+        self.source = source
+        self.agent_kind = agent_kind
+        self.session_label = session_label
+        self.task = task
+        self.host = host
+        self.action = action
+        self.command = command
+        self.risk = risk
+        self.status = status
+        self.duration_ms = duration_ms
+        self.result_summary = result_summary
+        self.result_preview = result_preview
+        self.output_ref = output_ref
+    }
+
     var previewLines: [String] { result_preview ?? [] }
+
+    var resolvedAgentKind: String {
+        if let k = agent_kind?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty {
+            return AiAgentIdentity.normalize(k)
+        }
+        return AiAgentIdentity.normalize(source)
+    }
+
+    var agentDisplayName: String {
+        AiAgentIdentity.displayName(kind: resolvedAgentKind, fallback: source)
+    }
+
+    var resolvedSessionTag: String? {
+        AiAgentIdentity.shortSessionTag(sessionLabel: session_label, sessionId: session_id)
+    }
+
+    var sessionGroupKey: String {
+        if let sid = session_id?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+            return "sess:\(sid)"
+        }
+        if let lbl = session_label?.trimmingCharacters(in: .whitespacesAndNewlines), !lbl.isEmpty {
+            return "agent:\(resolvedAgentKind):\(lbl)"
+        }
+        return "agent:\(resolvedAgentKind)"
+    }
+
+    var cleanTask: String? {
+        let trimmed = task?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
 
     var isHighRisk: Bool { risk == "high_risk" }
     var isControlled: Bool { risk == "controlled" }
@@ -793,6 +1022,7 @@ struct AiActivityEntryModel: Codable, Identifiable, Equatable {
         case "fs_read", "remote.fs_read", "ai.fs_read": return "读取文件"
         case "fs_search", "remote.fs_search", "ai.fs_search": return "搜索代码"
         case "fs_patch", "remote.fs_patch", "ai.fs_patch": return "修改文件"
+        case "fs_write", "remote.fs_write", "ai.fs_write": return "写入文件"
         case "fs_undo", "remote.fs_undo", "ai.fs_undo": return "撤销修改"
         case "repo_status", "remote.repo_status", "ai.repo_status": return "仓库状态"
         case "tunnel_open", "tunnel.open", "ai.tunnel_open": return "开启隧道"

@@ -367,9 +367,10 @@ await RunTest("Real Rust daemon JSON schema parity: RemoteFileEntry, TransferJob
     var tun = JsonSerializer.Deserialize<TunnelInfo>(tunnelJson, PorticoJson.Options)!;
     Assert(tun.HostName == "5090", $"TunnelInfo should decode 'host' field, got '{tun.HostName}'");
 
-    const string aiEventJson = """{"id":"e1","timestamp":"2026-12-21T08:00:00Z","source":"mcp","action":"ai.exec","command":"sudo apt update","host":"5090","risk":"high_risk","status":"handed_over","duration_ms":42,"result_summary":"handed over","result_preview":"opened terminal","output_ref":"out-1"}""";
+    const string aiEventJson = """{"id":"e1","timestamp":"2026-12-21T08:00:00Z","session_id":"ai_1122aabb","source":"codex-cli","agent_kind":"codex","session_label":"portico-ssh","task":"更新系统软件包","action":"ai.exec","command":"sudo apt update","host":"5090","risk":"high_risk","status":"handed_over","duration_ms":42,"result_summary":"handed over","result_preview":"opened terminal","output_ref":"out-1"}""";
     var ev = JsonSerializer.Deserialize<AiActivityEvent>(aiEventJson, PorticoJson.Options)!;
     Assert(ev.Status == "handed_over" && ev.ResultPreview == "opened terminal" && ev.OutputRef == "out-1", "AiActivityEvent handed_over + preview decode");
+    Assert(ev.ResolvedAgentKind == "codex" && ev.AgentDisplayName == "Codex" && ev.ResolvedSessionTag == "portico-ssh" && ev.Task == "更新系统软件包", "AiActivityEvent attribution decode");
     return Task.CompletedTask;
 });
 
@@ -726,6 +727,37 @@ await RunTest("SecurityPolicyService preserves explicit null countdown_secs over
     Assert(updated.EffectiveTier == "staging", "updated host tier");
     Assert(capturedRequest is not null && capturedRequest.Contains("\"countdown_secs\":null", StringComparison.Ordinal),
         $"expected explicit countdown_secs:null in RPC request, got: {capturedRequest}");
+});
+
+await RunTest("CommandSuggestionItem JSON roundtrip & MetricsSummary formatting", () =>
+{
+    string json = """
+    {
+      "id": "11111111-1111-1111-1111-111111111111",
+      "skeleton_hash": "abcd1234ef567890",
+      "suggested_name": "cmd-dotnet-build",
+      "host_name": "主 windows",
+      "os_family": "windows",
+      "skeleton_template": "dotnet build {{path}} -c {{config}}",
+      "inferred_params": [
+        { "name": "path", "description": "路径", "required": true, "default_value": "Portico.sln", "sample_values": ["Portico.sln"] },
+        { "name": "config", "description": "构建配置", "required": true, "default_value": "Release", "sample_values": ["Release"] }
+      ],
+      "inferred_risk": "controlled",
+      "success_count": 4,
+      "prevented_retries": 3,
+      "shell_friction_bonus": 5,
+      "friction_score": 18,
+      "sample_commands": ["dotnet build Portico.sln -c Release"],
+      "last_seen_at": "2026-12-23T08:00:00Z",
+      "status": "pending"
+    }
+    """;
+    var item = JsonSerializer.Deserialize<CommandSuggestionItem>(json, PorticoJson.Options)!;
+    Assert(item.SuggestedName == "cmd-dotnet-build", "suggestion name");
+    Assert(item.InferredParams.Count == 2, "suggestion inferred params");
+    Assert(item.MetricsSummary == "在 主 windows 成功 4 次 · 曾重试 3 次", $"unexpected summary: {item.MetricsSummary}");
+    return Task.CompletedTask;
 });
 
 await RunTest("WPF STA UI Automation: NavigationView left tabs hit-test & click, TitleBar toggles, HostDetail, Approval & KBI dialogs", () =>
