@@ -54,21 +54,36 @@ internal static class HostServicesRowBuilder
         // paired with a zero-footprint floating hover overlay on the header's right edge.
         var headerGrid = new Grid { Margin = new Thickness(0, 0, 10, 0) };
         var leftStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var topLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        topLine.Children.Add(FleetUiPrimitives.CreateStatusDot(StateDotBrushKey(svc.State), new Thickness(0, 0, 8, 0)));
+        var topLine = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var dot = FleetUiPrimitives.CreateStatusDot(StateDotBrushKey(svc.State), new Thickness(0, 0, 8, 0));
+        Grid.SetColumn(dot, 0);
+        topLine.Children.Add(dot);
 
         var nameText = FleetUiPrimitives.CreateBodyStrongText(svc.Name, mono: true);
         nameText.TextTrimming = TextTrimming.CharacterEllipsis;
+        Grid.SetColumn(nameText, 1);
         topLine.Children.Add(nameText);
-        topLine.Children.Add(FleetUiPrimitives.CreateSubtleTag(
+
+        var trailing = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        trailing.Children.Add(FleetUiPrimitives.CreateSubtleTag(
             cb.FormatManagerLabel(svc.Manager, svc.Scope), "SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush"));
 
         if (svc.Pid is not null)
         {
             var pidTxt = FleetUiPrimitives.CreateCaptionText($"PID {svc.Pid}", mono: true, muted: true);
             pidTxt.Margin = new Thickness(8, 0, 0, 0);
-            topLine.Children.Add(pidTxt);
+            trailing.Children.Add(pidTxt);
         }
+        Grid.SetColumn(trailing, 2);
+        topLine.Children.Add(trailing);
         leftStack.Children.Add(topLine);
 
         string? sub = svc.Description ?? svc.CommandOrPath;
@@ -116,7 +131,7 @@ internal static class HostServicesRowBuilder
         AutomationProperties.SetAutomationId(card, $"ServiceCard_{svc.Name}");
         card.Click += (_, _) => cb.OnToggleExpand(svc);
 
-        if (logCmd is not null)
+        if (svc.SupportsLifecycleActions && logCmd is not null)
         {
             var hoverTools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             var btnLogIcon = FleetUiPrimitives.CreateSubtleIconButton(SymbolRegular.WindowConsole20, $"查看 {svc.Name} 实时日志");

@@ -129,13 +129,22 @@ internal static class HostDetailSectionsBuilder
     {
         var headerGrid = new Grid { Margin = new Thickness(0, 0, 8, 0) };
         var header = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var titleRow = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
         var folderIcon = new SymbolIcon(SymbolRegular.Folder20) { FontSize = 14, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
         folderIcon.SetResourceReference(Control.ForegroundProperty, "AccentFillColorDefaultBrush");
+        Grid.SetColumn(folderIcon, 0);
         titleRow.Children.Add(folderIcon);
 
         var nameTxt = FleetUiPrimitives.CreateBodyStrongText(ws.Name);
         nameTxt.TextTrimming = TextTrimming.CharacterEllipsis;
+        Grid.SetColumn(nameTxt, 1);
         titleRow.Children.Add(nameTxt);
         header.Children.Add(titleRow);
 
@@ -198,17 +207,35 @@ internal static class HostDetailSectionsBuilder
     {
         var headerGrid = new Grid { Margin = new Thickness(0, 0, 8, 0) };
         var header = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var topLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        topLine.Children.Add(FleetUiPrimitives.CreateStatusDot(active ? "StatusOnlineBrush" : "StatusMutedBrush", new Thickness(0, 0, 7, 0)));
+        var topLine = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var dot = FleetUiPrimitives.CreateStatusDot(active ? "StatusOnlineBrush" : "StatusMutedBrush", new Thickness(0, 0, 7, 0));
+        Grid.SetColumn(dot, 0);
+        topLine.Children.Add(dot);
 
         var lbl = FleetUiPrimitives.CreateBodyStrongText(ep.Label);
-        lbl.Margin = new Thickness(0, 0, 8, 0);
+        lbl.TextTrimming = TextTrimming.CharacterEllipsis;
+        lbl.Margin = new Thickness(0, 0, 2, 0);
+        Grid.SetColumn(lbl, 1);
         topLine.Children.Add(lbl);
 
-        if (active && snap?.ActiveEndpoint is not null)
-            topLine.Children.Add(BuildEndpointHitPill(snap.ActiveEndpoint.RttMs));
-        if (ep.Locked)
-            topLine.Children.Add(FleetUiPrimitives.CreateSubtleTag("已锁定", "StatusWarnBgBrush", "StatusWarnBrush", bold: true));
+        if ((active && snap?.ActiveEndpoint is not null) || ep.Locked)
+        {
+            var pills = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (active && snap?.ActiveEndpoint is not null)
+                pills.Children.Add(BuildEndpointHitPill(snap.ActiveEndpoint.RttMs));
+            if (ep.Locked)
+                pills.Children.Add(FleetUiPrimitives.CreateSubtleTag("已锁定", "StatusWarnBgBrush", "StatusWarnBrush", bold: true));
+            Grid.SetColumn(pills, 2);
+            topLine.Children.Add(pills);
+        }
 
         header.Children.Add(topLine);
 
@@ -278,11 +305,21 @@ internal static class HostDetailSectionsBuilder
 
         var headerGrid = new Grid { Margin = new Thickness(0, 0, 8, 0) };
         var header = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        titleRow.Children.Add(FleetUiPrimitives.CreateStatusDot(isRunning ? "StatusOnlineBrush" : "StatusWarnBrush", new Thickness(0, 0, 7, 0)));
+        var titleRow = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var dot = FleetUiPrimitives.CreateStatusDot(isRunning ? "StatusOnlineBrush" : "StatusWarnBrush", new Thickness(0, 0, 7, 0));
+        Grid.SetColumn(dot, 0);
+        titleRow.Children.Add(dot);
 
         var nameTxt = FleetUiPrimitives.CreateBodyStrongText(c.Name);
         nameTxt.TextTrimming = TextTrimming.CharacterEllipsis;
+        Grid.SetColumn(nameTxt, 1);
         titleRow.Children.Add(nameTxt);
         header.Children.Add(titleRow);
 
