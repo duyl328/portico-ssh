@@ -52,6 +52,8 @@ pub struct AiAtomicBrief {
     pub risk: RiskLevel,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -201,6 +203,8 @@ pub struct AiExecRequest {
     /// for the user to approve/reject, then automatically execute and return the result in one call.
     #[serde(default)]
     pub wait_approval_secs: Option<u64>,
+    #[serde(default, rename = "_ai_session_id", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -370,6 +374,64 @@ pub struct CreatePlaybookInput {
     pub steps: Vec<String>,
     #[serde(default)]
     pub target_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CommandSuggestionListRequest {
+    #[serde(default)]
+    pub status: Option<crate::CommandSuggestionStatus>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandSuggestionAcceptRequest {
+    pub id: Uuid,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub command_template: Option<String>,
+    #[serde(default)]
+    pub params: Option<Vec<crate::ParamSpec>>,
+    #[serde(default)]
+    pub risk_level: Option<RiskLevel>,
+    #[serde(default)]
+    pub target_tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandSuggestionAcceptResponse {
+    pub suggestion: crate::CommandSuggestion,
+    pub command: crate::AtomicCommand,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandSuggestionDismissRequest {
+    pub id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandSuggestionExportRequest {
+    pub id: Uuid,
+    /// Target script shell (`"sh"` or `"ps1"`). Auto-selected from `os_family` when omitted.
+    #[serde(default)]
+    pub shell: Option<String>,
+    /// Optional repo-relative script path (e.g. `scripts/build-win.ps1`).
+    #[serde(default)]
+    pub script_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandSuggestionExportResponse {
+    pub suggestion_id: Uuid,
+    pub shell: String,
+    pub filename: String,
+    pub script_content: String,
+    pub atomic_command: CreateAtomicCommandInput,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -657,6 +719,8 @@ pub struct AiAsyncJobStartRequest {
     pub task: Option<String>,
     #[serde(default)]
     pub wait_approval_secs: Option<u64>,
+    #[serde(default, rename = "_ai_session_id", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Incremental status & log slice for an async remote job started via `ai.exec_start`.

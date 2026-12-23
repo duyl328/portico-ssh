@@ -31,6 +31,30 @@ enum ApprovalPollingSchedule {
         if !isAppActive { return tick % 6 == 0 }
         return isViewingAi ? true : (tick % 2 == 0)
     }
+
+    /// Returns true when newly observed AI activity could have mutated `atomic_commands`,
+    /// `playbooks`, `policy_rules`, or `command_suggestions` (including `exec` / `exec_poll`
+    /// outcomes distilled by the Self-Evolving Command Dictionary).
+    static func shouldRefreshCommands(
+        previousTotalCalls: UInt64,
+        newTotalCalls: UInt64,
+        newEvents: [AiActivityEntryModel]
+    ) -> Bool {
+        if previousTotalCalls == 0 && newTotalCalls > 0 {
+            return true
+        }
+        return newEvents.contains { ev in
+            let act = ev.action.lowercased()
+            return act == "exec"
+                || act == "exec_poll"
+                || act == "exec_start"
+                || act.contains("cmd")
+                || act.contains("save_command")
+                || act.contains("policy")
+                || act.contains("playbook")
+                || act.contains("run_atomic")
+        }
+    }
 }
 
 /// Live AI approval queue polling, 3-mode approval delegation, macOS Touch ID gate, and terminal handover.
@@ -55,6 +79,7 @@ extension AppStore {
         if let rules: [PolicyRuleModel] = try? await client.call("cmd.policy_list"), rules != policyRules {
             policyRules = rules
         }
+        await refreshCommandSuggestions()
     }
 
     func saveAtomicCommand(
@@ -254,15 +279,11 @@ extension AppStore {
             if let activitySnap {
                 let prevEventIds = Set(aiActivity.recent_events.map(\.id))
                 let newEvents = activitySnap.recent_events.filter { !prevEventIds.contains($0.id) }
-                let needsCommandRefresh = aiActivity.total_calls == 0 && activitySnap.total_calls > 0
-                    || newEvents.contains { ev in
-                        let act = ev.action.lowercased()
-                        return act.contains("cmd")
-                            || act.contains("save_command")
-                            || act.contains("policy")
-                            || act.contains("playbook")
-                            || act.contains("run_atomic")
-                    }
+                let needsCommandRefresh = ApprovalPollingSchedule.shouldRefreshCommands(
+                    previousTotalCalls: aiActivity.total_calls,
+                    newTotalCalls: activitySnap.total_calls,
+                    newEvents: newEvents
+                )
                 if activitySnap != aiActivity {
                     aiActivity = activitySnap
                 }

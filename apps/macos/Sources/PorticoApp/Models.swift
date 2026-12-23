@@ -54,6 +54,66 @@ struct AtomicCommandModel: Codable, Equatable, Identifiable {
     let target_tags: [String]?
 }
 
+struct InferredParamSpecModel: Codable, Equatable, Hashable {
+    var name: String
+    var description: String
+    var required: Bool
+    var default_value: String?
+    var sample_values: [String]?
+
+    func toAtomicParamSpec() -> AtomicParamSpecModel {
+        AtomicParamSpecModel(
+            name: name,
+            description: description,
+            required: required,
+            default_value: default_value
+        )
+    }
+}
+
+struct CommandSuggestionModel: Codable, Equatable, Identifiable {
+    let id: String
+    let skeleton_hash: String
+    let suggested_name: String
+    let host_id: String?
+    let host_name: String?
+    let os_family: String
+    let workspace: String?
+    let skeleton_template: String
+    let inferred_params: [InferredParamSpecModel]
+    let inferred_risk: String
+    let success_count: UInt32
+    let prevented_retries: UInt32
+    let shell_friction_bonus: UInt32?
+    let friction_score: UInt32
+    let sample_commands: [String]
+    let last_seen_at: String
+    let status: String
+    let accepted_command_id: String?
+}
+
+struct CommandSuggestionAcceptResultModel: Codable, Equatable {
+    let suggestion: CommandSuggestionModel
+    let command: AtomicCommandModel
+}
+
+struct CreateAtomicCommandPayloadModel: Codable, Equatable {
+    let name: String
+    let description: String
+    let risk_level: String
+    let command_template: String
+    let params: [AtomicParamSpecModel]?
+    let target_tags: [String]?
+}
+
+struct CommandSuggestionExportResultModel: Codable, Equatable {
+    let suggestion_id: String
+    let shell: String
+    let filename: String
+    let script_content: String
+    let atomic_command: CreateAtomicCommandPayloadModel
+}
+
 struct PlaybookStepModel: Codable, Equatable, Hashable {
     let command_id: String
     let stop_on_error: Bool?

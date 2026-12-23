@@ -535,6 +535,54 @@ public sealed class AtomicCommandItem
     [JsonPropertyName("target_tags")] public List<string> TargetTags { get; set; } = new();
 }
 
+public sealed class InferredParamSpecItem
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
+    [JsonPropertyName("required")] public bool Required { get; set; } = true;
+    [JsonPropertyName("default_value")] public string? DefaultValue { get; set; }
+    [JsonPropertyName("sample_values")] public List<string> SampleValues { get; set; } = new();
+}
+
+public sealed class CommandSuggestionItem
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("skeleton_hash")] public string SkeletonHash { get; set; } = "";
+    [JsonPropertyName("suggested_name")] public string SuggestedName { get; set; } = "";
+    [JsonPropertyName("host_id")] public string? HostId { get; set; }
+    [JsonPropertyName("host_name")] public string? HostName { get; set; }
+    [JsonPropertyName("os_family")] public string OsFamily { get; set; } = "posix";
+    [JsonPropertyName("workspace")] public string? Workspace { get; set; }
+    [JsonPropertyName("skeleton_template")] public string SkeletonTemplate { get; set; } = "";
+    [JsonPropertyName("inferred_params")] public List<InferredParamSpecItem> InferredParams { get; set; } = new();
+    [JsonPropertyName("inferred_risk")] public string InferredRisk { get; set; } = "controlled";
+    [JsonPropertyName("success_count")] public uint SuccessCount { get; set; }
+    [JsonPropertyName("prevented_retries")] public uint PreventedRetries { get; set; }
+    [JsonPropertyName("shell_friction_bonus")] public uint ShellFrictionBonus { get; set; }
+    [JsonPropertyName("friction_score")] public uint FrictionScore { get; set; }
+    [JsonPropertyName("sample_commands")] public List<string> SampleCommands { get; set; } = new();
+    [JsonPropertyName("last_seen_at")] public string LastSeenAt { get; set; } = "";
+    [JsonPropertyName("status")] public string Status { get; set; } = "pending";
+    [JsonPropertyName("accepted_command_id")] public string? AcceptedCommandId { get; set; }
+
+    [JsonIgnore]
+    public string DisplayHost => string.IsNullOrWhiteSpace(HostName) ? OsFamily : HostName!;
+
+    [JsonIgnore]
+    public string MetricsSummary => PreventedRetries > 0
+        ? $"在 {DisplayHost} 成功 {SuccessCount} 次 · 曾重试 {PreventedRetries} 次"
+        : $"在 {DisplayHost} 成功 {SuccessCount} 次";
+}
+
+public sealed class CommandSuggestionExportResult
+{
+    [JsonPropertyName("suggestion_id")] public string SuggestionId { get; set; } = "";
+    [JsonPropertyName("shell")] public string Shell { get; set; } = "sh";
+    [JsonPropertyName("filename")] public string Filename { get; set; } = "";
+    [JsonPropertyName("script_content")] public string ScriptContent { get; set; } = "";
+    [JsonPropertyName("atomic_command")] public AtomicCommandItem? AtomicCommand { get; set; }
+}
+
 public sealed class PlaybookStepItem
 {
     [JsonPropertyName("command_id")] public string CommandId { get; set; } = "";

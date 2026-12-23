@@ -17,7 +17,7 @@ const MCP_PROGRESS_KEEPALIVE_INTERVAL_SECS: u64 = 10;
 
 const MCP_INSTRUCTIONS: &str = "\
 Portico Native Multi-Host Execution Plane (`pssh`): Every registered Windows, Linux, macOS, GPU, or edge host is embedded directly as a local-like native environment—issue native OS commands and read/edit/create files directly while Portico transparently handles auth, multi-network routing, shell/UTF-8 compatibility, long scripts, atomic backups, and long-running builds. \
-Start with portico_overview to see all embedded hosts, and call portico_inspect (fuzzy host match) before mutations to read workspaces & profile.cautions. \
+Start with portico_overview to see all embedded hosts, and call portico_inspect (fuzzy host match) before mutations to read workspaces, profile.cautions & host-matched atomic_commands (prefer portico_run_atomic when a saved command fits). \
 For code & files use portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch (single or atomic batch `edits[]`), portico_fs_write (create/overwrite with `.bak`), portico_fs_undo, portico_cp, portico_sync (`only_git_changed`, skips build artifacts), and portico_tunnel_open. \
 For commands & builds use portico_exec (`workspace`/`cwd`/`env`/`raw`; auto-promotes long runs to background `job_id` -> portico_exec_poll, paginate via portico_read_output). Use portico_open_terminal when the user wants an interactive shell. \
 Self-review every mutating/high-risk command before calling; Portico acts as an optional L3 safety fuse. \
@@ -229,7 +229,11 @@ async fn handle_mcp_method(
                         .call("cmd.playbook_list", json!({}))
                         .await
                         .map_err(|e| e.to_string())?;
-                    json!({ "commands": cmds, "playbooks": pbs })
+                    let suggestions: Value = client
+                        .call("cmd.suggestion_list", json!({ "status": "pending" }))
+                        .await
+                        .unwrap_or_else(|_| json!([]));
+                    json!({ "commands": cmds, "playbooks": pbs, "suggestions": suggestions })
                 }
                 _ => return Err(format!("unknown resource '{uri}'")),
             };

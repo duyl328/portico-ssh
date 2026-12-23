@@ -8,6 +8,7 @@ pub mod connect_plan;
 pub mod dispatch;
 pub mod sftp_dispatch;
 pub mod state;
+pub mod suggestion_dispatch;
 pub mod sync_dispatch;
 pub mod telemetry_dispatch;
 pub mod transport;

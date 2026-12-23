@@ -1,5 +1,7 @@
 pub mod activity;
+pub mod command_distiller;
 pub mod compactor;
+pub mod friction_radar;
 pub mod native_prompt;
 pub mod policy;
 pub mod policy_matrix;
@@ -9,6 +11,11 @@ pub mod sudo_exec;
 pub mod win_shell_compat;
 
 pub use activity::AiActivityTracker;
+pub use command_distiller::{
+    CommandBucket, CommandTrack, DistilledCommand, FRICTION_WINDOW_SECS, FrictionBucketKey,
+    FrictionMatch, FrictionRadar, classify_distill_track, contains_sensitive_or_ephemeral,
+    distill_command, normalize_os_family, score_shell_friction,
+};
 pub use compactor::{
     CompactedOutput, OutputBufferStore, compact_output, compact_output_with_options, strip_ansi,
 };
