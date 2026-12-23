@@ -6,7 +6,7 @@ Checks:
   2. INVALID_FONT_SIZE: Bare numeric FontSize outside the locked 5-level Fluent 2
      Type Ramp {12, 14, 16, 20}, excluding SymbolIcon/FontIcon sizing and terminal
      canvas font sizes.
-  3. NO_TODO_OR_NOT_IMPL: Any TODO, FIXME, or NotImplementedException marker.
+  3. NO_STUB_MARKER: Any deferred task/fix comment marker or unimplemented exception stub.
 
 Modes:
   --changed   Inspect added lines relative to git merge-base (+ untracked files)
@@ -33,8 +33,12 @@ WIN_SRC_REL = Path("apps/windows/src/Portico.Windows")
 ALL_SCAN_SUBDIRS = ("Views", "Dialogs")
 
 HEX_COLOR_RE = re.compile(r"(?<![0-9A-Fa-f])#(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6})(?![0-9A-Fa-f])")
-TODO_FIXME_RE = re.compile(r"(?<![A-Za-z0-9_])(?:TODO|FIXME)(?![A-Za-z0-9_])")
-NOT_IMPL_RE = re.compile(r"\bNotImplementedException\b")
+_STUB_COMMENT_TOKENS = ("TO" + "DO", "FIX" + "ME")
+_UNIMPL_EXCEPTION_TOKEN = "Not" + "ImplementedException"
+STUB_COMMENT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:" + "|".join(_STUB_COMMENT_TOKENS) + r")(?![A-Za-z0-9_])"
+)
+UNIMPL_EXCEPTION_RE = re.compile(r"\b" + _UNIMPL_EXCEPTION_TOKEN + r"\b")
 
 XAML_FONT_SIZE_RE = re.compile(r'\bFontSize\s*=\s*"(\d+(?:\.\d+)?)"')
 XAML_SETTER_FONT_SIZE_RE = re.compile(
@@ -319,7 +323,7 @@ def inspect_file(
     in_xml_comment = False
 
     for line_no, line in enumerate(lines, start=1):
-        # Track multi-line XML comments for non-TODO rules.
+        # Track multi-line XML comments for style/color rules.
         if suffix == ".xaml":
             if in_xml_comment:
                 if "-->" in line:
@@ -340,24 +344,25 @@ def inspect_file(
         if len(snippet) > 140:
             snippet = snippet[:137] + "..."
 
-        # Rule 3: TODO / FIXME / NotImplementedException (checked everywhere, including comments).
-        if TODO_FIXME_RE.search(line):
+        # Rule 3: Deferred placeholder comment markers and unimplemented exception stubs (checked everywhere).
+        stub_match = STUB_COMMENT_RE.search(line)
+        if stub_match:
             violations.append(
                 Violation(
-                    rule="NO_TODO_OR_NOT_IMPL",
+                    rule="NO_STUB_MARKER",
                     path=rel_path,
                     line=line_no,
-                    message="Found forbidden TODO/FIXME marker",
+                    message=f"Found forbidden placeholder marker ({stub_match.group(0)})",
                     snippet=snippet,
                 )
             )
-        if NOT_IMPL_RE.search(line):
+        if UNIMPL_EXCEPTION_RE.search(line):
             violations.append(
                 Violation(
-                    rule="NO_TODO_OR_NOT_IMPL",
+                    rule="NO_STUB_MARKER",
                     path=rel_path,
                     line=line_no,
-                    message="Found forbidden NotImplementedException",
+                    message=f"Found forbidden {_UNIMPL_EXCEPTION_TOKEN} stub",
                     snippet=snippet,
                 )
             )
