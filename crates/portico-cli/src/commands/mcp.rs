@@ -26,7 +26,7 @@ Start with portico_overview to see all embedded hosts, and call portico_inspect 
 For code & files use portico_repo_status, portico_fs_search, portico_fs_read, portico_fs_patch (single or atomic batch `edits[]`), portico_fs_write (create/overwrite with `.bak`), portico_fs_undo, portico_cp, portico_sync (`only_git_changed`, skips build artifacts), and portico_tunnel_open. \
 For commands & builds use portico_exec (`workspace`/`cwd`/`env`/`raw`; auto-promotes long runs to background `job_id` -> portico_exec_poll, paginate via portico_read_output). Use portico_open_terminal when the user wants an interactive shell. \
 Self-review every mutating/high-risk command before calling; Portico acts as an optional L3 safety fuse. \
-For sudo/password commands, still call portico_exec directly (never raw ssh or interactive-ssh/tmux, skip sudo -n): Portico's approval popup offers one-click 'Run in Terminal' handover (waits for completion and returns exit_code). Pass a brief 3-8 word `task` intent on exec/exec_start/fs_patch/fs_write calls (powers activity, approvals & distilled command purpose; omit on polls/reads). \
+For sudo/password commands, still call portico_exec directly (never raw ssh or interactive-ssh/tmux, skip sudo -n): Portico's approval popup offers one-click 'Run in Terminal' handover (waits for completion and returns exit_code). Pass a clear `task` (concise intent in the user's language naming the target service/file) and optional `project` (current local repo/project name) on exec/exec_start/fs_patch/fs_write calls (powers activity, approval provenance & distilled command purpose; omit on polls/reads). \
 Status: pending_approval -> wait; handed_over -> wait for user and verify read-only (don't re-run); rejected -> stop.";
 
 #[derive(Debug, Deserialize)]
@@ -661,7 +661,8 @@ fn tool_definitions() -> Value {
                     },
                     "expected_hash": { "type": "string" },
                     "approval_id": { "type": "string" },
-                    "task": { "type": "string" }
+                    "task": { "type": "string" },
+                    "project": { "type": "string" }
                 }
             }
         },
@@ -681,6 +682,7 @@ fn tool_definitions() -> Value {
                     "create_parents": { "type": "boolean" },
                     "expected_hash": { "type": "string" },
                     "task": { "type": "string" },
+                    "project": { "type": "string" },
                     "approval_id": { "type": "string" }
                 }
             }
@@ -698,6 +700,7 @@ fn tool_definitions() -> Value {
                     "workspace": { "type": "string" },
                     "backup_path": { "type": "string" },
                     "task": { "type": "string" },
+                    "project": { "type": "string" },
                     "approval_id": { "type": "string" }
                 }
             }
@@ -799,6 +802,7 @@ fn tool_definitions() -> Value {
                     "raw": { "type": "boolean" },
                     "auto_async": { "type": "boolean" },
                     "task": { "type": "string" },
+                    "project": { "type": "string" },
                     "approval_id": { "type": "string" }
                 }
             }
@@ -818,6 +822,7 @@ fn tool_definitions() -> Value {
                     "env": { "type": "object" },
                     "timeout_secs": { "type": "integer" },
                     "task": { "type": "string" },
+                    "project": { "type": "string" },
                     "approval_id": { "type": "string" }
                 }
             }
