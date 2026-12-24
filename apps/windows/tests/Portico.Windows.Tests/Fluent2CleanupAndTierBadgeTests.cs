@@ -10,6 +10,22 @@ namespace Portico.Windows.Tests;
 
 internal static class Fluent2CleanupAndTierBadgeTests
 {
+    private static readonly string[] DeletedRingBrushKeys =
+    [
+        "RingNormalBrush",
+        "RingNormalTextBrush",
+        "RingWarnBrush",
+        "RingWarnTextBrush",
+        "RingDangerBrush",
+        "RingDangerTextBrush",
+        "RingDualInnerBrush",
+        "RingDualInnerTextBrush",
+        "RingDualOuterBrush",
+        "RingDualOuterTextBrush",
+        "RingTrackBrush",
+        "RingEmptyDashBrush"
+    ];
+
     public static void RunOnSta(Application app, Action<bool, string> assert)
     {
         // 1. Verify obsolete MetricRingControl is permanently removed from Portico.Windows assembly
@@ -22,7 +38,18 @@ internal static class Fluent2CleanupAndTierBadgeTests
         assert(app.TryFindResource("SegmentedButton") is null,
             "Deprecated style alias 'SegmentedButton' must be deleted from CommonStyles.xaml");
 
-        // 3. Verify HostTierBadgeFactory enforces Phase 2 Quiet Healthy State across all tiers and live Light/Dark switches
+        // 3. Verify all 12 deprecated Ring*Brush keys are deleted from both LightTheme.xaml and DarkTheme.xaml
+        foreach (var mode in new[] { AppThemeMode.Light, AppThemeMode.Dark })
+        {
+            ThemeManager.Apply(mode, app);
+            foreach (string ringKey in DeletedRingBrushKeys)
+            {
+                assert(app.TryFindResource(ringKey) is null,
+                    $"Deprecated ring brush '{ringKey}' must be deleted in {mode} theme");
+            }
+        }
+
+        // 4. Verify HostTierBadgeFactory enforces Phase 2 Quiet Healthy State across all tiers and live Light/Dark switches
         string?[] tierInputs = [HostTierHelper.Dev, HostTierHelper.Staging, HostTierHelper.Prod, HostTierHelper.Hardware, HostTierHelper.ReadOnly, null, "custom-tier"];
 
         ThemeManager.Apply(AppThemeMode.Light, app);

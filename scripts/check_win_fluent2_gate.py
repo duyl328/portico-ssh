@@ -8,16 +8,16 @@ Checks:
      canvas font sizes.
   3. NO_STUB_MARKER: Any deferred task/fix comment marker or unimplemented exception stub.
   4. NO_DEPRECATED_LEGACY_UI: Removed MetricRingControl, legacy SegmentedPillBorder /
-     SegmentedButton aliases, or deprecated Ring*Brush keys outside Themes/.
+     SegmentedButton aliases, or deprecated Ring*Brush keys anywhere (including Themes/).
   5. NO_INFOBAR_CONTENT: Putting interactive children inside <ui:InfoBar.Content>
      (silently dropped by WPF-UI 4.3.0 InfoBar template; use 2-column Grid P-002 layout).
-  6. FILE_TOO_LARGE: Source files under Views/Dialogs/Controls exceeding 600 lines.
+  6. FILE_TOO_LARGE: Source files under Views/Dialogs/Controls/Themes exceeding 600 lines.
 
 Modes:
   --changed   Inspect added lines relative to git merge-base (+ untracked files)
               under apps/windows/src/Portico.Windows/.
-  --all       Full-file scan across apps/windows/src/Portico.Windows/Views and
-              apps/windows/src/Portico.Windows/Dialogs.
+  --all       Full-file scan across apps/windows/src/Portico.Windows/Views,
+              Dialogs, and Themes.
 """
 
 from __future__ import annotations
@@ -33,11 +33,11 @@ from typing import Iterable
 
 ALLOWED_FONT_SIZES = {12.0, 14.0, 16.0, 20.0}
 MAX_SOURCE_LINES = 600
-LINE_LIMIT_SUBDIRS = {"Views", "Dialogs", "Controls"}
+LINE_LIMIT_SUBDIRS = {"Views", "Dialogs", "Controls", "Themes"}
 SUPPORTED_EXTENSIONS = {".xaml", ".cs"}
 SKIP_DIR_NAMES = {"bin", "obj", ".vs", "Assets"}
 WIN_SRC_REL = Path("apps/windows/src/Portico.Windows")
-ALL_SCAN_SUBDIRS = ("Views", "Dialogs")
+ALL_SCAN_SUBDIRS = ("Views", "Dialogs", "Themes")
 
 HEX_COLOR_RE = re.compile(r"(?<![0-9A-Fa-f])#(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6})(?![0-9A-Fa-f])")
 DEPRECATED_LEGACY_UI_RE = re.compile(
@@ -406,19 +406,18 @@ def inspect_file(
 
         code_line = strip_inline_comment(line, suffix)
 
-        # Rule 4: Removed legacy ring control, ring brush tokens, and deprecated segmented aliases.
-        if not in_themes:
-            legacy_match = DEPRECATED_LEGACY_UI_RE.search(code_line)
-            if legacy_match:
-                violations.append(
-                    Violation(
-                        rule="NO_DEPRECATED_LEGACY_UI",
-                        path=rel_path,
-                        line=line_no,
-                        message=f"Reference to removed legacy control/style/resource: {legacy_match.group(0)}",
-                        snippet=snippet,
-                    )
+        # Rule 4: Removed legacy ring control, ring brush tokens, and deprecated segmented aliases (checked everywhere, incl. Themes/).
+        legacy_match = DEPRECATED_LEGACY_UI_RE.search(code_line)
+        if legacy_match:
+            violations.append(
+                Violation(
+                    rule="NO_DEPRECATED_LEGACY_UI",
+                    path=rel_path,
+                    line=line_no,
+                    message=f"Reference to removed legacy control/style/resource: {legacy_match.group(0)}",
+                    snippet=snippet,
                 )
+            )
 
         # Rule 5: WPF-UI 4.3.0 InfoBar.Content drops interactive children (P-002).
         if suffix == ".xaml" and INFOBAR_CONTENT_RE.search(code_line):
@@ -514,7 +513,7 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
     mode.add_argument(
         "--all",
         action="store_true",
-        help="Scan all files under apps/windows/src/Portico.Windows/Views and Dialogs.",
+        help="Scan all files under apps/windows/src/Portico.Windows/Views, Dialogs, and Themes.",
     )
     parser.add_argument(
         "--base",
@@ -546,7 +545,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     try:
         if scan_all:
             targets = collect_all_target_files(repo_root)
-            scope_desc = "all (Views + Dialogs)"
+            scope_desc = "all (Views + Dialogs + Themes)"
             scanned_files = len(targets)
             for rel in targets:
                 violations.extend(inspect_file(repo_root, rel, target_lines=None))
