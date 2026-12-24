@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
+using Portico.Windows.Services;
 
 namespace Portico.Windows.Views;
 
@@ -11,23 +12,43 @@ namespace Portico.Windows.Views;
 /// </summary>
 public partial class CommandsView
 {
+    internal IFluentDialogService? DialogServiceOverride { get; set; }
+
+    internal Task AddCommandForTestingAsync() => AddCommandAsync();
+    internal Task EditCommandForTestingAsync(AtomicCommandItem cmd) => EditCommandAsync(cmd);
+    internal Task AddPlaybookForTestingAsync() => AddPlaybookAsync();
+    internal Task EditPlaybookForTestingAsync(PlaybookItem pb) => EditPlaybookAsync(pb);
+    internal Task AddPolicyForTestingAsync() => AddPolicyAsync();
+
+    private IFluentDialogService? ResolveDialogService()
+    {
+        var service = DialogServiceOverride
+            ?? (Window.GetWindow(this) as MainWindow)?.DialogService
+            ?? (Application.Current?.MainWindow as MainWindow)?.DialogService;
+        if (service is null)
+            ToastRequested?.Invoke("无法定位主窗口对话框宿主，请稍后重试");
+        return service;
+    }
+
     private async Task EditCommandAsync(AtomicCommandItem cmd)
     {
         if (_client is null) return;
-        var dlg = new AtomicCommandDialog(cmd) { Owner = Window.GetWindow(this) };
-        if (dlg.ShowDialog() != true) return;
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+        var draft = await AtomicCommandDialog.ShowAsync(dialogService, cmd);
+        if (draft is null) return;
 
         try
         {
             await _client.CallRawAsync("cmd.update", new Dictionary<string, object?>
             {
                 ["query"] = cmd.Id,
-                ["name"] = dlg.CommandName,
-                ["command_template"] = dlg.CommandTemplate,
-                ["description"] = dlg.CommandDescription,
-                ["risk_level"] = dlg.RiskLevel
+                ["name"] = draft.Name,
+                ["command_template"] = draft.CommandTemplate,
+                ["description"] = draft.Description,
+                ["risk_level"] = draft.RiskLevel
             });
-            ToastRequested?.Invoke($"已更新原子指令「{dlg.CommandName}」");
+            ToastRequested?.Invoke($"已更新原子指令「{draft.Name}」");
             await RefreshAsync();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"更新指令失败: {ex.Message}"); }
@@ -36,29 +57,36 @@ public partial class CommandsView
     private async Task EditPlaybookAsync(PlaybookItem pb)
     {
         if (_client is null) return;
-        var owner = Window.GetWindow(this);
-        var nameDlg = new TextPromptDialog("编辑组合流程", "流程名称:", pb.Name) { Owner = owner };
-        if (nameDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(nameDlg.Value)) return;
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
+        string? name = await TextPromptDialog.ShowAsync(dialogService, "编辑组合流程", "流程名称:", pb.Name);
+        if (string.IsNullOrWhiteSpace(name)) return;
         string currentSteps = string.Join(", ", pb.Steps.Select(s => _commands.FirstOrDefault(c => c.Id == s.CommandId)?.Name ?? s.CommandId));
         string available = string.Join(", ", _commands.Select(c => c.Name));
-        var stepsDlg = new TextPromptDialog("编辑步骤编排", $"按执行顺序填写原子指令名（逗号分隔，可选：{available}）:", currentSteps) { Owner = owner };
-        if (stepsDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(stepsDlg.Value)) return;
-        var descDlg = new TextPromptDialog("编辑流程说明", "简短描述此组合流程的用途:", pb.Description) { Owner = owner };
-        if (descDlg.ShowDialog() != true) return;
+        string? stepsRaw = await TextPromptDialog.ShowAsync(
+            dialogService,
+            "编辑步骤编排",
+            $"按执行顺序填写原子指令名（逗号分隔，可选：{available}）:",
+            currentSteps);
+        if (string.IsNullOrWhiteSpace(stepsRaw)) return;
+        string? desc = await TextPromptDialog.ShowAsync(dialogService, "编辑流程说明", "简短描述此组合流程的用途:", pb.Description);
+        if (desc is null) return;
 
-        var steps = ResolveStepCommandIds(stepsDlg.Value);
+        var steps = ResolveStepCommandIds(stepsRaw);
         if (steps.Count == 0)
         {
             ToastRequested?.Invoke("未匹配到有效的原子指令名称");
             return;
         }
 
+        string trimmedName = name.Trim();
         try
         {
             await _client.CallRawAsync(
                 "cmd.playbook_update",
-                BuildPlaybookPayload(nameDlg.Value.Trim(), descDlg.Value.Trim(), steps, pb.Id));
-            ToastRequested?.Invoke($"已更新组合流程「{nameDlg.Value.Trim()}」");
+                BuildPlaybookPayload(trimmedName, desc.Trim(), steps, pb.Id));
+            ToastRequested?.Invoke($"已更新组合流程「{trimmedName}」");
             await RefreshAsync();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"更新流程失败: {ex.Message}"); }
@@ -119,28 +147,34 @@ public partial class CommandsView
         else OnAddCommandClick();
     }
 
-    private async void OnAddCommandClick()
+    private async void OnAddCommandClick() => await AddCommandAsync();
+
+    private async Task AddCommandAsync()
     {
         if (_client is null) return;
-        var dlg = new AtomicCommandDialog { Owner = Window.GetWindow(this) };
-        if (dlg.ShowDialog() != true) return;
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+        var draft = await AtomicCommandDialog.ShowAsync(dialogService);
+        if (draft is null) return;
 
         try
         {
             await _client.CallRawAsync("cmd.add", new Dictionary<string, object?>
             {
-                ["name"] = dlg.CommandName,
-                ["command_template"] = dlg.CommandTemplate,
-                ["description"] = dlg.CommandDescription,
-                ["risk_level"] = dlg.RiskLevel
+                ["name"] = draft.Name,
+                ["command_template"] = draft.CommandTemplate,
+                ["description"] = draft.Description,
+                ["risk_level"] = draft.RiskLevel
             });
-            ToastRequested?.Invoke($"已保存原子指令「{dlg.CommandName}」");
+            ToastRequested?.Invoke($"已保存原子指令「{draft.Name}」");
             await RefreshAsync();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"新建指令失败: {ex.Message}"); }
     }
 
-    private async void OnAddPlaybookClick()
+    private async void OnAddPlaybookClick() => await AddPlaybookAsync();
+
+    private async Task AddPlaybookAsync()
     {
         if (_client is null) return;
         if (_commands.Count == 0)
@@ -148,40 +182,61 @@ public partial class CommandsView
             ToastRequested?.Invoke("请先至少创建一条原子指令后再组合流程");
             return;
         }
-        var nameDlg = new TextPromptDialog("新建组合流程", "流程名称（如 daily-healthcheck）:");
-        if (nameDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(nameDlg.Value)) return;
-        string available = string.Join(", ", _commands.Select(c => c.Name));
-        var stepsDlg = new TextPromptDialog("步骤编排", $"按执行顺序填写原子指令名（逗号分隔，可选：{available}）:", _commands[0].Name);
-        if (stepsDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(stepsDlg.Value)) return;
-        var descDlg = new TextPromptDialog("流程说明", "简短描述此组合流程的用途:", "一键例行巡检");
-        if (descDlg.ShowDialog() != true) return;
 
-        var steps = ResolveStepCommandIds(stepsDlg.Value);
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
+        string? name = await TextPromptDialog.ShowAsync(dialogService, "新建组合流程", "流程名称（如 daily-healthcheck）:");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        string available = string.Join(", ", _commands.Select(c => c.Name));
+        string? stepsRaw = await TextPromptDialog.ShowAsync(
+            dialogService,
+            "步骤编排",
+            $"按执行顺序填写原子指令名（逗号分隔，可选：{available}）:",
+            _commands[0].Name);
+        if (string.IsNullOrWhiteSpace(stepsRaw)) return;
+        string? desc = await TextPromptDialog.ShowAsync(dialogService, "流程说明", "简短描述此组合流程的用途:", "一键例行巡检");
+        if (desc is null) return;
+
+        var steps = ResolveStepCommandIds(stepsRaw);
         if (steps.Count == 0)
         {
             ToastRequested?.Invoke("未匹配到有效的原子指令名称");
             return;
         }
 
+        string trimmedName = name.Trim();
         try
         {
             await _client.CallRawAsync(
                 "cmd.playbook_add",
-                BuildPlaybookPayload(nameDlg.Value.Trim(), descDlg.Value.Trim(), steps));
-            ToastRequested?.Invoke($"已创建组合流程「{nameDlg.Value.Trim()}」");
+                BuildPlaybookPayload(trimmedName, desc.Trim(), steps));
+            ToastRequested?.Invoke($"已创建组合流程「{trimmedName}」");
             await RefreshAsync();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"创建流程失败: {ex.Message}"); }
     }
 
-    private async void OnAddPolicyClick()
+    private async void OnAddPolicyClick() => await AddPolicyAsync();
+
+    private async Task AddPolicyAsync()
     {
         if (_client is null) return;
-        var patDlg = new TextPromptDialog("新建安全策略规则", "要匹配的命令前缀或关键字（如 ros2 topic pub）:");
-        if (patDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(patDlg.Value)) return;
-        var reasonDlg = new TextPromptDialog("拦截说明", "需要人工确认的原因:", "生产/硬件安全保护");
-        if (reasonDlg.ShowDialog() != true) return;
-        await SavePolicyRuleAsync(patDlg.Value.Trim(), "high_risk", reasonDlg.Value.Trim(), PolicyScopeModel.Global(), PolicyEffectHelper.Ask);
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
+        string? pattern = await TextPromptDialog.ShowAsync(
+            dialogService,
+            "新建安全策略规则",
+            "要匹配的命令前缀或关键字（如 ros2 topic pub）:");
+        if (string.IsNullOrWhiteSpace(pattern)) return;
+        string? reason = await TextPromptDialog.ShowAsync(
+            dialogService,
+            "拦截说明",
+            "需要人工确认的原因:",
+            "生产/硬件安全保护");
+        if (reason is null) return;
+        await SavePolicyRuleAsync(pattern.Trim(), "high_risk", reason.Trim(), PolicyScopeModel.Global(), PolicyEffectHelper.Ask);
     }
 
     private async void OnQuickAddPolicyClick(object sender, RoutedEventArgs e)

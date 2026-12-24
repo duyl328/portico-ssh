@@ -429,6 +429,9 @@ public static class UiAutomationTests
 
             // 22. Verify M3-GAP-1-2 MainWindow & core/security/vault/settings/AI production ContentDialog wiring + Airspace sync
             MainShellContentDialogWiringTests.RunOnSta(win, hosts, assert);
+
+            // 23. Verify M3-GAP-1-3 Commands/Files ContentDialog wiring + OffscreenRenderer 13-dialog pixel-verified QA snapshots
+            FilesCommandsDialogAndQaRenderTests.RunOnSta(win, hosts, dummyClient, assert);
         }
         finally
         {
