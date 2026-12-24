@@ -1,16 +1,10 @@
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
-using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Shapes;
 using System.Windows.Threading;
-using Portico.Windows.Controls;
 using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
-using Wpf.Ui.Controls;
 
 namespace Portico.Windows.Views;
 
@@ -19,10 +13,13 @@ public partial class AiCenterView : UserControl
     private const long DefaultJitTtlSecs = 900;
 
     private DaemonClient? _client;
+    private IFluentDialogService? _dialogService;
     private bool _suppressPolicyEvent;
-    private readonly HashSet<string> _notifiedPendingIds = new();
+    private readonly HashSet<string> _notifiedPendingIds = new(StringComparer.Ordinal);
     private List<JitGrantModel> _jitGrants = new();
-    private readonly DispatcherTimer _jitCountdownTimer;
+    private readonly List<JitCountdownTarget> _jitCountdownTargets = new();
+    private readonly List<ApprovalCountdownTarget> _approvalCountdownTargets = new();
+    private readonly DispatcherTimer _liveTimer;
     private ulong? _lastTotalCalls;
 
     public bool HasActiveWork { get; private set; }
@@ -39,25 +36,21 @@ public partial class AiCenterView : UserControl
         InitializeComponent();
         SetPolicyMode("guard_high_risk");
 
-        _jitCountdownTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _jitCountdownTimer.Tick += (_, _) =>
-        {
-            if (_jitGrants.Count == 0)
-            {
-                _jitCountdownTimer.Stop();
-                return;
-            }
-            RenderJitGrants();
-        };
-        Loaded += (_, _) =>
-        {
-            if (_jitGrants.Any(g => g.IsActive) && !_jitCountdownTimer.IsEnabled)
-                _jitCountdownTimer.Start();
-        };
-        Unloaded += (_, _) => _jitCountdownTimer.Stop();
+        _liveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _liveTimer.Tick += OnLiveTimerTick;
+
+        Loaded += (_, _) => UpdateLiveTimerState();
+        Unloaded += (_, _) => _liveTimer.Stop();
     }
 
-    public void Attach(DaemonClient client) => _client = client;
+    public void Attach(DaemonClient client, IFluentDialogService? dialogService = null)
+    {
+        _client = client;
+        _dialogService = dialogService;
+    }
+
+    private IFluentDialogService? ResolveDialogService() =>
+        _dialogService ?? (Window.GetWindow(this) as MainWindow)?.DialogService;
 
     public void SetJitGrants(IReadOnlyList<JitGrantModel> grants)
     {
@@ -86,13 +79,17 @@ public partial class AiCenterView : UserControl
         RenderActivity(activity);
     }
 
+    public void LoadAgentsFixture(List<DetectedAgentInfo> agents) => RenderAgents(agents);
+
     public async Task RefreshAsync(bool notifyPopup = true)
     {
         if (_client is null) return;
         int pendingCount = 0;
         try
         {
-            var approvals = await _client.CallAsync<List<ApprovalRecord>>("approval.list", new Dictionary<string, object?> { ["only_pending"] = false });
+            var approvals = await _client.CallAsync<List<ApprovalRecord>>(
+                "approval.list",
+                new Dictionary<string, object?> { ["only_pending"] = false });
             RenderApprovals(approvals, notifyNew: notifyPopup);
             pendingCount = approvals.Count(a => a.State.Equals("pending", StringComparison.OrdinalIgnoreCase));
             PendingCountChanged?.Invoke(pendingCount);
@@ -102,7 +99,9 @@ public partial class AiCenterView : UserControl
         int activeSessionCount = 0;
         try
         {
-            var snap = await _client.CallAsync<AiActivitySnapshot>("ai.activity", new Dictionary<string, object?> { ["limit"] = 60 });
+            var snap = await _client.CallAsync<AiActivitySnapshot>(
+                "ai.activity",
+                new Dictionary<string, object?> { ["limit"] = 60 });
             RenderActivity(snap);
             activeSessionCount = snap.ActiveSessions.Count;
             if (_lastTotalCalls is not null && snap.TotalCalls != _lastTotalCalls.Value)
@@ -154,7 +153,8 @@ public partial class AiCenterView : UserControl
         {
             for (int i = 0; i < PolicyModeCombo.Items.Count; i++)
             {
-                if (PolicyModeCombo.Items[i] is ComboBoxItem item && string.Equals(item.Tag?.ToString(), mode, StringComparison.OrdinalIgnoreCase))
+                if (PolicyModeCombo.Items[i] is ComboBoxItem item &&
+                    string.Equals(item.Tag?.ToString(), mode, StringComparison.OrdinalIgnoreCase))
                 {
                     PolicyModeCombo.SelectedIndex = i;
                     return;
@@ -168,115 +168,101 @@ public partial class AiCenterView : UserControl
         }
     }
 
+    private void UpdateLiveTimerState()
+    {
+        bool needsTick = _jitGrants.Any(g => g.IsActive) || _approvalCountdownTargets.Count > 0;
+        if (needsTick && IsLoaded)
+        {
+            if (!_liveTimer.IsEnabled)
+                _liveTimer.Start();
+        }
+        else if (!needsTick && _liveTimer.IsEnabled)
+        {
+            _liveTimer.Stop();
+        }
+    }
+
+    private void OnLiveTimerTick(object? sender, EventArgs e)
+    {
+        if (_jitGrants.Count > 0)
+        {
+            int beforeCount = _jitGrants.Count;
+            var active = _jitGrants.Where(g => g.IsActive).ToList();
+            if (active.Count != beforeCount)
+            {
+                _jitGrants = active;
+                RenderJitGrants();
+            }
+            else if (active.Count == 1)
+            {
+                JitInfoBar.Message = AiCenterApprovalsBuilder.BuildSingleJitSummary(active[0]);
+            }
+            else if (active.Count > 1)
+            {
+                JitInfoBar.Message = AiCenterApprovalsBuilder.BuildMultiJitSummary(active);
+                foreach (var target in _jitCountdownTargets)
+                    target.Label.Text = target.Grant.RemainingText;
+            }
+        }
+
+        foreach (var target in _approvalCountdownTargets)
+        {
+            int rem = AiCenterApprovalsBuilder.ComputeRemainingSeconds(target.DeadlineUtc, target.Record.CountdownSecs ?? 0);
+            target.Label.Text = $"倒计时 {rem}s";
+        }
+
+        UpdateLiveTimerState();
+    }
+
     private void RenderJitGrants()
     {
-        if (!IsInitialized || JitGrantsCard is null || JitGrantsPanel is null) return;
+        if (!IsInitialized || JitGrantsBanner is null || JitInfoBar is null || JitGrantsPanel is null) return;
+
+        _jitCountdownTargets.Clear();
+        JitGrantsPanel.Children.Clear();
 
         var active = _jitGrants.Where(g => g.IsActive).ToList();
         if (active.Count == 0)
         {
-            JitGrantsPanel.Children.Clear();
-            JitGrantsCard.Visibility = Visibility.Collapsed;
-            _jitCountdownTimer.Stop();
+            JitGrantsPanel.Visibility = Visibility.Collapsed;
+            JitGrantsBanner.Visibility = Visibility.Collapsed;
+            UpdateLiveTimerState();
             return;
         }
 
-        JitGrantsCard.Visibility = Visibility.Visible;
-        TxtJitCount.Text = $"{active.Count} 项生效";
-        if (!_jitCountdownTimer.IsEnabled && IsLoaded)
-            _jitCountdownTimer.Start();
+        JitGrantsBanner.Visibility = Visibility.Visible;
+        JitInfoBar.IsOpen = true;
+        JitInfoBar.Title = $"生效中的临时免审授权 (JIT) · {active.Count} 项生效";
 
-        JitGrantsPanel.Children.Clear();
-        for (int i = 0; i < active.Count; i++)
+        if (active.Count == 1)
         {
-            var grant = active[i];
-            if (i > 0)
-            {
-                var divider = new Border { Height = 1, Margin = new Thickness(0, 7, 0, 7) };
-                divider.SetResourceReference(Border.BackgroundProperty, "CardDividerBrush");
-                JitGrantsPanel.Children.Add(divider);
-            }
-
-            var row = new DockPanel();
-
-            var btnRevoke = new Wpf.Ui.Controls.Button
-            {
-                Content = "撤销",
-                Appearance = ControlAppearance.Secondary,
-                Padding = new Thickness(10, 3.5, 10, 3.5),
-                FontSize = 11.5,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            btnRevoke.Click += async (_, _) => await RevokeJitAsync(grant.Id);
-            DockPanel.SetDock(btnRevoke, Dock.Right);
-            row.Children.Add(btnRevoke);
-
-            var info = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
-            var metaLine = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-            var scopePill = BuildTonePill(grant.Scope.DisplayLabel, "muted");
-            scopePill.Margin = new Thickness(0, 0, 6, 2);
-            metaLine.Children.Add(scopePill);
-
-            var remainingPill = BuildTonePill(grant.RemainingText, "warning");
-            remainingPill.Margin = new Thickness(0, 0, 6, 2);
-            metaLine.Children.Add(remainingPill);
-
-            var riskPill = BuildTonePill(DisplayFormatters.FormatRiskLabel(grant.MaxRisk), "muted");
-            riskPill.Margin = new Thickness(0, 0, 8, 2);
-            metaLine.Children.Add(riskPill);
-
-            if (!string.IsNullOrWhiteSpace(grant.Source))
-            {
-                var srcTxt = new System.Windows.Controls.TextBlock
-                {
-                    Text = $"来源：{grant.Source}",
-                    FontSize = 11.5,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 0, 8, 2)
-                };
-                srcTxt.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
-                metaLine.Children.Add(srcTxt);
-            }
-
-            info.Children.Add(metaLine);
-
-            if (!string.IsNullOrWhiteSpace(grant.Reason))
-            {
-                var reasonTxt = new System.Windows.Controls.TextBlock
-                {
-                    Text = grant.Reason,
-                    FontSize = 11.5,
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(0, 3, 0, 0)
-                };
-                reasonTxt.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
-                info.Children.Add(reasonTxt);
-            }
-
-            if (grant.AllowedPaths.Count > 0)
-            {
-                var pathsTxt = new System.Windows.Controls.TextBlock
-                {
-                    Text = $"允许路径：{string.Join(", ", grant.AllowedPaths)}",
-                    FontFamily = (FontFamily)FindResource("MonoFont"),
-                    FontSize = 11,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    ToolTip = string.Join(Environment.NewLine, grant.AllowedPaths),
-                    Margin = new Thickness(0, 3, 0, 0)
-                };
-                pathsTxt.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
-                info.Children.Add(pathsTxt);
-            }
-
-            row.Children.Add(info);
-            JitGrantsPanel.Children.Add(row);
+            JitInfoBar.Message = AiCenterApprovalsBuilder.BuildSingleJitSummary(active[0]);
+            JitGrantsPanel.Visibility = Visibility.Collapsed;
         }
+        else
+        {
+            JitInfoBar.Message = AiCenterApprovalsBuilder.BuildMultiJitSummary(active);
+            JitGrantsPanel.Visibility = Visibility.Visible;
+            for (int i = 0; i < active.Count; i++)
+            {
+                var divider = new Border { Height = 1, Margin = new Thickness(0, i == 0 ? 0 : 6, 0, 2) };
+                divider.SetResourceReference(Border.BackgroundProperty, "DividerStrokeColorDefaultBrush");
+                JitGrantsPanel.Children.Add(divider);
+
+                var row = AiCenterApprovalsBuilder.BuildJitGrantDetailRow(active[i], RevokeJitAsync, out var target);
+                _jitCountdownTargets.Add(target);
+                JitGrantsPanel.Children.Add(row);
+            }
+        }
+
+        UpdateLiveTimerState();
     }
 
     private void RenderApprovals(List<ApprovalRecord> records, bool notifyNew)
     {
         ApprovalsPanel.Children.Clear();
+        _approvalCountdownTargets.Clear();
+
         var pending = records.Where(r => r.State.Equals("pending", StringComparison.OrdinalIgnoreCase)).ToList();
         TxtApprovalsTitle.Text = $"待审批请求（{pending.Count}）";
 
@@ -291,249 +277,26 @@ public partial class AiCenterView : UserControl
 
         if (records.Count == 0)
         {
-            ApprovalsPanel.Children.Add(BuildEmptyCard("当前没有待确认或近期审批记录。"));
+            ApprovalsPanel.Children.Add(AiCenterUiPrimitives.BuildEmptyCard("当前没有待确认或近期审批记录。"));
+            UpdateLiveTimerState();
             return;
         }
 
+        var callbacks = new ApprovalCardCallbacks(
+            OnOpenSudoPopup: OpenSudoApprovalPopup,
+            OnDecide: DecideAsync,
+            OnDecideWithJit: id => DecideWithJitAsync(id, DefaultJitTtlSecs),
+            OnHandover: HandoverAsync);
+
         foreach (var rec in records.Take(20))
         {
-            bool isPending = rec.State.Equals("pending", StringComparison.OrdinalIgnoreCase);
-            bool isHighRisk = rec.Risk.Contains("high", StringComparison.OrdinalIgnoreCase);
-
-            var card = CreateItemCard(
-                padding: new Thickness(15, 12, 15, 12),
-                margin: new Thickness(0, 0, 0, 8),
-                borderKey: isPending && isHighRisk ? "BadgeDangerFgBrush" : "CardOutlineBrush");
-
-            var sp = new StackPanel();
-            var top = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-
-            string stateTone = DisplayFormatters.ResolveAiStatusTone(rec.State);
-            var statePill = BuildTonePill(
-                $"{DisplayFormatters.FormatRiskLabel(rec.Risk)} · {DisplayFormatters.FormatApprovalStateLabel(rec.State)}",
-                stateTone);
-            DockPanel.SetDock(statePill, Dock.Right);
-            top.Children.Add(statePill);
-
-            var titleLeft = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 8, 0)
-            };
-            var tierBadge = HostTierBadgeFactory.Create(rec.EffectiveHostTier, compact: true);
-            tierBadge.Margin = new Thickness(0, 0, 6, 0);
-            titleLeft.Children.Add(tierBadge);
-
-            var title = new System.Windows.Controls.TextBlock
-            {
-                Text = $"{rec.HostName} · {rec.Source ?? "AI Agent"}",
-                FontFamily = (FontFamily)FindResource("DisplayFont"),
-                FontWeight = FontWeights.SemiBold,
-                FontSize = 13.5,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            title.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
-            titleLeft.Children.Add(title);
-            top.Children.Add(titleLeft);
-            sp.Children.Add(top);
-
-            // Extended semantic tags row (SUDO / Countdown / HandoverOnly / MatchedRule)
-            bool hasTags = rec.RequiresSudo || rec.IsCountdownAuto || rec.IsHandoverOnly || !string.IsNullOrWhiteSpace(rec.MatchedRule);
-            if (hasTags)
-            {
-                var tagRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 7) };
-
-                if (rec.RequiresSudo)
-                {
-                    var sudoPill = BuildTonePill("SUDO", "danger");
-                    sudoPill.Margin = new Thickness(0, 0, 6, 2);
-                    tagRow.Children.Add(sudoPill);
-                }
-
-                if (rec.IsCountdownAuto)
-                {
-                    var cdPill = BuildTonePill($"倒计时 {rec.CountdownSecs}s", "warning");
-                    cdPill.Margin = new Thickness(0, 0, 6, 2);
-                    tagRow.Children.Add(cdPill);
-                }
-
-                if (rec.IsHandoverOnly)
-                {
-                    var hoPill = BuildTonePill("仅限移交终端", "handover");
-                    hoPill.Margin = new Thickness(0, 0, 6, 2);
-                    tagRow.Children.Add(hoPill);
-                }
-
-                if (!string.IsNullOrWhiteSpace(rec.MatchedRule))
-                {
-                    var rulePill = new Border
-                    {
-                        CornerRadius = new CornerRadius(4),
-                        Padding = new Thickness(6, 2, 6, 2),
-                        Margin = new Thickness(0, 0, 6, 2),
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    rulePill.SetResourceReference(Border.BackgroundProperty, "LatencyPillBgBrush");
-                    var ruleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                    var rulePrefix = new System.Windows.Controls.TextBlock
-                    {
-                        Text = "命中规则: ",
-                        FontSize = 10.5,
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    rulePrefix.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
-                    var rulePattern = new System.Windows.Controls.TextBlock
-                    {
-                        Text = rec.MatchedRule.Trim(),
-                        FontFamily = (FontFamily)FindResource("MonoFont"),
-                        FontSize = 10.5,
-                        FontWeight = FontWeights.Medium,
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    rulePattern.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "LatencyPillFgBrush");
-                    ruleRow.Children.Add(rulePrefix);
-                    ruleRow.Children.Add(rulePattern);
-                    rulePill.Child = ruleRow;
-                    tagRow.Children.Add(rulePill);
-                }
-
-                sp.Children.Add(tagRow);
-            }
-
-            var cmdContainer = new Border
-            {
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(10, 7, 10, 7),
-                Margin = new Thickness(0, 0, 0, 7)
-            };
-            cmdContainer.SetResourceReference(Border.BackgroundProperty, "TerminalBgBrush");
-            var cmdText = new System.Windows.Controls.TextBlock
-            {
-                Text = rec.Command,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                FontSize = 11.5,
-                TextWrapping = TextWrapping.Wrap
-            };
-            cmdText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TerminalFgBrush");
-            cmdContainer.Child = cmdText;
-            sp.Children.Add(cmdContainer);
-
-            var reasonText = new System.Windows.Controls.TextBlock
-            {
-                Text = rec.Reason,
-                FontSize = 12,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 0, 0, isPending ? 8 : 0)
-            };
-            reasonText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
-            sp.Children.Add(reasonText);
-
-            if (isPending)
-            {
-                bool isHandoverOnly = rec.IsHandoverOnly;
-                bool isDeny = rec.EffectiveEffect == PolicyEffectHelper.Deny;
-                bool isSudoMode = rec.RequiresSudo && !isHandoverOnly && !isDeny;
-
-                if (isSudoMode)
-                {
-                    var sudoHint = new System.Windows.Controls.TextBlock
-                    {
-                        Text = "此命令需要 sudo 提权，请打开审批窗输入 sudo 密码或移交终端人工执行。",
-                        FontSize = 11.5,
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 0, 0, 8)
-                    };
-                    sudoHint.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "BadgeWarnFgBrush");
-                    sp.Children.Add(sudoHint);
-                }
-                else if (isHandoverOnly)
-                {
-                    var hoHint = new System.Windows.Controls.TextBlock
-                    {
-                        Text = "安全策略要求该命令仅限移交终端人工执行。",
-                        FontSize = 11.5,
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 0, 0, 8)
-                    };
-                    hoHint.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "HandoverBrush");
-                    sp.Children.Add(hoHint);
-                }
-
-                var btns = new WrapPanel { Orientation = Orientation.Horizontal };
-
-                if (isSudoMode)
-                {
-                    var btnOpenSudo = new Wpf.Ui.Controls.Button
-                    {
-                        Content = "打开审批窗输入 sudo",
-                        Appearance = ControlAppearance.Primary,
-                        Icon = new SymbolIcon(SymbolRegular.Key20) { FontSize = 13 },
-                        Padding = new Thickness(11, 4.5, 11, 4.5),
-                        FontSize = 11.5,
-                        Margin = new Thickness(0, 0, 6, 4)
-                    };
-                    btnOpenSudo.Click += (_, _) => OpenSudoApprovalPopup(rec);
-                    btns.Children.Add(btnOpenSudo);
-                }
-                else if (!isHandoverOnly && !isDeny)
-                {
-                    var btnApprove = new Wpf.Ui.Controls.Button
-                    {
-                        Content = "批准执行",
-                        Appearance = ControlAppearance.Primary,
-                        Padding = new Thickness(12, 4.5, 12, 4.5),
-                        FontSize = 11.5,
-                        Margin = new Thickness(0, 0, 6, 4)
-                    };
-                    btnApprove.Click += async (_, _) => await DecideAsync(rec.Id, true);
-                    btns.Children.Add(btnApprove);
-
-                    if (rec.CanGrantJit)
-                    {
-                        var btnApproveJit = new Wpf.Ui.Controls.Button
-                        {
-                            Content = "批准 + 15m JIT",
-                            Appearance = ControlAppearance.Secondary,
-                            Padding = new Thickness(10, 4.5, 10, 4.5),
-                            FontSize = 11.5,
-                            Margin = new Thickness(0, 0, 6, 4),
-                            ToolTip = "批准本次操作，并在 15 分钟内对该主机 L2 受控操作免审"
-                        };
-                        btnApproveJit.Click += async (_, _) => await DecideWithJitAsync(rec.Id, DefaultJitTtlSecs);
-                        btns.Children.Add(btnApproveJit);
-                    }
-                }
-
-                var btnHandover = new Wpf.Ui.Controls.Button
-                {
-                    Content = isHandoverOnly ? "移交终端执行" : "终端接管",
-                    Appearance = isHandoverOnly ? ControlAppearance.Primary : ControlAppearance.Secondary,
-                    Padding = new Thickness(10, 4.5, 10, 4.5),
-                    FontSize = 11.5,
-                    Margin = new Thickness(0, 0, 6, 4)
-                };
-                btnHandover.Click += async (_, _) => await HandoverAsync(rec.Id);
-                btns.Children.Add(btnHandover);
-
-                var btnReject = new Wpf.Ui.Controls.Button
-                {
-                    Content = "拒绝",
-                    Appearance = ControlAppearance.Danger,
-                    Padding = new Thickness(10, 4.5, 10, 4.5),
-                    FontSize = 11.5,
-                    Margin = new Thickness(0, 0, 0, 4)
-                };
-                btnReject.Click += async (_, _) => await DecideAsync(rec.Id, false);
-                btns.Children.Add(btnReject);
-
-                sp.Children.Add(btns);
-            }
-
-            card.Content = sp;
+            var card = AiCenterApprovalsBuilder.BuildApprovalCard(rec, callbacks, out var countdownTarget);
+            if (countdownTarget is not null)
+                _approvalCountdownTargets.Add(countdownTarget);
             ApprovalsPanel.Children.Add(card);
         }
+
+        UpdateLiveTimerState();
     }
 
     private void OpenSudoApprovalPopup(ApprovalRecord rec)
@@ -570,210 +333,41 @@ public partial class AiCenterView : UserControl
         AgentsPanel.Children.Clear();
         if (agents.Count == 0)
         {
-            AgentsPanel.Children.Add(BuildEmptyCard("未检测到本机已安装的 AI Agent，或尚未连接守护进程。"));
+            AgentsPanel.Children.Add(AiCenterUiPrimitives.BuildEmptyCard("未检测到本机已安装的 AI Agent，或尚未连接守护进程。"));
             return;
         }
 
         foreach (var ag in agents)
         {
-            var card = CreateItemCard(new Thickness(16, 12, 16, 12), new Thickness(0, 0, 0, 8));
-            var dock = new DockPanel();
-            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-            right.Children.Add(BuildAgentStatusPill(ag.SkillInstalled ? "Skill 已装" : "Skill 未装", ag.SkillInstalled));
-            right.Children.Add(BuildAgentStatusPill(ag.McpInstalled ? "MCP 已装" : "MCP 未装", ag.McpInstalled));
-
-            var btnSync = new Wpf.Ui.Controls.Button
-            {
-                Content = ag.SkillInstalled && ag.McpInstalled ? "重新同步" : "安装集成",
-                Appearance = ag.SkillInstalled && ag.McpInstalled ? ControlAppearance.Secondary : ControlAppearance.Primary,
-                Padding = new Thickness(10, 4, 10, 4),
-                FontSize = 11.5,
-                Margin = new Thickness(6, 0, 0, 0)
-            };
-            btnSync.Click += async (_, _) => await InstallAgentAsync([ag.Id]);
-            right.Children.Add(btnSync);
-
-            DockPanel.SetDock(right, Dock.Right);
-            dock.Children.Add(right);
-
-            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var nameBlock = new System.Windows.Controls.TextBlock
-            {
-                Text = ag.DisplayName,
-                FontFamily = (FontFamily)FindResource("DisplayFont"),
-                FontSize = 13.5,
-                FontWeight = FontWeights.SemiBold
-            };
-            nameBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
-            left.Children.Add(nameBlock);
-
-            var subBlock = new System.Windows.Controls.TextBlock
-            {
-                Text = ag.Detected ? $"已检测到本机配置 ({ag.Id})" : $"未检测到目录 ({ag.Id})",
-                FontSize = 11.5,
-                Margin = new Thickness(0, 2, 0, 0)
-            };
-            subBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
-            left.Children.Add(subBlock);
-
-            dock.Children.Add(left);
-            card.Content = dock;
-            AgentsPanel.Children.Add(card);
+            AgentsPanel.Children.Add(AiCenterApprovalsBuilder.BuildAgentCard(ag, ids => InstallAgentAsync(ids)));
         }
-    }
-
-    private static Card CreateItemCard(Thickness padding, Thickness margin, string borderKey = "CardOutlineBrush")
-    {
-        var card = new Card
-        {
-            Padding = padding,
-            Margin = margin,
-            BorderThickness = new Thickness(1),
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Stretch,
-            UseLayoutRounding = true,
-            SnapsToDevicePixels = true
-        };
-        card.SetResourceReference(Control.BackgroundProperty, "CardSurfaceBgBrush");
-        card.SetResourceReference(Control.BorderBrushProperty, borderKey);
-        return card;
-    }
-
-    private static Card BuildEmptyCard(string message)
-    {
-        var card = CreateItemCard(new Thickness(20, 24, 20, 24), new Thickness(0));
-        var tb = new System.Windows.Controls.TextBlock
-        {
-            Text = message,
-            FontSize = 12.5,
-            TextWrapping = TextWrapping.Wrap,
-            TextAlignment = TextAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-        tb.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
-        card.Content = tb;
-        return card;
-    }
-
-    private static Border BuildStatusDotPill(string text, string bgKey, string dotKey, string fgKey)
-    {
-        var pill = new Border
-        {
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(6, 2, 6, 2),
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        pill.SetResourceReference(Border.BackgroundProperty, bgKey);
-
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var dot = new Ellipse
-        {
-            Width = 5,
-            Height = 5,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 4.5, 0)
-        };
-        dot.SetResourceReference(Shape.FillProperty, dotKey);
-        row.Children.Add(dot);
-
-        var lbl = new System.Windows.Controls.TextBlock
-        {
-            Text = text,
-            FontSize = 11,
-            FontWeight = FontWeights.Medium,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        Typography.SetNumeralAlignment(lbl, FontNumeralAlignment.Tabular);
-        lbl.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, fgKey);
-        row.Children.Add(lbl);
-
-        pill.Child = row;
-        return pill;
-    }
-
-    private static Border BuildTonePill(string text, string tone)
-    {
-        if (tone == "success")
-            return BuildStatusDotPill(text, "LatencyPillBgBrush", "StatusOnlineBrush", "LatencyPillFgBrush");
-
-        (string bgKey, string fgKey) = tone switch
-        {
-            "warning" => ("BadgeWarnBgBrush", "BadgeWarnFgBrush"),
-            "handover" => ("HandoverSoftBrush", "HandoverBrush"),
-            "danger" => ("BadgeDangerBgBrush", "BadgeDangerFgBrush"),
-            _ => ("LatencyPillBgBrush", "TextSecondaryBrush")
-        };
-
-        var pill = new Border
-        {
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(6, 2, 6, 2),
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        pill.SetResourceReference(Border.BackgroundProperty, bgKey);
-
-        var lbl = new System.Windows.Controls.TextBlock
-        {
-            Text = text,
-            FontSize = 10.5,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        Typography.SetNumeralAlignment(lbl, FontNumeralAlignment.Tabular);
-        lbl.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, fgKey);
-        pill.Child = lbl;
-        return pill;
-    }
-
-    private static Border BuildAgentStatusPill(string text, bool ok)
-    {
-        if (ok)
-        {
-            var pill = BuildStatusDotPill(text, "LatencyPillBgBrush", "StatusOnlineBrush", "LatencyPillFgBrush");
-            pill.Margin = new Thickness(0, 0, 6, 0);
-            return pill;
-        }
-
-        var mutedPill = new Border
-        {
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(6, 2, 6, 2),
-            Margin = new Thickness(0, 0, 6, 0),
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        mutedPill.SetResourceReference(Border.BackgroundProperty, "LatencyPillBgBrush");
-        var lbl = new System.Windows.Controls.TextBlock
-        {
-            Text = text,
-            FontSize = 11,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        lbl.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
-        mutedPill.Child = lbl;
-        return mutedPill;
     }
 
     private async Task BookmarkEventCommandAsync(AiActivityEvent ev)
     {
         if (_client is null) return;
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
         string suggested = string.IsNullOrWhiteSpace(ev.Host) ? "ai-cmd" : $"ai-{ev.Host}";
-        var dlg = new Dialogs.TextPromptDialog("收藏为原子指令", $"模板：{ev.Command}\n请输入指令名称:", suggested);
-        if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Value)) return;
+        string? name = await TextPromptDialog.ShowAsync(
+            dialogService,
+            "收藏为原子指令",
+            $"模板：{ev.Command}\n请输入指令名称:",
+            initial: suggested,
+            requireNonEmpty: true);
+        if (string.IsNullOrWhiteSpace(name)) return;
+        string trimmed = name.Trim();
         try
         {
             await _client.CallRawAsync("cmd.add", new Dictionary<string, object?>
             {
-                ["name"] = dlg.Value.Trim(),
+                ["name"] = trimmed,
                 ["command_template"] = ev.Command,
                 ["description"] = CommandSuggestionItem.ResolveCommandPurpose(ev.Command, ev.Task),
                 ["risk_level"] = "read_only",
                 ["target_tags"] = new[] { "ai" }
             });
-            ToastRequested?.Invoke($"已收藏原子指令「{dlg.Value.Trim()}」");
+            ToastRequested?.Invoke($"已收藏原子指令「{trimmed}」");
         }
         catch (Exception ex) { ToastRequested?.Invoke($"收藏失败: {ex.Message}"); }
     }

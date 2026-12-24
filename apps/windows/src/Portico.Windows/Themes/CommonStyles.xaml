@@ -2,77 +2,313 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                     xmlns:controls="clr-namespace:Portico.Windows.Controls">
+    <!-- ======================================================================
+         Font Families
+         Zero hardcoded #RRGGBB colors anywhere in this dictionary.
+         All visual surfaces, elevation strokes, and 3-tier inks bind dynamically
+         to official WPF-UI 4.3.0 Fluent 2 resources or Portico semantic tokens.
+         ====================================================================== -->
     <FontFamily x:Key="UiFont">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
     <FontFamily x:Key="DisplayFont">Segoe UI Variable Display, Segoe UI, Microsoft YaHei UI</FontFamily>
     <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Courier New</FontFamily>
 
     <!-- Do NOT override ContextMenu, MenuItem, Separator, ToolTip, ScrollBar, CheckBox, ComboBox,
-         NavigationView, TitleBar, Button, TextBox, PasswordBox, Card, or Badge: let WPF-UI 4.3.0
-         official Fluent 2 ControlsDictionary provide native Win11 look and interaction states. -->
+         NavigationView, TitleBar, Button, TextBox, PasswordBox, Card, CardControl, CardExpander,
+         InfoBar, ToggleSwitch, AutoSuggestBox, BreadcrumbBar, ContentDialog, or Badge: let WPF-UI
+         4.3.0 official Fluent 2 ControlsDictionary provide native Windows 11 rendering & motion. -->
 
     <Style TargetType="ScrollViewer" BasedOn="{StaticResource {x:Type ScrollViewer}}">
         <Setter Property="controls:SmoothScrollBehavior.IsEnabled" Value="True"/>
         <Setter Property="PanningMode" Value="VerticalOnly"/>
         <Setter Property="UseLayoutRounding" Value="True"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
-        <Setter Property="RenderOptions.ClearTypeHint" Value="Enabled"/>
+        <Setter Property="TextOptions.TextFormattingMode" Value="Ideal"/>
+        <Setter Property="TextOptions.TextRenderingMode" Value="Grayscale"/>
     </Style>
 
     <Style TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+        <Setter Property="TextOptions.TextFormattingMode" Value="Ideal"/>
+        <Setter Property="TextOptions.TextRenderingMode" Value="Grayscale"/>
     </Style>
 
-    <!-- Pure White (Light) / Deep Neutral (Dark) unified ui:Card without gray footer tray -->
-    <Style x:Key="HostMonitorCard" TargetType="ui:Card" BasedOn="{StaticResource {x:Type ui:Card}}">
-        <Setter Property="Padding" Value="0"/>
-        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-        <Setter Property="VerticalContentAlignment" Value="Stretch"/>
-        <Setter Property="Background" Value="{DynamicResource CardSurfaceBgBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource CardOutlineBrush}"/>
+    <!-- ======================================================================
+         STRICT 5-LEVEL FLUENT 2 TYPE RAMP (20 / 16 / 14 Strong / 14 Body / 12 Caption)
+         + 3-TIER INK HIERARCHY (TextFillColorPrimary / Secondary / Tertiary)
+         ====================================================================== -->
+    <Style x:Key="FluentTitleStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource DisplayFont}"/>
+        <Setter Property="FontSize" Value="20"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="LineHeight" Value="28"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    </Style>
+
+    <Style x:Key="FluentSubtitleStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource DisplayFont}"/>
+        <Setter Property="FontSize" Value="16"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="LineHeight" Value="22"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    </Style>
+
+    <Style x:Key="FluentBodyStrongStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+        <Setter Property="FontSize" Value="14"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="LineHeight" Value="20"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    </Style>
+
+    <Style x:Key="FluentBodyStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+        <Setter Property="FontSize" Value="14"/>
+        <Setter Property="FontWeight" Value="Normal"/>
+        <Setter Property="LineHeight" Value="20"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    </Style>
+
+    <Style x:Key="FluentCaptionStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="FontWeight" Value="Normal"/>
+        <Setter Property="LineHeight" Value="16"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+    </Style>
+
+    <Style x:Key="FluentCaptionMutedStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="FontWeight" Value="Normal"/>
+        <Setter Property="LineHeight" Value="16"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorTertiaryBrush}"/>
+    </Style>
+
+    <!-- ======================================================================
+         UI TABULAR NUMERAL SANS STYLES (Segoe UI Variable Text + Tabular Figures)
+         Mandatory for all UI metrics: %, disk capacity, network speeds, RTT ms,
+         uptime, PID, user@IP subtitles, port mappings, and status bar counters.
+         ====================================================================== -->
+    <Style x:Key="FluentTabularTitleStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentTitleStyle}">
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <Style x:Key="FluentTabularBodyStrongStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentBodyStrongStyle}">
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <Style x:Key="FluentTabularBodyStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentBodyStyle}">
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <Style x:Key="FluentTabularCaptionStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentCaptionStyle}">
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <Style x:Key="FluentTabularCaptionMutedStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentCaptionMutedStyle}">
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <!-- ======================================================================
+         STRICT MONOSPACE + TABULAR STYLES (Cascadia Mono, Consolas)
+         Strictly limited to 4 scopes: (1) ConPTY/xterm.js terminal canvas,
+         (2) Shell command code blocks, (3) SHA256 fingerprints & SSH public keys,
+         (4) SFTP POSIX permission strings (e.g. rw/rx mode flags).
+         ====================================================================== -->
+    <Style x:Key="FluentMonoBodyStrongStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentBodyStrongStyle}">
+        <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <Style x:Key="FluentMonoBodyStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentBodyStyle}">
+        <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <Style x:Key="FluentMonoCaptionStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentCaptionStyle}">
+        <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <Style x:Key="FluentMonoCaptionMutedStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentCaptionMutedStyle}">
+        <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <!-- ======================================================================
+         FLUENT 2 3-LAYER SURFACES & ELEVATED CARDS (Crisp Light/Dark Separation)
+         ====================================================================== -->
+    <Style x:Key="FluentLayerContainer" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource WorkspaceCanvasBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkspaceCanvasBorderBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="CornerRadius" Value="8"/>
         <Setter Property="UseLayoutRounding" Value="True"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
+    </Style>
+
+    <Style x:Key="FluentSurfaceCard" TargetType="ui:Card" BasedOn="{StaticResource {x:Type ui:Card}}">
+        <Setter Property="Padding" Value="16,14"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+        <Setter Property="Background" Value="{DynamicResource ElevatedCardBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ElevatedCardBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="UseLayoutRounding" Value="True"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
+    </Style>
+
+    <Style x:Key="HostMonitorCard" TargetType="ui:Card" BasedOn="{StaticResource FluentSurfaceCard}">
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Cursor" Value="Hand"/>
         <Style.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-                <Setter Property="BorderBrush" Value="{DynamicResource CardOutlineHoverBrush}"/>
+                <Setter Property="Background" Value="{DynamicResource ElevatedCardHoverBgBrush}"/>
             </Trigger>
         </Style.Triggers>
     </Style>
 
-    <!-- Lightweight Neutral Segmented Pill Switcher (used across Header / Detail / Containers / Commands / AI / Settings) -->
-    <Style x:Key="SegmentedPillBorder" TargetType="Border">
-        <Setter Property="Background" Value="{DynamicResource SegmentedTrackBgBrush}"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="CornerRadius" Value="6"/>
-        <Setter Property="Padding" Value="2"/>
+    <Style x:Key="FluentSubtleTag" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
+        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="Padding" Value="7,2"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="UseLayoutRounding" Value="True"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
     </Style>
 
-    <Style x:Key="SegmentedButton" TargetType="RadioButton">
+    <!-- ======================================================================
+         NATIVE FLUENT 2 UNDERLINE PIVOT / SELECTORBAR
+         ====================================================================== -->
+    <Style x:Key="FluentPivotBarBorder" TargetType="Border">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource DividerStrokeColorDefaultBrush}"/>
+        <Setter Property="BorderThickness" Value="0,0,0,1"/>
+        <Setter Property="UseLayoutRounding" Value="True"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
+    </Style>
+
+    <Style x:Key="FluentPivotTab" TargetType="RadioButton">
         <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
-        <Setter Property="FontSize" Value="12"/>
-        <Setter Property="FontWeight" Value="Medium"/>
-        <Setter Property="Padding" Value="10,4"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+        <Setter Property="FontSize" Value="14"/>
+        <Setter Property="FontWeight" Value="Normal"/>
+        <Setter Property="Height" Value="36"/>
+        <Setter Property="Padding" Value="2,0,2,0"/>
+        <Setter Property="Margin" Value="0,0,18,0"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+        <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="UseLayoutRounding" Value="True"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="bg" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
-                            CornerRadius="4" Padding="{TemplateBinding Padding}">
+                    <Grid Background="Transparent" SnapsToDevicePixels="True">
+                        <ContentPresenter Margin="{TemplateBinding Padding}"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"/>
+                        <Border x:Name="ActiveIndicator"
+                                Height="3"
+                                CornerRadius="1.5,1.5,0,0"
+                                VerticalAlignment="Bottom"
+                                Background="{DynamicResource AccentFillColorDefaultBrush}"
+                                Visibility="Collapsed"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                            <Setter TargetName="ActiveIndicator" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ======================================================================
+         NATIVE FLUENT 2 SEGMENTED SWITCHER (Official Dynamic Resources)
+         ====================================================================== -->
+    <Style x:Key="FluentSegmentedBorder" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="7"/>
+        <Setter Property="Padding" Value="3"/>
+        <Setter Property="UseLayoutRounding" Value="True"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
+    </Style>
+
+    <Style x:Key="FluentSegmentedButton" TargetType="RadioButton">
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="FontWeight" Value="Normal"/>
+        <Setter Property="MinHeight" Value="26"/>
+        <Setter Property="Padding" Value="10,3"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="UseLayoutRounding" Value="True"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="bg"
+                            Background="Transparent"
+                            BorderBrush="Transparent"
+                            BorderThickness="1"
+                            CornerRadius="5"
+                            Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                            <Setter TargetName="bg" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="bg" Property="Background" Value="{DynamicResource CardSurfaceBgBrush}"/>
-                            <Setter TargetName="bg" Property="BorderBrush" Value="{DynamicResource CardOutlineBrush}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                            <Setter TargetName="bg" Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
+                            <Setter TargetName="bg" Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
                         </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
+                        </Trigger>
                     </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ======================================================================
+         4PX SINGLE-TRACK FLUENT 2 PROGRESS BAR (ModernProgressBar)
+         Healthy (< 75%) uses AccentFillColorDefaultBrush; Caution (75-89%) uses
+         StatusWarnBrush; Critical (>= 90%) uses StatusDangerBrush.
+         ====================================================================== -->
+    <Style x:Key="ModernProgressBar" TargetType="ProgressBar">
+        <Setter Property="Height" Value="4"/>
+        <Setter Property="Background" Value="{DynamicResource MetricTrackBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+        <Setter Property="UseLayoutRounding" Value="True"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ProgressBar">
+                    <Grid>
+                        <Border x:Name="PART_Track"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="2"/>
+                        <Border x:Name="PART_Indicator"
+                                HorizontalAlignment="Left"
+                                Background="{TemplateBinding Foreground}"
+                                CornerRadius="2"/>
+                    </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -87,33 +323,17 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ListBoxItem">
-                    <Border x:Name="bg" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                    <Border x:Name="bg" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="bg" Property="Background" Value="{DynamicResource NavHoverBgBrush}"/>
+                            <Setter TargetName="bg" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="bg" Property="Background" Value="{DynamicResource NavSelectedBgBrush}"/>
+                            <Setter TargetName="bg" Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
-    <Style x:Key="ModernProgressBar" TargetType="ProgressBar">
-        <Setter Property="Height" Value="4"/>
-        <Setter Property="Background" Value="{DynamicResource RingTrackBrush}"/>
-        <Setter Property="Foreground" Value="{DynamicResource RingNormalBrush}"/>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="ProgressBar">
-                    <Grid>
-                        <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="2"/>
-                        <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="2"/>
-                    </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -133,22 +353,22 @@
                 <ControlTemplate TargetType="GridSplitter">
                     <Grid Background="Transparent">
                         <Border x:Name="Hairline" Width="1" HorizontalAlignment="Center"
-                                Background="{DynamicResource CanvasBorderBrush}"/>
+                                Background="{DynamicResource DividerStrokeColorDefaultBrush}"/>
                         <Border x:Name="GripPill" Width="3" Height="34" CornerRadius="1.5"
                                 HorizontalAlignment="Center" VerticalAlignment="Center"
-                                Background="{DynamicResource CardOutlineHoverBrush}" Opacity="0.72"/>
+                                Background="{DynamicResource ControlStrongStrokeColorDefaultBrush}" Opacity="0.55"/>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Hairline" Property="Width" Value="2"/>
-                            <Setter TargetName="Hairline" Property="Background" Value="{DynamicResource NavAccentBarBrush}"/>
+                            <Setter TargetName="Hairline" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
                             <Setter TargetName="GripPill" Property="Width" Value="4"/>
                             <Setter TargetName="GripPill" Property="Height" Value="44"/>
-                            <Setter TargetName="GripPill" Property="Background" Value="{DynamicResource NavAccentBarBrush}"/>
+                            <Setter TargetName="GripPill" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
                             <Setter TargetName="GripPill" Property="Opacity" Value="1"/>
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="GripPill" Property="Background" Value="{DynamicResource NavAccentBarBrush}"/>
+                            <Setter TargetName="GripPill" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
                             <Setter TargetName="GripPill" Property="Opacity" Value="1"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -170,18 +390,18 @@
                 <ControlTemplate TargetType="GridSplitter">
                     <Grid Background="Transparent">
                         <Border x:Name="Hairline" Height="1" VerticalAlignment="Center"
-                                Background="{DynamicResource CanvasBorderBrush}"/>
+                                Background="{DynamicResource DividerStrokeColorDefaultBrush}"/>
                         <Border x:Name="GripPill" Width="36" Height="3" CornerRadius="1.5"
                                 HorizontalAlignment="Center" VerticalAlignment="Center"
-                                Background="{DynamicResource CardOutlineHoverBrush}" Opacity="0.72"/>
+                                Background="{DynamicResource ControlStrongStrokeColorDefaultBrush}" Opacity="0.55"/>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Hairline" Property="Height" Value="2"/>
-                            <Setter TargetName="Hairline" Property="Background" Value="{DynamicResource NavAccentBarBrush}"/>
+                            <Setter TargetName="Hairline" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
                             <Setter TargetName="GripPill" Property="Width" Value="48"/>
                             <Setter TargetName="GripPill" Property="Height" Value="4"/>
-                            <Setter TargetName="GripPill" Property="Background" Value="{DynamicResource NavAccentBarBrush}"/>
+                            <Setter TargetName="GripPill" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
                             <Setter TargetName="GripPill" Property="Opacity" Value="1"/>
                         </Trigger>
                     </ControlTemplate.Triggers>

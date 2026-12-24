@@ -3,166 +3,196 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              Background="Transparent">
-    <Grid Margin="20,16,20,20">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-        </Grid.RowDefinitions>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Background="Transparent">
+        <Grid Margin="20,16,20,24" MaxWidth="1180">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
 
-        <DockPanel Grid.Row="0" Margin="0,0,0,14">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                <ui:Button Content="重连全部规则" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowClockwise20}"
-                           Padding="11,5" FontSize="12" Margin="0,0,8,0" Click="OnReconnectAllClick"/>
-                <ui:Button Content="刷新端口与规则" Appearance="Secondary"
-                           Padding="11,5" FontSize="12" Click="OnRefreshClick"/>
-            </StackPanel>
-            <StackPanel>
-                <TextBlock x:Name="TxtHeader" Text="端口转发与动态代理"
-                           FontFamily="{StaticResource DisplayFont}" FontSize="16" FontWeight="SemiBold"
-                           Foreground="{DynamicResource TextPrimaryBrush}"/>
-                <TextBlock Text="支持本地映射 (-L)、远程暴露 (-R)、动态 SOCKS5 (-D) 与断线/唤醒自动恢复的持久规则"
-                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-            </StackPanel>
-        </DockPanel>
+            <!-- Compact Page Action Strip -->
+            <DockPanel Grid.Row="0" Margin="0,0,0,12">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ui:Button x:Name="BtnReconnectAll" Content="重连全部规则" Appearance="Secondary"
+                               Icon="{ui:SymbolIcon ArrowClockwise20}"
+                               Padding="11,5" FontSize="12" Margin="0,0,6,0" Click="OnReconnectAllClick"/>
+                    <ui:Button x:Name="BtnRefreshTunnels" Content="刷新" Appearance="Transparent"
+                               Icon="{ui:SymbolIcon ArrowSync20}"
+                               Padding="10,5" FontSize="12" Click="OnRefreshClick"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="TxtHeader" Text="端口转发与动态代理"
+                               Style="{StaticResource FluentSubtitleStyle}"/>
+                    <TextBlock Text="支持本地映射 (-L)、远程暴露 (-R)、动态 SOCKS5 (-D) 与唤醒自动恢复"
+                               Style="{StaticResource FluentCaptionStyle}" Margin="0,2,0,0"/>
+                </StackPanel>
+            </DockPanel>
 
-        <!-- Creation Bar: -L / -R / -D SOCKS5 + Persistent Rule Options -->
-        <ui:Card Grid.Row="1" Margin="0,0,0,14" Padding="16,14"
-                 Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
-                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-            <StackPanel>
-                <DockPanel Margin="0,0,0,12">
-                    <Border DockPanel.Dock="Left" Style="{StaticResource SegmentedPillBorder}">
-                        <StackPanel Orientation="Horizontal">
-                            <RadioButton x:Name="ModeLocalRadio" GroupName="TunnelMode" Content="本地映射 (-L)"
-                                         Style="{StaticResource SegmentedButton}" IsChecked="True" Checked="OnModeChanged"/>
-                            <RadioButton x:Name="ModeRemoteRadio" GroupName="TunnelMode" Content="远程暴露 (-R)"
-                                         Style="{StaticResource SegmentedButton}" Checked="OnModeChanged"/>
-                            <RadioButton x:Name="ModeSocks5Radio" GroupName="TunnelMode" Content="SOCKS5 (-D)"
-                                         Style="{StaticResource SegmentedButton}" Checked="OnModeChanged"/>
+            <!-- Panel 1: Inline 3-Mode Tunnel Builder Card -->
+            <ui:Card x:Name="BuilderCard" Grid.Row="1"
+                     AutomationProperties.AutomationId="TunnelBuilderCard"
+                     Style="{StaticResource FluentSurfaceCard}"
+                     Margin="0,0,0,16" Padding="16,14">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,12">
+                        <Border DockPanel.Dock="Left" Style="{StaticResource FluentSegmentedBorder}">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="ModeLocalRadio" GroupName="TunnelMode"
+                                             AutomationProperties.AutomationId="TunnelModeLocal"
+                                             Content="本地映射 (-L)"
+                                             Style="{StaticResource FluentSegmentedButton}"
+                                             IsChecked="True" Checked="OnModeChanged"/>
+                                <RadioButton x:Name="ModeRemoteRadio" GroupName="TunnelMode"
+                                             AutomationProperties.AutomationId="TunnelModeRemote"
+                                             Content="远程暴露 (-R)"
+                                             Style="{StaticResource FluentSegmentedButton}"
+                                             Checked="OnModeChanged"/>
+                                <RadioButton x:Name="ModeSocks5Radio" GroupName="TunnelMode"
+                                             AutomationProperties.AutomationId="TunnelModeSocks5"
+                                             Content="SOCKS5 (-D)"
+                                             Style="{StaticResource FluentSegmentedButton}"
+                                             Checked="OnModeChanged"/>
+                            </StackPanel>
+                        </Border>
+                        <TextBlock x:Name="TxtModeHint" Text="将远端服务安全映射到本机端口访问（SSH -L）"
+                                   Style="{StaticResource FluentCaptionStyle}"
+                                   VerticalAlignment="Center" Margin="12,0,0,0"
+                                   TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="116"/>
+                            <ColumnDefinition x:Name="RemoteHostGapCol" Width="10"/>
+                            <ColumnDefinition x:Name="RemoteHostCol" Width="1.1*"/>
+                            <ColumnDefinition x:Name="RemotePortGapCol" Width="10"/>
+                            <ColumnDefinition x:Name="RemotePortCol" Width="116"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="1.3*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0">
+                            <TextBlock x:Name="TxtLocalPortLabel" Text="本地监听端口"
+                                       Style="{StaticResource FluentCaptionMutedStyle}" Margin="0,0,0,4"/>
+                            <ui:TextBox x:Name="LocalPortBox"
+                                        AutomationProperties.AutomationId="TunnelLocalPortBox"
+                                        Height="34" Padding="10,4" FontSize="14"
+                                        Typography.NumeralAlignment="Tabular"
+                                        VerticalContentAlignment="Center"
+                                        ClearButtonEnabled="False" Text="8080"
+                                        TextChanged="OnFieldTextChanged"/>
                         </StackPanel>
+
+                        <StackPanel x:Name="RemoteHostField" Grid.Column="2">
+                            <TextBlock Text="目标主机"
+                                       Style="{StaticResource FluentCaptionMutedStyle}" Margin="0,0,0,4"/>
+                            <ui:TextBox x:Name="RemoteHostBox"
+                                        AutomationProperties.AutomationId="TunnelRemoteHostBox"
+                                        Height="34" Padding="10,4" FontSize="14"
+                                        Typography.NumeralAlignment="Tabular"
+                                        VerticalContentAlignment="Center"
+                                        ClearButtonEnabled="False" Text="127.0.0.1"/>
+                        </StackPanel>
+
+                        <StackPanel x:Name="RemotePortField" Grid.Column="4">
+                            <TextBlock x:Name="TxtRemotePortLabel" Text="远端目标端口"
+                                       Style="{StaticResource FluentCaptionMutedStyle}" Margin="0,0,0,4"/>
+                            <ui:TextBox x:Name="RemotePortBox"
+                                        AutomationProperties.AutomationId="TunnelRemotePortBox"
+                                        Height="34" Padding="10,4" FontSize="14"
+                                        Typography.NumeralAlignment="Tabular"
+                                        VerticalContentAlignment="Center"
+                                        ClearButtonEnabled="False" Text="8080"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="6">
+                            <TextBlock Text="备注"
+                                       Style="{StaticResource FluentCaptionMutedStyle}" Margin="0,0,0,4"/>
+                            <ui:TextBox x:Name="LabelBox"
+                                        AutomationProperties.AutomationId="TunnelLabelBox"
+                                        Height="34" Padding="10,4" FontSize="14"
+                                        VerticalContentAlignment="Center"
+                                        ClearButtonEnabled="False"
+                                        PlaceholderText="如 Web 面板 / 模型服务"
+                                        ToolTip="可选名称，例如 Web 面板 / SOCKS5 代理"/>
+                        </StackPanel>
+
+                        <ui:Button x:Name="BtnCreateTunnel" Grid.Column="8"
+                                   AutomationProperties.AutomationId="BtnCreateTunnel"
+                                   Content="保存并启动" Appearance="Primary"
+                                   Height="34" Padding="16,0" FontSize="14"
+                                   VerticalAlignment="Bottom"
+                                   Click="OnOpenTunnelClick"/>
+                    </Grid>
+
+                    <WrapPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <CheckBox x:Name="ChkBindLan"
+                                  AutomationProperties.AutomationId="ChkTunnelBindLan"
+                                  Content="允许局域网设备接入 (0.0.0.0)" FontSize="12"
+                                  Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,18,0"
+                                  Checked="OnOptionsChanged" Unchecked="OnOptionsChanged"/>
+                        <CheckBox x:Name="ChkSavePersistent"
+                                  AutomationProperties.AutomationId="ChkTunnelSavePersistent"
+                                  Content="保存为持久规则" IsChecked="True" FontSize="12"
+                                  Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,18,0"
+                                  Checked="OnOptionsChanged" Unchecked="OnOptionsChanged"/>
+                        <CheckBox x:Name="ChkAutoStart"
+                                  AutomationProperties.AutomationId="ChkTunnelAutoStart"
+                                  Content="启动/唤醒自动恢复" IsChecked="True" FontSize="12"
+                                  Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    </WrapPanel>
+
+                    <!-- SOCKS5 Live Command Preview -->
+                    <Border x:Name="SocksPreviewBar" Visibility="Collapsed"
+                            AutomationProperties.AutomationId="TunnelSocksPreviewBar"
+                            CornerRadius="6" Padding="12,8" Margin="0,12,0,0"
+                            Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                        <DockPanel>
+                            <ui:Button DockPanel.Dock="Right" Content="复制代理环境变量" Appearance="Secondary"
+                                       Icon="{ui:SymbolIcon Copy16}"
+                                       Padding="10,4" FontSize="12" Click="OnCopySocksEnvClick"/>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:SymbolIcon Symbol="Globe20" FontSize="15" Foreground="{DynamicResource GpuAccentBrush}" Margin="0,0,8,0"/>
+                                <TextBlock x:Name="TxtSocksPreview" Text="socks5h://127.0.0.1:1080"
+                                           Style="{StaticResource FluentMonoCaptionStyle}"
+                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                           VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </DockPanel>
                     </Border>
-                    <TextBlock x:Name="TxtModeHint" Text="将远端服务安全映射到本机端口访问" FontSize="12"
-                               Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="12,0,0,0"/>
-                </DockPanel>
+                </StackPanel>
+            </ui:Card>
 
-                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,10">
-                    <StackPanel Orientation="Horizontal" Margin="0,0,12,4" VerticalAlignment="Center">
-                        <TextBlock x:Name="TxtLocalPortLabel" Text="本地端口" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                        <ui:TextBox x:Name="LocalPortBox" Width="84" Height="32" Padding="9,4" VerticalContentAlignment="Center"
-                                    ClearButtonEnabled="False" Typography.NumeralAlignment="Tabular" Text="8080" TextChanged="OnFieldTextChanged"/>
-                    </StackPanel>
+            <!-- Bottom Two-Column Layout: Left = Persistent Rules + Ephemeral TTL Tunnels | Right = Remote Port Sniffer -->
+            <Grid Grid.Row="2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.25*"/>
+                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
 
-                    <StackPanel x:Name="RemoteFieldsPanel" Orientation="Horizontal" Margin="0,0,12,4" VerticalAlignment="Center">
-                        <TextBlock Text="目标主机" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                        <ui:TextBox x:Name="RemoteHostBox" Width="124" Height="32" Padding="9,4" VerticalContentAlignment="Center"
-                                    ClearButtonEnabled="False" Typography.NumeralAlignment="Tabular" Text="127.0.0.1" Margin="0,0,12,0"/>
-                        <TextBlock x:Name="TxtRemotePortLabel" Text="远端端口" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                        <ui:TextBox x:Name="RemotePortBox" Width="84" Height="32" Padding="9,4" VerticalContentAlignment="Center"
-                                    ClearButtonEnabled="False" Typography.NumeralAlignment="Tabular" Text="8080"/>
-                    </StackPanel>
+                <!-- Panel 2 (Bottom-Left): Independent CardControl Stacks -->
+                <StackPanel Grid.Column="0">
+                    <TextBlock x:Name="TxtSavedRulesTitle" Text="已保存的持久转发规则 (0)"
+                               Style="{StaticResource FluentBodyStrongStyle}" Margin="0,0,0,8"/>
+                    <StackPanel x:Name="SavedRulesPanel" AutomationProperties.AutomationId="TunnelSavedRulesPanel"/>
 
-                    <StackPanel Orientation="Horizontal" Margin="0,0,12,4" VerticalAlignment="Center">
-                        <TextBlock Text="备注" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                        <ui:TextBox x:Name="LabelBox" Width="168" Height="32" Padding="9,4" VerticalContentAlignment="Center"
-                                    ClearButtonEnabled="False" PlaceholderText="如 Web 面板 / SOCKS5"
-                                    ToolTip="可选名称，例如 Web 面板 / SOCKS5 代理"/>
-                    </StackPanel>
-
-                    <ui:Button x:Name="BtnCreateTunnel" Content="保存并启动" Appearance="Primary" Height="32" Padding="14,4" FontSize="12"
-                               Margin="0,0,0,4" Click="OnOpenTunnelClick"/>
-                </WrapPanel>
-
-                <StackPanel Orientation="Horizontal">
-                    <CheckBox x:Name="ChkBindLan" Content="允许局域网设备接入 (0.0.0.0)" FontSize="11.5"
-                              Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,16,0"
-                              Checked="OnOptionsChanged" Unchecked="OnOptionsChanged"/>
-                    <CheckBox x:Name="ChkSavePersistent" Content="保存为持久规则" IsChecked="True" FontSize="11.5"
-                              Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,16,0"
-                              Checked="OnOptionsChanged" Unchecked="OnOptionsChanged"/>
-                    <CheckBox x:Name="ChkAutoStart" Content="启动/唤醒自动恢复" IsChecked="True" FontSize="11.5"
-                              Foreground="{DynamicResource TextSecondaryBrush}"/>
+                    <TextBlock x:Name="TxtTempTunnelsTitle" Text="临时回环隧道 (0)"
+                               Style="{StaticResource FluentBodyStrongStyle}" Margin="0,14,0,8"/>
+                    <StackPanel x:Name="TunnelsPanel" AutomationProperties.AutomationId="TunnelEphemeralPanel"/>
                 </StackPanel>
 
-                <!-- SOCKS5 Live Command Preview -->
-                <Border x:Name="SocksPreviewBar" Visibility="Collapsed" CornerRadius="6" Padding="10,7" Margin="0,10,0,0"
-                        Background="{DynamicResource LatencyPillBgBrush}">
-                    <DockPanel>
-                        <ui:Button DockPanel.Dock="Right" Content="复制代理环境变量" Appearance="Secondary" Icon="{ui:SymbolIcon Copy16}"
-                                   Padding="9,3" FontSize="11" Click="OnCopySocksEnvClick"/>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="Globe20" FontSize="14" Foreground="{DynamicResource GpuAccentBrush}" Margin="0,0,7,0"/>
-                            <TextBlock x:Name="TxtSocksPreview" Text="socks5h://127.0.0.1:1080" FontFamily="{StaticResource MonoFont}"
-                                       FontSize="11.5" Foreground="{DynamicResource TextBodyBrush}" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </DockPanel>
-                </Border>
-            </StackPanel>
-        </ui:Card>
-
-        <!-- Two Columns: Left = Saved Persistent Rules + Temp Tunnels | Right = Discovered Remote Ports -->
-        <Grid Grid.Row="2">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="1.25*"/>
-                <ColumnDefinition Width="14"/>
-                <ColumnDefinition Width="*"/>
-            </Grid.ColumnDefinitions>
-
-            <Grid Grid.Column="0">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="1.35*"/>
-                    <RowDefinition Height="12"/>
-                    <RowDefinition Height="0.75*"/>
-                </Grid.RowDefinitions>
-
-                <ui:Card Grid.Row="0" Padding="16,14" VerticalAlignment="Stretch"
-                         Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
-                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-                    <DockPanel>
-                        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                            <TextBlock x:Name="TxtSavedRulesTitle" Text="已保存的持久转发规则"
-                                       FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8"/>
-                            <Border Height="1" Background="{DynamicResource CardDividerBrush}"/>
-                        </StackPanel>
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <StackPanel x:Name="SavedRulesPanel"/>
-                        </ScrollViewer>
-                    </DockPanel>
-                </ui:Card>
-
-                <ui:Card Grid.Row="2" Padding="16,14" VerticalAlignment="Stretch"
-                         Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
-                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-                    <DockPanel>
-                        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                            <TextBlock x:Name="TxtTempTunnelsTitle" Text="临时回环隧道"
-                                       FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8"/>
-                            <Border Height="1" Background="{DynamicResource CardDividerBrush}"/>
-                        </StackPanel>
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <StackPanel x:Name="TunnelsPanel"/>
-                        </ScrollViewer>
-                    </DockPanel>
-                </ui:Card>
+                <!-- Panel 3 (Bottom-Right): Auto-Detected Remote Listening Ports -->
+                <StackPanel Grid.Column="2">
+                    <TextBlock x:Name="TxtPortsTitle" Text="远端监听端口（自动探测 · 一键 -L 映射）"
+                               Style="{StaticResource FluentBodyStrongStyle}" Margin="0,0,0,8"/>
+                    <StackPanel x:Name="PortsPanel" AutomationProperties.AutomationId="TunnelRemotePortsPanel"/>
+                </StackPanel>
             </Grid>
-
-            <ui:Card Grid.Column="2" Padding="16,14" VerticalAlignment="Stretch"
-                     Background="{DynamicResource CardSurfaceBgBrush}" BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
-                     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-                <DockPanel>
-                    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                        <TextBlock Text="远端监听端口（一键 -L 映射）"
-                                   FontFamily="{StaticResource DisplayFont}" FontSize="13" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8"/>
-                        <Border Height="1" Background="{DynamicResource CardDividerBrush}"/>
-                    </StackPanel>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <StackPanel x:Name="PortsPanel"/>
-                    </ScrollViewer>
-                </DockPanel>
-            </ui:Card>
         </Grid>
-    </Grid>
+    </ScrollViewer>
 </UserControl>

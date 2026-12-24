@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Threading;
+using Microsoft.Web.WebView2.Wpf;
 using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
@@ -16,6 +18,9 @@ public partial class MainWindow : FluentWindow
     private readonly WindowsKeyStore _keyStore;
     private readonly TelemetryTracker _telemetry;
     private readonly LocalEditWatcher _editWatcher;
+    private readonly FluentDialogService _dialogService = new();
+    private readonly IDisposable _terminalOverlayRegistration;
+    private readonly HashSet<WebView2> _suspendedWebViews = new();
     private readonly GlobalHotkeyService _hotkeyService = new();
     private readonly PowerLifecycleService _powerService = new();
     private readonly TrayIconService _trayService = new();
@@ -32,13 +37,15 @@ public partial class MainWindow : FluentWindow
 
     private List<HostItem> _hosts = new();
     private Dictionary<string, HostSnapshot> _snapshots = new();
-    private readonly Dictionary<string, HostItem> _searchSuggestionMap = new(StringComparer.OrdinalIgnoreCase);
     private string _activeSection = "status"; // status | containers | snippets | ai | vault | settings
     private string? _inspectingHostId;
     private string _hostDetailTab = "overview"; // overview | files | tunnels
     private bool _dockedTerminalOpen;
     private bool _servicesSplitOpen = true;
     private string? _fullScreenTerminalId;
+    private bool _wasFullScreenTerminal;
+    private bool? _paneOpenBeforeFullScreen;
+    private bool _suppressPaneTogglePrefSave;
     private string _lastAnimatedViewKey = "";
     private bool _vaultUnlocked = true;
     private int _pendingApprovalCount;
@@ -46,17 +53,25 @@ public partial class MainWindow : FluentWindow
     private readonly bool _offlineDemoMode;
     private readonly bool _startMinimizedToTray;
     private bool _approvalPopupOpen;
-    private Dialogs.KbiChallengeDialog? _activeKbiDialog;
+    private Dialogs.ApprovalPopupWindow? _approvalPopup;
+    private string? _activeKbiChallengeId;
+    private CancellationTokenSource? _activeKbiCts;
     private readonly HashSet<string> _dismissedKbiIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _suppressDetailTabEvent;
     private bool _suppressModeEvent;
     private bool _forceQuit;
+    private bool _exitConfirmInProgress;
+    private bool _editPollInFlight;
     private bool _approvalPollInFlight;
     private bool _autoRefreshInFlight;
     private DateTime _lastDetailRefreshUtc = DateTime.MinValue;
     private DateTime _lastOverviewRefreshUtc = DateTime.MinValue;
     private DateTime _lastOfflineRefreshUtc = DateTime.MinValue;
     private DateTime _lastContainerRefreshUtc = DateTime.MinValue;
+
+    public IFluentDialogService DialogService => _dialogService;
+    internal TerminalView TerminalViewForTesting => _terminalView;
+    internal LocalEditWatcher EditWatcherForTesting => _editWatcher;
 
     public MainWindow(DaemonClient client, UiPreferences? prefs = null, bool offlineDemoMode = false, TelemetryTracker? telemetry = null, bool startMinimizedToTray = false)
     {
@@ -69,22 +84,25 @@ public partial class MainWindow : FluentWindow
         _servicesSplitOpen = _prefs.DetailServicesSplitOpen;
         if (offlineDemoMode)
             ViewTransitionHelper.SuppressAnimations = true;
+
+        _dialogService.AttachHost(RootContentDialogHost);
+        _terminalOverlayRegistration = _dialogService.RegisterOverlayParticipant(suspended =>
+        {
+            if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+                return;
+            if (Dispatcher.CheckAccess())
+                ApplyTerminalAirspaceSuspension(suspended);
+            else
+                Dispatcher.Invoke(() => ApplyTerminalAirspaceSuspension(suspended));
+        });
+
         _keyStore = new WindowsKeyStore(client.DataDir);
         _telemetry = telemetry ?? new TelemetryTracker(client);
         if (_client.Logger is null)
             _client.AttachLogger(_telemetry.Logger);
         _editWatcher = new LocalEditWatcher(client, msg => Dispatcher.Invoke(() => ShowToast(msg)), _telemetry.Logger)
         {
-            ConflictResolver = (entry, remoteStat) => Dispatcher.Invoke(() =>
-            {
-                bool overwrite = Dialogs.ConfirmDialog.ShowConfirm(
-                    this,
-                    "远端文件已被修改（回传冲突）",
-                    $"远端文件「{System.IO.Path.GetFileName(entry.LocalPath)}」在您编辑期间已变更（远端大小 {DisplayFormatters.FormatBytes(remoteStat.Size)}）。\n点击「覆盖远端」将覆盖远端版本；点击「取消」则另存为 .local 副本避免覆盖。",
-                    confirmLabel: "覆盖远端",
-                    isDestructive: true);
-                return overwrite ? RemoteConflictResolution.OverwriteRemote : RemoteConflictResolution.SaveAsLocalCopy;
-            })
+            ConflictResolver = ResolveLocalEditConflict
         };
 
         _terminalView.Attach(client, _telemetry.Logger);
@@ -94,12 +112,12 @@ public partial class MainWindow : FluentWindow
         _terminalView.SetSftpDrawerContent(_terminalSftpDrawerView);
         ContainersView.Attach(client);
         FilesView.Attach(client, _editWatcher, _telemetry.Logger);
-        HostDetailView.Attach(client);
+        HostDetailView.Attach(client, _dialogService);
         TunnelsView.Attach(client);
         CommandsView.Attach(client);
-        AiCenterView.Attach(client);
-        VaultView.Attach(client, _keyStore);
-        SettingsView.Attach(client, _keyStore, _telemetry, _prefs);
+        AiCenterView.Attach(client, _dialogService);
+        VaultView.Attach(client, _keyStore, _dialogService);
+        SettingsView.Attach(client, _keyStore, _telemetry, _prefs, _dialogService);
 
         ApplyUiPreferencesToLayout();
         WireEvents();
@@ -114,7 +132,13 @@ public partial class MainWindow : FluentWindow
         _refreshTimer.Tick += async (_, _) => await FocusAwareAutoRefreshTickAsync();
 
         _editTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-        _editTimer.Tick += async (_, _) => await _editWatcher.PollChangesAsync();
+        _editTimer.Tick += async (_, _) =>
+        {
+            if (_editPollInFlight) return;
+            _editPollInFlight = true;
+            try { await Task.Run(() => _editWatcher.PollChangesAsync()); }
+            finally { _editPollInFlight = false; }
+        };
 
         _snackbarService.SetSnackbarPresenter(RootSnackbarPresenter);
 
@@ -160,11 +184,14 @@ public partial class MainWindow : FluentWindow
             _approvalTimer.Stop();
             _refreshTimer.Stop();
             _editTimer.Stop();
-            try { _activeKbiDialog?.Close(); } catch { }
+            CancelActiveKbiChallenge();
+            try { _approvalPopup?.ForceClose(); } catch { }
             if (!_offlineDemoMode)
             {
                 try { Task.Run(() => _policyService.UnregisterWatcherAsync(_watcherId)).Wait(TimeSpan.FromMilliseconds(600)); } catch { }
             }
+            _terminalOverlayRegistration.Dispose();
+            _suspendedWebViews.Clear();
             _editWatcher.Dispose();
             _hotkeyService.Dispose();
             _powerService.Dispose();
@@ -172,6 +199,78 @@ public partial class MainWindow : FluentWindow
             _terminalView.DisposeSessions();
         };
     }
+
+    private RemoteConflictResolution ResolveLocalEditConflict(
+        LocalEditWatcher.WatchedEntry entry,
+        RemoteFileEntry remoteStat)
+    {
+        const string title = "远端文件已被修改（回传冲突）";
+        string message =
+            $"远端文件「{System.IO.Path.GetFileName(entry.LocalPath)}」在您编辑期间已变更（远端大小 {DisplayFormatters.FormatBytes(remoteStat.Size)}）。\n点击「覆盖远端」将覆盖远端版本；点击「取消」则另存为 .local 副本避免覆盖。";
+
+        bool overwrite;
+        if (Dispatcher.CheckAccess())
+        {
+            var frame = new DispatcherFrame();
+            var confirmTask = Dialogs.ConfirmDialog.ShowConfirmAsync(
+                _dialogService, title, message, confirmLabel: "覆盖远端", isDestructive: true);
+            if (!confirmTask.IsCompleted)
+            {
+                _ = confirmTask.ContinueWith(
+                    _ => Dispatcher.BeginInvoke(() => frame.Continue = false),
+                    TaskScheduler.Default);
+                Dispatcher.PushFrame(frame);
+            }
+            overwrite = confirmTask.IsCompletedSuccessfully && confirmTask.Result;
+        }
+        else
+        {
+            overwrite = Dispatcher.InvokeAsync(() => Dialogs.ConfirmDialog.ShowConfirmAsync(
+                    _dialogService, title, message, confirmLabel: "覆盖远端", isDestructive: true))
+                .Task.Unwrap().GetAwaiter().GetResult();
+        }
+
+        return overwrite ? RemoteConflictResolution.OverwriteRemote : RemoteConflictResolution.SaveAsLocalCopy;
+    }
+
+    internal void ApplyTerminalAirspaceSuspension(bool suspended)
+    {
+        var primaryHost = _terminalView.FindName("WebViewHost") as Panel;
+        var splitHost = _terminalView.FindName("SplitWebViewHost") as Panel;
+
+        if (suspended)
+        {
+            SuspendVisibleWebViews(primaryHost);
+            SuspendVisibleWebViews(splitHost);
+            return;
+        }
+
+        foreach (var webView in _suspendedWebViews)
+        {
+            bool stillHosted = IsChildOfPanel(primaryHost, webView) || IsChildOfPanel(splitHost, webView);
+            if (stillHosted && webView.Visibility == Visibility.Hidden)
+            {
+                webView.Visibility = Visibility.Visible;
+            }
+        }
+        _suspendedWebViews.Clear();
+    }
+
+    private void SuspendVisibleWebViews(Panel? host)
+    {
+        if (host is null) return;
+        foreach (UIElement child in host.Children)
+        {
+            if (child is WebView2 webView && webView.Visibility == Visibility.Visible)
+            {
+                webView.Visibility = Visibility.Hidden;
+                _suspendedWebViews.Add(webView);
+            }
+        }
+    }
+
+    private static bool IsChildOfPanel(Panel? host, UIElement element)
+        => host is not null && host.Children.Contains(element);
 
     private void SyncThemeToggleIcon(AppThemeMode mode)
     {
@@ -247,7 +346,7 @@ public partial class MainWindow : FluentWindow
 
         HostDetailView.AuthRequested += OpenAuthAssistant;
         HostDetailView.AuthResolvedRequested += async h => { await ReloadHostsAsync(); await ProbeSingleHostAsync(h.Id); };
-        HostDetailView.VaultUnlockRequested += async h => { OpenVaultDialog(); await ReloadHostsAsync(); await ProbeSingleHostAsync(h.Id); };
+        HostDetailView.VaultUnlockRequested += async h => { await OpenVaultDialogAsync(); await ReloadHostsAsync(); await ProbeSingleHostAsync(h.Id); };
         HostDetailView.ProbeEndpointsRequested += async h => await ProbeEndpointsAsync(h);
         HostDetailView.LockEndpointRequested += async (h, lbl) => await ToggleLockEndpointAsync(h, lbl);
         HostDetailView.CloneForFingerprintRequested += async (h, newName, fp) => await CloneHostForFingerprintAsync(h, newName, fp);
@@ -361,10 +460,19 @@ public partial class MainWindow : FluentWindow
 
     private void SetSidebarOpen(bool open, bool save = true)
     {
-        _prefs.SidebarOpen = open;
-        RootNavigation.IsPaneOpen = open;
-        Sidebar.SetPaneExpanded(open);
-        if (save) SavePrefs();
+        if (!_wasFullScreenTerminal)
+            _prefs.SidebarOpen = open;
+        _suppressPaneTogglePrefSave = !save || _wasFullScreenTerminal;
+        try
+        {
+            RootNavigation.IsPaneOpen = open;
+            Sidebar.SetPaneExpanded(open);
+        }
+        finally
+        {
+            _suppressPaneTogglePrefSave = false;
+        }
+        if (save && !_wasFullScreenTerminal) SavePrefs();
     }
 
     private void SyncGlobalHotkey()

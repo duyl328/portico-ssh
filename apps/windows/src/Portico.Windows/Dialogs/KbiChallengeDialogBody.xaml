@@ -1,0 +1,112 @@
+<UserControl x:Class="Portico.Windows.Dialogs.KbiChallengeDialogBody"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             Background="Transparent"
+             Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+             UseLayoutRounding="True"
+             SnapsToDevicePixels="True"
+             TextOptions.TextFormattingMode="Ideal"
+             TextOptions.TextRenderingMode="Grayscale">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="480">
+        <StackPanel>
+            <!-- Inline Title Row (shown in standalone/QA Window host; hidden in ContentDialog where Title is native) -->
+            <TextBlock x:Name="InlineTitleRow"
+                       Text="SSH 二次验证 (2FA / KBI)"
+                       Style="{StaticResource FluentSubtitleStyle}"
+                       Margin="0,0,0,12"/>
+
+            <!-- Host, Username & Countdown Header Strip -->
+            <DockPanel Margin="0,0,0,12">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                    <Border x:Name="UsernameBadge"
+                            CornerRadius="4"
+                            BorderThickness="1"
+                            Padding="7,2"
+                            Background="{DynamicResource QuietTierBgBrush}"
+                            BorderBrush="{DynamicResource QuietTierBorderBrush}"
+                            VerticalAlignment="Center"
+                            Margin="0,0,6,0"
+                            Visibility="Collapsed">
+                        <TextBlock x:Name="TxtUsername"
+                                   Text=""
+                                   Style="{StaticResource FluentTabularCaptionStyle}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    </Border>
+                    <Border x:Name="ExpiryBadge"
+                            CornerRadius="4"
+                            BorderThickness="1"
+                            Padding="7,2"
+                            Background="{DynamicResource QuietLatencyBgBrush}"
+                            BorderBrush="{DynamicResource QuietTierBorderBrush}"
+                            VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtExpiry"
+                                   Text="剩余 --:--"
+                                   Style="{StaticResource FluentTabularCaptionStyle}"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    </Border>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border CornerRadius="6"
+                            Width="30"
+                            Height="30"
+                            Background="{DynamicResource QuietLatencyBgBrush}"
+                            BorderBrush="{DynamicResource QuietTierBorderBrush}"
+                            BorderThickness="1"
+                            Margin="0,0,10,0">
+                        <ui:SymbolIcon Symbol="Key20"
+                                       FontSize="16"
+                                       Foreground="{DynamicResource AccentFillColorDefaultBrush}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtHostName"
+                                   Text=""
+                                   Style="{StaticResource FluentBodyStrongStyle}"
+                                   TextTrimming="CharacterEllipsis"
+                                   MaxWidth="210"/>
+                        <TextBlock Text="远端服务器请求键盘交互式身份验证"
+                                   Style="{StaticResource FluentCaptionStyle}"/>
+                    </StackPanel>
+                </StackPanel>
+            </DockPanel>
+
+            <!-- Optional Challenge Name & Instructions Card -->
+            <Border x:Name="InstructionsCard"
+                    Visibility="Collapsed"
+                    CornerRadius="6"
+                    Padding="12,10"
+                    Margin="0,0,0,12"
+                    Background="{DynamicResource InsetSurfaceBgBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1">
+                <StackPanel>
+                    <TextBlock x:Name="TxtChallengeName"
+                               Text=""
+                               Style="{StaticResource FluentBodyStrongStyle}"
+                               TextWrapping="Wrap"
+                               Margin="0,0,0,4"
+                               Visibility="Collapsed"/>
+                    <TextBlock x:Name="TxtChallengeInstructions"
+                               Text=""
+                               Style="{StaticResource FluentCaptionStyle}"
+                               LineHeight="18"
+                               TextWrapping="Wrap"
+                               Visibility="Collapsed"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Dynamic Prompts List -->
+            <StackPanel x:Name="PromptsPanel"/>
+
+            <!-- Native P-002 Error InfoBar (Content kept empty) -->
+            <ui:InfoBar x:Name="ErrorInfoBar"
+                        Severity="Error"
+                        IsClosable="False"
+                        IsOpen="False"
+                        Margin="0,12,0,0"/>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

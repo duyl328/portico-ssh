@@ -1,6 +1,6 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -14,6 +14,8 @@ public sealed record SidebarTerminalEntry(string Id, string Title, string HostId
 
 public partial class SidebarView : UserControl
 {
+    private const double StatusDotSize = 6.0;
+
     private List<HostItem> _hosts = new();
     private Dictionary<string, HostSnapshot> _snapshots = new();
     private List<SidebarTerminalEntry> _terminals = new();
@@ -29,20 +31,37 @@ public partial class SidebarView : UserControl
     public event Action<string>? TerminalCloseRequested;
     public event Action? BackToOverviewRequested;
 
-    public void SetHostMenuCallbacks(HostMenuCallbacks callbacks)
-    {
-        _menuCallbacks = callbacks;
-        if (_hosts.Count > 0) RenderQuickDevices();
-    }
+    public bool IsContextDeviceSwitcherVisible => _showQuickDevices;
+
+    public bool IsPaneExpanded => Visibility == Visibility.Visible;
 
     public SidebarView()
     {
         InitializeComponent();
     }
 
+    public void SetHostMenuCallbacks(HostMenuCallbacks callbacks)
+    {
+        _menuCallbacks = callbacks;
+        if (_showQuickDevices && _hosts.Count > 0)
+            RenderQuickDevices(animateReveal: false);
+    }
+
     public void SetPaneExpanded(bool expanded)
     {
         Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// Controls visibility of the context-aware quick device switcher block.
+    /// Hidden on the Hosts Overview page to avoid duplicating the fleet wall, and
+    /// smoothly revealed when entering Host Detail / Files / Port Forwarding subviews.
+    /// </summary>
+    public void SetContextDeviceSwitcherVisible(bool visible)
+    {
+        bool wasVisible = DevicesSection.Visibility == Visibility.Visible;
+        _showQuickDevices = visible;
+        RenderQuickDevices(animateReveal: visible && !wasVisible);
     }
 
     public void UpdateData(
@@ -53,15 +72,17 @@ public partial class SidebarView : UserControl
         List<SidebarTerminalEntry> terminals,
         string? activeFullScreenTermId)
     {
-        _hosts = hosts;
-        _snapshots = snapshots;
+        bool wasDevicesVisible = DevicesSection.Visibility == Visibility.Visible;
+
+        _hosts = hosts ?? new List<HostItem>();
+        _snapshots = snapshots ?? new Dictionary<string, HostSnapshot>();
         _inspectingHostId = inspectingHostId;
         _showQuickDevices = showQuickDevices;
-        _terminals = terminals;
+        _terminals = terminals ?? new List<SidebarTerminalEntry>();
         _activeFullScreenTermId = activeFullScreenTermId;
 
         RenderTerminals();
-        RenderQuickDevices();
+        RenderQuickDevices(animateReveal: showQuickDevices && !wasDevicesVisible);
     }
 
     private void RenderTerminals()
@@ -77,257 +98,360 @@ public partial class SidebarView : UserControl
         TxtTerminalsHeader.Text = $"活跃会话（{_terminals.Count}）";
 
         foreach (var term in _terminals)
-        {
-            bool selected = term.Id == _activeFullScreenTermId;
-            var row = new Border
-            {
-                CornerRadius = new CornerRadius(5),
-                Padding = new Thickness(10, 6, 8, 6),
-                Margin = new Thickness(0, 1, 0, 1),
-                Cursor = Cursors.Hand
-            };
-            ApplyRowBackground(row, selected, hovered: false);
-
-            var dock = new DockPanel();
-
-            // Right side: online green dot (#10B981) at rest; close × button appears cleanly on hover
-            var dot = new Ellipse
-            {
-                Width = 6.5,
-                Height = 6.5,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(6, 0, 2, 0)
-            };
-            dot.SetResourceReference(Shape.FillProperty, "StatusOnlineBrush");
-
-            var closeBtn = new Wpf.Ui.Controls.Button
-            {
-                Appearance = ControlAppearance.Transparent,
-                BorderThickness = new Thickness(0),
-                Width = 20,
-                Height = 20,
-                Padding = new Thickness(0),
-                Icon = new SymbolIcon(SymbolRegular.Dismiss12),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(4, 0, 0, 0),
-                Visibility = Visibility.Collapsed,
-                ToolTip = "关闭会话"
-            };
-            closeBtn.Click += (_, ev) =>
-            {
-                ev.Handled = true;
-                TerminalCloseRequested?.Invoke(term.Id);
-            };
-
-            var rightHost = new Grid { VerticalAlignment = VerticalAlignment.Center };
-            rightHost.Children.Add(dot);
-            rightHost.Children.Add(closeBtn);
-            DockPanel.SetDock(rightHost, Dock.Right);
-            dock.Children.Add(rightHost);
-
-            var termIcon = new SymbolIcon(SymbolRegular.WindowConsole20)
-            {
-                FontSize = 14,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 8, 0)
-            };
-            termIcon.SetResourceReference(Control.ForegroundProperty, selected ? "TextPrimaryBrush" : "TextSecondaryBrush");
-            DockPanel.SetDock(termIcon, Dock.Left);
-            dock.Children.Add(termIcon);
-
-            var title = new System.Windows.Controls.TextBlock
-            {
-                Text = term.Title,
-                FontSize = 12.5,
-                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            title.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, selected ? "TextPrimaryBrush" : "TextBodyBrush");
-            dock.Children.Add(title);
-
-            row.Child = dock;
-            var termCtx = new ContextMenu();
-            var iconBrush = TryFindResource("TextSecondaryBrush") as Brush ?? Brushes.Gray;
-            var dangerBrush = TryFindResource("BadgeDangerFgBrush") as Brush ?? Brushes.Red;
-            termCtx.Items.Add(HostContextMenuFactory.MakeItem("切换到此终端", "Terminal", iconBrush, () => TerminalSelected?.Invoke(term.Id)));
-            var closeMi = HostContextMenuFactory.MakeItem("关闭终端", "Close", dangerBrush, () => TerminalCloseRequested?.Invoke(term.Id));
-            closeMi.SetResourceReference(Control.ForegroundProperty, "BadgeDangerFgBrush");
-            termCtx.Items.Add(closeMi);
-            row.ContextMenu = termCtx;
-
-            row.MouseEnter += (_, _) =>
-            {
-                if (!selected) ApplyRowBackground(row, false, hovered: true);
-                dot.Visibility = Visibility.Collapsed;
-                closeBtn.Visibility = Visibility.Visible;
-            };
-            row.MouseLeave += (_, _) =>
-            {
-                if (!selected) ApplyRowBackground(row, false, hovered: false);
-                closeBtn.Visibility = Visibility.Collapsed;
-                dot.Visibility = Visibility.Visible;
-            };
-            row.MouseLeftButtonDown += (_, _) => TerminalSelected?.Invoke(term.Id);
-            TerminalsPanel.Children.Add(row);
-        }
+            TerminalsPanel.Children.Add(BuildTerminalRow(term));
     }
 
-    private void RenderQuickDevices()
+    private Border BuildTerminalRow(SidebarTerminalEntry term)
+    {
+        bool selected = term.Id == _activeFullScreenTermId;
+        var row = CreateNavRowContainer(selected, allowDrop: false);
+        AutomationProperties.SetAutomationId(row, $"SidebarTerm_{term.Id}");
+
+        var rootGrid = new Grid();
+        rootGrid.Children.Add(CreateSelectionPill(selected));
+
+        var dock = new DockPanel { Margin = new Thickness(10, 0, 0, 0) };
+
+        // Right slot: 7px semantic online dot at rest; subtle close icon revealed on hover
+        var dot = CreateStatusDot("StatusOnlineBrush", new Thickness(6, 0, 2, 0));
+
+        var closeBtn = new Wpf.Ui.Controls.Button
+        {
+            Appearance = ControlAppearance.Transparent,
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(4),
+            Width = 20,
+            Height = 20,
+            Padding = new Thickness(0),
+            Icon = new SymbolIcon(SymbolRegular.Dismiss12) { FontSize = 12 },
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 0, 0),
+            Visibility = Visibility.Collapsed,
+            ToolTip = "关闭会话"
+        };
+        closeBtn.SetResourceReference(Control.ForegroundProperty, "TextFillColorSecondaryBrush");
+        closeBtn.Click += (_, ev) =>
+        {
+            ev.Handled = true;
+            TerminalCloseRequested?.Invoke(term.Id);
+        };
+
+        var rightHost = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        rightHost.Children.Add(dot);
+        rightHost.Children.Add(closeBtn);
+        DockPanel.SetDock(rightHost, Dock.Right);
+        dock.Children.Add(rightHost);
+
+        var termIcon = new SymbolIcon(SymbolRegular.WindowConsole20)
+        {
+            FontSize = 14,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        termIcon.SetResourceReference(
+            Control.ForegroundProperty,
+            selected ? "TextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush");
+        DockPanel.SetDock(termIcon, Dock.Left);
+        dock.Children.Add(termIcon);
+
+        var title = new System.Windows.Controls.TextBlock
+        {
+            Text = term.Title,
+            FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        title.SetResourceReference(FrameworkElement.StyleProperty, "FluentCaptionStyle");
+        title.SetResourceReference(
+            System.Windows.Controls.TextBlock.ForegroundProperty,
+            selected ? "TextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush");
+        dock.Children.Add(title);
+
+        rootGrid.Children.Add(dock);
+        row.Child = rootGrid;
+        row.ContextMenu = BuildTerminalContextMenu(term);
+
+        row.MouseEnter += (_, _) =>
+        {
+            if (!selected)
+            {
+                ApplyRowBackground(row, selected: false, hovered: true);
+                title.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+                termIcon.SetResourceReference(Control.ForegroundProperty, "TextFillColorPrimaryBrush");
+            }
+            dot.Visibility = Visibility.Collapsed;
+            closeBtn.Visibility = Visibility.Visible;
+        };
+        row.MouseLeave += (_, _) =>
+        {
+            if (!selected)
+            {
+                ApplyRowBackground(row, selected: false, hovered: false);
+                title.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+                termIcon.SetResourceReference(Control.ForegroundProperty, "TextFillColorSecondaryBrush");
+            }
+            closeBtn.Visibility = Visibility.Collapsed;
+            dot.Visibility = Visibility.Visible;
+        };
+        row.MouseLeftButtonDown += (_, _) => TerminalSelected?.Invoke(term.Id);
+        return row;
+    }
+
+    private ContextMenu BuildTerminalContextMenu(SidebarTerminalEntry term)
+    {
+        var termCtx = new ContextMenu();
+        var primaryBrush = TryFindResource("TextFillColorPrimaryBrush") as Brush ?? SystemColors.ControlTextBrush;
+        var secondaryBrush = TryFindResource("TextFillColorSecondaryBrush") as Brush ?? SystemColors.GrayTextBrush;
+        var dangerBrush = TryFindResource("StatusDangerBrush") as Brush ?? SystemColors.ControlTextBrush;
+
+        var switchMi = HostContextMenuFactory.MakeItem(
+            "切换到此终端",
+            "Terminal",
+            secondaryBrush,
+            () => TerminalSelected?.Invoke(term.Id),
+            textBrush: primaryBrush);
+        switchMi.SetResourceReference(Control.ForegroundProperty, "TextFillColorPrimaryBrush");
+        termCtx.Items.Add(switchMi);
+
+        var closeMi = HostContextMenuFactory.MakeItem(
+            "关闭终端",
+            "Close",
+            dangerBrush,
+            () => TerminalCloseRequested?.Invoke(term.Id),
+            textBrush: dangerBrush);
+        closeMi.SetResourceReference(Control.ForegroundProperty, "StatusDangerBrush");
+        termCtx.Items.Add(closeMi);
+        return termCtx;
+    }
+
+    private void RenderQuickDevices(bool animateReveal)
     {
         DevicesPanel.Children.Clear();
         if (!_showQuickDevices || _hosts.Count == 0)
         {
             DevicesSection.Visibility = Visibility.Collapsed;
+            BtnBackOverview.Visibility = Visibility.Collapsed;
+            ViewTransitionHelper.Reset(DevicesSection);
             return;
         }
 
         DevicesSection.Visibility = Visibility.Visible;
-        TxtDevicesHeader.Text = $"设备列表（{_hosts.Count}）";
-        BtnBackOverview.Visibility = _inspectingHostId is not null ? Visibility.Visible : Visibility.Collapsed;
+        TxtDevicesHeader.Text = $"设备快速切换（{_hosts.Count}）";
+        BtnBackOverview.Visibility = Visibility.Visible;
 
         var ordered = _hosts
             .OrderByDescending(h => _snapshots.TryGetValue(h.Id, out var s) && s.Reachable)
             .ThenBy(h => h.Name, StringComparer.OrdinalIgnoreCase);
 
         foreach (var host in ordered)
+            DevicesPanel.Children.Add(BuildDeviceRow(host));
+
+        if (animateReveal)
+            ViewTransitionHelper.AnimateSectionReveal(DevicesSection);
+    }
+
+    private Border BuildDeviceRow(HostItem host)
+    {
+        bool selected = _activeFullScreenTermId is null && host.Id == _inspectingHostId;
+        _snapshots.TryGetValue(host.Id, out var snap);
+
+        var row = CreateNavRowContainer(selected, allowDrop: true);
+        AutomationProperties.SetAutomationId(row, $"SidebarDevice_{host.Id}");
+
+        if (_menuCallbacks is not null)
+            row.ContextMenu = HostContextMenuFactory.Build(this, host, _menuCallbacks);
+
+        var rootGrid = new Grid();
+        rootGrid.Children.Add(CreateSelectionPill(selected));
+
+        var dock = new DockPanel { Margin = new Thickness(10, 0, 0, 0) };
+
+        var (statusText, statusBrushKey) = ResolveDeviceStatusBadge(snap);
+        if (!string.IsNullOrEmpty(statusText))
         {
-            bool selected = _activeFullScreenTermId is null && host.Id == _inspectingHostId;
-            _snapshots.TryGetValue(host.Id, out var snap);
-
-            var row = new Border
+            var metaText = new System.Windows.Controls.TextBlock
             {
-                CornerRadius = new CornerRadius(5),
-                Padding = new Thickness(10, 6, 8, 6),
-                Margin = new Thickness(0, 1, 0, 1),
-                Cursor = Cursors.Hand,
-                AllowDrop = true,
-                BorderThickness = new Thickness(1),
-                BorderBrush = Brushes.Transparent
-            };
-            ApplyRowBackground(row, selected, hovered: false);
-
-            if (_menuCallbacks is not null)
-                row.ContextMenu = HostContextMenuFactory.Build(this, host, _menuCallbacks);
-
-            var dock = new DockPanel();
-            if (snap?.ActiveEndpoint is not null && snap.Reachable)
-            {
-                string sev = DisplayFormatters.RttSeverity(snap.ActiveEndpoint.RttMs);
-                string fgKey = sev switch
-                {
-                    "ok" => "BadgeSuccessFgBrush",
-                    "warn" => "BadgeWarnFgBrush",
-                    "danger" => "BadgeDangerFgBrush",
-                    _ => "TextTertiaryBrush"
-                };
-                var rttText = new System.Windows.Controls.TextBlock
-                {
-                    Text = $"{snap.ActiveEndpoint.RttMs}ms",
-                    FontSize = 11,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(6, 0, 0, 0)
-                };
-                Typography.SetNumeralAlignment(rttText, FontNumeralAlignment.Tabular);
-                rttText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, fgKey);
-                DockPanel.SetDock(rttText, Dock.Right);
-                dock.Children.Add(rttText);
-            }
-            else if (snap is not null && !snap.Reachable)
-            {
-                var offText = new System.Windows.Controls.TextBlock
-                {
-                    Text = snap.AuthGuidance is not null ? "待认证" : "离线",
-                    FontSize = 11,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(6, 0, 0, 0)
-                };
-                offText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "BadgeWarnFgBrush");
-                DockPanel.SetDock(offText, Dock.Right);
-                dock.Children.Add(offText);
-            }
-
-            string dotKey = snap is null
-                ? "TextTertiaryBrush"
-                : snap.Reachable
-                    ? "StatusOnlineBrush"
-                    : "ActionAmberBrush";
-
-            var dot = new Ellipse
-            {
-                Width = 6.5,
-                Height = 6.5,
+                Text = statusText,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 8, 0)
+                Margin = new Thickness(6, 0, 0, 0)
             };
-            dot.SetResourceReference(Shape.FillProperty, dotKey);
-            DockPanel.SetDock(dot, Dock.Left);
-            dock.Children.Add(dot);
-
-            var hostLabel = new System.Windows.Controls.TextBlock
-            {
-                Text = host.Name,
-                FontSize = 12.5,
-                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            hostLabel.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, selected ? "TextPrimaryBrush" : "TextBodyBrush");
-            dock.Children.Add(hostLabel);
-
-            row.Child = dock;
-            row.MouseEnter += (_, _) => { if (!selected) ApplyRowBackground(row, false, hovered: true); };
-            row.MouseLeave += (_, _) => { if (!selected) ApplyRowBackground(row, false, hovered: false); };
-            row.MouseLeftButtonDown += (_, args) =>
-            {
-                if (args.ClickCount >= 2) HostActivated?.Invoke(host);
-                else HostSelected?.Invoke(host.Id);
-            };
-            row.ToolTip = $"单击查看 {host.Name} 详情 · 双击直接打开终端 · 拖入文件直传";
-            row.DragEnter += (_, e) =>
-            {
-                if (e.Data.GetDataPresent(DataFormats.FileDrop))
-                {
-                    e.Effects = DragDropEffects.Copy;
-                    row.BorderThickness = new Thickness(1.5);
-                    row.SetResourceReference(Border.BackgroundProperty, "NavSelectedBgBrush");
-                    row.SetResourceReference(Border.BorderBrushProperty, "NavAccentBarBrush");
-                    e.Handled = true;
-                }
-            };
-            row.DragOver += (_, e) =>
-            {
-                e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
-                e.Handled = true;
-            };
-            row.DragLeave += (_, _) =>
-            {
-                ApplyRowBackground(row, selected, hovered: false);
-                row.BorderThickness = new Thickness(1);
-                row.BorderBrush = Brushes.Transparent;
-            };
-            row.Drop += (_, e) =>
-            {
-                ApplyRowBackground(row, selected, hovered: false);
-                row.BorderThickness = new Thickness(1);
-                row.BorderBrush = Brushes.Transparent;
-                if (e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
-                {
-                    e.Handled = true;
-                    FilesDroppedOnHost?.Invoke(host, files);
-                }
-            };
-
-            DevicesPanel.Children.Add(row);
+            metaText.SetResourceReference(FrameworkElement.StyleProperty, "FluentTabularCaptionMutedStyle");
+            metaText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, statusBrushKey);
+            DockPanel.SetDock(metaText, Dock.Right);
+            dock.Children.Add(metaText);
         }
+
+        var dot = CreateStatusDot(ResolveDeviceDotBrushKey(snap), new Thickness(0, 0, 8, 0));
+        DockPanel.SetDock(dot, Dock.Left);
+        dock.Children.Add(dot);
+
+        var hostLabel = new System.Windows.Controls.TextBlock
+        {
+            Text = host.Name,
+            FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        hostLabel.SetResourceReference(FrameworkElement.StyleProperty, "FluentCaptionStyle");
+        hostLabel.SetResourceReference(
+            System.Windows.Controls.TextBlock.ForegroundProperty,
+            selected ? "TextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush");
+        dock.Children.Add(hostLabel);
+
+        rootGrid.Children.Add(dock);
+        row.Child = rootGrid;
+        row.ToolTip = $"单击查看 {host.Name} 详情 · 双击直接打开终端 · 拖入文件直传";
+
+        row.MouseEnter += (_, _) =>
+        {
+            if (!selected)
+            {
+                ApplyRowBackground(row, selected: false, hovered: true);
+                hostLabel.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+            }
+        };
+        row.MouseLeave += (_, _) =>
+        {
+            if (!selected)
+            {
+                ApplyRowBackground(row, selected: false, hovered: false);
+                hostLabel.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+            }
+        };
+        row.MouseLeftButtonDown += (_, args) =>
+        {
+            if (args.ClickCount >= 2) HostActivated?.Invoke(host);
+            else HostSelected?.Invoke(host.Id);
+        };
+        row.DragEnter += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = DragDropEffects.Copy;
+                row.BorderThickness = new Thickness(1.5);
+                row.SetResourceReference(Border.BackgroundProperty, "SubtleFillColorTertiaryBrush");
+                row.SetResourceReference(Border.BorderBrushProperty, "AccentFillColorDefaultBrush");
+                e.Handled = true;
+            }
+        };
+        row.DragOver += (_, e) =>
+        {
+            e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        };
+        row.DragLeave += (_, _) =>
+        {
+            ApplyRowBackground(row, selected, hovered: false);
+            row.BorderThickness = new Thickness(1);
+            row.BorderBrush = Brushes.Transparent;
+        };
+        row.Drop += (_, e) =>
+        {
+            ApplyRowBackground(row, selected, hovered: false);
+            row.BorderThickness = new Thickness(1);
+            row.BorderBrush = Brushes.Transparent;
+            if (e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+            {
+                e.Handled = true;
+                FilesDroppedOnHost?.Invoke(host, files);
+            }
+        };
+
+        return row;
+    }
+
+    private static (string Text, string BrushKey) ResolveDeviceStatusBadge(HostSnapshot? snap)
+    {
+        if (snap is null)
+            return (string.Empty, "TextFillColorTertiaryBrush");
+
+        if (snap.Reachable && snap.ActiveEndpoint is not null)
+        {
+            string fgKey = snap.ActiveEndpoint.RttMs >= 300
+                ? "StatusDangerBrush"
+                : snap.ActiveEndpoint.RttMs >= 150
+                    ? "StatusWarnBrush"
+                    : "TextFillColorTertiaryBrush";
+            return ($"{snap.ActiveEndpoint.RttMs}ms", fgKey);
+        }
+
+        if (!snap.Reachable)
+        {
+            if (FingerprintMismatchInfo.Parse(snap.Error) is not null)
+                return ("指纹冲突", "StatusDangerBrush");
+
+            return (snap.AuthGuidance is not null ? "待认证" : "离线", "StatusWarnBrush");
+        }
+
+        return (string.Empty, "TextFillColorTertiaryBrush");
+    }
+
+    private static string ResolveDeviceDotBrushKey(HostSnapshot? snap)
+    {
+        if (snap is null)
+            return "StatusMutedBrush";
+        if (snap.Reachable)
+            return "StatusOnlineBrush";
+        if (FingerprintMismatchInfo.Parse(snap.Error) is not null)
+            return "StatusDangerBrush";
+        return "StatusWarnBrush";
+    }
+
+    private static Border CreateNavRowContainer(bool selected, bool allowDrop)
+    {
+        var row = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            MinHeight = 30,
+            Padding = new Thickness(0, 4, 8, 4),
+            Margin = new Thickness(0, 1, 0, 1),
+            Cursor = Cursors.Hand,
+            AllowDrop = allowDrop,
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.Transparent,
+            UseLayoutRounding = true,
+            SnapsToDevicePixels = true
+        };
+        ApplyRowBackground(row, selected, hovered: false);
+        return row;
+    }
+
+    private static Border CreateSelectionPill(bool selected)
+    {
+        var pill = new Border
+        {
+            Width = 3,
+            Height = 14,
+            CornerRadius = new CornerRadius(1.5),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = selected ? Visibility.Visible : Visibility.Collapsed,
+            IsHitTestVisible = false
+        };
+        pill.SetResourceReference(Border.BackgroundProperty, "AccentFillColorDefaultBrush");
+        return pill;
+    }
+
+    private static Ellipse CreateStatusDot(string brushResourceKey, Thickness margin)
+    {
+        var dot = new Ellipse
+        {
+            Width = StatusDotSize,
+            Height = StatusDotSize,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = margin,
+            SnapsToDevicePixels = true
+        };
+        dot.SetResourceReference(Shape.FillProperty, brushResourceKey);
+        return dot;
     }
 
     private static void ApplyRowBackground(Border row, bool selected, bool hovered)
     {
         if (selected)
-            row.SetResourceReference(Border.BackgroundProperty, "NavSelectedBgBrush");
+            row.SetResourceReference(Border.BackgroundProperty, "SubtleFillColorTertiaryBrush");
         else if (hovered)
-            row.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
+            row.SetResourceReference(Border.BackgroundProperty, "SubtleFillColorSecondaryBrush");
         else
             row.Background = Brushes.Transparent;
     }

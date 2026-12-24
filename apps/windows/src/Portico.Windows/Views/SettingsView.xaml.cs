@@ -1,17 +1,11 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
-using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Shapes;
 using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
-using Portico.Windows.Themes;
 
 namespace Portico.Windows.Views;
 
@@ -20,9 +14,11 @@ public partial class SettingsView : UserControl
     private DaemonClient? _client;
     private WindowsKeyStore? _keyStore;
     private TelemetryTracker? _telemetry;
+    private IFluentDialogService? _dialogService;
     private UiPreferences _prefs = new();
     private List<TelemetryLogEntryModel> _logs = new();
     private bool _suppress;
+    private bool _qaFixtureMode;
 
     public event Action<string>? ToastRequested;
     public event Action<UiPreferences>? PreferencesChanged;
@@ -33,16 +29,26 @@ public partial class SettingsView : UserControl
         InitializeComponent();
     }
 
-    public void Attach(DaemonClient client, WindowsKeyStore keyStore, TelemetryTracker telemetry, UiPreferences prefs)
+    public void Attach(
+        DaemonClient client,
+        WindowsKeyStore keyStore,
+        TelemetryTracker telemetry,
+        UiPreferences prefs,
+        IFluentDialogService? dialogService = null)
     {
         _client = client;
         _keyStore = keyStore;
         _telemetry = telemetry;
+        _dialogService = dialogService;
         _prefs = prefs;
+        _qaFixtureMode = false;
         SyncControlsFromPrefs();
         TxtKeystore.Text = keyStore.GetStatus().Label;
         TxtPipeInfo.Text = $"Named Pipe: {client.PipeEndpoint}";
     }
+
+    private IFluentDialogService? ResolveDialogService() =>
+        _dialogService ?? (Window.GetWindow(this) as MainWindow)?.DialogService;
 
     public void SetHotkeyRegistered(bool ok)
     {
@@ -52,11 +58,12 @@ public partial class SettingsView : UserControl
                 ? $"已注册全局快捷键（{_prefs.GlobalHotkeyPreset}），可在任意应用前一键呼出"
                 : $"快捷键 {_prefs.GlobalHotkeyPreset} 被其它程序占用，请切换其它组合";
         TxtHotkeyStatus.SetResourceReference(TextBlock.ForegroundProperty,
-            ok || !_prefs.GlobalHotkeyEnabled ? "TextSecondaryBrush" : "BadgeDangerFgBrush");
+            ok || !_prefs.GlobalHotkeyEnabled ? "TextFillColorSecondaryBrush" : "StatusDangerBrush");
     }
 
     public void LoadQaFixture(UiPreferences prefs, List<TelemetryLogEntryModel> sampleLogs)
     {
+        _qaFixtureMode = true;
         _prefs = prefs;
         _logs = sampleLogs;
         SyncControlsFromPrefs();
@@ -77,18 +84,26 @@ public partial class SettingsView : UserControl
             RadLight.IsChecked = _prefs.Appearance == "light";
             RadDark.IsChecked = _prefs.Appearance == "dark";
             ChkHotkey.IsChecked = _prefs.GlobalHotkeyEnabled;
+            ChkLaunchAtLogin.IsChecked = _prefs.LaunchAtLogin;
+            ChkSilentTrayMode.IsChecked = _prefs.SilentTrayMode;
             ChkMinimizeToTray.IsChecked = _prefs.MinimizeToTrayOnClose;
             ChkConfirmCloseTerminal.IsChecked = _prefs.ConfirmCloseRunningTerminal;
             ChkAiApprovalPopup.IsChecked = _prefs.AiApprovalPopupEnabled;
             ChkAutoRefresh.IsChecked = _prefs.AutoRefreshEnabled;
+            ChkWakeHeal.IsChecked = _prefs.AutoReconnectOnWake;
+            ChkPersistentTmux.IsChecked = _prefs.PersistentTerminalTmux;
+            TmuxHealExpander.IsExpanded = _prefs.PersistentTerminalTmux;
+
             SelectComboByTag(ExternalTerminalCombo, _prefs.ExternalTerminal);
             SelectComboByTag(DetailRefreshCombo, _prefs.DetailRefreshSeconds.ToString());
             SelectComboByTag(OverviewRefreshCombo, _prefs.OverviewRefreshSeconds.ToString());
             SelectComboByTag(ContainerRefreshCombo, _prefs.ContainerRefreshSeconds.ToString());
             SelectComboByTag(OfflineBackoffCombo, _prefs.OfflineBackoffSeconds.ToString());
             SelectComboByTag(SftpPolicyCombo, _prefs.SftpMissingPolicy);
-            HotkeyPresetsPanel.Children.Clear();
-            ChkWakeHeal.IsChecked = _prefs.AutoReconnectOnWake;
+            SelectComboByTag(TmuxIdleTtlCombo, _prefs.TmuxIdleTtlMins.ToString());
+
+            UpdateAutoStartDescription();
+            UpdateNetworkSummary();
             RenderHotkeyPresets();
             RenderFontSizes();
             RenderSwatches();
@@ -99,124 +114,81 @@ public partial class SettingsView : UserControl
         }
     }
 
+    private void UpdateAutoStartDescription()
+    {
+        TxtAutoStartStatus.Text = _prefs.LaunchAtLogin
+            ? (_prefs.SilentTrayMode
+                ? "已启用当前用户登录自启（HKCU Run · 静默驻留托盘 --background）"
+                : "已启用当前用户登录自启（HKCU Run · 登录后打开主窗口）")
+            : "通过当前用户注册表 (HKCU Run) 随 Windows 登录启动，默认关闭不强制";
+    }
+
+    private void UpdateNetworkSummary()
+    {
+        TxtNetworkSummary.Text =
+            $"探测 {ProbeTimeoutBox.Text}ms · 连接 {ConnectTimeoutBox.Text}s · 保活 {KeepaliveIntBox.Text}s×{KeepaliveMaxBox.Text}";
+    }
+
     private void RenderHotkeyPresets()
     {
-        HotkeyPresetsPanel.Children.Clear();
-        foreach (var preset in GlobalHotkeyService.Presets)
-        {
-            bool active = string.Equals(_prefs.GlobalHotkeyPreset, preset, StringComparison.OrdinalIgnoreCase);
-            var rb = new RadioButton
-            {
-                Content = preset,
-                GroupName = "HotkeyPresetGroup",
-                Style = (Style)FindResource("SegmentedButton"),
-                IsChecked = active,
-                Padding = new Thickness(9, 4, 9, 4),
-                FontSize = 11.5
-            };
-            rb.Checked += (_, _) =>
+        SettingsControlsBuilder.PopulateHotkeyPresets(
+            HotkeyPresetsPanel,
+            _prefs.GlobalHotkeyPreset,
+            preset =>
             {
                 if (_suppress) return;
                 _prefs.GlobalHotkeyPreset = preset;
                 PreferencesChanged?.Invoke(_prefs);
-            };
-            HotkeyPresetsPanel.Children.Add(rb);
-        }
+            });
     }
 
     private void RenderFontSizes()
     {
-        FontSizePanel.Children.Clear();
-        foreach (double sz in new[] { 11.0, 12.0, 13.0, 14.0, 16.0 })
-        {
-            bool active = Math.Abs(_prefs.TerminalFontSize - sz) < 0.1;
-            var rb = new RadioButton
-            {
-                Content = $"{sz:F0}",
-                GroupName = "TermFontSizeGroup",
-                Style = (Style)FindResource("SegmentedButton"),
-                IsChecked = active,
-                Padding = new Thickness(9, 4, 9, 4),
-                FontSize = 11.5
-            };
-            Typography.SetNumeralAlignment(rb, FontNumeralAlignment.Tabular);
-            rb.Checked += (_, _) =>
+        SettingsControlsBuilder.PopulateFontSizes(
+            FontSizePanel,
+            _prefs.TerminalFontSize,
+            sz =>
             {
                 if (_suppress) return;
                 _prefs.TerminalFontSize = sz;
                 PreferencesChanged?.Invoke(_prefs);
-            };
-            FontSizePanel.Children.Add(rb);
-        }
+            });
     }
 
     private void RenderSwatches()
     {
-        SwatchesPanel.Children.Clear();
-        foreach (var pal in TerminalPalettes.All)
-        {
-            bool selected = string.Equals(_prefs.TerminalTheme, pal.Id, StringComparison.OrdinalIgnoreCase);
-            var card = new Border
+        SettingsControlsBuilder.PopulateTerminalSwatches(
+            SwatchesPanel,
+            _prefs.TerminalTheme,
+            themeId =>
             {
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(10, 7, 10, 7),
-                Margin = new Thickness(0, 0, 8, 8),
-                Cursor = Cursors.Hand,
-                BorderThickness = new Thickness(selected ? 1.5 : 1)
-            };
-            card.SetResourceReference(Border.BackgroundProperty, selected ? "NavSelectedBgBrush" : "CanvasSurfaceBgBrush");
-            card.SetResourceReference(Border.BorderBrushProperty, selected ? "NavAccentBarBrush" : "CardOutlineBrush");
-            if (!selected)
-            {
-                card.MouseEnter += (_, _) =>
-                {
-                    card.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
-                    card.SetResourceReference(Border.BorderBrushProperty, "CardOutlineHoverBrush");
-                };
-                card.MouseLeave += (_, _) =>
-                {
-                    card.SetResourceReference(Border.BackgroundProperty, "CanvasSurfaceBgBrush");
-                    card.SetResourceReference(Border.BorderBrushProperty, "CardOutlineBrush");
-                };
-            }
-
-            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            sp.Children.Add(new Border
-            {
-                Width = 18,
-                Height = 18,
-                CornerRadius = new CornerRadius(4),
-                Margin = new Thickness(0, 0, 8, 0),
-                Background = new SolidColorBrush(pal.Background),
-                BorderBrush = new SolidColorBrush(pal.Accent),
-                BorderThickness = new Thickness(1.5),
-                Child = new Ellipse { Width = 6, Height = 6, Fill = new SolidColorBrush(pal.Accent) }
-            });
-
-            var titleBlock = new TextBlock
-            {
-                Text = pal.Title,
-                FontSize = 12,
-                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            titleBlock.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
-            sp.Children.Add(titleBlock);
-
-            card.Child = sp;
-            card.MouseLeftButtonDown += (_, _) =>
-            {
-                _prefs.TerminalTheme = pal.Id;
+                _prefs.TerminalTheme = themeId;
                 RenderSwatches();
                 PreferencesChanged?.Invoke(_prefs);
-            };
-            SwatchesPanel.Children.Add(card);
-        }
+            });
     }
 
     public async Task RefreshAsync()
     {
         if (_client is null) return;
+        if (!_qaFixtureMode && OperatingSystem.IsWindows())
+        {
+            var autoStart = WindowsAutoStartService.Query();
+            _suppress = true;
+            try
+            {
+                _prefs.LaunchAtLogin = autoStart.Enabled;
+                if (autoStart.Enabled)
+                    _prefs.SilentTrayMode = autoStart.SilentBackground;
+                ChkLaunchAtLogin.IsChecked = _prefs.LaunchAtLogin;
+                ChkSilentTrayMode.IsChecked = _prefs.SilentTrayMode;
+                UpdateAutoStartDescription();
+            }
+            finally
+            {
+                _suppress = false;
+            }
+        }
         try
         {
             var net = await _client.CallAsync<NetworkPolicyModel>("config.network.get");
@@ -229,7 +201,10 @@ public partial class SettingsView : UserControl
                 KeepaliveMaxBox.Text = net.KeepaliveCountMax.ToString();
                 ChkPersistentTmux.IsChecked = net.PersistentTerminalTmux;
                 SelectComboByTag(TmuxIdleTtlCombo, net.TmuxIdleTtlMins.ToString());
-                TmuxIdleTtlRow.Visibility = net.PersistentTerminalTmux ? Visibility.Visible : Visibility.Collapsed;
+                TmuxHealExpander.IsExpanded = net.PersistentTerminalTmux;
+                _prefs.PersistentTerminalTmux = net.PersistentTerminalTmux;
+                _prefs.TmuxIdleTtlMins = (int)Math.Min(net.TmuxIdleTtlMins, int.MaxValue);
+                UpdateNetworkSummary();
             }
             finally
             {
@@ -306,139 +281,8 @@ public partial class SettingsView : UserControl
     private void RenderLogs()
     {
         if (LogsPanel is null) return;
-        LogsPanel.Children.Clear();
-
         string filterTag = (LogFilterCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
-        var items = filterTag switch
-        {
-            "gui" => _logs.Where(IsClientGuiEntry).ToList(),
-            "daemon" => _logs.Where(l => !IsClientGuiEntry(l)).ToList(),
-            "warn_error" => _logs.Where(l =>
-                l.Level.Equals("error", StringComparison.OrdinalIgnoreCase)
-                || l.Level.Equals("warn", StringComparison.OrdinalIgnoreCase)).ToList(),
-            _ => _logs
-        };
-
-        if (items.Count == 0)
-        {
-            string emptyMsg = filterTag switch
-            {
-                "gui" => "暂无客户端 GUI 运行日志。",
-                "daemon" => "暂无守护进程运行日志。",
-                "warn_error" => "今日暂无告警或错误记录。",
-                _ => "暂无运行日志。"
-            };
-            var empty = new TextBlock { Text = emptyMsg, FontSize = 12 };
-            empty.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            LogsPanel.Children.Add(empty);
-            return;
-        }
-
-        var monoFont = (FontFamily)FindResource("MonoFont");
-        foreach (var l in items.Take(200))
-        {
-            bool isGui = IsClientGuiEntry(l);
-            var dp = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
-
-            if (l.DurationMs is not null)
-            {
-                var d = new TextBlock
-                {
-                    Text = $"{l.DurationMs}ms",
-                    FontSize = 10.5,
-                    Margin = new Thickness(8, 0, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                Typography.SetNumeralAlignment(d, FontNumeralAlignment.Tabular);
-                d.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-                DockPanel.SetDock(d, Dock.Right);
-                dp.Children.Add(d);
-            }
-
-            var timeBlock = new TextBlock
-            {
-                Text = FormatLogTime(l.Ts),
-                Width = 56,
-                FontFamily = monoFont,
-                FontSize = 10,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            timeBlock.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            DockPanel.SetDock(timeBlock, Dock.Left);
-            dp.Children.Add(timeBlock);
-
-            string lvlKey = l.Level.Equals("error", StringComparison.OrdinalIgnoreCase) ? "BadgeDangerFgBrush"
-                : l.Level.Equals("warn", StringComparison.OrdinalIgnoreCase) ? "BadgeWarnFgBrush" : "TextTertiaryBrush";
-            var lvl = new TextBlock
-            {
-                Text = l.Level.ToUpperInvariant(),
-                Width = 44,
-                FontFamily = monoFont,
-                FontSize = 10,
-                FontWeight = FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            lvl.SetResourceReference(TextBlock.ForegroundProperty, lvlKey);
-            DockPanel.SetDock(lvl, Dock.Left);
-            dp.Children.Add(lvl);
-
-            var sourceBadgeText = new TextBlock
-            {
-                Text = isGui ? "GUI" : "Daemon",
-                FontFamily = monoFont,
-                FontSize = 9.5,
-                FontWeight = FontWeights.SemiBold
-            };
-            sourceBadgeText.SetResourceReference(TextBlock.ForegroundProperty, isGui ? "GpuAccentBrush" : "TextSecondaryBrush");
-            var sourceBadge = new Border
-            {
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(5, 1, 5, 1),
-                Margin = new Thickness(0, 0, 7, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = sourceBadgeText
-            };
-            sourceBadge.SetResourceReference(Border.BackgroundProperty, isGui ? "LatencyPillBgBrush" : "SegmentedTrackBgBrush");
-            DockPanel.SetDock(sourceBadge, Dock.Left);
-            dp.Children.Add(sourceBadge);
-
-            string hostPart = string.IsNullOrWhiteSpace(l.Host) ? "" : $" @{l.Host}";
-            string codePart = string.IsNullOrWhiteSpace(l.ErrorCode) ? "" : $" [{l.ErrorCode}]";
-            string detailPart = string.IsNullOrWhiteSpace(l.Detail) ? "" : $" — {l.Detail}";
-            var msgBlock = new TextBlock
-            {
-                Text = $"{l.Category}.{l.Event}{hostPart}{codePart}{detailPart}",
-                FontFamily = monoFont,
-                FontSize = 10.5,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            msgBlock.SetResourceReference(TextBlock.ForegroundProperty, "TextBodyBrush");
-            dp.Children.Add(msgBlock);
-
-            string fullTip =
-                $"{l.Ts}  [{l.Level.ToUpperInvariant()}]  {(isGui ? "GUI" : "Daemon")} ({l.Source ?? "porticod"})\n"
-                + $"Event: {l.Category}.{l.Event}"
-                + (string.IsNullOrWhiteSpace(l.Host) ? "" : $"\nHost: {l.Host}")
-                + (string.IsNullOrWhiteSpace(l.ErrorCode) ? "" : $"\nCode: {l.ErrorCode}")
-                + (l.DurationMs is null ? "" : $"\nDuration: {l.DurationMs}ms")
-                + (string.IsNullOrWhiteSpace(l.Detail) ? "" : $"\nDetail: {l.Detail}");
-            dp.ToolTip = fullTip;
-            LogsPanel.Children.Add(dp);
-        }
-    }
-
-    private static bool IsClientGuiEntry(TelemetryLogEntryModel entry)
-        => string.Equals(entry.Source, "windows-wpf", StringComparison.OrdinalIgnoreCase);
-
-    private static string FormatLogTime(string? ts)
-    {
-        if (!string.IsNullOrWhiteSpace(ts)
-            && DateTimeOffset.TryParse(ts, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto))
-        {
-            return dto.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-        }
-        return "--:--:--";
+        SettingsControlsBuilder.PopulateLogs(LogsPanel, _logs, filterTag);
     }
 
     private void OnAppearanceChecked(object sender, RoutedEventArgs e)
@@ -452,6 +296,48 @@ public partial class SettingsView : UserControl
     {
         if (_suppress) return;
         _prefs.GlobalHotkeyEnabled = ChkHotkey.IsChecked == true;
+        PreferencesChanged?.Invoke(_prefs);
+    }
+
+    private void OnAutoStartToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress) return;
+        bool desired = ChkLaunchAtLogin.IsChecked == true;
+        if (!_qaFixtureMode && _client is not null)
+        {
+            var result = WindowsAutoStartService.Apply(desired, _prefs.SilentTrayMode);
+            if (!result.Success)
+            {
+                _suppress = true;
+                ChkLaunchAtLogin.IsChecked = _prefs.LaunchAtLogin;
+                _suppress = false;
+                ToastRequested?.Invoke($"设置登录自启失败：{result.ErrorMessage ?? "注册表写入受限"}");
+                return;
+            }
+        }
+        _prefs.LaunchAtLogin = desired;
+        UpdateAutoStartDescription();
+        PreferencesChanged?.Invoke(_prefs);
+        if (!_qaFixtureMode)
+        {
+            ToastRequested?.Invoke(desired
+                ? (_prefs.SilentTrayMode ? "已开启登录自启（后台静默托盘模式）" : "已开启登录时自动启动")
+                : "已关闭登录时自动启动");
+        }
+    }
+
+    private void OnSilentTrayToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress) return;
+        bool silent = ChkSilentTrayMode.IsChecked == true;
+        _prefs.SilentTrayMode = silent;
+        if (_prefs.LaunchAtLogin && !_qaFixtureMode && _client is not null)
+        {
+            var res = WindowsAutoStartService.Apply(launchAtLogin: true, silentTrayMode: silent);
+            if (!res.Success)
+                ToastRequested?.Invoke($"更新自启参数失败：{res.ErrorMessage ?? "注册表写入受限"}");
+        }
+        UpdateAutoStartDescription();
         PreferencesChanged?.Invoke(_prefs);
     }
 
@@ -513,13 +399,21 @@ public partial class SettingsView : UserControl
     {
         if (_suppress) return;
         bool enabled = ChkPersistentTmux.IsChecked == true;
-        TmuxIdleTtlRow.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        _prefs.PersistentTerminalTmux = enabled;
+        TmuxHealExpander.IsExpanded = enabled;
+        PreferencesChanged?.Invoke(_prefs);
         await SaveNetworkPolicyAsync(showToast: true);
     }
 
     private async void OnTmuxTtlSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppress) return;
+        if (TmuxIdleTtlCombo.SelectedItem is ComboBoxItem ttlItem
+            && int.TryParse(ttlItem.Tag?.ToString(), out int parsedTtl))
+        {
+            _prefs.TmuxIdleTtlMins = parsedTtl;
+            PreferencesChanged?.Invoke(_prefs);
+        }
         await SaveNetworkPolicyAsync(showToast: true);
     }
 
@@ -539,7 +433,7 @@ public partial class SettingsView : UserControl
             ToastRequested?.Invoke("网络策略中包含无效数字");
             return;
         }
-        ulong tmuxTtl = 480;
+        ulong tmuxTtl = (ulong)Math.Max(0, _prefs.TmuxIdleTtlMins);
         if (TmuxIdleTtlCombo.SelectedItem is ComboBoxItem ttlItem
             && ulong.TryParse(ttlItem.Tag?.ToString(), out ulong parsedTtl))
         {
@@ -556,6 +450,7 @@ public partial class SettingsView : UserControl
                 ["persistent_terminal_tmux"] = ChkPersistentTmux.IsChecked == true,
                 ["tmux_idle_ttl_mins"] = tmuxTtl
             });
+            UpdateNetworkSummary();
             if (showToast)
                 ToastRequested?.Invoke("已保存连接与网络策略");
         }
@@ -590,7 +485,9 @@ public partial class SettingsView : UserControl
     private async void OnUninstallAgentsClick(object sender, RoutedEventArgs e)
     {
         if (_client is null) return;
-        if (!ConfirmDialog.ShowConfirm(Window.GetWindow(this), "卸载 AI Agent 集成",
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+        if (!await ConfirmDialog.ShowConfirmAsync(dialogService, "卸载 AI Agent 集成",
                 "确定从本机已检测到的 AI Agent 中移除 Portico Skill 与 MCP 配置？",
                 confirmLabel: "确认卸载", isDestructive: true))
             return;
@@ -630,7 +527,7 @@ public partial class SettingsView : UserControl
             DiagNoteBox.Clear();
             string fileName = string.IsNullOrWhiteSpace(result.OutputPath)
                 ? "portico-diag.zip"
-                : System.IO.Path.GetFileName(result.OutputPath);
+                : Path.GetFileName(result.OutputPath);
             string sizeText = DisplayFormatters.FormatBytes(result.BytesWritten);
             string filesText = result.FilesIncluded is > 0 ? $" · {result.FilesIncluded} 个文件" : "";
             string fallbackTag = result.IsOfflineFallback ? "（守护进程离线，已用本地兜底打包）" : "";
@@ -647,7 +544,7 @@ public partial class SettingsView : UserControl
     private void OnOpenLogsFolderClick(object sender, RoutedEventArgs e)
     {
         if (_client is null) return;
-        string dir = System.IO.Path.Combine(_client.DataDir, "logs");
+        string dir = Path.Combine(_client.DataDir, "logs");
         Directory.CreateDirectory(dir);
         try { Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true }); }
         catch (Exception ex) { _telemetry?.Logger.Warn("ui", "settings.open_logs_folder_failed", ex.Message); }

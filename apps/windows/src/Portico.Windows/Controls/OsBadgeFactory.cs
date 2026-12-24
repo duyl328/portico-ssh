@@ -7,7 +7,7 @@ namespace Portico.Windows.Controls;
 
 /// <summary>
 /// Crisp brand-colored vector OS &amp; node icons for rapid visual scanning across mixed fleets.
-/// Neutral/dark OS glyphs (macOS, generic Linux) dynamically track TextPrimaryBrush for Light/Dark contrast.
+/// Neutral/dark OS glyphs (macOS, generic Linux) dynamically track TextFillColorPrimaryBrush for Light/Dark contrast.
 /// </summary>
 public static class OsBadgeFactory
 {
@@ -105,14 +105,14 @@ public static class OsBadgeFactory
             if (brandBrush is not null)
                 path.Fill = brandBrush;
             else
-                path.SetResourceReference(Shape.FillProperty, "TextPrimaryBrush");
+                path.SetResourceReference(Shape.FillProperty, "TextFillColorPrimaryBrush");
         }
         else
         {
             if (brandBrush is not null)
                 path.Stroke = brandBrush;
             else
-                path.SetResourceReference(Shape.StrokeProperty, "TextPrimaryBrush");
+                path.SetResourceReference(Shape.StrokeProperty, "TextFillColorPrimaryBrush");
             path.StrokeThickness = 1.55;
             path.StrokeStartLineCap = PenLineCap.Round;
             path.StrokeEndLineCap = PenLineCap.Round;

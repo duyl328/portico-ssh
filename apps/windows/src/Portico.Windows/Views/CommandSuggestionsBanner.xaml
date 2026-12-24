@@ -5,54 +5,47 @@
              Background="Transparent"
              Visibility="Collapsed">
     <ui:Card x:Name="BannerCard"
+             Style="{StaticResource FluentSurfaceCard}"
              Margin="0,0,0,12"
-             Padding="14,11"
-             Background="{DynamicResource CardSurfaceBgBrush}"
-             BorderBrush="{DynamicResource CardOutlineBrush}"
-             BorderThickness="1"
-             HorizontalContentAlignment="Stretch"
-             VerticalContentAlignment="Stretch"
-             UseLayoutRounding="True"
-             SnapsToDevicePixels="True">
+             Padding="14,12">
         <StackPanel>
             <!-- Collapsible Header -->
             <DockPanel>
                 <ui:Button x:Name="BtnToggleExpand"
                            DockPanel.Dock="Right"
-                           Appearance="Secondary"
+                           Appearance="Transparent"
+                           BorderThickness="0"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                            Icon="{ui:SymbolIcon ArrowUp16}"
-                           Padding="8,3"
-                           FontSize="11.5"
+                           Padding="8,4"
+                           FontSize="12"
                            Content="收起"
                            Click="OnToggleExpandClick"/>
 
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <ui:SymbolIcon Symbol="Sparkle20"
-                                   FontSize="15"
-                                   Foreground="{DynamicResource BadgeWarnFgBrush}"
+                                   FontSize="16"
+                                   Foreground="{DynamicResource StatusWarnBrush}"
                                    VerticalAlignment="Center"
                                    Margin="0,0,8,0"/>
                     <TextBlock Text="智能建议固化"
-                               FontFamily="{StaticResource DisplayFont}"
-                               FontSize="13"
-                               FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextPrimaryBrush}"
+                               Style="{StaticResource FluentBodyStrongStyle}"
                                VerticalAlignment="Center"/>
                     <Border CornerRadius="4"
-                            Padding="6,1.5"
+                            Padding="7,2"
                             Margin="8,0,0,0"
-                            Background="{DynamicResource BadgeWarnBgBrush}"
+                            BorderThickness="1"
+                            Background="{DynamicResource StatusWarnBgBrush}"
+                            BorderBrush="{DynamicResource StatusWarnBorderBrush}"
                             VerticalAlignment="Center">
                         <TextBlock x:Name="TxtPendingCount"
                                    Text="0 条待确认"
-                                   FontSize="11"
+                                   Style="{StaticResource FluentTabularCaptionStyle}"
                                    FontWeight="SemiBold"
-                                   Typography.NumeralAlignment="Tabular"
-                                   Foreground="{DynamicResource BadgeWarnFgBrush}"/>
+                                   Foreground="{DynamicResource StatusWarnBrush}"/>
                     </Border>
                     <TextBlock Text="受控/构建类高价值命令仅经确认后才进入原子指令库"
-                               FontSize="11.5"
-                               Foreground="{DynamicResource TextTertiaryBrush}"
+                               Style="{StaticResource FluentCaptionMutedStyle}"
                                VerticalAlignment="Center"
                                Margin="10,0,0,0"
                                TextTrimming="CharacterEllipsis"/>
@@ -65,43 +58,41 @@
 
                 <!-- Inline Script Export Preview -->
                 <ui:Card x:Name="ExportPreviewCard"
-                         Margin="0,6,0,0"
+                         Style="{StaticResource FluentSurfaceCard}"
+                         Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                         Margin="0,8,0,0"
                          Padding="12,10"
-                         Background="{DynamicResource AppSurfaceBgBrush}"
-                         BorderBrush="{DynamicResource CardOutlineBrush}"
-                         BorderThickness="1"
-                         HorizontalContentAlignment="Stretch"
-                         VerticalContentAlignment="Stretch"
                          Visibility="Collapsed">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,8">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                 <ui:Button Content="复制脚本"
-                                           Appearance="Secondary"
+                                           Appearance="Transparent"
+                                           BorderThickness="0"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                            Icon="{ui:SymbolIcon Copy16}"
-                                           Padding="9,3"
-                                           FontSize="11.5"
-                                           Margin="0,0,6,0"
+                                           Padding="8,4"
+                                           FontSize="12"
+                                           Margin="0,0,4,0"
                                            Click="OnCopyExportedScriptClick"/>
                                 <ui:Button Content="保存文件"
                                            Appearance="Primary"
                                            Icon="{ui:SymbolIcon Document20}"
-                                           Padding="9,3"
-                                           FontSize="11.5"
-                                           Margin="0,0,6,0"
+                                           Padding="10,4"
+                                           FontSize="12"
+                                           Margin="0,0,4,0"
                                            Click="OnSaveExportedScriptClick"/>
                                 <ui:Button Content="关闭"
-                                           Appearance="Secondary"
-                                           Padding="8,3"
-                                           FontSize="11.5"
+                                           Appearance="Transparent"
+                                           BorderThickness="0"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                           Padding="8,4"
+                                           FontSize="12"
                                            Click="OnCloseExportPreviewClick"/>
                             </StackPanel>
                             <TextBlock x:Name="TxtExportTitle"
                                        Text="导出脚本预览"
-                                       FontFamily="{StaticResource DisplayFont}"
-                                       FontSize="12.5"
-                                       FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       Style="{StaticResource FluentBodyStrongStyle}"
                                        VerticalAlignment="Center"/>
                         </DockPanel>
                         <ui:TextBox x:Name="ExportScriptBox"
@@ -110,10 +101,10 @@
                                     TextWrapping="Wrap"
                                     MaxHeight="180"
                                     VerticalScrollBarVisibility="Auto"
+                                    FontFamily="{StaticResource MonoFont}"
                                     FontSize="12"/>
                         <TextBlock x:Name="TxtExportWrapper"
-                                   FontSize="11.5"
-                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Style="{StaticResource FluentCaptionStyle}"
                                    Margin="0,6,0,0"
                                    TextWrapping="Wrap"/>
                     </StackPanel>

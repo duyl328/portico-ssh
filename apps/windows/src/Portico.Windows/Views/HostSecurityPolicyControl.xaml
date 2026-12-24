@@ -2,79 +2,93 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-             Background="Transparent">
-    <ui:Card Background="{DynamicResource CardSurfaceBgBrush}"
-             BorderBrush="{DynamicResource CardOutlineBrush}"
-             BorderThickness="1"
-             Padding="16"
-             HorizontalContentAlignment="Stretch"
-             VerticalContentAlignment="Stretch">
+             Background="Transparent"
+             UseLayoutRounding="True"
+             SnapsToDevicePixels="True">
+    <ui:Card Style="{StaticResource FluentSurfaceCard}" Padding="16,14">
         <StackPanel>
             <!-- Header Row -->
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock x:Name="TxtStatus" Text="" FontSize="11.5"
-                               Typography.NumeralAlignment="Tabular"
-                               Foreground="{DynamicResource TextSecondaryBrush}"
-                               VerticalAlignment="Center" Margin="0,0,10,0" Visibility="Collapsed"/>
-                    <ui:Button x:Name="BtnToggleAdvanced" Appearance="Transparent" BorderThickness="0"
-                               Height="28" Padding="8,4" Click="OnToggleAdvancedClick">
+                    <TextBlock x:Name="TxtStatus"
+                               Text=""
+                               Style="{StaticResource FluentMonoCaptionStyle}"
+                               VerticalAlignment="Center"
+                               Margin="0,0,10,0"
+                               Visibility="Collapsed"/>
+                    <ui:Button x:Name="BtnToggleAdvanced"
+                               Appearance="Transparent"
+                               BorderThickness="0"
+                               Height="30"
+                               Padding="8,4"
+                               Click="OnToggleAdvancedClick">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtAdvancedToggle" Text="高级策略配置" FontSize="11.5"
-                                       Typography.NumeralAlignment="Tabular"
-                                       Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
-                            <ui:SymbolIcon x:Name="IconAdvancedChevron" Symbol="ChevronDown20" FontSize="12"
-                                           Foreground="{DynamicResource TextTertiaryBrush}" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtAdvancedToggle"
+                                       Text="高级策略配置"
+                                       Style="{StaticResource FluentMonoCaptionStyle}"
+                                       VerticalAlignment="Center"/>
+                            <ui:SymbolIcon x:Name="IconAdvancedChevron"
+                                           Symbol="ChevronDown20"
+                                           FontSize="13"
+                                           Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                           Margin="5,0,0,0"
+                                           VerticalAlignment="Center"/>
                         </StackPanel>
                     </ui:Button>
                 </StackPanel>
 
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <ui:SymbolIcon x:Name="IconHeaderShield" Symbol="Shield24" FontSize="17"
-                                   Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                    <TextBlock Text="AI 安全策略与执行边界" FontFamily="{StaticResource DisplayFont}"
-                               FontSize="13.5" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-                    <ContentPresenter x:Name="TierBadgeHost" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                    <StackPanel x:Name="HeaderFlagsPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                    <ui:SymbolIcon x:Name="IconHeaderShield"
+                                   Symbol="Shield24"
+                                   FontSize="17"
+                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                   Margin="0,0,8,0"
+                                   VerticalAlignment="Center"/>
+                    <TextBlock Text="AI 安全策略与执行边界"
+                               Style="{StaticResource FluentBodyStrongStyle}"
+                               VerticalAlignment="Center"/>
+                    <ContentPresenter x:Name="TierBadgeHost" Margin="4,0,0,0" VerticalAlignment="Center"/>
+                    <StackPanel x:Name="HeaderFlagsPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,0,0"/>
                 </StackPanel>
             </DockPanel>
 
-            <!-- Inline Validation / Error Banner -->
-            <Border x:Name="ErrorBanner" Visibility="Collapsed"
-                    Background="{DynamicResource BadgeDangerBgBrush}"
-                    CornerRadius="6" Padding="10,7" Margin="0,10,0,0">
-                <DockPanel>
-                    <ui:Button DockPanel.Dock="Right" Appearance="Transparent" BorderThickness="0"
-                               Icon="{ui:SymbolIcon Dismiss16}" Width="24" Height="24" Padding="0"
-                               Margin="8,0,0,0" VerticalAlignment="Center" Click="OnDismissErrorClick"/>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <ui:SymbolIcon Symbol="ErrorCircle24" FontSize="14"
-                                       Foreground="{DynamicResource BadgeDangerFgBrush}"
-                                       Margin="0,0,7,0" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="TxtError" Text="" FontSize="12" TextWrapping="Wrap"
-                                   Foreground="{DynamicResource BadgeDangerFgBrush}" VerticalAlignment="Center"/>
-                    </StackPanel>
-                </DockPanel>
-            </Border>
+            <!-- Inline Validation / Error Banner (Official Fluent 2 InfoBar) -->
+            <ui:InfoBar x:Name="ErrorInfoBar"
+                        Severity="Error"
+                        IsClosable="False"
+                        IsOpen="False"
+                        Visibility="Collapsed"
+                        FontSize="12"
+                        Padding="10,8"
+                        Margin="0,10,0,0"
+                        Title="策略配置提示">
+                <ui:Button Content="关闭提示"
+                           Appearance="Transparent"
+                           BorderThickness="0"
+                           Padding="8,2"
+                           FontSize="12"
+                           Margin="0,4,0,0"
+                           HorizontalAlignment="Left"
+                           Click="OnDismissErrorClick"/>
+            </ui:InfoBar>
 
             <!-- 5-Tier Preset Selector Row -->
-            <Border Style="{StaticResource SegmentedPillBorder}" Margin="0,12,0,0">
+            <Border Style="{StaticResource FluentSegmentedBorder}" Margin="0,12,0,0">
                 <UniformGrid Columns="5">
-                    <RadioButton x:Name="RadTierDev" Content="宽松 DEV" Tag="dev"
-                                 Style="{StaticResource SegmentedButton}" Click="OnTierRadioClick"/>
-                    <RadioButton x:Name="RadTierStaging" Content="平衡 STG" Tag="staging"
-                                 Style="{StaticResource SegmentedButton}" Click="OnTierRadioClick"/>
-                    <RadioButton x:Name="RadTierProd" Content="严格 PROD" Tag="prod"
-                                 Style="{StaticResource SegmentedButton}" Click="OnTierRadioClick"/>
-                    <RadioButton x:Name="RadTierHardware" Content="硬件 HW" Tag="hardware"
-                                 Style="{StaticResource SegmentedButton}" Click="OnTierRadioClick"/>
-                    <RadioButton x:Name="RadTierReadOnly" Content="只读 RO" Tag="read_only"
-                                 Style="{StaticResource SegmentedButton}" Click="OnTierRadioClick"/>
+                    <RadioButton x:Name="RadTierDev" Content="宽松 DEV" Tag="dev" Padding="4,3"
+                                 Style="{StaticResource FluentSegmentedButton}" Click="OnTierRadioClick"/>
+                    <RadioButton x:Name="RadTierStaging" Content="平衡 STG" Tag="staging" Padding="4,3"
+                                 Style="{StaticResource FluentSegmentedButton}" Click="OnTierRadioClick"/>
+                    <RadioButton x:Name="RadTierProd" Content="严格 PROD" Tag="prod" Padding="4,3"
+                                 Style="{StaticResource FluentSegmentedButton}" Click="OnTierRadioClick"/>
+                    <RadioButton x:Name="RadTierHardware" Content="硬件 HW" Tag="hardware" Padding="4,3"
+                                 Style="{StaticResource FluentSegmentedButton}" Click="OnTierRadioClick"/>
+                    <RadioButton x:Name="RadTierReadOnly" Content="只读 RO" Tag="read_only" Padding="4,3"
+                                 Style="{StaticResource FluentSegmentedButton}" Click="OnTierRadioClick"/>
                 </UniformGrid>
             </Border>
 
-            <!-- 3-Column Live Permission Matrix Strip -->
+            <!-- 3-Column Live Permission Matrix Strip (vertical label/pill prevents narrow-column clipping) -->
             <Grid Margin="0,10,0,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -84,62 +98,77 @@
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
-                <Border Grid.Column="0" Background="{DynamicResource CanvasSurfaceBgBrush}"
-                        BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="1"
-                        CornerRadius="6" Padding="10,8">
-                    <DockPanel>
-                        <Border x:Name="PillL1" DockPanel.Dock="Right" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtL1" Text="自动放行" FontSize="11.5" FontWeight="SemiBold"
-                                       Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                <Border Grid.Column="0"
+                        Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="10,8">
+                    <StackPanel>
+                        <TextBlock Text="L1 只读查询"
+                                   Style="{StaticResource FluentCaptionMutedStyle}"
+                                   Margin="0,0,0,5"
+                                   TextTrimming="CharacterEllipsis"/>
+                        <Border x:Name="PillL1" HorizontalAlignment="Left" CornerRadius="4" Padding="7,2">
+                            <TextBlock x:Name="TxtL1" Text="自动放行" FontSize="12" FontWeight="SemiBold"
+                                       Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis"/>
                         </Border>
-                        <TextBlock Text="L1 只读查询" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"
-                                   VerticalAlignment="Center" Margin="0,0,6,0" TextTrimming="CharacterEllipsis"/>
-                    </DockPanel>
+                    </StackPanel>
                 </Border>
 
-                <Border Grid.Column="2" Background="{DynamicResource CanvasSurfaceBgBrush}"
-                        BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="1"
-                        CornerRadius="6" Padding="10,8">
-                    <DockPanel>
-                        <Border x:Name="PillL2" DockPanel.Dock="Right" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtL2" Text="允许范围内自动" FontSize="11.5" FontWeight="SemiBold"
-                                       Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                <Border Grid.Column="2"
+                        Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="10,8">
+                    <StackPanel>
+                        <TextBlock Text="L2 写入变更"
+                                   Style="{StaticResource FluentCaptionMutedStyle}"
+                                   Margin="0,0,0,5"
+                                   TextTrimming="CharacterEllipsis"/>
+                        <Border x:Name="PillL2" HorizontalAlignment="Left" CornerRadius="4" Padding="7,2">
+                            <TextBlock x:Name="TxtL2" Text="允许范围内自动" FontSize="12" FontWeight="SemiBold"
+                                       Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis"/>
                         </Border>
-                        <TextBlock Text="L2 写入变更" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"
-                                   VerticalAlignment="Center" Margin="0,0,6,0" TextTrimming="CharacterEllipsis"/>
-                    </DockPanel>
+                    </StackPanel>
                 </Border>
 
-                <Border Grid.Column="4" Background="{DynamicResource CanvasSurfaceBgBrush}"
-                        BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="1"
-                        CornerRadius="6" Padding="10,8">
-                    <DockPanel>
-                        <Border x:Name="PillL3" DockPanel.Dock="Right" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtL3" Text="弹窗审批" FontSize="11.5" FontWeight="SemiBold"
-                                       Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                <Border Grid.Column="4"
+                        Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="10,8">
+                    <StackPanel>
+                        <TextBlock Text="L3 高危与提权"
+                                   Style="{StaticResource FluentCaptionMutedStyle}"
+                                   Margin="0,0,0,5"
+                                   TextTrimming="CharacterEllipsis"/>
+                        <Border x:Name="PillL3" HorizontalAlignment="Left" CornerRadius="4" Padding="7,2">
+                            <TextBlock x:Name="TxtL3" Text="弹窗审批" FontSize="12" FontWeight="SemiBold"
+                                       Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis"/>
                         </Border>
-                        <TextBlock Text="L3 高危与提权" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"
-                                   VerticalAlignment="Center" Margin="0,0,6,0" TextTrimming="CharacterEllipsis"/>
-                    </DockPanel>
+                    </StackPanel>
                 </Border>
             </Grid>
 
             <!-- Collapsible Advanced Policy Configuration -->
             <StackPanel x:Name="AdvancedDrawer" Visibility="Collapsed">
-                <Border Height="1" Background="{DynamicResource CardDividerBrush}" Margin="0,14,0,12"/>
+                <Border Height="1" Background="{DynamicResource DividerStrokeColorDefaultBrush}" Margin="0,14,0,12"/>
 
                 <!-- 4-Tab Switcher -->
-                <Border Style="{StaticResource SegmentedPillBorder}" HorizontalAlignment="Left" Margin="0,0,0,12">
-                    <StackPanel Orientation="Horizontal">
+                <Border Style="{StaticResource FluentSegmentedBorder}" HorizontalAlignment="Left" Margin="0,0,0,12">
+                    <WrapPanel Orientation="Horizontal">
                         <RadioButton x:Name="TabRules" Content="已记住规则" Tag="rules" IsChecked="True"
-                                     Style="{StaticResource SegmentedButton}" Click="OnAdvancedTabClick"/>
-                        <RadioButton x:Name="TabPaths" Content="目录边界与倒计时" Tag="paths"
-                                     Style="{StaticResource SegmentedButton}" Click="OnAdvancedTabClick"/>
+                                     Style="{StaticResource FluentSegmentedButton}" Click="OnAdvancedTabClick"/>
+                        <RadioButton x:Name="TabPaths" Content="目录与倒计时" Tag="paths"
+                                     Style="{StaticResource FluentSegmentedButton}" Click="OnAdvancedTabClick"/>
                         <RadioButton x:Name="TabSudo" Content="受控 sudo" Tag="sudo"
-                                     Style="{StaticResource SegmentedButton}" Click="OnAdvancedTabClick"/>
-                        <RadioButton x:Name="TabBastion" Content="堡垒机模式" Tag="bastion"
-                                     Style="{StaticResource SegmentedButton}" Click="OnAdvancedTabClick"/>
-                    </StackPanel>
+                                     Style="{StaticResource FluentSegmentedButton}" Click="OnAdvancedTabClick"/>
+                        <RadioButton x:Name="TabBastion" Content="堡垒机" Tag="bastion"
+                                     Style="{StaticResource FluentSegmentedButton}" Click="OnAdvancedTabClick"/>
+                    </WrapPanel>
                 </Border>
 
                 <!-- Tab A: Learned / Scoped Policy Rules -->
@@ -150,7 +179,7 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="8"/>
-                            <ColumnDefinition Width="134"/>
+                            <ColumnDefinition Width="140"/>
                             <ColumnDefinition Width="8"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
@@ -187,8 +216,10 @@
                         </Grid.ColumnDefinitions>
 
                         <StackPanel Grid.Column="0">
-                            <TextBlock Text="允许写入路径 (每行一条)" FontSize="11.5" FontWeight="Medium"
-                                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                            <TextBlock Text="允许写入路径（每行一条）"
+                                       Style="{StaticResource FluentCaptionStyle}"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,0,6"/>
                             <ui:TextBox x:Name="TxtAllowedPaths" FontFamily="{StaticResource MonoFont}" FontSize="12"
                                         Height="88" Padding="10,7" AcceptsReturn="True" TextWrapping="NoWrap"
                                         VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
@@ -197,8 +228,10 @@
                         </StackPanel>
 
                         <StackPanel Grid.Column="2">
-                            <TextBlock Text="禁止修改路径 (每行一条)" FontSize="11.5" FontWeight="Medium"
-                                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                            <TextBlock Text="禁止修改路径（每行一条）"
+                                       Style="{StaticResource FluentCaptionStyle}"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,0,6"/>
                             <ui:TextBox x:Name="TxtDenyPaths" FontFamily="{StaticResource MonoFont}" FontSize="12"
                                         Height="88" Padding="10,7" AcceptsReturn="True" TextWrapping="NoWrap"
                                         VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
@@ -211,58 +244,71 @@
                         <ui:Button x:Name="BtnSavePaths" DockPanel.Dock="Right" Content="保存目录与倒计时"
                                    Appearance="Primary" Height="32" Padding="14,4" FontSize="12"
                                    Click="OnSavePathsClick"/>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
-                            <TextBlock Text="STG L2 倒计时秒数" FontSize="12"
-                                       Foreground="{DynamicResource TextSecondaryBrush}"
-                                       VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <TextBlock Text="STG L2 倒计时秒数"
+                                       Style="{StaticResource FluentCaptionStyle}"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,8,0"/>
                             <ui:TextBox x:Name="TxtCountdownSecs" Width="136" Height="32" Padding="10,4"
-                                        FontSize="12" Typography.NumeralAlignment="Tabular"
+                                        FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                        Typography.NumeralAlignment="Tabular"
                                         VerticalContentAlignment="Center" ClearButtonEnabled="False"
                                         PlaceholderText="1–60s，留空默认" TextChanged="OnPathsInputChanged"/>
-                            <TextBlock Text="仅平衡 STG 生效，留空恢复默认" FontSize="11.5"
-                                       Foreground="{DynamicResource TextTertiaryBrush}"
-                                       VerticalAlignment="Center" Margin="10,0,0,0"/>
-                        </StackPanel>
+                            <TextBlock Text="仅平衡 STG 生效，留空恢复默认"
+                                       Style="{StaticResource FluentCaptionMutedStyle}"
+                                       VerticalAlignment="Center"
+                                       Margin="10,0,0,0"/>
+                        </WrapPanel>
                     </DockPanel>
                 </StackPanel>
 
-                <!-- Tab C: Controlled Sudo Credentials -->
+                <!-- Tab C: Controlled Sudo Credentials (Independent CardControl Row Cards) -->
                 <StackPanel x:Name="SudoPanel" Visibility="Collapsed">
-                    <DockPanel Margin="0,0,0,10">
-                        <ui:ToggleSwitch x:Name="TglSudoEnabled" DockPanel.Dock="Right" VerticalAlignment="Center"
-                                         Checked="OnSudoToggleChanged" Unchecked="OnSudoToggleChanged"/>
-                        <StackPanel Margin="0,0,14,0" VerticalAlignment="Center">
-                            <TextBlock Text="启用受控 sudo 凭据复用" FontSize="12.5" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock x:Name="TxtSudoHint" FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0"
-                                       Foreground="{DynamicResource TextSecondaryBrush}"
-                                       Text="开启后人工审批通过可自动注入本机 Vault 加密保存的 sudo 密码，绝不向 AI 暴露明文。"/>
-                        </StackPanel>
-                    </DockPanel>
+                    <ui:CardControl Padding="14,10" Margin="0,0,0,4" CornerRadius="6">
+                        <ui:CardControl.Header>
+                            <StackPanel Margin="0,0,14,0">
+                                <TextBlock Text="启用受控 sudo 凭据复用"
+                                           Style="{StaticResource FluentBodyStrongStyle}"/>
+                                <TextBlock x:Name="TxtSudoHint"
+                                           Style="{StaticResource FluentCaptionStyle}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,2,0,0"
+                                           Text="开启后人工审批通过可自动注入本机 Vault 加密保存的 sudo 密码，绝不向 AI 暴露明文。"/>
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:ToggleSwitch x:Name="TglSudoEnabled"
+                                         VerticalAlignment="Center"
+                                         Checked="OnSudoToggleChanged"
+                                         Unchecked="OnSudoToggleChanged"/>
+                    </ui:CardControl>
 
-                    <Border Background="{DynamicResource CanvasSurfaceBgBrush}"
-                            BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="1"
-                            CornerRadius="6" Padding="10,8" Margin="0,0,0,10">
-                        <DockPanel>
-                            <ui:Button x:Name="BtnDeleteSudoPwd" DockPanel.Dock="Right" Content="删除已存密码"
-                                       Appearance="Secondary" Height="28" Padding="10,3" FontSize="11.5"
-                                       Visibility="Collapsed" Click="OnDeleteSudoPasswordClick"/>
+                    <ui:CardControl Padding="14,10" Margin="0,0,0,10" CornerRadius="6">
+                        <ui:CardControl.Header>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Ellipse x:Name="DotSudoStatus" Width="7" Height="7"
-                                         Fill="{DynamicResource TextTertiaryBrush}"
+                                         Fill="{DynamicResource StatusMutedBrush}"
                                          Margin="0,0,8,0" VerticalAlignment="Center"/>
-                                <TextBlock x:Name="TxtSudoVaultStatus" Text="正在查询 Vault 凭据状态…"
-                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                                <TextBlock x:Name="TxtSudoVaultStatus"
+                                           Text="正在查询 Vault 凭据状态…"
+                                           Style="{StaticResource FluentCaptionStyle}"
                                            VerticalAlignment="Center"/>
                             </StackPanel>
-                        </DockPanel>
-                    </Border>
+                        </ui:CardControl.Header>
+                        <ui:Button x:Name="BtnDeleteSudoPwd"
+                                   Content="删除已存密码"
+                                   Appearance="Secondary"
+                                   Height="30"
+                                   Padding="10,4"
+                                   FontSize="12"
+                                   Visibility="Collapsed"
+                                   Click="OnDeleteSudoPasswordClick"/>
+                    </ui:CardControl>
 
                     <DockPanel>
                         <ui:Button x:Name="BtnSaveSudoPwd" DockPanel.Dock="Right" Content="保存 sudo 密码"
                                    Appearance="Secondary" Height="32" Padding="12,4" FontSize="12"
                                    Margin="8,0,0,0" Click="OnSaveSudoPasswordClick"/>
-                        <ui:PasswordBox x:Name="SudoPasswordBox" Height="32" RevealButtonEnabled="True"
+                        <ui:PasswordBox x:Name="SudoPasswordBox" Height="32" FontSize="12" RevealButtonEnabled="True"
                                         PlaceholderText="输入 sudo 密码（仅加密存入本地 Vault）"
                                         KeyDown="OnSudoPasswordKeyDown"/>
                     </DockPanel>
@@ -271,39 +317,43 @@
                 <!-- Tab D: Bastion Interactive Shell Mode -->
                 <StackPanel x:Name="BastionPanel" Visibility="Collapsed">
                     <DockPanel Margin="0,0,0,10">
-                        <Border DockPanel.Dock="Right" Style="{StaticResource SegmentedPillBorder}" VerticalAlignment="Center">
+                        <Border DockPanel.Dock="Right" Style="{StaticResource FluentSegmentedBorder}" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
                                 <RadioButton x:Name="RadTransportExec" Content="标准 SSH Exec" Tag="exec" IsChecked="True"
-                                             Style="{StaticResource SegmentedButton}" Click="OnTransportModeClick"/>
+                                             Style="{StaticResource FluentSegmentedButton}" Click="OnTransportModeClick"/>
                                 <RadioButton x:Name="RadTransportBastion" Content="堡垒机交互菜单 (BastionShell)" Tag="bastion_shell"
-                                             Style="{StaticResource SegmentedButton}" Click="OnTransportModeClick"/>
+                                             Style="{StaticResource FluentSegmentedButton}" Click="OnTransportModeClick"/>
                             </StackPanel>
                         </Border>
-                        <TextBlock Text="SSH 传输模式" FontSize="12.5" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                        <TextBlock Text="SSH 传输模式"
+                                   Style="{StaticResource FluentBodyStrongStyle}"
+                                   VerticalAlignment="Center"/>
                     </DockPanel>
 
-                    <TextBlock x:Name="TxtBastionExecHint" FontSize="11.5" TextWrapping="Wrap"
-                               Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"
+                    <TextBlock x:Name="TxtBastionExecHint"
+                               Style="{StaticResource FluentCaptionStyle}"
+                               TextWrapping="Wrap"
+                               Margin="0,0,0,4"
                                Text="当前使用标准 SSH Exec 通道直连执行。若目标主机需通过堡垒机交互菜单跳转，请切换为「堡垒机交互菜单 (BastionShell)」。"/>
 
                     <StackPanel x:Name="BastionConfigBody" Visibility="Collapsed">
-                        <Border Background="{DynamicResource BadgeWarnBgBrush}" CornerRadius="6" Padding="10,7" Margin="0,0,0,10">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <ui:SymbolIcon Symbol="Warning20" FontSize="14"
-                                               Foreground="{DynamicResource BadgeWarnFgBrush}"
-                                               Margin="0,0,7,0" VerticalAlignment="Center"/>
-                                <TextBlock FontSize="11.5" TextWrapping="Wrap"
-                                           Foreground="{DynamicResource BadgeWarnFgBrush}"
-                                           Text="安全红线：严禁在菜单步骤中填写密码、私钥口令或 OTP/2FA 验证码；认证请通过 Vault 或实时 2FA 弹窗完成。"/>
-                            </StackPanel>
-                        </Border>
+                        <ui:InfoBar Severity="Warning"
+                                    IsOpen="True"
+                                    IsClosable="False"
+                                    FontSize="12"
+                                    Padding="10,8"
+                                    Margin="0,0,0,10"
+                                    Title="安全红线"
+                                    Message="严禁在菜单步骤中填写密码、私钥口令或 OTP/2FA 验证码；认证请通过 Vault 或实时 2FA 弹窗完成。"/>
 
                         <DockPanel Margin="0,0,0,10">
-                            <TextBlock DockPanel.Dock="Left" Text="就绪提示符 (可选)" Width="116" FontSize="12"
-                                       Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                            <TextBlock DockPanel.Dock="Left"
+                                       Text="就绪提示符 (可选)"
+                                       Width="120"
+                                       Style="{StaticResource FluentCaptionStyle}"
+                                       VerticalAlignment="Center"/>
                             <ui:TextBox x:Name="TxtBastionReadyPrompt" FontFamily="{StaticResource MonoFont}" FontSize="12"
-                                        Height="30" Padding="9,3" VerticalContentAlignment="Center"
+                                        Height="32" Padding="10,4" VerticalContentAlignment="Center"
                                         ClearButtonEnabled="False"
                                         PlaceholderText="例如 $ 或 #（留空按最后一步完成判定）"
                                         TextChanged="OnBastionInputChanged"/>
@@ -313,10 +363,10 @@
 
                         <DockPanel Margin="0,0,0,4">
                             <TextBlock x:Name="TxtBastionStepCount" DockPanel.Dock="Right" Text="0 / 20 步"
-                                       FontSize="11.5" Typography.NumeralAlignment="Tabular"
-                                       Foreground="{DynamicResource TextTertiaryBrush}" VerticalAlignment="Center"/>
+                                       Style="{StaticResource FluentMonoCaptionMutedStyle}"
+                                       VerticalAlignment="Center"/>
                             <ui:Button x:Name="BtnAddBastionStep" Content="添加步骤" Icon="{ui:SymbolIcon Add20}"
-                                       Appearance="Secondary" Height="30" Padding="10,3" FontSize="11.5"
+                                       Appearance="Secondary" Height="32" Padding="10,4" FontSize="12"
                                        HorizontalAlignment="Left" Click="OnAddBastionStepClick"/>
                         </DockPanel>
                     </StackPanel>
@@ -325,8 +375,9 @@
                         <ui:Button x:Name="BtnSaveTransport" DockPanel.Dock="Right" Content="保存传输模式"
                                    Appearance="Primary" Height="32" Padding="14,4" FontSize="12"
                                    Click="OnSaveTransportModeClick"/>
-                        <TextBlock x:Name="TxtTransportDirtyHint" Text="" FontSize="11.5"
-                                   Foreground="{DynamicResource TextTertiaryBrush}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TxtTransportDirtyHint" Text=""
+                                   Style="{StaticResource FluentCaptionMutedStyle}"
+                                   VerticalAlignment="Center"/>
                     </DockPanel>
                 </StackPanel>
             </StackPanel>

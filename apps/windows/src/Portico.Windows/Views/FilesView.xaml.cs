@@ -2,14 +2,20 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using Microsoft.Win32;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
+using Wpf.Ui.Controls;
 using ControlAppearance = Wpf.Ui.Controls.ControlAppearance;
 using SymbolRegular = Wpf.Ui.Controls.SymbolRegular;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace Portico.Windows.Views;
+
+internal sealed record BreadcrumbSegment(string Label, string TargetPath, bool IsLast);
 
 public partial class FilesView : UserControl
 {
@@ -23,6 +29,9 @@ public partial class FilesView : UserControl
     private readonly Stack<string> _forwardStack = new();
     private List<RemoteFileEntry> _entries = new();
     private List<TransferJob> _jobs = new();
+    private List<BreadcrumbSegment> _breadcrumbSegments = new();
+    private bool _breadcrumbReady;
+    private bool _breadcrumbSyncQueued;
 
     private const string RemoteEntryDragFormat = "PorticoRemoteEntryPath";
     private Point _dragStartPoint;
@@ -54,6 +63,9 @@ public partial class FilesView : UserControl
     public FilesView()
     {
         InitializeComponent();
+        PathBreadcrumbBar.Loaded += OnBreadcrumbBarLoaded;
+        PathBreadcrumbBar.Unloaded += OnBreadcrumbBarUnloaded;
+        PathBreadcrumbBar.IsVisibleChanged += OnBreadcrumbBarIsVisibleChanged;
         UpdateNavButtons();
     }
 
@@ -171,6 +183,7 @@ public partial class FilesView : UserControl
         _selectedPath = null;
         _selectedPaths.Clear();
         _selectionAnchorPath = null;
+        RenderBreadcrumbs();
         UpdateNavButtons();
         await RefreshAsync();
     }
@@ -202,19 +215,65 @@ public partial class FilesView : UserControl
         return list;
     }
 
-    private void BeginPathEdit()
+    public void BeginPathEdit()
     {
-        BreadcrumbDisplay.Visibility = Visibility.Collapsed;
+        BreadcrumbBorder.Visibility = Visibility.Collapsed;
         PathEditorPanel.Visibility = Visibility.Visible;
         PathBox.Text = _currentPath;
         PathBox.Focus();
         PathBox.SelectAll();
     }
 
-    private void EndPathEdit()
+    public void EndPathEdit()
     {
         PathEditorPanel.Visibility = Visibility.Collapsed;
-        BreadcrumbDisplay.Visibility = Visibility.Visible;
+        BreadcrumbBorder.Visibility = Visibility.Visible;
+    }
+
+    private async void OnBreadcrumbItemClicked(BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args)
+    {
+        if (args.Item is BreadcrumbSegment seg && !string.Equals(seg.TargetPath, _currentPath, StringComparison.Ordinal))
+            await NavigateToAsync(seg.TargetPath, recordHistory: true);
+    }
+
+    private void OnBreadcrumbAreaClick(object sender, MouseButtonEventArgs e)
+    {
+        if (IsInsideBreadcrumbInteractiveChild(e.OriginalSource as DependencyObject))
+            return;
+        e.Handled = true;
+        BeginPathEdit();
+    }
+
+    private static bool IsInsideBreadcrumbInteractiveChild(DependencyObject? source)
+    {
+        DependencyObject? cur = source;
+        while (cur is not null)
+        {
+            if (cur is BreadcrumbBarItem or ButtonBase)
+                return true;
+            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+        }
+        return false;
+    }
+
+    private void OnBeginPathEditClick(object sender, RoutedEventArgs e) => BeginPathEdit();
+    private void OnCancelPathEditClick(object sender, RoutedEventArgs e) => EndPathEdit();
+    private void OnPathEditorLostFocus(object sender, KeyboardFocusChangedEventArgs e) => EndPathEdit();
+
+    private async void OnPathKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            string next = PathBox.Text.Trim();
+            EndPathEdit();
+            if (!string.IsNullOrEmpty(next)) await NavigateToAsync(next, recordHistory: true);
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            EndPathEdit();
+        }
     }
 
     private async void OnBackClick(object sender, RoutedEventArgs e)
@@ -257,26 +316,6 @@ public partial class FilesView : UserControl
         }
     }
 
-    private void OnBreadcrumbAreaClick(object sender, MouseButtonEventArgs e) => BeginPathEdit();
-    private void OnCancelPathEditClick(object sender, RoutedEventArgs e) => EndPathEdit();
-    private void OnPathEditorLostFocus(object sender, KeyboardFocusChangedEventArgs e) => EndPathEdit();
-
-    private async void OnPathKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Enter)
-        {
-            e.Handled = true;
-            string next = PathBox.Text.Trim();
-            EndPathEdit();
-            if (!string.IsNullOrEmpty(next)) await NavigateToAsync(next, recordHistory: true);
-        }
-        else if (e.Key == Key.Escape)
-        {
-            e.Handled = true;
-            EndPathEdit();
-        }
-    }
-
     private void OnViewListChecked(object sender, RoutedEventArgs e)
     {
         if (!IsLoaded) return;
@@ -297,7 +336,7 @@ public partial class FilesView : UserControl
 
     private void OnSortHeaderClick(object sender, RoutedEventArgs e)
     {
-        if (sender is Button b && b.Tag is string field)
+        if (sender is ButtonBase b && b.Tag is string field)
         {
             if (_sortField == field) _sortAsc = !_sortAsc;
             else { _sortField = field; _sortAsc = true; }
@@ -308,14 +347,14 @@ public partial class FilesView : UserControl
     private void OnRecursiveToggleClick(object sender, RoutedEventArgs e)
     {
         _recursiveSearch = !_recursiveSearch;
-        BtnRecursiveToggle.Appearance = _recursiveSearch ? ControlAppearance.Primary : ControlAppearance.Transparent;
-        SearchHint.Text = _recursiveSearch ? "递归查找文件…" : "筛选当前目录…";
+        BtnRecursiveToggle.Appearance = _recursiveSearch ? ControlAppearance.Secondary : ControlAppearance.Transparent;
+        BtnRecursiveToggle.Content = _recursiveSearch ? "递归: 开" : "递归: 关";
+        SearchBox.PlaceholderText = _recursiveSearch ? "递归查找文件…" : "筛选当前目录…";
         if (!_recursiveSearch) RenderEntries();
     }
 
     private void OnSearchTextChanged(object sender, TextChangedEventArgs e)
     {
-        SearchHint.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
         if (!_recursiveSearch) RenderEntries();
     }
 

@@ -3,7 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              xmlns:views="clr-namespace:Portico.Windows.Views"
-             Background="{DynamicResource TerminalBgBrush}"
+             Background="{DynamicResource TermCanvasBgBrush}"
              PreviewKeyDown="OnTerminalPreviewKeyDown">
     <Grid>
         <Grid.RowDefinitions>
@@ -13,91 +13,86 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- Compact Dark Terminal Session Tab Strip -->
-        <Border Grid.Row="0" Background="#0AFFFFFF" BorderBrush="#14FFFFFF" BorderThickness="0,0,0,1" Padding="10,4">
-            <Border.Resources>
-                <!-- Local dark-chrome Fluent 2 hover/pressed overrides so buttons stay crisp in Light and Dark app themes -->
-                <SolidColorBrush x:Key="SubtleFillColorSecondaryBrush" Color="#18FFFFFF"/>
-                <SolidColorBrush x:Key="SubtleFillColorTertiaryBrush" Color="#26FFFFFF"/>
-                <SolidColorBrush x:Key="ControlFillColorSecondaryBrush" Color="#18FFFFFF"/>
-                <SolidColorBrush x:Key="ControlFillColorTertiaryBrush" Color="#26FFFFFF"/>
-                <SolidColorBrush x:Key="TextFillColorPrimaryBrush" Color="#F1F5F9"/>
-                <SolidColorBrush x:Key="TextFillColorSecondaryBrush" Color="#94A3B8"/>
-                <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFF"/>
-                <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#E2E8F0"/>
-                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#18FFFFFF"/>
-                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#26FFFFFF"/>
-            </Border.Resources>
-            <DockPanel>
+        <!-- Unified Terminal Session Tab & Decluttered Cockpit Action Strip -->
+        <Border x:Name="TopChromeBar" Grid.Row="0" MinHeight="38"
+                Background="{DynamicResource TermChromeBarBgBrush}"
+                BorderBrush="{DynamicResource TermChromeBorderBrush}"
+                BorderThickness="0,0,0,1" Padding="10,4">
+            <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                    <ui:Button x:Name="BtnNewConPty" Appearance="Transparent" BorderThickness="0"
-                               Icon="{ui:SymbolIcon Add20}" Content="新标签"
-                               Padding="8,4" FontSize="11.5" Margin="0,0,2,0"
-                               Foreground="#E2E8F0" Click="OnNewSessionClick"/>
                     <ui:Button x:Name="BtnToggleSidebar" Appearance="Transparent" BorderThickness="0"
-                               Icon="{ui:SymbolIcon Navigation20}" Content="侧栏"
-                               Padding="7,4" FontSize="11.5" Margin="0,0,2,0"
-                               Foreground="#94A3B8" ToolTip="切换自适应主机信息侧栏" Click="OnToggleSidebarClick"/>
-                    <ui:Button x:Name="BtnToggleSearch" Appearance="Transparent" BorderThickness="0"
-                               Icon="{ui:SymbolIcon Search20}" Content="搜索"
-                               Padding="7,4" FontSize="11.5" Margin="0,0,2,0"
-                               Foreground="#94A3B8" ToolTip="搜索终端输出 (Ctrl+F)" Click="OnToggleSearchClick"/>
+                               AutomationProperties.AutomationId="BtnToggleSidebar"
+                               Icon="{ui:SymbolIcon PanelLeft20}" Content="收起遥测栏"
+                               Padding="8,4" FontSize="12" Margin="0,0,2,0"
+                               Foreground="{DynamicResource TermChromeSecondaryBrush}"
+                               ToolTip="展开或收起主机遥测侧栏" Click="OnToggleSidebarClick"/>
                     <ui:Button x:Name="BtnSplitPane" Appearance="Transparent" BorderThickness="0"
-                               Icon="{ui:SymbolIcon Grid20}" Content="分屏"
-                               Padding="7,4" FontSize="11.5" Margin="0,0,2,0"
-                               Foreground="#94A3B8" ToolTip="左右双终端分屏" Click="OnToggleSplitClick"/>
+                               AutomationProperties.AutomationId="BtnSplitPane"
+                               Icon="{ui:SymbolIcon Grid20}" Content="双终端分屏"
+                               Padding="8,4" FontSize="12" Margin="0,0,2,0"
+                               Foreground="{DynamicResource TermChromeSecondaryBrush}"
+                               ToolTip="开启或关闭左右双终端分屏" Click="OnToggleSplitClick"/>
                     <ui:Button x:Name="BtnSftpDrawer" Appearance="Transparent" BorderThickness="0"
+                               AutomationProperties.AutomationId="BtnSftpDrawer"
                                Icon="{ui:SymbolIcon Folder20}" Content="文件抽屉"
-                               Padding="7,4" FontSize="11.5" Margin="0,0,2,0"
-                               Foreground="#94A3B8" ToolTip="展开/收起右侧 SFTP 文件抽屉" Click="OnToggleSftpDrawerClick"/>
-                    <ui:Button x:Name="BtnCtrlC" Appearance="Transparent" BorderThickness="0" Content="Ctrl+C"
-                               Padding="7,4" FontSize="11.5" Margin="0,0,2,0"
-                               Foreground="#94A3B8" ToolTip="发送中断信号 (Ctrl+C)" Click="OnSendCtrlCClick"/>
-                    <ui:Button x:Name="BtnClearTerm" Appearance="Transparent" BorderThickness="0" Content="清屏"
-                               Padding="7,4" FontSize="11.5" Margin="0,0,2,0"
-                               Foreground="#94A3B8" Click="OnClearClick"/>
-                    <ui:Button x:Name="BtnToggleQuickBar" Appearance="Transparent" BorderThickness="0"
-                               Icon="{ui:SymbolIcon Code20}" Content="快捷指令"
-                               Padding="7,4" FontSize="11.5" Margin="0,0,2,0"
-                               Foreground="#94A3B8" Click="OnToggleQuickBarClick"/>
-                    <ui:Button x:Name="BtnExpandFull" Appearance="Transparent" BorderThickness="0"
-                               Icon="{ui:SymbolIcon FullScreenMaximize20}" Content="全屏"
-                               Padding="8,4" FontSize="11.5" Margin="0,0,2,0"
-                               Foreground="#E2E8F0" Click="OnExpandFullClick"/>
+                               Padding="8,4" FontSize="12" Margin="0,0,2,0"
+                               Foreground="{DynamicResource TermChromeSecondaryBrush}"
+                               ToolTip="展开或收起右侧 SFTP 文件抽屉" Click="OnToggleSftpDrawerClick"/>
                     <ui:Button x:Name="BtnLaunchWt" Appearance="Transparent" BorderThickness="0"
+                               AutomationProperties.AutomationId="BtnLaunchWt"
                                Icon="{ui:SymbolIcon WindowConsole20}" Content="Windows Terminal"
-                               Padding="8,4" FontSize="11.5" Margin="0,0,2,0"
-                               Foreground="#CBD5E1" Click="OnLaunchWtClick"/>
+                               Padding="8,4" FontSize="12" Margin="0,0,2,0"
+                               Foreground="{DynamicResource TermChromePrimaryBrush}"
+                               ToolTip="在外部 Windows Terminal 中接管当前主机" Click="OnLaunchWtClick"/>
+                    <ui:Button x:Name="BtnExpandFull" Appearance="Transparent" BorderThickness="0"
+                               AutomationProperties.AutomationId="BtnExpandFull"
+                               Icon="{ui:SymbolIcon FullScreenMaximize20}" Content="全屏"
+                               Padding="8,4" FontSize="12" Margin="0,0,2,0"
+                               Foreground="{DynamicResource TermChromePrimaryBrush}"
+                               ToolTip="进入全屏终端驾驶舱" Click="OnExpandFullClick"/>
                     <ui:Button x:Name="BtnTermOverflow" Appearance="Transparent" BorderThickness="0"
+                               AutomationProperties.AutomationId="BtnTermOverflow"
                                Icon="{ui:SymbolIcon MoreHorizontal20}" Width="28" Height="28" Padding="0"
-                               Margin="0,0,2,0" Foreground="#CBD5E1" ToolTip="更多终端操作"
-                               Visibility="Collapsed" Click="OnTermOverflowClick">
+                               Margin="0,0,2,0" Foreground="{DynamicResource TermChromeSecondaryBrush}"
+                               ToolTip="更多终端操作 (搜索 / 快捷指令 / 中断 / 清屏)" Click="OnTermOverflowClick">
                         <ui:Button.ContextMenu>
                             <ContextMenu x:Name="TermOverflowMenu">
-                                <MenuItem Header="左右分屏" Click="OnToggleSplitClick"/>
-                                <MenuItem Header="右侧 SFTP 文件抽屉" Click="OnToggleSftpDrawerClick"/>
-                                <MenuItem Header="快捷指令栏" Click="OnToggleQuickBarClick"/>
+                                <MenuItem x:Name="MenuToggleSearch" Header="搜索终端输出 (Ctrl+F)" Click="OnToggleSearchClick"/>
+                                <MenuItem x:Name="MenuToggleQuickBar" Header="显示/隐藏快捷指令栏" Click="OnToggleQuickBarClick"/>
+                                <Separator x:Name="MenuDockedOnlySep"/>
+                                <MenuItem x:Name="MenuToggleSplit" Header="左右双终端分屏" Click="OnToggleSplitClick"/>
+                                <MenuItem x:Name="MenuToggleSftp" Header="右侧 SFTP 文件抽屉" Click="OnToggleSftpDrawerClick"/>
+                                <MenuItem x:Name="MenuLaunchWt" Header="在 Windows Terminal 中打开" Click="OnLaunchWtClick"/>
                                 <Separator/>
                                 <MenuItem Header="发送 Ctrl+C 中断" Click="OnSendCtrlCClick"/>
                                 <MenuItem Header="清屏" Click="OnClearClick"/>
-                                <Separator/>
-                                <MenuItem Header="在 Windows Terminal 中打开" Click="OnLaunchWtClick"/>
                             </ContextMenu>
                         </ui:Button.ContextMenu>
                     </ui:Button>
                     <ui:Button x:Name="BtnCollapseDrawer" Appearance="Transparent" BorderThickness="0"
+                               AutomationProperties.AutomationId="BtnCollapseDrawer"
                                Icon="{ui:SymbolIcon ChevronDown20}" Content="收起"
-                               Padding="7,4" FontSize="11.5"
-                               Foreground="#94A3B8" Click="OnCollapseDrawerClick"/>
+                               Padding="8,4" FontSize="12"
+                               Foreground="{DynamicResource TermChromeSecondaryBrush}"
+                               Click="OnCollapseDrawerClick"/>
                 </StackPanel>
 
-                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                    <StackPanel x:Name="SessionTabsPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
-                </ScrollViewer>
+                <!-- Session Tabs + Inline New Tab Trigger -->
+                <DockPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                    <ui:Button x:Name="BtnNewConPty" DockPanel.Dock="Right"
+                               AutomationProperties.AutomationId="BtnNewConPty"
+                               Appearance="Transparent" BorderThickness="0"
+                               Icon="{ui:SymbolIcon Add16}" Width="28" Height="28" Padding="0"
+                               Margin="4,0,0,0" Foreground="{DynamicResource TermChromePrimaryBrush}"
+                               ToolTip="新建 ConPTY 终端会话标签" Click="OnNewSessionClick"/>
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="SessionTabsPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
+                    </ScrollViewer>
+                </DockPanel>
             </DockPanel>
         </Border>
 
-        <!-- Main Workspace: Adaptive Host Info Sidebar + Terminal Canvas + Slide-Over SFTP Drawer -->
+        <!-- Main Workspace: Adaptive Mini Telemetry Drawer + Terminal Canvas + Slide-Over SFTP Drawer -->
         <Grid x:Name="WorkspaceGrid" Grid.Row="1">
             <Grid.RowDefinitions>
                 <RowDefinition x:Name="TopSidebarRow" Height="0"/>
@@ -109,7 +104,7 @@
                 <ColumnDefinition x:Name="SftpDrawerCol" Width="0"/>
             </Grid.ColumnDefinitions>
 
-            <!-- Adaptive Host Info Sidebar (dynamically placed in Col 0 Vertical or Row 0 Horizontal) -->
+            <!-- Adaptive Mini Telemetry & AI-Tier Sidebar (Vertical 236px or Compact Horizontal Strip) -->
             <views:TerminalHostInfoSidebar x:Name="HostInfoSidebar"
                                            Grid.Row="0" Grid.Column="0"
                                            Visibility="Collapsed"/>
@@ -122,17 +117,15 @@
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
 
-                <!-- In-Terminal Search Strip (Ctrl+F) -->
+                <!-- In-Terminal Search Strip (Ctrl+F, Native Fluent 2 Layer) -->
                 <Border x:Name="SearchBarBorder" Grid.Row="0" Visibility="Collapsed"
-                        Background="{DynamicResource CardSurfaceBgBrush}"
-                        BorderBrush="{DynamicResource CardOutlineBrush}"
-                        BorderThickness="0,0,0,1" Padding="10,5">
+                        Background="{DynamicResource LayerFillColorDefaultBrush}"
+                        BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                        BorderThickness="0,0,0,1" Padding="12,6">
                     <DockPanel LastChildFill="False">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock x:Name="TxtSearchMatches" Text=""
-                                       FontSize="11" FontFamily="{StaticResource MonoFont}"
-                                       Typography.NumeralAlignment="Tabular"
-                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       Style="{StaticResource FluentTabularCaptionStyle}"
                                        VerticalAlignment="Center" Margin="0,0,8,0"/>
                             <ui:Button Appearance="Transparent" BorderThickness="0"
                                        Icon="{ui:SymbolIcon ArrowUp16}" Padding="6,4" Margin="0,0,2,0"
@@ -147,8 +140,9 @@
 
                         <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                             <ui:SymbolIcon Symbol="Search20" FontSize="14" Margin="0,0,8,0"
-                                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
-                            <ui:TextBox x:Name="SearchBox" Width="260" Height="28" Padding="8,3"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                           VerticalAlignment="Center"/>
+                            <ui:TextBox x:Name="SearchBox" Width="280" Height="30" Padding="8,4"
                                         FontSize="12" ClearButtonEnabled="True"
                                         PlaceholderText="搜索终端缓冲输出 (Enter 下一处 / Esc 关闭)..."
                                         VerticalContentAlignment="Center"
@@ -158,35 +152,51 @@
                     </DockPanel>
                 </Border>
 
-                <!-- Non-Blocking Disconnect / Reconnect Banner -->
-                <Border x:Name="DisconnectBanner" Grid.Row="1" Visibility="Collapsed"
-                        Background="{DynamicResource BadgeWarnBgBrush}"
-                        BorderBrush="{DynamicResource ActionAmberBrush}"
-                        BorderThickness="0,0,0,1" Padding="12,6">
-                    <DockPanel>
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <!-- Non-Blocking Disconnect / Reconnect Official Fluent 2 InfoBar + non-overlapping right action column -->
+                <Border Grid.Row="1" Margin="10,8,10,0" CornerRadius="6" BorderThickness="1"
+                        Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        Visibility="{Binding Visibility, ElementName=DisconnectInfoBar}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ui:InfoBar x:Name="DisconnectInfoBar"
+                                    Grid.Column="0"
+                                    AutomationProperties.AutomationId="DisconnectInfoBar"
+                                    Severity="Warning" IsClosable="False" IsOpen="False"
+                                    Visibility="Collapsed" BorderThickness="0"
+                                    FontSize="12"
+                                    Title="终端会话已断开">
+                            <ui:InfoBar.Resources>
+                                <SolidColorBrush x:Key="SystemFillColorCautionBackgroundBrush" Color="Transparent"/>
+                            </ui:InfoBar.Resources>
+                        </ui:InfoBar>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
                             <ui:Button x:Name="BtnReconnectTab" Appearance="Primary"
                                        Icon="{ui:SymbolIcon ArrowClockwise20}" Content="重新连接"
-                                       Padding="10,4" FontSize="11.5" Margin="0,0,6,0"
+                                       Padding="10,4" FontSize="12" Margin="0,0,6,0"
                                        Click="OnReconnectTabClick"/>
-                            <ui:Button x:Name="BtnCloseDisconnectedTab" Appearance="Transparent" BorderThickness="0"
-                                       Content="关闭标签" Padding="8,4" FontSize="11.5"
-                                       Foreground="{DynamicResource BadgeWarnFgBrush}"
+                            <ui:Button x:Name="BtnCloseDisconnectedTab" Appearance="Secondary"
+                                       Content="关闭标签" Padding="8,4" FontSize="12"
                                        Click="OnCloseDisconnectedTabClick"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="Warning20" FontSize="15" Margin="0,0,8,0"
-                                           Foreground="{DynamicResource BadgeWarnFgBrush}" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="TxtDisconnectMessage" Text="会话已断开"
-                                       FontSize="12" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource BadgeWarnFgBrush}"
-                                       VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </DockPanel>
+                    </Grid>
                 </Border>
 
                 <!-- Real VT100/ANSI xterm.js (WebView2) + Optional Side-by-Side Split Pane -->
-                <Grid x:Name="TerminalSurface" Grid.Row="2" Background="{DynamicResource TerminalBgBrush}">
+                <Grid x:Name="TerminalSurface" Grid.Row="2" Background="{DynamicResource TermCanvasBgBrush}">
+                    <Grid.Resources>
+                        <SolidColorBrush x:Key="ControlFillColorDefaultBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="ControlFillColorSecondaryBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="ControlFillColorInputActiveBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="ControlStrokeColorDefaultBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="ControlStrokeColorSecondaryBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>
+                    </Grid.Resources>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition x:Name="SplitSplitterCol" Width="0"/>
@@ -197,20 +207,10 @@
                     <Grid Grid.Column="0">
                         <Grid x:Name="WebViewHost" Visibility="Collapsed"/>
                         <Border x:Name="FallbackSurface" Padding="14,10" Background="Transparent">
-                            <Border.Resources>
-                                <SolidColorBrush x:Key="ControlFillColorDefaultBrush" Color="Transparent"/>
-                                <SolidColorBrush x:Key="ControlFillColorSecondaryBrush" Color="Transparent"/>
-                                <SolidColorBrush x:Key="ControlFillColorInputActiveBrush" Color="Transparent"/>
-                                <SolidColorBrush x:Key="ControlStrokeColorDefaultBrush" Color="Transparent"/>
-                                <SolidColorBrush x:Key="ControlStrokeColorSecondaryBrush" Color="Transparent"/>
-                                <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent"/>
-                                <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/>
-                                <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>
-                            </Border.Resources>
                             <TextBox x:Name="OutputBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                                     Background="Transparent" Foreground="{DynamicResource TerminalFgBrush}"
-                                     BorderThickness="0" Padding="0" FontFamily="{StaticResource MonoFont}" FontSize="12.5"/>
+                                     Background="Transparent" Foreground="{DynamicResource TermCanvasFgBrush}"
+                                     BorderThickness="0" Padding="0" FontFamily="{StaticResource MonoFont}" FontSize="12"/>
                         </Border>
                     </Grid>
 
@@ -222,23 +222,23 @@
 
                     <!-- Secondary Independent Split Pane -->
                     <Grid x:Name="SplitPaneHost" Grid.Column="2" Visibility="Collapsed"
-                          Background="{DynamicResource TerminalBgBrush}">
+                          Background="{DynamicResource TermCanvasBgBrush}">
                         <Grid x:Name="SplitWebViewHost" Visibility="Collapsed"/>
                         <Border x:Name="SplitFallbackSurface" Padding="14,10" Background="Transparent">
                             <TextBox x:Name="SplitOutputBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                                     Background="Transparent" Foreground="{DynamicResource TerminalFgBrush}"
-                                     BorderThickness="0" Padding="0" FontFamily="{StaticResource MonoFont}" FontSize="12.5"/>
+                                     Background="Transparent" Foreground="{DynamicResource TermCanvasFgBrush}"
+                                     BorderThickness="0" Padding="0" FontFamily="{StaticResource MonoFont}" FontSize="12"/>
                         </Border>
                     </Grid>
                 </Grid>
             </Grid>
 
-            <!-- Right Slide-Over SFTP Drawer Host -->
+            <!-- Right Slide-Over SFTP Drawer Host (Native Fluent 2 Layer) -->
             <Border x:Name="SftpDrawerPanel" Grid.Row="0" Grid.RowSpan="2" Grid.Column="2"
                     Width="440" Visibility="Collapsed"
-                    Background="{DynamicResource CardSurfaceBgBrush}"
-                    BorderBrush="{DynamicResource CardOutlineBrush}"
+                    Background="{DynamicResource LayerFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                     BorderThickness="1,0,0,0">
                 <Grid>
                     <Grid.RowDefinitions>
@@ -246,29 +246,30 @@
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
-                    <Border Grid.Row="0" BorderBrush="{DynamicResource CardOutlineBrush}"
-                            BorderThickness="0,0,0,1" Padding="12,7"
-                            Background="{DynamicResource CanvasSurfaceBgBrush}">
+                    <Border Grid.Row="0" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                            BorderThickness="0,0,0,1" Padding="14,8"
+                            Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
                         <DockPanel>
                             <ui:Button DockPanel.Dock="Right" Appearance="Transparent" BorderThickness="0"
                                        Icon="{ui:SymbolIcon Dismiss16}" Padding="5"
                                        ToolTip="关闭文件抽屉" Click="OnCloseSftpDrawerClick"/>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <ui:SymbolIcon Symbol="Folder20" FontSize="15" Margin="0,0,7,0"
-                                               Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
-                                <TextBlock Text="SFTP 文件抽屉" FontSize="12" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-                                <TextBlock x:Name="TxtSftpDrawerHost" Text="" FontSize="11"
-                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                <ui:SymbolIcon Symbol="Folder20" FontSize="15" Margin="0,0,8,0"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                               VerticalAlignment="Center"/>
+                                <TextBlock Text="SFTP 文件抽屉" Style="{StaticResource FluentBodyStrongStyle}"
+                                           VerticalAlignment="Center"/>
+                                <TextBlock x:Name="TxtSftpDrawerHost" Text=""
+                                           Style="{StaticResource FluentTabularCaptionStyle}"
                                            VerticalAlignment="Center" Margin="8,0,0,0"
-                                           TextTrimming="CharacterEllipsis" MaxWidth="220"/>
+                                           TextTrimming="CharacterEllipsis" MaxWidth="200"/>
                             </StackPanel>
                         </DockPanel>
                     </Border>
 
                     <Grid Grid.Row="1">
                         <TextBlock x:Name="TxtSftpEmptyHint" Text="选择在线主机以在此挂载 SFTP 文件视图"
-                                   FontSize="12" Foreground="{DynamicResource TextTertiaryBrush}"
+                                   Style="{StaticResource FluentCaptionMutedStyle}"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         <ContentPresenter x:Name="SftpDrawerHost"/>
                     </Grid>
@@ -276,16 +277,11 @@
             </Border>
         </Grid>
 
-        <!-- Quick Exec / Stdin Helper Strip (auto-hidden when live xterm.js ConPTY is active) -->
-        <Border x:Name="QuickExecStrip" Grid.Row="2" Background="#08FFFFFF" BorderBrush="#14FFFFFF" BorderThickness="0,1,0,0" Padding="12,6">
-            <Border.Resources>
-                <SolidColorBrush x:Key="SubtleFillColorSecondaryBrush" Color="#18FFFFFF"/>
-                <SolidColorBrush x:Key="SubtleFillColorTertiaryBrush" Color="#26FFFFFF"/>
-                <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFF"/>
-                <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#E2E8F0"/>
-                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#18FFFFFF"/>
-                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#26FFFFFF"/>
-            </Border.Resources>
+        <!-- Quick Exec / Stdin Helper Strip (auto-hidden when live xterm.js ConPTY is active unless pinned) -->
+        <Border x:Name="QuickExecStrip" Grid.Row="2"
+                Background="{DynamicResource TermChromeBarBgBrush}"
+                BorderBrush="{DynamicResource TermChromeBorderBrush}"
+                BorderThickness="0,1,0,0" Padding="12,6">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -294,91 +290,122 @@
                     <ColumnDefinition Width="8"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Border Grid.Column="0" CornerRadius="4" Padding="7,3" Background="#14FFFFFF" VerticalAlignment="Center">
-                    <TextBlock x:Name="TxtModeBadge" Text="VT100" FontSize="10" FontWeight="SemiBold"
-                               FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource StatusOnlineBrush}"/>
+                <Border Grid.Column="0" CornerRadius="4" Padding="7,2"
+                        Background="{DynamicResource TermChromePillBgBrush}" VerticalAlignment="Center">
+                    <TextBlock x:Name="TxtModeBadge" Text="VT100" FontSize="12" FontWeight="SemiBold"
+                               FontFamily="{StaticResource MonoFont}"
+                               Foreground="{DynamicResource TermConPtyAccentFgBrush}"/>
                 </Border>
-                <TextBox x:Name="CmdBox" Grid.Column="2" OverridesDefaultStyle="True"
-                         Background="Transparent" Foreground="{DynamicResource TerminalFgBrush}"
-                         CaretBrush="{DynamicResource StatusOnlineBrush}" BorderThickness="0"
-                         FontFamily="{StaticResource MonoFont}" FontSize="12.5"
-                         VerticalAlignment="Center" VerticalContentAlignment="Center" KeyDown="OnCmdKeyDown"
-                         ToolTip="输入交互式终端命令或快捷指令并回车">
-                    <TextBox.Template>
-                        <ControlTemplate TargetType="TextBox">
-                            <ScrollViewer x:Name="PART_ContentHost" Margin="0" Padding="0" Focusable="False"
-                                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"
-                                          VerticalAlignment="Center"/>
-                        </ControlTemplate>
-                    </TextBox.Template>
-                </TextBox>
+                <ui:TextBox x:Name="CmdBox" Grid.Column="2" Height="30" Padding="9,4"
+                            ClearButtonEnabled="False"
+                            PlaceholderText="输入命令 (nvidia-smi / docker ps / uptime) 回车…"
+                            Foreground="{DynamicResource TermCanvasFgBrush}"
+                            CaretBrush="{DynamicResource TermCaretBrush}"
+                            FontFamily="{StaticResource MonoFont}" FontSize="12"
+                            VerticalAlignment="Center" VerticalContentAlignment="Center" KeyDown="OnCmdKeyDown"
+                            ToolTip="输入交互式终端命令或快捷指令并回车"/>
                 <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
                     <ui:Button Appearance="Transparent" BorderThickness="0" Content="uptime"
-                               Padding="8,3" FontSize="11" Margin="0,0,4,0" Foreground="#94A3B8"
+                               Padding="8,3" FontSize="12" FontFamily="{StaticResource MonoFont}"
+                               Margin="0,0,4,0" Foreground="{DynamicResource TermChromeSecondaryBrush}"
                                Click="OnPresetClick" Tag="uptime"/>
                     <ui:Button Appearance="Transparent" BorderThickness="0" Content="docker ps"
-                               Padding="8,3" FontSize="11" Margin="0,0,6,0" Foreground="#94A3B8"
+                               Padding="8,3" FontSize="12" FontFamily="{StaticResource MonoFont}"
+                               Margin="0,0,6,0" Foreground="{DynamicResource TermChromeSecondaryBrush}"
                                Click="OnPresetClick" Tag="docker ps"/>
                     <ui:Button x:Name="BtnRun" Appearance="Primary" Content="发送"
-                               Padding="11,4" FontSize="11.5" Click="OnRunClick"/>
+                               Padding="12,4" FontSize="12" Click="OnRunClick"/>
                 </StackPanel>
             </Grid>
         </Border>
 
-        <!-- Compact 28px Bottom Status Bar with Quick AI Tier Switcher -->
-        <Border x:Name="StatusBarBorder" Grid.Row="3" Height="28"
-                Background="#0DFFFFFF" BorderBrush="#14FFFFFF" BorderThickness="0,1,0,0"
-                Padding="10,0">
-            <Border.Resources>
-                <SolidColorBrush x:Key="SubtleFillColorSecondaryBrush" Color="#18FFFFFF"/>
-                <SolidColorBrush x:Key="SubtleFillColorTertiaryBrush" Color="#26FFFFFF"/>
-                <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFF"/>
-                <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#E2E8F0"/>
-                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#18FFFFFF"/>
-                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#26FFFFFF"/>
-            </Border.Resources>
+        <!-- Portico Exclusive Bottom Status Bar: CONPTY Pill + Endpoint/RTT/Dims + AI 4-Tier Switcher -->
+        <Border x:Name="StatusBarBorder" Grid.Row="3" MinHeight="32"
+                Background="{DynamicResource TermStatusBarBgBrush}"
+                BorderBrush="{DynamicResource TermChromeBorderBrush}"
+                BorderThickness="0,1,0,0" Padding="12,3">
             <DockPanel LastChildFill="True">
-                <!-- Right: Quick AI Tier Switcher -->
+                <!-- Right: Signature AI Permission 4-Tier Pill Switcher (DEV | STG | PROD | RO) -->
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="AI 权限" FontSize="10.5" Foreground="#94A3B8"
-                               VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <StackPanel x:Name="StatusTierButtonsPanel" Orientation="Horizontal" VerticalAlignment="Center">
-                        <ui:Button x:Name="BtnStatusTierDev" Appearance="Transparent" BorderThickness="0"
-                                   Content="DEV" Tag="dev" FontSize="10" Padding="6,2" Margin="2,0,0,0"
-                                   Foreground="#94A3B8" Click="OnStatusTierClick"/>
-                        <ui:Button x:Name="BtnStatusTierStg" Appearance="Transparent" BorderThickness="0"
-                                   Content="STG" Tag="staging" FontSize="10" Padding="6,2" Margin="2,0,0,0"
-                                   Foreground="#94A3B8" Click="OnStatusTierClick"/>
-                        <ui:Button x:Name="BtnStatusTierProd" Appearance="Transparent" BorderThickness="0"
-                                   Content="PROD" Tag="prod" FontSize="10" Padding="6,2" Margin="2,0,0,0"
-                                   Foreground="#94A3B8" Click="OnStatusTierClick"/>
-                        <ui:Button x:Name="BtnStatusTierRo" Appearance="Transparent" BorderThickness="0"
-                                   Content="RO" Tag="read_only" FontSize="10" Padding="6,2" Margin="2,0,0,0"
-                                   Foreground="#94A3B8" Click="OnStatusTierClick"/>
-                    </StackPanel>
-                </StackPanel>
-
-                <!-- Left: Active Endpoint / RTT / Dimensions / Split Indicator -->
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Ellipse x:Name="DotStatusConnection" Width="5.5" Height="5.5" Margin="0,0,6,0"
-                             Fill="{DynamicResource StatusOnlineBrush}" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="TxtStatusEndpoint" Text="未连接"
-                               FontSize="10.5" FontFamily="{StaticResource MonoFont}"
-                               Typography.NumeralAlignment="Tabular"
-                               Foreground="#CBD5E1" VerticalAlignment="Center"/>
-                    <TextBlock Text="·" FontSize="10.5" Foreground="#64748B"
-                               Margin="7,0" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="TxtStatusDims" Text="120 × 32"
-                               FontSize="10.5" FontFamily="{StaticResource MonoFont}"
-                               Typography.NumeralAlignment="Tabular"
-                               Foreground="#94A3B8" VerticalAlignment="Center"/>
-                    <Border x:Name="BadgeSplitActive" Visibility="Collapsed"
-                            CornerRadius="4" Padding="6,1" Margin="8,0,0,0"
-                            Background="{DynamicResource LatencyPillBgBrush}" VerticalAlignment="Center">
-                        <TextBlock Text="分屏中" FontSize="10" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource GpuAccentBrush}"/>
+                    <TextBlock Text="AI 权限" FontSize="12"
+                               Foreground="{DynamicResource TermChromeMutedBrush}"
+                               VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <Border x:Name="StatusTierTrack" CornerRadius="6" Padding="2"
+                            Background="{DynamicResource TermChromePillBgBrush}"
+                            VerticalAlignment="Center">
+                        <StackPanel x:Name="StatusTierButtonsPanel" Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:Button x:Name="BtnStatusTierDev" Appearance="Transparent" BorderThickness="0"
+                                       AutomationProperties.AutomationId="BtnStatusTierDev"
+                                       Content="DEV" Tag="dev" FontSize="12"
+                                       Padding="8,2" Margin="0,0,2,0"
+                                       Foreground="{DynamicResource TermChromeSecondaryBrush}"
+                                       Click="OnStatusTierClick"/>
+                            <ui:Button x:Name="BtnStatusTierStg" Appearance="Transparent" BorderThickness="0"
+                                       AutomationProperties.AutomationId="BtnStatusTierStg"
+                                       Content="STG" Tag="staging" FontSize="12"
+                                       Padding="8,2" Margin="0,0,2,0"
+                                       Foreground="{DynamicResource TermChromeSecondaryBrush}"
+                                       Click="OnStatusTierClick"/>
+                            <ui:Button x:Name="BtnStatusTierProd" Appearance="Transparent" BorderThickness="0"
+                                       AutomationProperties.AutomationId="BtnStatusTierProd"
+                                       Content="PROD" Tag="prod" FontSize="12"
+                                       Padding="8,2" Margin="0,0,2,0"
+                                       Foreground="{DynamicResource TermChromeSecondaryBrush}"
+                                       Click="OnStatusTierClick"/>
+                            <ui:Button x:Name="BtnStatusTierRo" Appearance="Transparent" BorderThickness="0"
+                                       AutomationProperties.AutomationId="BtnStatusTierRo"
+                                       Content="RO" Tag="read_only" FontSize="12"
+                                       Padding="8,2"
+                                       Foreground="{DynamicResource TermChromeSecondaryBrush}"
+                                       Click="OnStatusTierClick"/>
+                        </StackPanel>
                     </Border>
                 </StackPanel>
+
+                <!-- Left: CONPTY Semantic Pill + Active Endpoint / RTT / Dimensions / Split Indicator -->
+                <Grid VerticalAlignment="Center" Margin="0,0,12,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*" MinWidth="40"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="BadgeConPty" Grid.Column="0" AutomationProperties.AutomationId="BadgeConPty"
+                            CornerRadius="4" Padding="7,2" Margin="0,0,8,0" VerticalAlignment="Center"
+                            Background="{DynamicResource TermChromePillBgBrush}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="DotStatusConnection" Width="6" Height="6" Margin="0,0,5,0"
+                                     Fill="{DynamicResource StatusOnlineBrush}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtConPtyLabel" Text="CONPTY"
+                                       FontSize="12" FontWeight="SemiBold"
+                                       Typography.NumeralAlignment="Tabular"
+                                       Foreground="{DynamicResource TermChromePrimaryBrush}"
+                                       VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock x:Name="TxtStatusEndpoint" Grid.Column="1" Text="未连接"
+                               FontSize="12"
+                               Typography.NumeralAlignment="Tabular"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource TermChromePrimaryBrush}"
+                               VerticalAlignment="Center"/>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="·" FontSize="12"
+                                   Foreground="{DynamicResource TermChromeMutedBrush}"
+                                   Margin="7,0" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TxtStatusDims" Text="120 × 32"
+                                   FontSize="12"
+                                   Typography.NumeralAlignment="Tabular"
+                                   Foreground="{DynamicResource TermChromeSecondaryBrush}"
+                                   VerticalAlignment="Center"/>
+                        <Border x:Name="BadgeSplitActive" Visibility="Collapsed"
+                                AutomationProperties.AutomationId="BadgeSplitActive"
+                                CornerRadius="4" Padding="7,2" Margin="8,0,0,0"
+                                Background="{DynamicResource TermConPtyAccentBgBrush}" VerticalAlignment="Center">
+                            <TextBlock Text="分屏中" FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TermConPtyAccentFgBrush}"/>
+                        </Border>
+                    </StackPanel>
+                </Grid>
             </DockPanel>
         </Border>
     </Grid>

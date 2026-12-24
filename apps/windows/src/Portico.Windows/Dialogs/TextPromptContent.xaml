@@ -1,0 +1,41 @@
+<UserControl x:Class="Portico.Windows.Dialogs.TextPromptContent"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             Background="Transparent"
+             Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+             UseLayoutRounding="True"
+             SnapsToDevicePixels="True"
+             TextOptions.TextFormattingMode="Ideal"
+             TextOptions.TextRenderingMode="Grayscale">
+    <StackPanel>
+        <TextBlock x:Name="TxtPrompt"
+                   Text="请输入内容："
+                   Style="{StaticResource FluentBodyStyle}"
+                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                   TextWrapping="Wrap"
+                   Margin="0,0,0,10"/>
+
+        <ui:TextBox x:Name="InputBox"
+                    AutomationProperties.AutomationId="TextPromptInputBox"
+                    FontSize="14"
+                    Typography.NumeralAlignment="Tabular"
+                    TextChanged="OnTextInputChanged"/>
+
+        <ui:PasswordBox x:Name="SecretBox"
+                        AutomationProperties.AutomationId="TextPromptSecretBox"
+                        FontSize="14"
+                        RevealButtonEnabled="True"
+                        Visibility="Collapsed"
+                        PasswordChanged="OnSecretInputChanged"/>
+
+        <ui:InfoBar x:Name="ValidationInfoBar"
+                    AutomationProperties.AutomationId="TextPromptValidationInfoBar"
+                    Severity="Error"
+                    IsClosable="False"
+                    IsOpen="False"
+                    Visibility="Collapsed"
+                    FontSize="12"
+                    Margin="0,12,0,0"/>
+    </StackPanel>
+</UserControl>
