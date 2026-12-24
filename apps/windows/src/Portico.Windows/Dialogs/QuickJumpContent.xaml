@@ -95,17 +95,24 @@
                 Background="{DynamicResource LayerFillColorDefaultBrush}"
                 BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                 BorderThickness="0,1,0,0"
-                Padding="16,10">
-            <DockPanel>
+                Padding="14,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0"
+                           Text="Enter 终端 · Shift+Enter 详情 · Ctrl+F 文件 · Esc 关闭"
+                           Style="{StaticResource FluentCaptionMutedStyle}"
+                           TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center"
+                           Margin="0,0,12,0"/>
                 <TextBlock x:Name="TxtCount"
-                           DockPanel.Dock="Right"
+                           Grid.Column="1"
                            Text=""
                            Style="{StaticResource FluentTabularCaptionStyle}"
                            VerticalAlignment="Center"/>
-                <TextBlock Text="Enter 终端/执行   ·   Shift+Enter 详情   ·   Ctrl+F 文件   ·   ↑↓ 切换   ·   Esc 关闭"
-                           Style="{StaticResource FluentCaptionMutedStyle}"
-                           VerticalAlignment="Center"/>
-            </DockPanel>
+            </Grid>
         </Border>
     </Grid>
 </UserControl>

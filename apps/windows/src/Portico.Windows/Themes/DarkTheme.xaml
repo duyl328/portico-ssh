@@ -29,6 +29,12 @@
     <SolidColorBrush x:Key="StatusDangerBgBrush" Color="{StaticResource StatusDangerBgColor}"/>
     <SolidColorBrush x:Key="StatusDangerBorderBrush" Color="{StaticResource StatusDangerBorderColor}"/>
     <SolidColorBrush x:Key="StatusDangerSolidBrush" Color="{StaticResource StatusDangerSolidColor}"/>
+    <SolidColorBrush x:Key="DangerButtonForegroundBrush" Color="#FFFFFF"/>
+    <!-- Keep crisp white text on deterministic #0078D4 primary accent buttons in Dark mode -->
+    <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#E6FFFFFF"/>
     <SolidColorBrush x:Key="StatusMutedBrush" Color="{StaticResource StatusMutedColor}"/>
 
     <!-- 2. Portico Domain Accents, Quiet Healthy Surfaces & ConPTY Terminal Surface -->

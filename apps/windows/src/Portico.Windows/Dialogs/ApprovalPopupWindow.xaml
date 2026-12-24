@@ -423,6 +423,7 @@
                            DockPanel.Dock="Left"
                            Content="拒绝"
                            Appearance="Danger"
+                           Foreground="{DynamicResource DangerButtonForegroundBrush}"
                            Height="32"
                            Padding="12,4"
                            FontSize="12"

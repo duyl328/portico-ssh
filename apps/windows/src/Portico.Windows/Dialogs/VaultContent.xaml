@@ -41,12 +41,17 @@
                             Severity="Informational"
                             IsClosable="False"
                             IsOpen="True"
+                            Background="Transparent"
                             BorderThickness="0"
                             FontSize="12"
                             Typography.NumeralAlignment="Tabular"
                             Title="正在检测密钥库状态…"
                             Message="Argon2id + XChaCha20-Poly1305 本地加密保护">
                     <ui:InfoBar.Resources>
+                        <SolidColorBrush x:Key="InfoBarInformationalSeverityBackgroundBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="InfoBarSuccessSeverityBackgroundBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="InfoBarWarningSeverityBackgroundBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="InfoBarErrorSeverityBackgroundBrush" Color="Transparent"/>
                         <SolidColorBrush x:Key="SystemFillColorNeutralBackgroundBrush" Color="Transparent"/>
                         <SolidColorBrush x:Key="SystemFillColorAttentionBackgroundBrush" Color="Transparent"/>
                         <SolidColorBrush x:Key="SystemFillColorSolidNeutralBackgroundBrush" Color="Transparent"/>

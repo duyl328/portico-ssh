@@ -66,8 +66,9 @@ public partial class QuickJumpDialog : WpfUi.FluentWindow
     {
         var content = new QuickJumpContent(hosts, snapshots)
         {
-            Width = 540,
-            Height = 440
+            MinWidth = 460,
+            Height = 440,
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
 
         var dialog = new WpfUi.ContentDialog
@@ -76,7 +77,8 @@ public partial class QuickJumpDialog : WpfUi.FluentWindow
             Content = content,
             IsFooterVisible = false,
             Padding = new Thickness(0),
-            DialogMaxWidth = 580,
+            DialogWidth = 580,
+            DialogMaxWidth = 600,
             DialogMaxHeight = 520
         };
 

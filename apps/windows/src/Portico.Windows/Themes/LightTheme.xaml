@@ -29,6 +29,7 @@
     <SolidColorBrush x:Key="StatusDangerBgBrush" Color="{StaticResource StatusDangerBgColor}"/>
     <SolidColorBrush x:Key="StatusDangerBorderBrush" Color="{StaticResource StatusDangerBorderColor}"/>
     <SolidColorBrush x:Key="StatusDangerSolidBrush" Color="{StaticResource StatusDangerSolidColor}"/>
+    <SolidColorBrush x:Key="DangerButtonForegroundBrush" Color="#FFFFFF"/>
     <SolidColorBrush x:Key="StatusMutedBrush" Color="{StaticResource StatusMutedColor}"/>
 
     <!-- 2. Portico Domain Accents, Quiet Healthy Surfaces & ConPTY Terminal Surface -->

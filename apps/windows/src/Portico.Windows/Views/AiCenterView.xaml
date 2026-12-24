@@ -178,6 +178,7 @@
                                    Grid.Column="1"
                                    Content="急停：撤销全部 JIT"
                                    Appearance="Danger"
+                                   Foreground="{DynamicResource DangerButtonForegroundBrush}"
                                    Icon="{ui:SymbolIcon Warning20}"
                                    Height="30"
                                    Padding="10,4"
