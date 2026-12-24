@@ -2,94 +2,69 @@
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-                 Title="修改文件权限 (chmod)" Width="420" SizeToContent="Height"
-                 WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-                 ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
-                 Background="{DynamicResource CanvasSurfaceBgBrush}"
-                 Foreground="{DynamicResource TextPrimaryBrush}"
-                 UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled">
-    <Grid Background="{DynamicResource CanvasSurfaceBgBrush}">
+                 Title="修改文件权限 (chmod)"
+                 Width="440"
+                 SizeToContent="Height"
+                 WindowStartupLocation="CenterOwner"
+                 ResizeMode="NoResize"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Tabbed"
+                 WindowCornerPreference="Round"
+                 Background="Transparent"
+                 Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                 UseLayoutRounding="True"
+                 SnapsToDevicePixels="True"
+                 TextOptions.TextFormattingMode="Ideal"
+                 TextOptions.TextRenderingMode="Grayscale">
+    <Grid Background="Transparent">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <ui:TitleBar Grid.Row="0" Height="38" Title="修改权限 (chmod)"
-                     Foreground="{DynamicResource TextPrimaryBrush}"
-                     ButtonsForeground="{DynamicResource TextPrimaryBrush}"
-                     ShowMinimize="False" ShowMaximize="False" ShowClose="True"
+        <ui:TitleBar Grid.Row="0"
+                     Height="40"
+                     Title="修改权限 (chmod)"
+                     Background="Transparent"
+                     Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                     ButtonsForeground="{DynamicResource TextFillColorPrimaryBrush}"
+                     ShowMinimize="False"
+                     ShowMaximize="False"
+                     ShowClose="True"
                      CloseWindowByDoubleClickOnIcon="False">
             <ui:TitleBar.Icon>
-                <ui:SymbolIcon Symbol="LockClosed20" Foreground="{DynamicResource NavAccentBarBrush}" FontSize="15"/>
+                <ui:SymbolIcon Symbol="LockClosed20"
+                               FontSize="16"
+                               Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
             </ui:TitleBar.Icon>
         </ui:TitleBar>
 
-        <StackPanel Grid.Row="1" Margin="20,8,20,16">
-            <TextBlock x:Name="TxtTarget" Text="" FontSize="12"
-                       Foreground="{DynamicResource TextSecondaryBrush}"
-                       Typography.NumeralAlignment="Tabular"
-                       TextTrimming="CharacterEllipsis" Margin="0,0,0,12"/>
+        <ContentPresenter x:Name="FormHost"
+                          Grid.Row="1"
+                          Margin="20,10,20,18"/>
 
-            <WrapPanel Margin="0,0,0,10">
-                <ui:Button Content="0644 常用文件" Tag="0644" Appearance="Secondary" Padding="9,4" FontSize="11.5" Margin="0,0,6,6" Typography.NumeralAlignment="Tabular" Click="OnPresetClick"/>
-                <ui:Button Content="0755 可执行/目录" Tag="0755" Appearance="Secondary" Padding="9,4" FontSize="11.5" Margin="0,0,6,6" Typography.NumeralAlignment="Tabular" Click="OnPresetClick"/>
-                <ui:Button Content="0600 仅本人" Tag="0600" Appearance="Secondary" Padding="9,4" FontSize="11.5" Margin="0,0,6,6" Typography.NumeralAlignment="Tabular" Click="OnPresetClick"/>
-                <ui:Button Content="0700 私有目录" Tag="0700" Appearance="Secondary" Padding="9,4" FontSize="11.5" Margin="0,0,0,6" Typography.NumeralAlignment="Tabular" Click="OnPresetClick"/>
-            </WrapPanel>
-
-            <ui:Card Background="{DynamicResource CardSurfaceBgBrush}"
-                     BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
-                     HorizontalContentAlignment="Stretch" Padding="14,12" Margin="0,0,0,12">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="96"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="26"/>
-                        <RowDefinition Height="32"/>
-                        <RowDefinition Height="32"/>
-                        <RowDefinition Height="32"/>
-                    </Grid.RowDefinitions>
-
-                    <TextBlock Grid.Row="0" Grid.Column="1" Text="读取 (r)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
-                    <TextBlock Grid.Row="0" Grid.Column="2" Text="写入 (w)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
-                    <TextBlock Grid.Row="0" Grid.Column="3" Text="执行 (x)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
-
-                    <TextBlock Grid.Row="1" Grid.Column="0" Text="所有者 (u)" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-                    <CheckBox x:Name="ChkUR" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Checked="OnMatrixChanged" Unchecked="OnMatrixChanged"/>
-                    <CheckBox x:Name="ChkUW" Grid.Row="1" Grid.Column="2" HorizontalAlignment="Center" VerticalAlignment="Center" Checked="OnMatrixChanged" Unchecked="OnMatrixChanged"/>
-                    <CheckBox x:Name="ChkUX" Grid.Row="1" Grid.Column="3" HorizontalAlignment="Center" VerticalAlignment="Center" Checked="OnMatrixChanged" Unchecked="OnMatrixChanged"/>
-
-                    <TextBlock Grid.Row="2" Grid.Column="0" Text="所属组 (g)" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-                    <CheckBox x:Name="ChkGR" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Checked="OnMatrixChanged" Unchecked="OnMatrixChanged"/>
-                    <CheckBox x:Name="ChkGW" Grid.Row="2" Grid.Column="2" HorizontalAlignment="Center" VerticalAlignment="Center" Checked="OnMatrixChanged" Unchecked="OnMatrixChanged"/>
-                    <CheckBox x:Name="ChkGX" Grid.Row="2" Grid.Column="3" HorizontalAlignment="Center" VerticalAlignment="Center" Checked="OnMatrixChanged" Unchecked="OnMatrixChanged"/>
-
-                    <TextBlock Grid.Row="3" Grid.Column="0" Text="其他人 (o)" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-                    <CheckBox x:Name="ChkOR" Grid.Row="3" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Checked="OnMatrixChanged" Unchecked="OnMatrixChanged"/>
-                    <CheckBox x:Name="ChkOW" Grid.Row="3" Grid.Column="2" HorizontalAlignment="Center" VerticalAlignment="Center" Checked="OnMatrixChanged" Unchecked="OnMatrixChanged"/>
-                    <CheckBox x:Name="ChkOX" Grid.Row="3" Grid.Column="3" HorizontalAlignment="Center" VerticalAlignment="Center" Checked="OnMatrixChanged" Unchecked="OnMatrixChanged"/>
-                </Grid>
-            </ui:Card>
-
-            <DockPanel>
-                <TextBlock DockPanel.Dock="Left" Text="八进制权限码：" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                <TextBlock x:Name="TxtSymbolic" DockPanel.Dock="Right" Text="rw-r--r--" FontFamily="{StaticResource MonoFont}" FontSize="12"
-                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="10,0,0,0"/>
-                <ui:TextBox x:Name="OctalBox" FontFamily="{StaticResource MonoFont}" Text="0644" TextChanged="OnOctalChanged"/>
-            </DockPanel>
-        </StackPanel>
-
-        <Border Grid.Row="2" Background="{DynamicResource AppSurfaceBgBrush}"
-                BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,1,0,0"
-                Padding="20,11">
+        <!-- Native Fluent 2 ContentDialog-parity Footer -->
+        <Border Grid.Row="2"
+                Background="{DynamicResource LayerFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="20,12">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <ui:Button Content="取消" Appearance="Secondary" Margin="0,0,8,0" IsCancel="True"/>
-                <ui:Button Content="应用权限" Appearance="Primary" IsDefault="True" Click="OnConfirmClick"/>
+                <ui:Button Content="取消"
+                           Appearance="Secondary"
+                           FontSize="14"
+                           Height="32"
+                           Padding="16,4"
+                           Margin="0,0,8,0"
+                           IsCancel="True"/>
+                <ui:Button Content="应用权限"
+                           Appearance="Primary"
+                           FontSize="14"
+                           Height="32"
+                           Padding="16,4"
+                           IsDefault="True"
+                           Click="OnConfirmClick"/>
             </StackPanel>
         </Border>
     </Grid>

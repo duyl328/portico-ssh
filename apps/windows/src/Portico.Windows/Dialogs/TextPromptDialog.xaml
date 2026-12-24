@@ -2,37 +2,71 @@
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-                 Width="420" SizeToContent="Height"
-                 WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-                 ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
-                 Background="{DynamicResource CanvasSurfaceBgBrush}"
-                 Foreground="{DynamicResource TextPrimaryBrush}"
-                 UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled">
-    <Grid Background="{DynamicResource CanvasSurfaceBgBrush}">
+                 Width="440"
+                 SizeToContent="Height"
+                 WindowStartupLocation="CenterOwner"
+                 ResizeMode="NoResize"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Tabbed"
+                 WindowCornerPreference="Round"
+                 Background="Transparent"
+                 Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                 UseLayoutRounding="True"
+                 SnapsToDevicePixels="True"
+                 TextOptions.TextFormattingMode="Ideal"
+                 TextOptions.TextRenderingMode="Grayscale">
+    <Grid Background="Transparent">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <ui:TitleBar x:Name="DlgTitleBar" Grid.Row="0" Height="38" Title="输入"
-                     Foreground="{DynamicResource TextPrimaryBrush}"
-                     ButtonsForeground="{DynamicResource TextPrimaryBrush}"
-                     ShowMinimize="False" ShowMaximize="False" ShowClose="True"
-                     CloseWindowByDoubleClickOnIcon="False"/>
+        <ui:TitleBar x:Name="DlgTitleBar"
+                     Grid.Row="0"
+                     Height="40"
+                     Title="输入"
+                     Background="Transparent"
+                     Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                     ButtonsForeground="{DynamicResource TextFillColorPrimaryBrush}"
+                     ShowMinimize="False"
+                     ShowMaximize="False"
+                     ShowClose="True"
+                     CloseWindowByDoubleClickOnIcon="False">
+            <ui:TitleBar.Icon>
+                <ui:SymbolIcon x:Name="TitleIcon"
+                               Symbol="Edit20"
+                               FontSize="16"
+                               Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
+            </ui:TitleBar.Icon>
+        </ui:TitleBar>
 
-        <StackPanel Grid.Row="1" Margin="20,8,20,16">
-            <TextBlock x:Name="TxtPrompt" Text="请输入内容：" FontSize="12.5"
-                       Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
-            <ui:TextBox x:Name="InputBox"/>
-        </StackPanel>
+        <ContentPresenter x:Name="FormHost"
+                          Grid.Row="1"
+                          Margin="20,10,20,18"/>
 
-        <Border Grid.Row="2" Background="{DynamicResource AppSurfaceBgBrush}"
-                BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,1,0,0"
-                Padding="20,11">
+        <!-- Native Fluent 2 ContentDialog-parity Footer -->
+        <Border Grid.Row="2"
+                Background="{DynamicResource LayerFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="20,12">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <ui:Button Content="取消" Appearance="Secondary" Margin="0,0,8,0" IsCancel="True"/>
-                <ui:Button Content="确定" Appearance="Primary" IsDefault="True" Click="OnOkClick"/>
+                <ui:Button Content="取消"
+                           Appearance="Secondary"
+                           FontSize="14"
+                           Height="32"
+                           Padding="16,4"
+                           Margin="0,0,8,0"
+                           IsCancel="True"/>
+                <ui:Button x:Name="BtnOk"
+                           Content="确定"
+                           Appearance="Primary"
+                           FontSize="14"
+                           Height="32"
+                           Padding="16,4"
+                           IsDefault="True"
+                           Click="OnOkClick"/>
             </StackPanel>
         </Border>
     </Grid>

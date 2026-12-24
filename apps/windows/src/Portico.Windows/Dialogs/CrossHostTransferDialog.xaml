@@ -2,53 +2,70 @@
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-                 Title="跨主机文件直传" Width="500" SizeToContent="Height"
-                 WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-                 ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
-                 Background="{DynamicResource CanvasSurfaceBgBrush}"
-                 Foreground="{DynamicResource TextPrimaryBrush}"
-                 UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled">
-    <Grid Background="{DynamicResource CanvasSurfaceBgBrush}">
+                 Title="跨主机文件直传"
+                 Width="500"
+                 SizeToContent="Height"
+                 WindowStartupLocation="CenterOwner"
+                 ResizeMode="NoResize"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Tabbed"
+                 WindowCornerPreference="Round"
+                 Background="Transparent"
+                 Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                 UseLayoutRounding="True"
+                 SnapsToDevicePixels="True"
+                 TextOptions.TextFormattingMode="Ideal"
+                 TextOptions.TextRenderingMode="Grayscale">
+    <Grid Background="Transparent">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <ui:TitleBar Grid.Row="0" Height="38" Title="跨主机文件直传"
-                     Foreground="{DynamicResource TextPrimaryBrush}"
-                     ButtonsForeground="{DynamicResource TextPrimaryBrush}"
-                     ShowMinimize="False" ShowMaximize="False" ShowClose="True"
+        <ui:TitleBar Grid.Row="0"
+                     Height="40"
+                     Title="跨主机文件直传"
+                     Background="Transparent"
+                     Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                     ButtonsForeground="{DynamicResource TextFillColorPrimaryBrush}"
+                     ShowMinimize="False"
+                     ShowMaximize="False"
+                     ShowClose="True"
                      CloseWindowByDoubleClickOnIcon="False">
             <ui:TitleBar.Icon>
-                <ui:SymbolIcon Symbol="ArrowUpload20" Foreground="{DynamicResource NavAccentBarBrush}" FontSize="15"/>
+                <ui:SymbolIcon Symbol="ArrowUpload20"
+                               FontSize="16"
+                               Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
             </ui:TitleBar.Icon>
         </ui:TitleBar>
 
-        <StackPanel Grid.Row="1" Margin="20,8,20,16">
-            <TextBlock Text="使用短期凭据优先在两台服务器间直传；若对端网络不可直达，自动切换本地内存流中转。"
-                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+        <ContentPresenter x:Name="FormHost"
+                          Grid.Row="1"
+                          Margin="20,10,20,18"/>
 
-            <TextBlock Text="源文件路径" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-            <ui:TextBox x:Name="SourceBox" IsReadOnly="True" Typography.NumeralAlignment="Tabular" Margin="0,0,0,12"/>
-
-            <TextBlock Text="目标主机" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-            <ComboBox x:Name="TargetHostCombo" Height="34" Padding="10,4" Margin="0,0,0,12" FontSize="12.5"
-                      Typography.NumeralAlignment="Tabular"/>
-
-            <TextBlock Text="目标远程目录" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-            <ui:TextBox x:Name="TargetDirBox" Typography.NumeralAlignment="Tabular" Text="." Margin="0,0,0,12"/>
-
-            <CheckBox x:Name="ChkDirect" Content="优先尝试服务器直连传输（不可达时自动回退本地流式转发）"
-                      IsChecked="True" FontSize="12"/>
-        </StackPanel>
-
-        <Border Grid.Row="2" Background="{DynamicResource AppSurfaceBgBrush}"
-                BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,1,0,0"
-                Padding="20,11">
+        <!-- Native Fluent 2 ContentDialog-parity Footer -->
+        <Border Grid.Row="2"
+                Background="{DynamicResource LayerFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="20,12">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <ui:Button Content="取消" Appearance="Secondary" Margin="0,0,8,0" IsCancel="True"/>
-                <ui:Button Content="开始传输" Appearance="Primary" IsDefault="True" Click="OnOkClick"/>
+                <ui:Button Content="取消"
+                           Appearance="Secondary"
+                           FontSize="14"
+                           Height="32"
+                           Padding="16,4"
+                           Margin="0,0,8,0"
+                           IsCancel="True"/>
+                <ui:Button x:Name="BtnStart"
+                           Content="开始传输"
+                           Appearance="Primary"
+                           FontSize="14"
+                           Height="32"
+                           Padding="16,4"
+                           IsDefault="True"
+                           Click="OnOkClick"/>
             </StackPanel>
         </Border>
     </Grid>

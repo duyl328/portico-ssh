@@ -1,121 +1,104 @@
 using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Input;
+using Portico.Windows.Services;
 using Portico.Windows.Themes;
+using WpfUi = Wpf.Ui.Controls;
 
 namespace Portico.Windows.Dialogs;
 
-public partial class ChmodDialog : Wpf.Ui.Controls.FluentWindow
+/// <summary>
+/// POSIX file permission (chmod) dialog providing native <see cref="WpfUi.ContentDialog"/> factories
+/// via <see cref="CreateContentDialog"/> / <see cref="ShowAsync"/> while retaining backward-compatible window APIs.
+/// </summary>
+public partial class ChmodDialog : WpfUi.FluentWindow
 {
-    private bool _syncing;
+    public ChmodContent FormContent { get; }
 
-    public string ModeOctal { get; private set; } = "644";
+    public string ModeOctal => FormContent.ModeOctal;
+    public uint ModeBits => FormContent.ModeBits;
+    public string SymbolicPermissions => FormContent.SymbolicPermissions;
 
     public ChmodDialog(string targetLabel, uint? currentMode = null, string? currentPermString = null)
     {
         InitializeComponent();
-        TxtTarget.Text = targetLabel;
-        uint initial = currentMode.HasValue ? (currentMode.Value & 0x1FF) : ParsePermissions(currentPermString);
-        ApplyBits(initial);
+        FormContent = new ChmodContent(targetLabel, currentMode, currentPermString);
+        FormHost.Content = FormContent;
         Loaded += (_, _) => ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
     }
 
-    public static uint ParsePermissions(string? perm)
-    {
-        if (string.IsNullOrWhiteSpace(perm) || perm.Length < 10) return 0b110_100_100; // 0644
-        string s = perm[^9..];
-        uint bits = 0;
-        if (s[0] == 'r') bits |= 0b100_000_000;
-        if (s[1] == 'w') bits |= 0b010_000_000;
-        if (s[2] is 'x' or 's') bits |= 0b001_000_000;
-        if (s[3] == 'r') bits |= 0b000_100_000;
-        if (s[4] == 'w') bits |= 0b000_010_000;
-        if (s[5] is 'x' or 's') bits |= 0b000_001_000;
-        if (s[6] == 'r') bits |= 0b000_000_100;
-        if (s[7] == 'w') bits |= 0b000_000_010;
-        if (s[8] is 'x' or 't') bits |= 0b000_000_001;
-        return bits;
-    }
+    public static uint ParsePermissions(string? perm) => ChmodContent.ParsePermissions(perm);
 
-    public static string FormatSymbolic(uint bits)
-    {
-        char[] c =
-        [
-            (bits & 0x100) != 0 ? 'r' : '-', (bits & 0x080) != 0 ? 'w' : '-', (bits & 0x040) != 0 ? 'x' : '-',
-            (bits & 0x020) != 0 ? 'r' : '-', (bits & 0x010) != 0 ? 'w' : '-', (bits & 0x008) != 0 ? 'x' : '-',
-            (bits & 0x004) != 0 ? 'r' : '-', (bits & 0x002) != 0 ? 'w' : '-', (bits & 0x001) != 0 ? 'x' : '-'
-        ];
-        return new string(c);
-    }
+    public static string FormatSymbolic(uint bits) => ChmodContent.FormatSymbolic(bits);
 
-    private void ApplyBits(uint bits)
+    /// <summary>
+    /// Creates a native WPF-UI 4.3.0 Fluent 2 <see cref="WpfUi.ContentDialog"/> hosting
+    /// <see cref="ChmodContent"/> with inline octal validation on close.
+    /// </summary>
+    public static (WpfUi.ContentDialog Dialog, ChmodContent Content) CreateContentDialog(
+        string targetLabel,
+        uint? currentMode = null,
+        string? currentPermString = null)
     {
-        _syncing = true;
-        try
+        var content = new ChmodContent(targetLabel, currentMode, currentPermString);
+        var dialog = new WpfUi.ContentDialog
         {
-            bits &= 0x1FF;
-            ChkUR.IsChecked = (bits & 0x100) != 0;
-            ChkUW.IsChecked = (bits & 0x080) != 0;
-            ChkUX.IsChecked = (bits & 0x040) != 0;
-            ChkGR.IsChecked = (bits & 0x020) != 0;
-            ChkGW.IsChecked = (bits & 0x010) != 0;
-            ChkGX.IsChecked = (bits & 0x008) != 0;
-            ChkOR.IsChecked = (bits & 0x004) != 0;
-            ChkOW.IsChecked = (bits & 0x002) != 0;
-            ChkOX.IsChecked = (bits & 0x001) != 0;
-            string oct = Convert.ToString(bits, 8).PadLeft(3, '0');
-            ModeOctal = oct;
-            OctalBox.Text = "0" + oct;
-            TxtSymbolic.Text = FormatSymbolic(bits);
-        }
-        finally { _syncing = false; }
-    }
+            Title = "修改权限 (chmod)",
+            Content = content,
+            PrimaryButtonText = "应用权限",
+            CloseButtonText = "取消",
+            PrimaryButtonAppearance = WpfUi.ControlAppearance.Primary,
+            CloseButtonAppearance = WpfUi.ControlAppearance.Secondary,
+            DefaultButton = WpfUi.ContentDialogButton.Primary,
+            IsFooterVisible = true,
+            DialogMaxWidth = 460
+        };
 
-    private uint ReadBitsFromMatrix()
-    {
-        uint b = 0;
-        if (ChkUR.IsChecked == true) b |= 0x100;
-        if (ChkUW.IsChecked == true) b |= 0x080;
-        if (ChkUX.IsChecked == true) b |= 0x040;
-        if (ChkGR.IsChecked == true) b |= 0x020;
-        if (ChkGW.IsChecked == true) b |= 0x010;
-        if (ChkGX.IsChecked == true) b |= 0x008;
-        if (ChkOR.IsChecked == true) b |= 0x004;
-        if (ChkOW.IsChecked == true) b |= 0x002;
-        if (ChkOX.IsChecked == true) b |= 0x001;
-        return b;
-    }
-
-    private void OnMatrixChanged(object sender, RoutedEventArgs e)
-    {
-        if (_syncing) return;
-        ApplyBits(ReadBitsFromMatrix());
-    }
-
-    private void OnOctalChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_syncing) return;
-        string raw = OctalBox.Text.Trim();
-        if (raw.Length is >= 3 and <= 4 && raw.All(c => c is >= '0' and <= '7'))
+        dialog.Closing += (_, args) =>
         {
-            uint val = Convert.ToUInt32(raw, 8) & 0x1FF;
-            ApplyBits(val);
-        }
+            if (args.Result == WpfUi.ContentDialogResult.Primary && !content.TryValidate(out string? _))
+                args.Cancel = true;
+        };
+
+        return (dialog, content);
     }
 
-    private void OnPresetClick(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// Presents the chmod permission editor as a native Fluent 2 <see cref="WpfUi.ContentDialog"/>
+    /// through <see cref="IFluentDialogService"/>.
+    /// </summary>
+    public static async Task<ChmodResult?> ShowAsync(
+        IFluentDialogService dialogService,
+        string targetLabel,
+        uint? currentMode = null,
+        string? currentPermString = null,
+        CancellationToken cancellationToken = default)
     {
-        if (sender is Button btn && btn.Tag is string oct)
-            ApplyBits(Convert.ToUInt32(oct, 8));
+        ArgumentNullException.ThrowIfNull(dialogService);
+        var (dialog, content) = CreateContentDialog(targetLabel, currentMode, currentPermString);
+        var result = await dialogService.ShowDialogAsync(dialog, allowEscapeCancel: true, cancellationToken);
+        if (result != WpfUi.ContentDialogResult.Primary)
+            return null;
+
+        return content.Dispatcher.CheckAccess()
+            ? content.ToResult()
+            : content.Dispatcher.Invoke(content.ToResult);
     }
 
-    private void OnHeaderDragMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.LeftButton == MouseButtonState.Pressed) DragMove();
-    }
+    public static WpfUi.ContentDialog CreateQaRenderDialog(
+        string targetLabel,
+        uint? currentMode = null,
+        string? currentPermString = null) =>
+        CreateContentDialog(targetLabel, currentMode, currentPermString).Dialog;
+
+    public static Window CreateQaRenderWindow(
+        string targetLabel,
+        uint? currentMode = null,
+        string? currentPermString = null) =>
+        new ChmodDialog(targetLabel, currentMode, currentPermString);
 
     private void OnConfirmClick(object sender, RoutedEventArgs e)
     {
+        if (!FormContent.TryValidate(out _))
+            return;
         DialogResult = true;
         Close();
     }

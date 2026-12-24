@@ -423,6 +423,9 @@ public static class UiAutomationTests
 
             // 20. Verify T-305b Security & Auth ContentDialogs (KeyDetail, KbiChallenge, OnePasswordImport, AuthAssistant)
             SecurityAuthDialogsTests.RunOnSta(assert);
+
+            // 21. Verify T-305c file & Vault dialogs as native Fluent 2 ContentDialogs + backward-compatible Mica Alt windows
+            FileAndVaultDialogsTests.RunOnSta(win, hosts, dummyClient, assert);
         }
         finally
         {
