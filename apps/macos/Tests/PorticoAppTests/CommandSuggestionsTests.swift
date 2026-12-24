@@ -294,4 +294,40 @@ final class CommandSuggestionsTests: XCTestCase {
         XCTAssertTrue(recordedMethods.contains("cmd.suggestion_export_script"))
         XCTAssertTrue(recordedMethods.contains("cmd.suggestion_accept"))
     }
+
+    func testHostProfileLivingDossierDecodingAndOverviewCardRendering() throws {
+        // 1. Decode new Living Host Dossier fields
+        let dossierJson = """
+        {
+          "purpose": "US ingress gateway",
+          "architecture": "Nginx:443 SNI -> Caddy -> 3x-ui:2053",
+          "hardware": "2 vCPU · 2GB RAM",
+          "key_services": ["nginx", "caddy", "x-ui"],
+          "cautions": ["Run nginx -t before reload"],
+          "dossier_updated_at": "2026-12-23T09:00:00Z",
+          "dossier_updated_by": "agent",
+          "human_locked_fields": ["purpose"]
+        }
+        """
+        let decoded = try JSONDecoder().decode(HostProfile.self, from: Data(dossierJson.utf8))
+        XCTAssertEqual(decoded.purpose, "US ingress gateway")
+        XCTAssertEqual(decoded.architecture, "Nginx:443 SNI -> Caddy -> 3x-ui:2053")
+        XCTAssertEqual(decoded.dossier_updated_by, "agent")
+        XCTAssertEqual(decoded.human_locked_fields, ["purpose"])
+
+        // 2. Backwards-compatible decoding of legacy minimal HostProfile JSON
+        let legacy = try JSONDecoder().decode(HostProfile.self, from: Data("{}".utf8))
+        XCTAssertNil(legacy.architecture)
+        XCTAssertNil(legacy.dossier_updated_by)
+        XCTAssertTrue(legacy.human_locked_fields.isEmpty)
+
+        // 3. Offscreen render HostProfileOverviewCard with architecture & AI source pill
+        let store = AppStore()
+        var host = TestFixtures.host(id: "host-vps-1", name: "us-vps-1")
+        host.profile = decoded
+        let cardHost = NSHostingView(rootView: HostProfileOverviewCard(store: store, host: host))
+        cardHost.frame = NSRect(x: 0, y: 0, width: 720, height: 320)
+        cardHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(cardHost.fittingSize.height, 80)
+    }
 }

@@ -14,7 +14,6 @@ use portico_protocol::{
     PolicyScope, RiskLevel,
 };
 use serde::Serialize;
-use serde_json::Value;
 use tokio::sync::{Mutex, Notify, oneshot};
 use uuid::Uuid;
 
@@ -53,6 +52,7 @@ pub struct ApprovalMetaSnapshot {
     pub target_paths: Vec<String>,
     pub cwd: Option<String>,
     pub task: Option<String>,
+    pub attribution: Option<crate::approval_context::ApprovalAttribution>,
 }
 
 /// Lifecycle of an interactive terminal handover when `approval.handover` keeps the
@@ -684,6 +684,12 @@ impl PolicyGate {
             None
         };
 
+        let attribution = crate::approval_context::build_approval_attribution(
+            state,
+            &req.host.name,
+            req.source.as_deref(),
+        )
+        .await;
         let snapshot = ApprovalMetaSnapshot {
             host_id: req.host.id,
             host_tier: decision.host_tier,
@@ -705,6 +711,7 @@ impl PolicyGate {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
+            attribution: Some(attribution),
         };
         {
             let mut guard = self.meta.lock().await;
@@ -937,6 +944,11 @@ impl PolicyGate {
             host_cautions: req.host.profile.cautions.clone(),
             source: req.source.clone(),
             task: req.task.clone(),
+            session_id: None,
+            agent_kind: None,
+            session_label: None,
+            caller_project: None,
+            recent_context: Vec::new(),
             state: fallback_state,
             created_at: Utc::now(),
             host_tier: decision.host_tier,
@@ -948,34 +960,7 @@ impl PolicyGate {
     }
 }
 
-/// Extracts optional `approval_id`, `source`/`_ai_source`, and `wait_approval_secs` fields
-/// from raw JSON RPC params without altering shared protocol request structs.
-pub fn extract_gate_options(params: &Value) -> GateCallOptions {
-    let approval_id = params
-        .get("approval_id")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let source = params
-        .get("source")
-        .or_else(|| params.get("_ai_source"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let task = params
-        .get("task")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let wait_approval_secs = params.get("wait_approval_secs").and_then(Value::as_u64);
-    GateCallOptions {
-        approval_id,
-        source,
-        task,
-        wait_approval_secs,
-    }
-}
+pub use crate::approval_context::extract_gate_options;
 
 fn apply_meta(rec: &mut ApprovalRecord, snap: &ApprovalMetaSnapshot) {
     rec.host_tier = snap.host_tier;
@@ -985,6 +970,9 @@ fn apply_meta(rec: &mut ApprovalRecord, snap: &ApprovalMetaSnapshot) {
     rec.requires_touch_id = snap.requires_touch_id;
     if rec.task.is_none() {
         rec.task = snap.task.clone();
+    }
+    if let Some(ref attr) = snap.attribution {
+        crate::approval_context::apply_attribution_to_record(rec, attr);
     }
 }
 

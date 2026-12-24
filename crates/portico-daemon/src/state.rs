@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, Utc};
-use portico_core::ai::{AiActivityTracker, ApprovalQueue, FrictionRadar, OutputBufferStore};
+use portico_core::ai::{
+    AiActivityTracker, ApprovalQueue, DossierSignalTracker, FrictionRadar, OutputBufferStore,
+};
 use portico_core::paths::atomic_write_file;
 use portico_core::ssh::{
     AskpassStore, BoxFuture, IsolatedAgentRegistry, JumpHop, JumpResolver, KbiChallengeBroker,
@@ -65,6 +67,7 @@ pub struct DaemonState {
     pub policy_gate: Arc<PolicyGate>,
     pub ai_activity: AiActivityTracker,
     pub friction_radar: Mutex<FrictionRadar>,
+    pub dossier_signals: Mutex<DossierSignalTracker>,
     pub telemetry: Arc<TelemetryHub>,
     pub snapshots: RwLock<HashMap<HostId, HostSnapshot>>,
     pub cpu_samples: RwLock<HashMap<HostId, (u64, u64)>>,
@@ -134,6 +137,7 @@ impl DaemonState {
             policy_gate: Arc::new(PolicyGate::new()),
             ai_activity,
             friction_radar: Mutex::new(FrictionRadar::new()),
+            dossier_signals: Mutex::new(DossierSignalTracker::new()),
             telemetry,
             snapshots: RwLock::new(HashMap::new()),
             cpu_samples: RwLock::new(HashMap::new()),

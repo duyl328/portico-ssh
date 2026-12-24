@@ -1117,7 +1117,7 @@ final class ApprovalHudTests: XCTestCase {
         )
 
         let batchPng = try renderHudSnapshotPng(batchView.padding(12).background(PorticoTheme.workspaceBg), size: NSSize(width: 484, height: 472))
-        let singlePng = try renderHudSnapshotPng(singleView.padding(12).background(PorticoTheme.workspaceBg), size: NSSize(width: 464, height: 340))
+        let singlePng = try renderHudSnapshotPng(singleView.padding(12).background(PorticoTheme.workspaceBg), size: NSSize(width: 544, height: 380))
         XCTAssertGreaterThan(batchPng.count, 1000)
         XCTAssertGreaterThan(singlePng.count, 1000)
 

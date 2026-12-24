@@ -428,6 +428,11 @@ struct ExtendedApprovalRecord: Codable, Identifiable, Equatable, Sendable {
     let host_cautions: [String]
     let source: String?
     let task: String?
+    let session_id: String?
+    let agent_kind: String?
+    let session_label: String?
+    let caller_project: String?
+    let recent_context: [ApprovalContextStepModel]
     let state: String
     let created_at: String
     let host_tier: HostTier
@@ -445,6 +450,11 @@ struct ExtendedApprovalRecord: Codable, Identifiable, Equatable, Sendable {
         host_cautions: [String] = [],
         source: String? = nil,
         task: String? = nil,
+        session_id: String? = nil,
+        agent_kind: String? = nil,
+        session_label: String? = nil,
+        caller_project: String? = nil,
+        recent_context: [ApprovalContextStepModel] = [],
         state: String,
         created_at: String,
         host_tier: HostTier = .dev,
@@ -461,6 +471,11 @@ struct ExtendedApprovalRecord: Codable, Identifiable, Equatable, Sendable {
         self.host_cautions = host_cautions
         self.source = source
         self.task = task
+        self.session_id = session_id
+        self.agent_kind = agent_kind
+        self.session_label = session_label
+        self.caller_project = caller_project
+        self.recent_context = recent_context
         self.state = state
         self.created_at = created_at
         self.host_tier = host_tier
@@ -480,6 +495,11 @@ struct ExtendedApprovalRecord: Codable, Identifiable, Equatable, Sendable {
         host_cautions = try c.decodeIfPresent([String].self, forKey: .host_cautions) ?? []
         source = try c.decodeIfPresent(String.self, forKey: .source)
         task = try c.decodeIfPresent(String.self, forKey: .task)
+        session_id = try c.decodeIfPresent(String.self, forKey: .session_id)
+        agent_kind = try c.decodeIfPresent(String.self, forKey: .agent_kind)
+        session_label = try c.decodeIfPresent(String.self, forKey: .session_label)
+        caller_project = try c.decodeIfPresent(String.self, forKey: .caller_project)
+        recent_context = try c.decodeIfPresent([ApprovalContextStepModel].self, forKey: .recent_context) ?? []
         state = try c.decode(String.self, forKey: .state)
         created_at = try c.decode(String.self, forKey: .created_at)
         host_tier = try c.decodeIfPresent(HostTier.self, forKey: .host_tier) ?? .dev
@@ -487,6 +507,17 @@ struct ExtendedApprovalRecord: Codable, Identifiable, Equatable, Sendable {
         countdown_secs = try c.decodeIfPresent(UInt64.self, forKey: .countdown_secs)
         matched_rule = try c.decodeIfPresent(String.self, forKey: .matched_rule)
         requires_touch_id = try c.decodeIfPresent(Bool.self, forKey: .requires_touch_id) ?? false
+    }
+
+    /// Concise provenance label prioritizing caller project/workspace, falling back to session label.
+    var callerContextBadgeLabel: String? {
+        if let project = caller_project?.trimmingCharacters(in: .whitespacesAndNewlines), !project.isEmpty {
+            return project
+        }
+        if let label = session_label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+            return label
+        }
+        return nil
     }
 
     var isSudo: Bool {

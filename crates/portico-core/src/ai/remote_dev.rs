@@ -12,8 +12,9 @@ pub const DEFAULT_TOOL_PATH: &str = "$PATH:/opt/homebrew/bin:/usr/local/bin:/usr
 
 /// Lightweight POSIX snippet that probes dynamic version-manager bin directories (nvm / fnm / mise / asdf)
 /// when present so tools like `node`, `npm`, `pnpm`, `codex`, and `claude` work out of the box in
-/// non-login SSH exec sessions.
-pub const DYNAMIC_NODE_PATH_SNIPPET: &str = "for __p in \"$HOME/.nvm/versions/node\"/*/bin \"$HOME/.fnm/node-versions\"/*/installation/bin \"$HOME/.local/share/mise/shims\" \"$HOME/.asdf/shims\"; do [ -d \"$__p\" ] && PATH=\"$__p:$PATH\"; done";
+/// non-login SSH exec sessions. Uses zero unguarded shell globs so `zsh` (with default `NOMATCH`)
+/// never aborts when `~/.nvm` or `~/.fnm` is absent or empty.
+pub const DYNAMIC_NODE_PATH_SNIPPET: &str = "for __p in \"$HOME/.local/share/mise/shims\" \"$HOME/.asdf/shims\"; do [ -d \"$__p\" ] && PATH=\"$__p:$PATH\"; done; if [ -d \"$HOME/.nvm/versions/node\" ]; then for __v in $(ls -1 \"$HOME/.nvm/versions/node\" 2>/dev/null); do [ -d \"$HOME/.nvm/versions/node/$__v/bin\" ] && PATH=\"$HOME/.nvm/versions/node/$__v/bin:$PATH\"; done; fi; if [ -d \"$HOME/.fnm/node-versions\" ]; then for __v in $(ls -1 \"$HOME/.fnm/node-versions\" 2>/dev/null); do [ -d \"$HOME/.fnm/node-versions/$__v/installation/bin\" ] && PATH=\"$HOME/.fnm/node-versions/$__v/installation/bin:$PATH\"; done; fi";
 
 const MAX_DIFF_PREVIEW_LINES: usize = 36;
 const MAX_SEARCH_LINE_CHARS: usize = 160;
@@ -84,6 +85,18 @@ fn is_absolute_remote_path(p: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
+/// Safely quotes a POSIX path while expanding a leading `~` or `~/...` against `$HOME`.
+pub fn shell_quote_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed == "~" {
+        "\"$HOME\"".to_string()
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        format!("\"$HOME\"/{}", shell_quote(rest))
+    } else {
+        shell_quote(trimmed)
+    }
+}
+
 /// Validates an environment variable identifier (`[A-Za-z_][A-Za-z0-9_]*`) to block shell injection.
 pub fn is_valid_env_key(key: &str) -> bool {
     let mut chars = key.chars();
@@ -118,7 +131,7 @@ pub fn wrap_command_with_env(
         }
     }
     if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        prefix.push_str(&format!("; cd {} || exit 1", shell_quote(dir)));
+        prefix.push_str(&format!("; cd {} || exit 1", shell_quote_path(dir)));
     }
     if let Some(boot) = env_bootstrap.map(str::trim).filter(|s| !s.is_empty()) {
         prefix.push_str(&format!("; {boot}"));
@@ -139,7 +152,7 @@ pub fn local_content_hash(bytes: &[u8]) -> String {
 /// Builds a single-shot POSIX read-only command that emits `PORTICO_HASH=<hash>` followed by
 /// the requested 1-based line slice `[start, end]`.
 pub fn build_fs_read_with_hash_command(path: &str, start: usize, end: usize) -> String {
-    let q = shell_quote(path);
+    let q = shell_quote_path(path);
     format!(
         "F={q}; [ -f \"$F\" ] || {{ echo \"file not found: $F\" >&2; exit 1; }}; \
          H=$(sha256sum \"$F\" 2>/dev/null || shasum -a 256 \"$F\" 2>/dev/null || cksum \"$F\"); \
@@ -170,7 +183,7 @@ pub fn split_hash_prefix(stdout: &str) -> (Option<String>, String) {
 /// Builds a single-shot POSIX command that fetches a file's hash and base64-encoded contents
 /// cleanly without any shell/UTF-8 corruption (capped at 1 MiB for safety).
 pub fn build_fs_fetch_b64_command(path: &str) -> String {
-    let q = shell_quote(path);
+    let q = shell_quote_path(path);
     format!(
         "F={q}; [ -f \"$F\" ] || {{ echo \"file not found: $F\" >&2; exit 1; }}; \
          SZ=$(wc -c < \"$F\" | tr -d ' '); \
@@ -199,7 +212,7 @@ pub fn build_fs_search_command(
     glob: Option<&str>,
     max_results: usize,
 ) -> String {
-    let q_root = shell_quote(root);
+    let q_root = shell_quote_path(root);
     let q_pat = shell_quote(pattern);
     let fetch_cap = max_results.saturating_add(1);
     let rg_glob = glob
@@ -786,5 +799,60 @@ mod tests {
         assert!(wrapped.contains("export APP_NOTE='hello world'"), "missing quoted APP_NOTE in {wrapped}");
         assert!(!wrapped.contains("rm -rf"));
         assert!(!wrapped.contains("1INVALID"));
+    }
+
+    #[test]
+    fn shell_quote_path_expands_tilde_safely_without_injection() {
+        assert_eq!(shell_quote_path("~"), "\"$HOME\"");
+        assert_eq!(shell_quote_path("~/docker/navidrome"), "\"$HOME\"/docker/navidrome");
+        assert_eq!(shell_quote_path("~/my dir/$(id)"), "\"$HOME\"/'my dir/$(id)'");
+        assert_eq!(shell_quote_path("/srv/app"), "/srv/app");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dynamic_node_path_snippet_succeeds_in_zsh_bash_and_sh_without_nvm() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_home = dir.path();
+
+        // 1. Empty HOME (no ~/.nvm, no ~/.fnm): must exit 0 in zsh (with default NOMATCH), bash, and sh!
+        let cmd = wrap_command_with_context("echo portico_ok", None, None);
+        for shell in ["/bin/zsh", "/bin/bash", "/bin/sh"] {
+            if !std::path::Path::new(shell).exists() {
+                continue;
+            }
+            let out = std::process::Command::new(shell)
+                .args(["-c", &cmd])
+                .env("HOME", fake_home)
+                .output()
+                .expect("spawn shell");
+            assert!(
+                out.status.success(),
+                "{shell} failed when ~/.nvm is missing: stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "portico_ok");
+        }
+
+        // 2. Populated ~/.nvm/versions/node/v22.1.0/bin: must prepend it to PATH in zsh & sh!
+        let nvm_bin = fake_home.join(".nvm/versions/node/v22.1.0/bin");
+        std::fs::create_dir_all(&nvm_bin).unwrap();
+        let cmd_path = wrap_command_with_context("printf '%s' \"$PATH\"", None, None);
+        for shell in ["/bin/zsh", "/bin/sh"] {
+            if !std::path::Path::new(shell).exists() {
+                continue;
+            }
+            let out = std::process::Command::new(shell)
+                .args(["-c", &cmd_path])
+                .env("HOME", fake_home)
+                .output()
+                .expect("spawn shell");
+            assert!(out.status.success());
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("v22.1.0/bin"),
+                "{shell} did not add nvm bin to PATH: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        }
     }
 }

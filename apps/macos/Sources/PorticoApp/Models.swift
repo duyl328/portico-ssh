@@ -234,6 +234,7 @@ struct PortForwardRuleStatusModel: Codable, Equatable, Identifiable {
 
 struct HostProfile: Codable, Equatable, Hashable {
     var purpose: String?
+    var architecture: String?
     var hardware: String?
     var os_hint: String?
     var work_dir: String?
@@ -241,18 +242,26 @@ struct HostProfile: Codable, Equatable, Hashable {
     var notes: String?
     var cautions: [String]
     var workspaces: [WorkspaceProfile]
+    var dossier_updated_at: String?
+    var dossier_updated_by: String?
+    var human_locked_fields: [String]
 
     init(
         purpose: String? = nil,
+        architecture: String? = nil,
         hardware: String? = nil,
         os_hint: String? = nil,
         work_dir: String? = nil,
         key_services: [String] = [],
         notes: String? = nil,
         cautions: [String] = [],
-        workspaces: [WorkspaceProfile] = []
+        workspaces: [WorkspaceProfile] = [],
+        dossier_updated_at: String? = nil,
+        dossier_updated_by: String? = nil,
+        human_locked_fields: [String] = []
     ) {
         self.purpose = purpose
+        self.architecture = architecture
         self.hardware = hardware
         self.os_hint = os_hint
         self.work_dir = work_dir
@@ -260,11 +269,15 @@ struct HostProfile: Codable, Equatable, Hashable {
         self.notes = notes
         self.cautions = cautions
         self.workspaces = workspaces
+        self.dossier_updated_at = dossier_updated_at
+        self.dossier_updated_by = dossier_updated_by
+        self.human_locked_fields = human_locked_fields
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         purpose = try c.decodeIfPresent(String.self, forKey: .purpose)
+        architecture = try c.decodeIfPresent(String.self, forKey: .architecture)
         hardware = try c.decodeIfPresent(String.self, forKey: .hardware)
         os_hint = try c.decodeIfPresent(String.self, forKey: .os_hint)
         work_dir = try c.decodeIfPresent(String.self, forKey: .work_dir)
@@ -272,6 +285,9 @@ struct HostProfile: Codable, Equatable, Hashable {
         notes = try c.decodeIfPresent(String.self, forKey: .notes)
         cautions = try c.decodeIfPresent([String].self, forKey: .cautions) ?? []
         workspaces = try c.decodeIfPresent([WorkspaceProfile].self, forKey: .workspaces) ?? []
+        dossier_updated_at = try c.decodeIfPresent(String.self, forKey: .dossier_updated_at)
+        dossier_updated_by = try c.decodeIfPresent(String.self, forKey: .dossier_updated_by)
+        human_locked_fields = try c.decodeIfPresent([String].self, forKey: .human_locked_fields) ?? []
     }
 }
 
@@ -720,6 +736,37 @@ struct SimpleOkResult: Codable {
     let ok: Bool
 }
 
+struct ApprovalContextStepModel: Codable, Identifiable, Equatable, Sendable {
+    let action: String
+    let summary: String
+    let host: String?
+    let timestamp: String
+
+    var id: String { "\(timestamp)|\(action)|\(summary)" }
+
+    var shortTimeLabel: String {
+        if let tIdx = timestamp.firstIndex(of: "T") {
+            let afterT = timestamp[timestamp.index(after: tIdx)...]
+            if afterT.count >= 8 {
+                return String(afterT.prefix(8))
+            }
+        }
+        return String(timestamp.prefix(8))
+    }
+
+    var actionBadgeLabel: String {
+        switch action {
+        case "remote.cp": return "传输"
+        case "remote.sync": return "同步"
+        case "fs_write": return "写入"
+        case "fs_patch": return "修改"
+        case "fs_read": return "读取"
+        case "exec", "exec_start": return "执行"
+        default: return action
+        }
+    }
+}
+
 struct AiApprovalRecord: Codable, Identifiable, Equatable {
     let id: String
     let host_name: String
@@ -729,11 +776,18 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
     let host_cautions: [String]
     let source: String?
     let task: String?
+    let session_id: String?
+    let agent_kind: String?
+    let session_label: String?
+    let caller_project: String?
+    let recent_context: [ApprovalContextStepModel]
     let state: String
     let created_at: String
 
     enum CodingKeys: String, CodingKey {
-        case id, host_name, command, risk, reason, host_cautions, source, task, state, created_at
+        case id, host_name, command, risk, reason, host_cautions, source, task
+        case session_id, agent_kind, session_label, caller_project, recent_context
+        case state, created_at
     }
 
     init(
@@ -745,6 +799,11 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
         host_cautions: [String] = [],
         source: String? = nil,
         task: String? = nil,
+        session_id: String? = nil,
+        agent_kind: String? = nil,
+        session_label: String? = nil,
+        caller_project: String? = nil,
+        recent_context: [ApprovalContextStepModel] = [],
         state: String,
         created_at: String
     ) {
@@ -756,6 +815,11 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
         self.host_cautions = host_cautions
         self.source = source
         self.task = task
+        self.session_id = session_id
+        self.agent_kind = agent_kind
+        self.session_label = session_label
+        self.caller_project = caller_project
+        self.recent_context = recent_context
         self.state = state
         self.created_at = created_at
     }
@@ -771,6 +835,11 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
         host_cautions = try c.decodeIfPresent([String].self, forKey: .host_cautions) ?? []
         source = try c.decodeIfPresent(String.self, forKey: .source)
         task = try c.decodeIfPresent(String.self, forKey: .task)
+        session_id = try c.decodeIfPresent(String.self, forKey: .session_id)
+        agent_kind = try c.decodeIfPresent(String.self, forKey: .agent_kind)
+        session_label = try c.decodeIfPresent(String.self, forKey: .session_label)
+        caller_project = try c.decodeIfPresent(String.self, forKey: .caller_project)
+        recent_context = try c.decodeIfPresent([ApprovalContextStepModel].self, forKey: .recent_context) ?? []
         state = try c.decode(String.self, forKey: .state)
         created_at = try c.decode(String.self, forKey: .created_at)
     }

@@ -347,6 +347,11 @@ enum ApprovalHudResolver {
             host_cautions: legacy.host_cautions,
             source: legacy.source,
             task: legacy.task,
+            session_id: legacy.session_id,
+            agent_kind: legacy.agent_kind,
+            session_label: legacy.session_label,
+            caller_project: legacy.caller_project,
+            recent_context: legacy.recent_context,
             state: legacy.state,
             created_at: legacy.created_at,
             host_tier: hostSecurity?.tier ?? .dev,
@@ -374,6 +379,8 @@ struct AiApprovalCountdownCard: View {
     var onSwitchTier: ((HostTier) -> Void)? = nil
     var fatigueCount: Int? = nil
     var onDismissFatigue: (() -> Void)? = nil
+    var recentContextSteps: [ApprovalContextStepModel] = []
+    var onLayoutChanged: (() -> Void)? = nil
     let onDismiss: () -> Void
     let onReject: () -> Void
     let onApprove: () -> Void
@@ -403,15 +410,20 @@ struct AiApprovalCountdownCard: View {
         }
     }
 
-    private var sourceDisplayName: String {
-        guard let raw = record.source?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return "AI Agent"
+    private var commandAnalysis: ApprovalCommandAnalysis {
+        ApprovalCommandInspector.analyze(
+            command: record.command,
+            reason: record.reason,
+            risk: record.risk,
+            matchedRule: record.matched_rule
+        )
+    }
+
+    private var effectiveRecentContext: [ApprovalContextStepModel] {
+        if !record.recent_context.isEmpty {
+            return record.recent_context
         }
-        switch raw.lowercased() {
-        case "mcp": return "MCP Agent"
-        case "cli-ai": return "Portico CLI"
-        default: return raw
-        }
+        return recentContextSteps
     }
 
     private var nonEmptyCautions: [String] {
@@ -439,7 +451,17 @@ struct AiApprovalCountdownCard: View {
             if let task = record.displayTask {
                 taskIntentRow(task)
             }
-            commandPreviewBox
+            if !effectiveRecentContext.isEmpty {
+                ApprovalContextSummaryStrip(
+                    steps: effectiveRecentContext,
+                    onLayoutChanged: onLayoutChanged
+                )
+            }
+            ApprovalCommandReviewSection(
+                command: record.command,
+                analysis: commandAnalysis,
+                onLayoutChanged: onLayoutChanged
+            )
             policyMetadataSection
             if !nonEmptyCautions.isEmpty {
                 cautionsSection
@@ -481,7 +503,7 @@ struct AiApprovalCountdownCard: View {
             }
         }
         .padding(14)
-        .frame(width: 440)
+        .frame(width: 520)
         .background(PorticoTheme.modalBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -538,7 +560,11 @@ struct AiApprovalCountdownCard: View {
                 .foregroundStyle(PorticoTheme.textPrimary)
                 .lineLimit(1)
 
-            AiApprovalAgentBadge(source: record.source)
+            AiApprovalAgentBadge(
+                source: record.source,
+                agentKind: record.agent_kind,
+                contextLabel: record.callerContextBadgeLabel
+            )
 
             Spacer(minLength: 4)
 
@@ -604,31 +630,6 @@ struct AiApprovalCountdownCard: View {
         }
     }
 
-    private var commandPreviewBox: some View {
-        ZStack(alignment: .topTrailing) {
-            ScrollView([.vertical, .horizontal], showsIndicators: true) {
-                Text(record.command)
-                    .font(PorticoTheme.monoSmall)
-                    .foregroundStyle(PorticoTheme.textPrimary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                    .padding(.trailing, 24)
-            }
-            .frame(minHeight: 36, maxHeight: 92)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(PorticoTheme.inputBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(PorticoTheme.inputBorder, lineWidth: 1)
-            )
-
-            InlineCopyButton(text: record.command, helpText: "复制命令")
-                .padding(.top, 4)
-                .padding(.trailing, 4)
-        }
-    }
-
     private var policyMetadataSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -648,11 +649,12 @@ struct AiApprovalCountdownCard: View {
                 }
             }
 
-            if !record.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(record.reason)
+            if !commandAnalysis.localizedReason.isEmpty {
+                Text(commandAnalysis.localizedReason)
                     .font(.system(size: 11))
                     .foregroundStyle(PorticoTheme.textSecondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(3)
             }
         }
     }

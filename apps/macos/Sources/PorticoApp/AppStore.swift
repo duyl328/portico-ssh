@@ -1955,6 +1955,7 @@ final class AppStore: ObservableObject {
     func updateProfile(
         host: Host,
         purpose: String,
+        architecture: String? = nil,
         hardware: String,
         workDir: String,
         servicesRaw: String,
@@ -1970,7 +1971,7 @@ final class AppStore: ObservableObject {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
-        let params: [String: Any] = [
+        var params: [String: Any] = [
             "host": host.id,
             "purpose": purpose,
             "hardware": hardware,
@@ -1979,6 +1980,9 @@ final class AppStore: ObservableObject {
             "notes": notes,
             "cautions": cautions
         ]
+        if let architecture {
+            params["architecture"] = architecture
+        }
 
         do {
             let _: Host = try await client.call("host.update_profile", params: params)

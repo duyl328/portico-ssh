@@ -75,6 +75,8 @@ pub enum HostAction {
         #[arg(long)]
         purpose: Option<String>,
         #[arg(long)]
+        architecture: Option<String>,
+        #[arg(long)]
         hardware: Option<String>,
         #[arg(long)]
         os_hint: Option<String>,
@@ -279,6 +281,7 @@ pub async fn run(args: HostArgs, paths: &AppPaths, json_out: bool) -> CliResult<
         HostAction::Profile {
             host,
             purpose,
+            architecture,
             hardware,
             os_hint,
             work_dir,
@@ -289,6 +292,7 @@ pub async fn run(args: HostArgs, paths: &AppPaths, json_out: bool) -> CliResult<
             let input = UpdateHostProfileInput {
                 host,
                 purpose,
+                architecture,
                 hardware,
                 os_hint,
                 work_dir,

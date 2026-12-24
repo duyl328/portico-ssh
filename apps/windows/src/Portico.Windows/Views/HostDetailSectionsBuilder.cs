@@ -28,14 +28,40 @@ internal static class HostDetailSectionsBuilder
         profilePanel.Children.Clear();
         if (!string.IsNullOrWhiteSpace(host.ProxyJump)) AddKeyValue(profilePanel, "跳板机", host.ProxyJump, mono: true);
         if (!string.IsNullOrWhiteSpace(host.Profile.Hardware)) AddKeyValue(profilePanel, "硬件", host.Profile.Hardware, mono: false);
-        if (!string.IsNullOrWhiteSpace(host.Profile.Purpose)) AddKeyValue(profilePanel, "用途", host.Profile.Purpose, mono: false);
+        if (!string.IsNullOrWhiteSpace(host.Profile.Purpose)) AddKeyValue(profilePanel, "定位", host.Profile.Purpose, mono: false);
         if (!string.IsNullOrWhiteSpace(host.Profile.WorkDir)) AddKeyValue(profilePanel, "工作目录", host.Profile.WorkDir, mono: true);
+        if (host.Profile.KeyServices.Count > 0) AddKeyValue(profilePanel, "关键服务", string.Join(", ", host.Profile.KeyServices), mono: false);
         if (!string.IsNullOrWhiteSpace(host.Profile.Notes)) AddKeyValue(profilePanel, "备注", host.Profile.Notes, mono: false);
+
+        if (!string.IsNullOrWhiteSpace(host.Profile.Architecture))
+        {
+            var archTitle = FleetUiPrimitives.CreateCaptionText("架构链路与设计备忘", muted: true);
+            archTitle.FontWeight = FontWeights.SemiBold;
+            archTitle.Margin = new Thickness(0, 8, 0, 4);
+            profilePanel.Children.Add(archTitle);
+
+            var archBody = FleetUiPrimitives.CreateCaptionText(host.Profile.Architecture);
+            archBody.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+            archBody.TextWrapping = TextWrapping.Wrap;
+            profilePanel.Children.Add(archBody);
+        }
+
+        if (!string.IsNullOrWhiteSpace(host.Profile.DossierUpdatedBy))
+        {
+            string sourceLabel = host.Profile.DossierUpdatedBy == "human"
+                ? "人工维护"
+                : host.Profile.DossierUpdatedBy.StartsWith("agent:", StringComparison.OrdinalIgnoreCase)
+                    ? $"AI 维护 · {host.Profile.DossierUpdatedBy["agent:".Length..]}"
+                    : "AI 维护";
+            var srcTxt = FleetUiPrimitives.CreateCaptionText($"档案来源：{sourceLabel}", muted: true);
+            srcTxt.Margin = new Thickness(0, 6, 0, 0);
+            profilePanel.Children.Add(srcTxt);
+        }
 
         if (profilePanel.Children.Count == 0)
         {
             var hint = FleetUiPrimitives.CreateCaptionText(
-                "点击顶部「编辑主机」可补充硬件型号、工作目录与安全禁忌，AI 接入时会自动读取这些上下文。",
+                "AI 在探索或变更这台主机时会自动沉淀定位、架构链路、项目路径与硬件红线；也可点顶部「编辑主机」手动设定。",
                 mono: false,
                 muted: true);
             hint.TextWrapping = TextWrapping.Wrap;

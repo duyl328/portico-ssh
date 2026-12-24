@@ -90,12 +90,16 @@ internal static class ModelsDecompositionAndLineLimitTests
             Profile = new HostProfile
             {
                 Purpose = "Training cluster",
+                Architecture = "Nginx:443 SNI -> Caddy -> 3x-ui:2053",
                 Hardware = "H100 x8",
                 OsHint = "Ubuntu 24.04",
                 WorkDir = "/srv/work",
                 KeyServices = ["docker", "nvidia-persistenced"],
                 Cautions = ["no reboot during jobs"],
-                Workspaces = [new HostWorkspace { Name = "core", Root = "/srv/core", BuildCmd = "cargo build", TestCmd = "cargo test" }]
+                Workspaces = [new HostWorkspace { Name = "core", Root = "/srv/core", BuildCmd = "cargo build", TestCmd = "cargo test" }],
+                DossierUpdatedAt = "2026-12-23T09:00:00Z",
+                DossierUpdatedBy = "agent",
+                HumanLockedFields = ["purpose"]
             },
             Endpoints = [new HostEndpoint { Id = "ep1", Label = "LAN", Address = "10.0.0.10", Port = 2222, Priority = 1, Locked = true }],
             Auth = new HostAuthRef { Type = "vault_key", SecretId = "sec-1" },
@@ -110,6 +114,12 @@ internal static class ModelsDecompositionAndLineLimitTests
         assert(copy.Id == original.Id && copy.Name == original.Name && copy.Endpoints.Count == 1, "HostItem scalar/list mismatch");
         assert(copy.Endpoints[0].Port == 2222 && copy.Endpoints[0].Locked, "HostItem endpoint mismatch");
         assert(copy.Profile.Workspaces[0].BuildCmd == "cargo build", "HostItem workspace mismatch");
+        assert(copy.Profile.Architecture == original.Profile.Architecture
+               && copy.Profile.DossierUpdatedBy == "agent"
+               && copy.Profile.HumanLockedFields.SequenceEqual(["purpose"]), "HostProfile living dossier mismatch");
+        var legacyProfile = JsonSerializer.Deserialize<HostProfile>("{}", PorticoJson.Options)!;
+        assert(legacyProfile.Architecture is null && legacyProfile.DossierUpdatedBy is null && legacyProfile.HumanLockedFields.Count == 0,
+            "legacy empty HostProfile must deserialize cleanly");
         assert(copy.Auth?.SecretId == "sec-1", "HostItem auth mismatch");
         assert(copy.EffectiveTier == original.EffectiveTier && copy.EffectiveTransportMode.Type == "exec", "HostItem effective tier/transport mismatch");
         assert(copy.EffectiveSecurityPolicy.TouchIdSudoEnabled && copy.EffectiveSecurityPolicy.CountdownSecs == 10 &&

@@ -142,6 +142,13 @@ public static class UiAutomationTests
             {
                 Id = "h-1", Name = "prod-api", Group = "Servers", Username = "ops", Tier = "prod",
                 Tags = ["docker", "prod"],
+                Profile = new HostProfile
+                {
+                    Purpose = "US ingress gateway",
+                    Architecture = "Nginx:443 SNI -> Caddy -> 3x-ui",
+                    KeyServices = ["nginx", "caddy"],
+                    DossierUpdatedBy = "agent"
+                },
                 Endpoints = [new HostEndpoint { Label = "LAN", Address = "10.0.0.10", Port = 22 }]
             },
             new()
@@ -304,6 +311,12 @@ public static class UiAutomationTests
             "OpenHostDetail must show HostDetailShell and HostDetailView");
         assert(detailView.FindName("SecurityPolicySection") is UIElement && detailView.FindName("ServicesSection") is UIElement,
             "HostDetailView must host SecurityPolicySection & ServicesSection");
+        var profilePanel = detailView.FindName("ProfilePanel") as Panel;
+        assert(profilePanel is not null && profilePanel.Children.Count >= 3,
+            "HostDetailView ProfilePanel must render living dossier architecture, services, and metadata");
+        var archBlock = FindFirstVisualChild<System.Windows.Controls.TextBlock>(
+            profilePanel!, tb => tb.Text.Contains("Nginx:443 SNI -> Caddy", StringComparison.Ordinal));
+        assert(archBlock is not null, "HostDetailView ProfilePanel must display HostProfile.Architecture");
 
         var rightPane = (UIElement)detailView.FindName("RightInspectorPane")!;
         var detailGrip = (UIElement)detailView.FindName("DetailSplitGrip")!;

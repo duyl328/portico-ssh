@@ -38,6 +38,7 @@ public partial class HostFormContent : UserControl
             ProxyJumpBox.Text = existing.ProxyJump ?? string.Empty;
             TagsBox.Text = string.Join(", ", existing.Tags);
             PurposeBox.Text = existing.Profile.Purpose ?? string.Empty;
+            ArchitectureBox.Text = existing.Profile.Architecture ?? string.Empty;
             HardwareBox.Text = existing.Profile.Hardware ?? string.Empty;
             CautionsBox.Text = string.Join(Environment.NewLine, existing.Profile.Cautions);
 
@@ -179,6 +180,7 @@ public partial class HostFormContent : UserControl
                 {
                     ["host"] = _existing.Id,
                     ["purpose"] = req.Purpose,
+                    ["architecture"] = req.Architecture,
                     ["hardware"] = req.Hardware,
                     ["work_dir"] = req.WorkDir,
                     ["cautions"] = req.Cautions
@@ -198,6 +200,7 @@ public partial class HostFormContent : UserControl
                     ["profile"] = new Dictionary<string, object?>
                     {
                         ["purpose"] = req.Purpose,
+                        ["architecture"] = req.Architecture,
                         ["hardware"] = req.Hardware,
                         ["work_dir"] = req.WorkDir,
                         ["cautions"] = req.Cautions
@@ -222,6 +225,7 @@ public partial class HostFormContent : UserControl
         string? ProxyJump,
         Dictionary<string, object?> Auth,
         string? Purpose,
+        string? Architecture,
         string? Hardware,
         string? WorkDir,
         List<string> Cautions);
@@ -278,12 +282,13 @@ public partial class HostFormContent : UserControl
         var cautions = CautionsBox.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
         string? group = string.IsNullOrWhiteSpace(GroupBox.Text) ? null : GroupBox.Text.Trim();
         string? purpose = string.IsNullOrWhiteSpace(PurposeBox.Text) ? null : PurposeBox.Text.Trim();
+        string? architecture = string.IsNullOrWhiteSpace(ArchitectureBox.Text) ? null : ArchitectureBox.Text.Trim();
         string? hardware = string.IsNullOrWhiteSpace(HardwareBox.Text) ? null : HardwareBox.Text.Trim();
         string? workDir = string.IsNullOrWhiteSpace(WorkDirBox.Text) ? null : WorkDirBox.Text.Trim();
         string? proxyJump = string.IsNullOrWhiteSpace(ProxyJumpBox.Text) ? null : ProxyJumpBox.Text.Trim();
 
         errorMessage = null;
-        request = new HostSaveRequest(name, group, user, tags, endpoints, proxyJump, authObj, purpose, hardware, workDir, cautions);
+        request = new HostSaveRequest(name, group, user, tags, endpoints, proxyJump, authObj, purpose, architecture, hardware, workDir, cautions);
         return true;
     }
 

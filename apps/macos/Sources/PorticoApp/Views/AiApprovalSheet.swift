@@ -211,6 +211,7 @@ struct AiApprovalSheet: View {
             hostTier: ext.host_tier,
             hasEligibleL2: ext.isBatchApproveEligible
         )
+        let recentSteps = resolvedRecentContext(for: ext)
 
         return AiApprovalCountdownCard(
             record: ext,
@@ -227,6 +228,10 @@ struct AiApprovalSheet: View {
             fatigueCount: fatigueCount,
             onDismissFatigue: {
                 policyState.approvalFatigueTracker.dismissBanner(for: ext.host_name)
+                AiApprovalWindowController.shared.refreshApprovalPanelLayout()
+            },
+            recentContextSteps: recentSteps,
+            onLayoutChanged: {
                 AiApprovalWindowController.shared.refreshApprovalPanelLayout()
             },
             onDismiss: {
@@ -259,6 +264,42 @@ struct AiApprovalSheet: View {
             sudoPassword: $sudoPassword,
             saveSudoForTouchId: $saveSudoForTouchId
         )
+    }
+
+    private func resolvedRecentContext(for ext: ExtendedApprovalRecord) -> [ApprovalContextStepModel] {
+        if !ext.recent_context.isEmpty {
+            return ext.recent_context
+        }
+        let noisyActions: Set<String> = ["exec_poll", "read_output", "overview", "inspect", "tunnel_list", "fs_list"]
+        let candidates = store.aiActivity.recent_events.filter { ev in
+            guard !noisyActions.contains(ev.action) else { return false }
+            if let sid = ext.session_id, !sid.isEmpty {
+                return ev.session_id == sid
+            }
+            return ev.host?.caseInsensitiveCompare(ext.host_name) == .orderedSame
+        }
+        var out: [ApprovalContextStepModel] = []
+        for ev in candidates {
+            let summary: String = {
+                if let task = ev.task?.trimmingCharacters(in: .whitespacesAndNewlines), !task.isEmpty {
+                    return task
+                }
+                return ev.command.count > 64 ? String(ev.command.prefix(64)) + "…" : ev.command
+            }()
+            if out.last?.summary == summary && out.last?.action == ev.action {
+                continue
+            }
+            out.append(
+                ApprovalContextStepModel(
+                    action: ev.action,
+                    summary: summary,
+                    host: ev.host,
+                    timestamp: ev.timestamp
+                )
+            )
+            if out.count >= 3 { break }
+        }
+        return out.reversed()
     }
 
     private func singleActionSpec(for ext: ExtendedApprovalRecord) -> ApprovalHudActionSpec {

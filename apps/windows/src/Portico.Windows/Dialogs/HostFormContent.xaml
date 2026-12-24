@@ -240,6 +240,21 @@
             </StackPanel>
         </Grid>
 
+        <!-- Living Host Dossier Architecture -->
+        <TextBlock Text="架构链路与设计备忘（人工保存后将锁定，AI 不会覆盖）"
+                   Style="{StaticResource FluentCaptionStyle}"
+                   FontWeight="SemiBold"
+                   Margin="0,0,0,5"/>
+        <ui:TextBox x:Name="ArchitectureBox"
+                    FontSize="14"
+                    AcceptsReturn="True"
+                    TextWrapping="Wrap"
+                    MinHeight="56"
+                    MaxHeight="120"
+                    Margin="0,0,0,12"
+                    VerticalContentAlignment="Top"
+                    PlaceholderText="例如：Nginx:443 SNI -&gt; Caddy -&gt; 3x-ui；或核心拓扑与路径备忘"/>
+
         <!-- Safety Cautions -->
         <TextBlock Text="安全禁忌（每行一条，自动注入 AI 审查与审批弹窗）"
                    Style="{StaticResource FluentCaptionStyle}"
