@@ -401,6 +401,9 @@ public static class UiAutomationTests
 
             // 13. Verify FilesView BreadcrumbBar Collapsed/Loaded/Visible/PathEdit/HostSwitch lifecycle regression
             FilesBreadcrumbLifecycleTests.RunOnSta(assert);
+
+            // 14. Verify Fluent 2 ContainersView per-host collapsible cards, quiet healthy tags, hover subtle actions & structured Inspect drawer
+            ContainersViewTests.RunOnSta(assert);
         }
         finally
         {
