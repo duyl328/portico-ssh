@@ -2,26 +2,20 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
-using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Shapes;
-using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
-using Wpf.Ui.Controls;
 
 namespace Portico.Windows.Views;
 
 public partial class ContainersView : UserControl
 {
-    private sealed record HostContainerGroup(HostItem Host, HostSnapshot? Snapshot, List<ContainerSummary> Containers);
-
     private DaemonClient? _client;
     private List<HostItem> _hosts = new();
     private Dictionary<string, HostSnapshot> _snapshots = new();
     private readonly HashSet<string> _collapsedHostIds = new();
+    private readonly Dictionary<string, ulong> _containerGpuMemoryMb = new(StringComparer.OrdinalIgnoreCase);
     private string _stateFilter = "all";
+    private string? _selectedContainerId;
     private string? _lastInspectRawJson;
     private HostItem? _inspectHost;
 
@@ -57,6 +51,13 @@ public partial class ContainersView : UserControl
             }
         }
 
+        if (_inspectHost is null && !string.IsNullOrWhiteSpace(_selectedContainerId) && !string.IsNullOrWhiteSpace(_lastInspectRawJson))
+        {
+            _inspectHost = FindHostByContainerId(_selectedContainerId);
+            if (_inspectHost is not null && InspectDrawer.Visibility == Visibility.Visible)
+                RenderInspectPanel(_lastInspectRawJson);
+        }
+
         TxtHeader.Text = "Docker 容器";
         TxtSub.Text = dockerHostCount > 0
             ? $"跨 {dockerHostCount} 台主机聚合 · 运行中 {runningContainers} / 共 {totalContainers} 个容器"
@@ -80,8 +81,21 @@ public partial class ContainersView : UserControl
     {
         TxtInspectTitle.Text = title;
         _lastInspectRawJson = rawJson;
-        RenderStructuredInspect(rawJson);
+        var parsed = ContainerInspectPanelBuilder.TryParse(rawJson);
+        if (parsed is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(parsed.ContainerId))
+                _selectedContainerId = parsed.ContainerId;
+            if (parsed.GpuMemoryMb is > 0 && !string.IsNullOrWhiteSpace(parsed.ContainerId))
+                _containerGpuMemoryMb[parsed.ContainerId] = parsed.GpuMemoryMb.Value;
+        }
+        if (_inspectHost is null && !string.IsNullOrWhiteSpace(_selectedContainerId))
+            _inspectHost = FindHostByContainerId(_selectedContainerId);
+
+        RenderInspectPanel(rawJson, parsed);
         InspectDrawer.Visibility = Visibility.Visible;
+        if (_hosts.Count > 0)
+            RenderList();
     }
 
     public void FilterByHost(string hostName, bool exitedOnly = false)
@@ -101,10 +115,13 @@ public partial class ContainersView : UserControl
         RenderList();
     }
 
-    private void OnFilterChanged(object sender, TextChangedEventArgs e)
-    {
-        RenderList();
-    }
+    public static string BuildDockerExecCommand(string containerName) =>
+        $"docker exec -it {ShellSingleQuote(containerName)} sh -c 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'";
+
+    public static string BuildDockerLogsCommand(string containerName) =>
+        $"docker logs --tail 100 -f {ShellSingleQuote(containerName)}";
+
+    private void OnFilterChanged(object sender, TextChangedEventArgs e) => RenderList();
 
     private void OnStateFilterChanged(object sender, RoutedEventArgs e)
     {
@@ -157,564 +174,68 @@ public partial class ContainersView : UserControl
 
         if (groups.Count == 0)
         {
-            var emptyCard = CreateSurfaceCard(new Thickness(20, 24, 20, 24), new Thickness(0));
-            var emptyText = new System.Windows.Controls.TextBlock
-            {
-                Text = rawTotal == 0 ? "当前在线主机未检测到 Docker 容器。" : "没有匹配筛选条件的容器。",
-                FontSize = 12.5,
-                HorizontalAlignment = HorizontalAlignment.Center
-            };
-            emptyText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            emptyCard.Content = emptyText;
-            ContainersPanel.Children.Add(emptyCard);
+            ContainersPanel.Children.Add(ContainerRowBuilder.BuildEmptyCard(rawTotal));
             return;
         }
 
+        var rowCallbacks = BuildRowCallbacks();
         foreach (var grp in groups)
-            ContainersPanel.Children.Add(BuildHostGroupCard(grp));
-    }
-
-    private Card BuildHostGroupCard(HostContainerGroup grp)
-    {
-        bool collapsed = _collapsedHostIds.Contains(grp.Host.Id);
-        int running = grp.Containers.Count(c => c.State.Equals("running", StringComparison.OrdinalIgnoreCase));
-        int exited = grp.Containers.Count - running;
-
-        var outer = CreateSurfaceCard(new Thickness(0), new Thickness(0, 0, 0, 12));
-        var root = new StackPanel();
-
-        var headerBorder = new Border
         {
-            Padding = new Thickness(16, 12, 16, 12),
-            Background = Brushes.Transparent,
-            Cursor = Cursors.Hand
-        };
-
-        var header = new DockPanel();
-        var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-        var btnDetail = new Wpf.Ui.Controls.Button
-        {
-            Content = "主机详情",
-            Appearance = ControlAppearance.Secondary,
-            Padding = new Thickness(9, 4, 9, 4),
-            FontSize = 11.5,
-            Margin = new Thickness(0, 0, 6, 0)
-        };
-        btnDetail.Click += (_, e) => { e.Handled = true; OpenHostDetailRequested?.Invoke(grp.Host); };
-        rightBtns.Children.Add(btnDetail);
-
-        var btnRefreshHost = new Wpf.Ui.Controls.Button
-        {
-            Appearance = ControlAppearance.Transparent,
-            BorderThickness = new Thickness(0),
-            Width = 28,
-            Height = 28,
-            Padding = new Thickness(0),
-            Icon = new SymbolIcon(SymbolRegular.ArrowClockwise20) { FontSize = 14 },
-            ToolTip = $"刷新 {grp.Host.Name} 容器列表"
-        };
-        btnRefreshHost.SetResourceReference(Control.ForegroundProperty, "TextSecondaryBrush");
-        btnRefreshHost.Click += (_, e) => { e.Handled = true; RefreshSingleHostRequested?.Invoke(grp.Host.Id); };
-        rightBtns.Children.Add(btnRefreshHost);
-
-        DockPanel.SetDock(rightBtns, Dock.Right);
-        header.Children.Add(rightBtns);
-
-        var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var chevron = new System.Windows.Controls.TextBlock
-        {
-            Text = collapsed ? "▸" : "▾",
-            FontSize = 12,
-            Margin = new Thickness(0, 0, 8, 0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        chevron.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
-        left.Children.Add(chevron);
-
-        left.Children.Add(OsBadgeFactory.Create(grp.Snapshot?.System?.OsName ?? grp.Host.Profile.OsHint, 16));
-
-        var hostName = new System.Windows.Controls.TextBlock
-        {
-            Text = grp.Host.Name,
-            FontFamily = (FontFamily)FindResource("DisplayFont"),
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 14,
-            Margin = new Thickness(7, 0, 8, 0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        hostName.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
-        left.Children.Add(hostName);
-
-        left.Children.Add(BuildStatusDotPill($"{running}/{grp.Containers.Count} 运行", "LatencyPillBgBrush", "StatusOnlineBrush", "LatencyPillFgBrush"));
-        if (exited > 0)
-            left.Children.Add(BuildTintedPill($"{exited} 停止", "BadgeWarnBgBrush", "BadgeWarnFgBrush"));
-
-        string ep = grp.Snapshot?.ActiveEndpoint?.Address ?? grp.Host.Endpoints.FirstOrDefault()?.Address ?? "";
-        if (!string.IsNullOrWhiteSpace(ep))
-        {
-            var epBlock = new System.Windows.Controls.TextBlock
-            {
-                Text = ep,
-                FontSize = 11.5,
-                Margin = new Thickness(6, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Typography.SetNumeralAlignment(epBlock, FontNumeralAlignment.Tabular);
-            epBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            left.Children.Add(epBlock);
-        }
-
-        header.Children.Add(left);
-        headerBorder.Child = header;
-        headerBorder.MouseLeftButtonUp += (_, _) =>
-        {
-            if (_collapsedHostIds.Contains(grp.Host.Id)) _collapsedHostIds.Remove(grp.Host.Id);
-            else _collapsedHostIds.Add(grp.Host.Id);
-            RenderList();
-        };
-        root.Children.Add(headerBorder);
-
-        if (!collapsed)
-        {
-            for (int i = 0; i < grp.Containers.Count; i++)
-            {
-                var sep = new Border { Height = 1 };
-                sep.SetResourceReference(Border.BackgroundProperty, "CardDividerBrush");
-                root.Children.Add(sep);
-                root.Children.Add(BuildRow(grp.Host, grp.Containers[i]));
-            }
-        }
-
-        outer.Content = root;
-        return outer;
-    }
-
-    private Border BuildRow(HostItem host, ContainerSummary c)
-    {
-        bool running = c.State.Equals("running", StringComparison.OrdinalIgnoreCase);
-        var row = new Border
-        {
-            Background = Brushes.Transparent,
-            Padding = new Thickness(16, 10, 16, 10),
-            ContextMenu = BuildContainerContextMenu(host, c, running)
-        };
-        row.MouseEnter += (_, _) => row.SetResourceReference(Border.BackgroundProperty, "NavHoverBgBrush");
-        row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
-
-        var dock = new DockPanel();
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (running)
-            AddActionBtn(actions, "Shell", () => OpenContainerShellAsync(host, c));
-        AddActionBtn(actions, "日志", () => OpenEmbeddedLogsAsync(host, c));
-        AddActionBtn(actions, "详情", () => InspectContainerAsync(host, c));
-        if (running)
-        {
-            AddActionBtn(actions, "重启", () => RunContainerActionAsync(host, c, "restart"));
-            var stopBtn = AddActionBtn(actions, "停止", () => RunContainerActionAsync(host, c, "stop"), ControlAppearance.Secondary);
-            stopBtn.SetResourceReference(Control.ForegroundProperty, "BadgeDangerFgBrush");
-        }
-        else
-        {
-            AddActionBtn(actions, "启动", () => RunContainerActionAsync(host, c, "start"), ControlAppearance.Primary);
-        }
-        DockPanel.SetDock(actions, Dock.Right);
-        dock.Children.Add(actions);
-
-        var info = new StackPanel { Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
-        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-        var nameText = new System.Windows.Controls.TextBlock
-        {
-            Text = c.Name,
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 13,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        nameText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
-        titleRow.Children.Add(nameText);
-
-        var statusPill = running
-            ? BuildStatusDotPill("运行中", "LatencyPillBgBrush", "StatusOnlineBrush", "LatencyPillFgBrush")
-            : BuildTintedPill("已停止", "BadgeWarnBgBrush", "BadgeWarnFgBrush");
-        statusPill.Margin = new Thickness(8, 0, 0, 0);
-        titleRow.Children.Add(statusPill);
-        info.Children.Add(titleRow);
-
-        string details = $"{c.Image} · {c.Status}";
-        string? mem = c.EffectiveMemoryDisplay;
-        if (c.CpuPercent is not null || !string.IsNullOrWhiteSpace(mem))
-            details += $" · CPU {c.CpuPercent ?? 0:F1}%" + (string.IsNullOrWhiteSpace(mem) ? "" : $" · {mem}");
-
-        var detailBlock = new System.Windows.Controls.TextBlock
-        {
-            Text = details,
-            FontSize = 11.5,
-            Margin = new Thickness(0, 3, 0, 0),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            ToolTip = details
-        };
-        Typography.SetNumeralAlignment(detailBlock, FontNumeralAlignment.Tabular);
-        detailBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
-        info.Children.Add(detailBlock);
-
-        dock.Children.Add(info);
-        row.Child = dock;
-        return row;
-    }
-
-    private void RenderStructuredInspect(string rawJson)
-    {
-        InspectContentPanel.Children.Clear();
-        ContainerInspectInfoModel? info = null;
-        try { info = JsonSerializer.Deserialize<ContainerInspectInfoModel>(rawJson, PorticoJson.Options); }
-        catch { }
-
-        if (info is null || (string.IsNullOrWhiteSpace(info.Image) && info.Mounts.Count == 0 && info.PortBindings.Count == 0 && info.NetworkEndpoints.Count == 0 && info.GpuMemoryMb is null))
-        {
-            var rawBox = new System.Windows.Controls.TextBox
-            {
-                Text = rawJson,
-                IsReadOnly = true,
-                TextWrapping = TextWrapping.Wrap,
-                BorderThickness = new Thickness(0),
-                Background = Brushes.Transparent,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                FontSize = 11.5
-            };
-            rawBox.SetResourceReference(Control.ForegroundProperty, "TextBodyBrush");
-            InspectContentPanel.Children.Add(rawBox);
-            return;
-        }
-
-        var badges = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
-        if (!string.IsNullOrWhiteSpace(info.RestartPolicy))
-            badges.Children.Add(BuildTintedPill($"重启策略: {info.RestartPolicy}", "LatencyPillBgBrush", "LatencyPillFgBrush"));
-        if (!string.IsNullOrWhiteSpace(info.SizeDisplay))
-            badges.Children.Add(BuildTintedPill($"磁盘: {info.SizeDisplay}", "LatencyPillBgBrush", "LatencyPillFgBrush"));
-        if (info.GpuMemoryMb is > 0)
-            badges.Children.Add(BuildStatusDotPill($"GPU 显存: {info.GpuMemoryMb} MiB", "LatencyPillBgBrush", "GpuAccentBrush", "LatencyPillFgBrush"));
-        if (badges.Children.Count > 0)
-            InspectContentPanel.Children.Add(badges);
-
-        AddInspectSectionHeader("基础配置");
-        if (!string.IsNullOrWhiteSpace(info.Image)) AddInspectKv("镜像", info.Image, mono: false);
-        if (!string.IsNullOrWhiteSpace(info.FullId)) AddInspectKv("容器 ID", info.FullId.Length > 20 ? info.FullId[..20] : info.FullId, mono: true);
-        if (!string.IsNullOrWhiteSpace(info.Command)) AddInspectKv("启动命令", info.Command, mono: true);
-        if (!string.IsNullOrWhiteSpace(info.WorkingDir)) AddInspectKv("工作目录", info.WorkingDir, mono: true);
-        if (!string.IsNullOrWhiteSpace(info.ComposeProject))
-            AddInspectKv("Compose", string.IsNullOrWhiteSpace(info.ComposeDir) ? info.ComposeProject : $"{info.ComposeProject} ({info.ComposeDir})", mono: false);
-        if (!string.IsNullOrWhiteSpace(info.ComposeDir) && _inspectHost is not null)
-        {
-            var hostRef = _inspectHost;
-            string dir = info.ComposeDir;
-            var btnComposeDir = new Wpf.Ui.Controls.Button
-            {
-                Content = "在编排目录打开终端",
-                Appearance = ControlAppearance.Secondary,
-                Icon = new SymbolIcon(SymbolRegular.WindowConsole20) { FontSize = 13 },
-                Padding = new Thickness(9, 4, 9, 4),
-                FontSize = 11.5,
-                HorizontalAlignment = HorizontalAlignment.Left,
-                Margin = new Thickness(0, 2, 0, 8)
-            };
-            btnComposeDir.Click += (_, _) => OpenContainerTerminalRequested?.Invoke(hostRef, $"cd '{dir.Replace("'", "'\\''")}' && exec \"${{SHELL:-/bin/sh}}\" -l", $"{hostRef.Name} · compose");
-            InspectContentPanel.Children.Add(btnComposeDir);
-        }
-        if (!string.IsNullOrWhiteSpace(info.StartedAt)) AddInspectKv("启动时间", info.StartedAt, mono: false);
-
-        if (info.PortBindings.Count > 0)
-        {
-            AddInspectSectionHeader($"端口映射 ({info.PortBindings.Count})");
-            var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-            foreach (var p in info.PortBindings)
-            {
-                string hostPart = string.IsNullOrWhiteSpace(p.HostIp) ? $"{p.HostPort}" : $"{p.HostIp}:{p.HostPort}";
-                string text = $"{hostPart} → {p.ContainerPort}";
-                wrap.Children.Add(BuildTintedPill(text, "LatencyPillBgBrush", "TextPrimaryBrush", clickableCopy: text));
-            }
-            InspectContentPanel.Children.Add(wrap);
-            if (_inspectHost is not null)
-            {
-                var hostRef = _inspectHost;
-                var btnFwd = new Wpf.Ui.Controls.Button
-                {
-                    Content = "配置端口转发…",
-                    Appearance = ControlAppearance.Secondary,
-                    Padding = new Thickness(9, 4, 9, 4),
-                    FontSize = 11.5,
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    Margin = new Thickness(0, 2, 0, 8)
-                };
-                btnFwd.Click += (_, _) => OpenPortForwardRequested?.Invoke(hostRef);
-                InspectContentPanel.Children.Add(btnFwd);
-            }
-        }
-
-        if (info.Mounts.Count > 0)
-        {
-            AddInspectSectionHeader($"挂载卷 ({info.Mounts.Count})");
-            foreach (var m in info.Mounts)
-            {
-                var box = new Border
-                {
-                    CornerRadius = new CornerRadius(6),
-                    Padding = new Thickness(10, 8, 10, 8),
-                    Margin = new Thickness(0, 0, 0, 6)
-                };
-                box.SetResourceReference(Border.BackgroundProperty, "CanvasSurfaceBgBrush");
-
-                var sp = new StackPanel();
-                var top = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
-                top.Children.Add(m.ReadWrite
-                    ? BuildTintedPill("RW", "LatencyPillBgBrush", "LatencyPillFgBrush")
-                    : BuildTintedPill("RO", "BadgeWarnBgBrush", "BadgeWarnFgBrush"));
-
-                var typeBlock = new System.Windows.Controls.TextBlock
-                {
-                    Text = m.MountType,
-                    FontSize = 11,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                typeBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
-                top.Children.Add(typeBlock);
-                sp.Children.Add(top);
-
-                var pathBlock = new System.Windows.Controls.TextBlock
-                {
-                    Text = $"{m.Source}\n→ {m.Destination}",
-                    FontFamily = (FontFamily)FindResource("MonoFont"),
-                    FontSize = 11,
-                    TextWrapping = TextWrapping.Wrap
-                };
-                pathBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextBodyBrush");
-                sp.Children.Add(pathBlock);
-
-                box.Child = sp;
-                InspectContentPanel.Children.Add(box);
-            }
-        }
-
-        if (info.NetworkEndpoints.Count > 0 || info.Networks.Count > 0)
-        {
-            AddInspectSectionHeader("网络配置");
-            if (info.NetworkEndpoints.Count > 0)
-            {
-                foreach (var n in info.NetworkEndpoints)
-                {
-                    string gw = string.IsNullOrWhiteSpace(n.Gateway) ? "" : $" · 网关 {n.Gateway}";
-                    AddInspectKv(n.Network, $"{n.IpAddress}{gw}", mono: false);
-                }
-            }
-            else
-            {
-                AddInspectKv("所属网络", string.Join(", ", info.Networks), mono: false);
-            }
+            bool collapsed = _collapsedHostIds.Contains(grp.Host.Id);
+            ContainersPanel.Children.Add(ContainerRowBuilder.BuildHostGroupSection(
+                grp, collapsed, _selectedContainerId, _containerGpuMemoryMb, rowCallbacks));
         }
     }
 
-    private void AddInspectSectionHeader(string title)
+    private ContainerRowCallbacks BuildRowCallbacks() => new(
+        OnToggleHostCollapse: ToggleHostCollapse,
+        OnOpenHostDetail: host => OpenHostDetailRequested?.Invoke(host),
+        OnRefreshSingleHost: hostId => RefreshSingleHostRequested?.Invoke(hostId),
+        OnOpenPortForward: host => OpenPortForwardRequested?.Invoke(host),
+        OnOpenShell: OpenContainerShellAsync,
+        OnOpenEmbeddedLogs: OpenEmbeddedLogsAsync,
+        OnOpenExternalLogs: OpenExternalLogsAsync,
+        OnInspect: InspectContainerAsync,
+        OnRunAction: RunContainerActionAsync,
+        OnCopyText: CopyTextWithToast);
+
+    private void ToggleHostCollapse(string hostId)
     {
-        var header = new System.Windows.Controls.TextBlock
-        {
-            Text = title,
-            FontFamily = (FontFamily)FindResource("DisplayFont"),
-            FontSize = 12,
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 10, 0, 6)
-        };
-        Typography.SetNumeralAlignment(header, FontNumeralAlignment.Tabular);
-        header.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
-        InspectContentPanel.Children.Add(header);
+        if (!_collapsedHostIds.Add(hostId))
+            _collapsedHostIds.Remove(hostId);
+        RenderList();
     }
 
-    private void AddInspectKv(string label, string value, bool mono)
+    private void RenderInspectPanel(string rawJson, ContainerInspectInfoModel? parsed = null)
     {
-        var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 7) };
-        var lblBlock = new System.Windows.Controls.TextBlock
-        {
-            Text = label,
-            FontSize = 11
-        };
-        lblBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
-        sp.Children.Add(lblBlock);
+        var inspectCallbacks = new ContainerInspectCallbacks(
+            OnCopyText: CopyTextWithToast,
+            OnOpenTerminal: (host, cmd, title) => OpenContainerTerminalRequested?.Invoke(host, cmd, title),
+            OnOpenPortForward: host => OpenPortForwardRequested?.Invoke(host));
 
-        var valBlock = new System.Windows.Controls.TextBlock
-        {
-            Text = value,
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 1.5, 0, 0),
-            Cursor = Cursors.Hand,
-            ToolTip = "点击复制"
-        };
-        if (mono)
-            valBlock.FontFamily = (FontFamily)FindResource("MonoFont");
-        else
-            Typography.SetNumeralAlignment(valBlock, FontNumeralAlignment.Tabular);
-        valBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
-        valBlock.MouseLeftButtonDown += (_, _) => { Clipboard.SetText(value); ToastRequested?.Invoke($"已复制 {label}"); };
-        sp.Children.Add(valBlock);
-        InspectContentPanel.Children.Add(sp);
+        ContainerInspectPanelBuilder.Populate(InspectContentPanel, rawJson, parsed, _inspectHost, inspectCallbacks);
     }
 
-    private Border BuildStatusDotPill(string text, string bgKey, string dotKey, string fgKey)
+    private HostItem? FindHostByContainerId(string containerId)
     {
-        var pill = new Border
+        foreach (var h in _hosts)
         {
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(6, 2, 6, 2),
-            Margin = new Thickness(0, 0, 6, 2),
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        pill.SetResourceReference(Border.BackgroundProperty, bgKey);
-
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var dot = new Ellipse
-        {
-            Width = 5,
-            Height = 5,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 4.5, 0)
-        };
-        dot.SetResourceReference(Shape.FillProperty, dotKey);
-        row.Children.Add(dot);
-
-        var lbl = new System.Windows.Controls.TextBlock
-        {
-            Text = text,
-            FontSize = 11,
-            FontWeight = FontWeights.Medium,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        Typography.SetNumeralAlignment(lbl, FontNumeralAlignment.Tabular);
-        lbl.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, fgKey);
-        row.Children.Add(lbl);
-
-        pill.Child = row;
-        return pill;
-    }
-
-    private Border BuildTintedPill(string text, string bgKey, string fgKey, string? clickableCopy = null)
-    {
-        var b = new Border
-        {
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(6, 2, 6, 2),
-            Margin = new Thickness(0, 0, 6, 2),
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Cursor = clickableCopy is not null ? Cursors.Hand : Cursors.Arrow,
-            ToolTip = clickableCopy is not null ? "点击复制" : null
-        };
-        b.SetResourceReference(Border.BackgroundProperty, bgKey);
-
-        var lbl = new System.Windows.Controls.TextBlock
-        {
-            Text = text,
-            FontSize = 11,
-            FontWeight = FontWeights.Medium,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        Typography.SetNumeralAlignment(lbl, FontNumeralAlignment.Tabular);
-        lbl.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, fgKey);
-        b.Child = lbl;
-
-        if (clickableCopy is not null)
-            b.MouseLeftButtonDown += (_, _) => { Clipboard.SetText(clickableCopy); ToastRequested?.Invoke($"已复制 {clickableCopy}"); };
-        return b;
-    }
-
-    private static Card CreateSurfaceCard(Thickness padding, Thickness margin)
-    {
-        var card = new Card
-        {
-            Padding = padding,
-            Margin = margin,
-            BorderThickness = new Thickness(1),
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Stretch,
-            UseLayoutRounding = true,
-            SnapsToDevicePixels = true
-        };
-        card.SetResourceReference(Control.BackgroundProperty, "CardSurfaceBgBrush");
-        card.SetResourceReference(Control.BorderBrushProperty, "CardOutlineBrush");
-        return card;
-    }
-
-    private static System.Windows.Controls.MenuItem MakeMenuItem(
-        string header,
-        SymbolRegular symbol,
-        Action onClick,
-        string iconBrushKey = "TextSecondaryBrush",
-        string? textBrushKey = null)
-    {
-        var icon = new SymbolIcon(symbol) { FontSize = 14 };
-        icon.SetResourceReference(Control.ForegroundProperty, iconBrushKey);
-        var mi = new System.Windows.Controls.MenuItem
-        {
-            Header = header,
-            Icon = icon
-        };
-        if (textBrushKey is not null)
-            mi.SetResourceReference(Control.ForegroundProperty, textBrushKey);
-        mi.Click += (_, _) => onClick();
-        return mi;
-    }
-
-    private ContextMenu BuildContainerContextMenu(HostItem host, ContainerSummary c, bool running)
-    {
-        var menu = new ContextMenu();
-        if (running)
-            menu.Items.Add(MakeMenuItem("进入容器交互 Shell (docker exec)", SymbolRegular.WindowConsole20, () => _ = OpenContainerShellAsync(host, c)));
-        menu.Items.Add(MakeMenuItem("内嵌终端查看实时日志", SymbolRegular.Document20, () => _ = OpenEmbeddedLogsAsync(host, c)));
-        menu.Items.Add(MakeMenuItem("外部终端查看日志", SymbolRegular.WindowConsole20, () => _ = OpenExternalLogsAsync(host, c)));
-        menu.Items.Add(MakeMenuItem("查看容器详情 (Inspect)", SymbolRegular.Info20, () => _ = InspectContainerAsync(host, c)));
-        menu.Items.Add(MakeMenuItem("配置宿主机端口转发", SymbolRegular.Server20, () => OpenPortForwardRequested?.Invoke(host)));
-        menu.Items.Add(new Separator());
-        if (running)
-        {
-            menu.Items.Add(MakeMenuItem("重启容器", SymbolRegular.ArrowClockwise20, () => _ = RunContainerActionAsync(host, c, "restart")));
-            menu.Items.Add(MakeMenuItem("停止容器", SymbolRegular.Dismiss16, () => _ = RunContainerActionAsync(host, c, "stop"), "BadgeDangerFgBrush", "BadgeDangerFgBrush"));
+            if (_snapshots.TryGetValue(h.Id, out var snap)
+                && snap.Containers.Any(c =>
+                    string.Equals(c.Id, containerId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(c.Name, containerId, StringComparison.OrdinalIgnoreCase)))
+                return h;
         }
-        else
-        {
-            menu.Items.Add(MakeMenuItem("启动容器", SymbolRegular.Add20, () => _ = RunContainerActionAsync(host, c, "start"), "StatusOnlineBrush"));
-        }
-        menu.Items.Add(new Separator());
-        menu.Items.Add(MakeMenuItem("复制容器名称", SymbolRegular.Copy16, () => { Clipboard.SetText(c.Name); ToastRequested?.Invoke($"已复制容器名 {c.Name}"); }));
-        menu.Items.Add(MakeMenuItem("复制容器 ID", SymbolRegular.Copy16, () => { Clipboard.SetText(c.Id); ToastRequested?.Invoke($"已复制 ID {c.Id}"); }));
-        return menu;
+        return null;
     }
 
-    private Wpf.Ui.Controls.Button AddActionBtn(Panel panel, string label, Func<Task> handler, ControlAppearance appearance = ControlAppearance.Secondary)
+    private void CopyTextWithToast(string text, string toastMessage)
     {
-        var btn = new Wpf.Ui.Controls.Button
-        {
-            Content = label,
-            Appearance = appearance,
-            Padding = new Thickness(9, 4, 9, 4),
-            FontSize = 11.5,
-            Margin = new Thickness(6, 0, 0, 0)
-        };
-        btn.Click += async (_, _) =>
-        {
-            btn.IsEnabled = false;
-            try { await handler(); }
-            finally { btn.IsEnabled = true; }
-        };
-        panel.Children.Add(btn);
-        return btn;
+        Clipboard.SetText(text);
+        ToastRequested?.Invoke(toastMessage);
     }
 
     private static string ShellSingleQuote(string value) => "'" + value.Replace("'", "'\\''") + "'";
-
-    public static string BuildDockerExecCommand(string containerName) =>
-        $"docker exec -it {ShellSingleQuote(containerName)} sh -c 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'";
-
-    public static string BuildDockerLogsCommand(string containerName) =>
-        $"docker logs --tail 100 -f {ShellSingleQuote(containerName)}";
 
     private Task OpenContainerShellAsync(HostItem host, ContainerSummary c)
     {
@@ -740,10 +261,20 @@ public partial class ContainersView : UserControl
             });
             string raw = res?.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) ?? "{}";
             _inspectHost = host;
+            _selectedContainerId = string.IsNullOrWhiteSpace(c.Id) ? c.Name : c.Id;
             TxtInspectTitle.Text = $"容器详情 · {c.Name} ({host.Name})";
             _lastInspectRawJson = raw;
-            RenderStructuredInspect(raw);
+
+            var parsed = ContainerInspectPanelBuilder.TryParse(raw);
+            if (parsed?.GpuMemoryMb is > 0)
+            {
+                if (!string.IsNullOrWhiteSpace(c.Id)) _containerGpuMemoryMb[c.Id] = parsed.GpuMemoryMb.Value;
+                if (!string.IsNullOrWhiteSpace(c.Name)) _containerGpuMemoryMb[c.Name] = parsed.GpuMemoryMb.Value;
+            }
+
+            RenderInspectPanel(raw, parsed);
             InspectDrawer.Visibility = Visibility.Visible;
+            RenderList();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"获取容器详情失败: {ex.Message}"); }
     }
@@ -785,12 +316,15 @@ public partial class ContainersView : UserControl
     private void OnCopyInspectJsonClick(object sender, RoutedEventArgs e)
     {
         if (!string.IsNullOrWhiteSpace(_lastInspectRawJson))
-        {
-            Clipboard.SetText(_lastInspectRawJson);
-            ToastRequested?.Invoke("已复制容器 Inspect JSON");
-        }
+            CopyTextWithToast(_lastInspectRawJson, "已复制容器 Inspect JSON");
     }
 
-    private void OnCloseInspectClick(object sender, RoutedEventArgs e) => InspectDrawer.Visibility = Visibility.Collapsed;
+    private void OnCloseInspectClick(object sender, RoutedEventArgs e)
+    {
+        InspectDrawer.Visibility = Visibility.Collapsed;
+        _selectedContainerId = null;
+        RenderList();
+    }
+
     private void OnRefreshClick(object sender, RoutedEventArgs e) => RefreshHostRequested?.Invoke();
 }
