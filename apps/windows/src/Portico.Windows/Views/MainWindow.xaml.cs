@@ -54,11 +54,14 @@ public partial class MainWindow : FluentWindow
     private readonly bool _startMinimizedToTray;
     private bool _approvalPopupOpen;
     private Dialogs.ApprovalPopupWindow? _approvalPopup;
-    private Dialogs.KbiChallengeDialog? _activeKbiDialog;
+    private string? _activeKbiChallengeId;
+    private CancellationTokenSource? _activeKbiCts;
     private readonly HashSet<string> _dismissedKbiIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _suppressDetailTabEvent;
     private bool _suppressModeEvent;
     private bool _forceQuit;
+    private bool _exitConfirmInProgress;
+    private bool _editPollInFlight;
     private bool _approvalPollInFlight;
     private bool _autoRefreshInFlight;
     private DateTime _lastDetailRefreshUtc = DateTime.MinValue;
@@ -68,6 +71,7 @@ public partial class MainWindow : FluentWindow
 
     public IFluentDialogService DialogService => _dialogService;
     internal TerminalView TerminalViewForTesting => _terminalView;
+    internal LocalEditWatcher EditWatcherForTesting => _editWatcher;
 
     public MainWindow(DaemonClient client, UiPreferences? prefs = null, bool offlineDemoMode = false, TelemetryTracker? telemetry = null, bool startMinimizedToTray = false)
     {
@@ -98,16 +102,7 @@ public partial class MainWindow : FluentWindow
             _client.AttachLogger(_telemetry.Logger);
         _editWatcher = new LocalEditWatcher(client, msg => Dispatcher.Invoke(() => ShowToast(msg)), _telemetry.Logger)
         {
-            ConflictResolver = (entry, remoteStat) => Dispatcher.Invoke(() =>
-            {
-                bool overwrite = Dialogs.ConfirmDialog.ShowConfirm(
-                    this,
-                    "远端文件已被修改（回传冲突）",
-                    $"远端文件「{System.IO.Path.GetFileName(entry.LocalPath)}」在您编辑期间已变更（远端大小 {DisplayFormatters.FormatBytes(remoteStat.Size)}）。\n点击「覆盖远端」将覆盖远端版本；点击「取消」则另存为 .local 副本避免覆盖。",
-                    confirmLabel: "覆盖远端",
-                    isDestructive: true);
-                return overwrite ? RemoteConflictResolution.OverwriteRemote : RemoteConflictResolution.SaveAsLocalCopy;
-            })
+            ConflictResolver = ResolveLocalEditConflict
         };
 
         _terminalView.Attach(client, _telemetry.Logger);
@@ -117,12 +112,12 @@ public partial class MainWindow : FluentWindow
         _terminalView.SetSftpDrawerContent(_terminalSftpDrawerView);
         ContainersView.Attach(client);
         FilesView.Attach(client, _editWatcher, _telemetry.Logger);
-        HostDetailView.Attach(client);
+        HostDetailView.Attach(client, _dialogService);
         TunnelsView.Attach(client);
         CommandsView.Attach(client);
-        AiCenterView.Attach(client);
-        VaultView.Attach(client, _keyStore);
-        SettingsView.Attach(client, _keyStore, _telemetry, _prefs);
+        AiCenterView.Attach(client, _dialogService);
+        VaultView.Attach(client, _keyStore, _dialogService);
+        SettingsView.Attach(client, _keyStore, _telemetry, _prefs, _dialogService);
 
         ApplyUiPreferencesToLayout();
         WireEvents();
@@ -137,7 +132,13 @@ public partial class MainWindow : FluentWindow
         _refreshTimer.Tick += async (_, _) => await FocusAwareAutoRefreshTickAsync();
 
         _editTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-        _editTimer.Tick += async (_, _) => await _editWatcher.PollChangesAsync();
+        _editTimer.Tick += async (_, _) =>
+        {
+            if (_editPollInFlight) return;
+            _editPollInFlight = true;
+            try { await Task.Run(() => _editWatcher.PollChangesAsync()); }
+            finally { _editPollInFlight = false; }
+        };
 
         _snackbarService.SetSnackbarPresenter(RootSnackbarPresenter);
 
@@ -183,7 +184,7 @@ public partial class MainWindow : FluentWindow
             _approvalTimer.Stop();
             _refreshTimer.Stop();
             _editTimer.Stop();
-            try { _activeKbiDialog?.Close(); } catch { }
+            CancelActiveKbiChallenge();
             try { _approvalPopup?.ForceClose(); } catch { }
             if (!_offlineDemoMode)
             {
@@ -197,6 +198,39 @@ public partial class MainWindow : FluentWindow
             _trayService.Dispose();
             _terminalView.DisposeSessions();
         };
+    }
+
+    private RemoteConflictResolution ResolveLocalEditConflict(
+        LocalEditWatcher.WatchedEntry entry,
+        RemoteFileEntry remoteStat)
+    {
+        const string title = "远端文件已被修改（回传冲突）";
+        string message =
+            $"远端文件「{System.IO.Path.GetFileName(entry.LocalPath)}」在您编辑期间已变更（远端大小 {DisplayFormatters.FormatBytes(remoteStat.Size)}）。\n点击「覆盖远端」将覆盖远端版本；点击「取消」则另存为 .local 副本避免覆盖。";
+
+        bool overwrite;
+        if (Dispatcher.CheckAccess())
+        {
+            var frame = new DispatcherFrame();
+            var confirmTask = Dialogs.ConfirmDialog.ShowConfirmAsync(
+                _dialogService, title, message, confirmLabel: "覆盖远端", isDestructive: true);
+            if (!confirmTask.IsCompleted)
+            {
+                _ = confirmTask.ContinueWith(
+                    _ => Dispatcher.BeginInvoke(() => frame.Continue = false),
+                    TaskScheduler.Default);
+                Dispatcher.PushFrame(frame);
+            }
+            overwrite = confirmTask.IsCompletedSuccessfully && confirmTask.Result;
+        }
+        else
+        {
+            overwrite = Dispatcher.InvokeAsync(() => Dialogs.ConfirmDialog.ShowConfirmAsync(
+                    _dialogService, title, message, confirmLabel: "覆盖远端", isDestructive: true))
+                .Task.Unwrap().GetAwaiter().GetResult();
+        }
+
+        return overwrite ? RemoteConflictResolution.OverwriteRemote : RemoteConflictResolution.SaveAsLocalCopy;
     }
 
     internal void ApplyTerminalAirspaceSuspension(bool suspended)
@@ -312,7 +346,7 @@ public partial class MainWindow : FluentWindow
 
         HostDetailView.AuthRequested += OpenAuthAssistant;
         HostDetailView.AuthResolvedRequested += async h => { await ReloadHostsAsync(); await ProbeSingleHostAsync(h.Id); };
-        HostDetailView.VaultUnlockRequested += async h => { OpenVaultDialog(); await ReloadHostsAsync(); await ProbeSingleHostAsync(h.Id); };
+        HostDetailView.VaultUnlockRequested += async h => { await OpenVaultDialogAsync(); await ReloadHostsAsync(); await ProbeSingleHostAsync(h.Id); };
         HostDetailView.ProbeEndpointsRequested += async h => await ProbeEndpointsAsync(h);
         HostDetailView.LockEndpointRequested += async (h, lbl) => await ToggleLockEndpointAsync(h, lbl);
         HostDetailView.CloneForFingerprintRequested += async (h, newName, fp) => await CloneHostForFingerprintAsync(h, newName, fp);

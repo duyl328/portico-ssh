@@ -13,6 +13,7 @@ public partial class AiCenterView : UserControl
     private const long DefaultJitTtlSecs = 900;
 
     private DaemonClient? _client;
+    private IFluentDialogService? _dialogService;
     private bool _suppressPolicyEvent;
     private readonly HashSet<string> _notifiedPendingIds = new(StringComparer.Ordinal);
     private List<JitGrantModel> _jitGrants = new();
@@ -42,7 +43,14 @@ public partial class AiCenterView : UserControl
         Unloaded += (_, _) => _liveTimer.Stop();
     }
 
-    public void Attach(DaemonClient client) => _client = client;
+    public void Attach(DaemonClient client, IFluentDialogService? dialogService = null)
+    {
+        _client = client;
+        _dialogService = dialogService;
+    }
+
+    private IFluentDialogService? ResolveDialogService() =>
+        _dialogService ?? (Window.GetWindow(this) as MainWindow)?.DialogService;
 
     public void SetJitGrants(IReadOnlyList<JitGrantModel> grants)
     {
@@ -338,20 +346,28 @@ public partial class AiCenterView : UserControl
     private async Task BookmarkEventCommandAsync(AiActivityEvent ev)
     {
         if (_client is null) return;
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
         string suggested = string.IsNullOrWhiteSpace(ev.Host) ? "ai-cmd" : $"ai-{ev.Host}";
-        var dlg = new TextPromptDialog("收藏为原子指令", $"模板：{ev.Command}\n请输入指令名称:", suggested);
-        if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Value)) return;
+        string? name = await TextPromptDialog.ShowAsync(
+            dialogService,
+            "收藏为原子指令",
+            $"模板：{ev.Command}\n请输入指令名称:",
+            initial: suggested,
+            requireNonEmpty: true);
+        if (string.IsNullOrWhiteSpace(name)) return;
+        string trimmed = name.Trim();
         try
         {
             await _client.CallRawAsync("cmd.add", new Dictionary<string, object?>
             {
-                ["name"] = dlg.Value.Trim(),
+                ["name"] = trimmed,
                 ["command_template"] = ev.Command,
                 ["description"] = CommandSuggestionItem.ResolveCommandPurpose(ev.Command, ev.Task),
                 ["risk_level"] = "read_only",
                 ["target_tags"] = new[] { "ai" }
             });
-            ToastRequested?.Invoke($"已收藏原子指令「{dlg.Value.Trim()}」");
+            ToastRequested?.Invoke($"已收藏原子指令「{trimmed}」");
         }
         catch (Exception ex) { ToastRequested?.Invoke($"收藏失败: {ex.Message}"); }
     }

@@ -118,15 +118,12 @@ public partial class MainWindow
             var activeIds = challenges.Select(c => c.ChallengeId).ToHashSet(StringComparer.OrdinalIgnoreCase);
             _dismissedKbiIds.RemoveWhere(id => !activeIds.Contains(id));
 
-            if (_activeKbiDialog is not null &&
-                !string.IsNullOrEmpty(_activeKbiDialog.CurrentChallengeId) &&
-                !activeIds.Contains(_activeKbiDialog.CurrentChallengeId))
+            if (!string.IsNullOrEmpty(_activeKbiChallengeId) && !activeIds.Contains(_activeKbiChallengeId))
             {
-                try { _activeKbiDialog.Close(); } catch { }
-                _activeKbiDialog = null;
+                CancelActiveKbiChallenge();
             }
 
-            if (_activeKbiDialog is null)
+            if (_activeKbiChallengeId is null)
             {
                 var next = challenges.FirstOrDefault(c => !_dismissedKbiIds.Contains(c.ChallengeId));
                 if (next is not null)
@@ -136,31 +133,74 @@ public partial class MainWindow
         catch { }
     }
 
+    internal string? ActiveKbiChallengeIdForTesting => _activeKbiChallengeId;
+
+    internal bool TryShowKbiChallengeDialogForTesting(KbiChallengeModel challenge)
+    {
+        if (!string.IsNullOrEmpty(_activeKbiChallengeId))
+            return false;
+
+        ShowKbiChallengeDialog(challenge);
+        return true;
+    }
+
+    private void CancelActiveKbiChallenge()
+    {
+        var cts = Interlocked.Exchange(ref _activeKbiCts, null);
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            _dialogService.TryDismissActiveDialog(Wpf.Ui.Controls.ContentDialogResult.None);
+        }
+    }
+
     private void ShowKbiChallengeDialog(KbiChallengeModel challenge)
     {
-        if (_activeKbiDialog is not null) return;
-        var dlg = new KbiChallengeDialog(challenge);
-        if (IsVisible && WindowState != System.Windows.WindowState.Minimized)
-            dlg.Owner = this;
+        if (!string.IsNullOrEmpty(_activeKbiChallengeId)) return;
 
-        dlg.SubmitRequested += async (id, responses) =>
+        _activeKbiChallengeId = challenge.ChallengeId;
+        var cts = new CancellationTokenSource();
+        _activeKbiCts = cts;
+
+        if (!IsVisible || WindowState == System.Windows.WindowState.Minimized)
+            RestoreFromTray();
+
+        _ = PresentKbiChallengeAsync(challenge, cts);
+    }
+
+    private async Task PresentKbiChallengeAsync(KbiChallengeModel challenge, CancellationTokenSource cts)
+    {
+        try
         {
-            await _policyService.RespondKbiChallengeAsync(id, responses);
-            ShowToast($"已提交「{challenge.HostName}」二次验证");
-        };
-        dlg.CancelRequested += async id =>
+            await KbiChallengeDialog.ShowAsync(
+                _dialogService,
+                challenge,
+                onSubmit: async (id, responses) =>
+                {
+                    await _policyService.RespondKbiChallengeAsync(id, responses);
+                    ShowToast($"已提交「{challenge.HostName}」二次验证");
+                },
+                onCancel: async id =>
+                {
+                    _dismissedKbiIds.Add(id);
+                    try { await _policyService.CancelKbiChallengeAsync(id); } catch { }
+                },
+                cancellationToken: cts.Token);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
         {
-            _dismissedKbiIds.Add(id);
-            try { await _policyService.CancelKbiChallengeAsync(id); } catch { }
-        };
-        dlg.Closed += (_, _) =>
+            _telemetry.Logger.Debug("lifecycle", "kbi_dialog.failed", ex.Message, host: challenge.HostName);
+        }
+        finally
         {
-            _activeKbiDialog = null;
+            if (ReferenceEquals(_activeKbiCts, cts))
+                _activeKbiCts = null;
+            if (string.Equals(_activeKbiChallengeId, challenge.ChallengeId, StringComparison.OrdinalIgnoreCase))
+                _activeKbiChallengeId = null;
+            cts.Dispose();
             SyncTrayCompanionStatus();
-        };
-        _activeKbiDialog = dlg;
-        dlg.Show();
-        dlg.Activate();
+        }
     }
 
     private async Task AdaptiveApprovalPollAsync()
@@ -370,15 +410,16 @@ public partial class MainWindow
         Focus();
     }
 
-    private void RequestExplicitExit()
+    private void RequestExplicitExit() => _ = RequestExplicitExitAsync();
+
+    private async Task RequestExplicitExitAsync()
     {
         if (_terminalView.HasRunningSessions && _prefs.ConfirmCloseRunningTerminal)
         {
             RestoreFromTray();
-            if (!ConfirmDialog.ShowConfirm(this, "退出 Portico",
-                    $"当前仍有 {_terminalView.RunningSessionCount} 个活跃的 SSH 终端会话正在运行。\n确定要退出并断开这些会话吗？（后台 porticod 守护进程将继续运行）",
-                    confirmLabel: "退出并断开", isDestructive: true))
-                return;
+            await ConfirmAndQuitAsync(
+                $"当前仍有 {_terminalView.RunningSessionCount} 个活跃的 SSH 终端会话正在运行。\n确定要退出并断开这些会话吗？（后台 porticod 守护进程将继续运行）");
+            return;
         }
         _forceQuit = true;
         Close();
@@ -395,12 +436,43 @@ public partial class MainWindow
         }
         if (_terminalView.HasRunningSessions && _prefs.ConfirmCloseRunningTerminal)
         {
-            if (!ConfirmDialog.ShowConfirm(this, "退出 Portico",
-                    $"当前仍有 {_terminalView.RunningSessionCount} 个活跃的 SSH 终端会话正在运行。\n确定要退出并断开吗？",
-                    confirmLabel: "退出并断开", isDestructive: true))
+            e.Cancel = true;
+            _ = ConfirmAndQuitAsync(
+                $"当前仍有 {_terminalView.RunningSessionCount} 个活跃的 SSH 终端会话正在运行。\n确定要退出并断开吗？");
+        }
+    }
+
+    internal async Task<bool> ConfirmAndQuitAsync(string message)
+    {
+        if (_exitConfirmInProgress) return false;
+        _exitConfirmInProgress = true;
+        try
+        {
+            bool confirmed = await ConfirmDialog.ShowConfirmAsync(
+                _dialogService,
+                "退出 Portico",
+                message,
+                confirmLabel: "退出并断开",
+                isDestructive: true);
+            if (confirmed)
             {
-                e.Cancel = true;
+                _forceQuit = true;
+                Close();
             }
+            return confirmed;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _telemetry.Logger.Debug("lifecycle", "exit_confirm.failed", ex.Message);
+            return false;
+        }
+        finally
+        {
+            _exitConfirmInProgress = false;
         }
     }
 }
