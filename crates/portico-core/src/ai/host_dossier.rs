@@ -9,12 +9,14 @@ use crate::telemetry::sanitize_detail;
 use crate::{CoreError, CoreResult};
 
 pub const DOSSIER_MAX_PURPOSE_CHARS: usize = 140;
-pub const DOSSIER_MAX_ARCH_CHARS: usize = 1600;
-pub const DOSSIER_MAX_ARCH_LINES: usize = 30;
-pub const DOSSIER_MAX_NOTES_CHARS: usize = 900;
-pub const DOSSIER_MAX_NOTES_LINES: usize = 18;
-pub const DOSSIER_MAX_CAUTIONS: usize = 10;
-pub const DOSSIER_MAX_SERVICES: usize = 20;
+pub const DOSSIER_MAX_ARCH_CHARS: usize = 1000;
+pub const DOSSIER_MAX_ARCH_LINES: usize = 20;
+pub const DOSSIER_MAX_NOTES_CHARS: usize = 500;
+pub const DOSSIER_MAX_NOTES_LINES: usize = 10;
+pub const DOSSIER_MAX_CAUTIONS: usize = 8;
+pub const DOSSIER_MAX_CAUTION_CHARS: usize = 140;
+pub const DOSSIER_MAX_SERVICES: usize = 12;
+pub const DOSSIER_MAX_SERVICE_CHARS: usize = 64;
 pub const DOSSIER_MAX_WORKSPACES: usize = 12;
 
 const BLANK_HOST_EXPLORE_THRESHOLD: u32 = 3;
@@ -316,12 +318,30 @@ pub fn sanitize_agent_dossier_patch(mut patch: AgentHostDossierPatch) -> CoreRes
     patch.work_dir = sanitize_opt_text(patch.work_dir, 260, 1)?;
     patch.notes = sanitize_opt_text(patch.notes, DOSSIER_MAX_NOTES_CHARS, DOSSIER_MAX_NOTES_LINES)?;
 
-    patch.key_services = sanitize_string_list(patch.key_services, 80, 1, DOSSIER_MAX_SERVICES)?;
-    patch.remove_key_services =
-        sanitize_string_list(patch.remove_key_services, 80, 1, DOSSIER_MAX_SERVICES)?;
-    patch.cautions = sanitize_string_list(patch.cautions, 180, 2, DOSSIER_MAX_CAUTIONS)?;
-    patch.remove_cautions =
-        sanitize_string_list(patch.remove_cautions, 180, 2, DOSSIER_MAX_CAUTIONS)?;
+    patch.key_services = sanitize_string_list(
+        patch.key_services,
+        DOSSIER_MAX_SERVICE_CHARS,
+        1,
+        DOSSIER_MAX_SERVICES,
+    )?;
+    patch.remove_key_services = sanitize_string_list(
+        patch.remove_key_services,
+        DOSSIER_MAX_SERVICE_CHARS,
+        1,
+        DOSSIER_MAX_SERVICES,
+    )?;
+    patch.cautions = sanitize_string_list(
+        patch.cautions,
+        DOSSIER_MAX_CAUTION_CHARS,
+        2,
+        DOSSIER_MAX_CAUTIONS,
+    )?;
+    patch.remove_cautions = sanitize_string_list(
+        patch.remove_cautions,
+        DOSSIER_MAX_CAUTION_CHARS,
+        2,
+        DOSSIER_MAX_CAUTIONS,
+    )?;
 
     if let Some(wss) = patch.workspaces {
         let mut clean = Vec::new();
@@ -401,7 +421,14 @@ fn sanitize_opt_text(
     }
     let mut joined = lines.drain(..).collect::<Vec<_>>().join("\n");
     if joined.chars().count() > max_chars {
-        joined = joined.chars().take(max_chars).collect();
+        let keep = max_chars.saturating_sub(1);
+        let truncated: String = joined.chars().take(keep).collect();
+        let clean = truncated.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':' | '(' | '（' | '/'));
+        joined = if clean.is_empty() {
+            format!("{truncated}…")
+        } else {
+            format!("{clean}…")
+        };
     }
     Ok(Some(joined))
 }
@@ -589,10 +616,16 @@ mod tests {
             host: "us-vps".into(),
             purpose: Some("US edge gateway (Nginx + Caddy + 3x-ui)".into()),
             architecture: Some(long_arch),
+            key_services: Some(vec![
+                "easytier (cobotact-internal, 10.126.126.1/24, subnet proxy 192.168.8.0/24->10.126.127.0/24)".into(),
+            ]),
             cautions: Some(vec!["Do not bind 443 outside Nginx".into()]),
             ..Default::default()
         })
         .unwrap();
         assert!(ok.architecture.unwrap().lines().count() <= DOSSIER_MAX_ARCH_LINES);
+        let svc = &ok.key_services.unwrap()[0];
+        assert!(svc.chars().count() <= DOSSIER_MAX_SERVICE_CHARS);
+        assert!(svc.ends_with('…'), "truncated service should end with ellipsis: {svc}");
     }
 }

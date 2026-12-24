@@ -532,7 +532,7 @@ struct HostDetailPaneView: View {
                         snapshot: snapshot,
                         selection: selection
                     )
-                    HostProfileOverviewCard(store: store, host: host)
+                    HostProfileOverviewCard(store: store, host: host, isWide: false)
                 }
                 .padding(14)
             }
@@ -552,10 +552,14 @@ struct HostDetailPaneView: View {
 
                         ActivePortForwardsStrip(store: store, filterHostId: host.id)
 
+                        HostProfileOverviewCard(
+                            store: store,
+                            host: host,
+                            isWide: viewportFlags.isWideOverview
+                        )
+
                         if viewportFlags.isWideOverview {
                             HStack(alignment: .top, spacing: 12) {
-                                HostProfileOverviewCard(store: store, host: host)
-                                    .frame(maxWidth: .infinity, alignment: .topLeading)
                                 HostEndpointsOverviewCard(
                                     store: store,
                                     host: host,
@@ -563,18 +567,18 @@ struct HostDetailPaneView: View {
                                     selection: selection
                                 )
                                 .frame(maxWidth: .infinity, alignment: .topLeading)
+                                HostSecurityPolicySection(store: store, host: host, compact: true)
+                                    .frame(maxWidth: .infinity, alignment: .topLeading)
                             }
                         } else {
-                            HostProfileOverviewCard(store: store, host: host)
                             HostEndpointsOverviewCard(
                                 store: store,
                                 host: host,
                                 snapshot: snapshot,
                                 selection: selection
                             )
+                            HostSecurityPolicySection(store: store, host: host)
                         }
-
-                        HostSecurityPolicySection(store: store, host: host)
 
                         if !nav.isRightPaneOpen {
                             HostOverviewServicesPreviewSection(

@@ -306,6 +306,7 @@ enum ApprovalCommandInspector {
         case "kill", "pkill", "killall": return "终止进程"
         case "launchctl", "systemctl", "service": return "变更系统服务"
         case "docker", "kubectl": return "变更容器或集群"
+        case "nft", "iptables", "ip6tables", "ufw", "firewall-cmd": return "修改防火墙规则"
         default: return nil
         }
     }

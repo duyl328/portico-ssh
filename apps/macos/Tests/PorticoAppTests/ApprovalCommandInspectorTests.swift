@@ -67,6 +67,17 @@ final class ApprovalCommandInspectorTests: XCTestCase {
         XCTAssertEqual(analysis.localizedReason, "生产环境变更需要管理员确认")
     }
 
+    func testLocalizesMutatingFirewallCommandReason() {
+        let analysis = ApprovalCommandInspector.analyze(
+            command: "nft flush ruleset",
+            reason: "high-risk command 'nft' modifies firewall rules and requires explicit confirmation",
+            risk: "high_risk",
+            matchedRule: "tier:dev"
+        )
+        XCTAssertEqual(analysis.triggerKeyword, "nft")
+        XCTAssertEqual(analysis.localizedReason, "命中高危命令 nft（修改防火墙规则），需人工确认")
+    }
+
     func testNormalizesAntigravityClientAndDecodesProvenance() throws {
         XCTAssertEqual(AiApprovalAgentPresentation.displayName(for: "antigravity-client"), "Antigravity")
         XCTAssertEqual(

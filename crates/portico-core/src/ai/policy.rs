@@ -6,6 +6,9 @@ use portico_protocol::{ApprovalRecord, ApprovalState, PolicyRule, RiskLevel};
 use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
+use crate::ai::network_policy::{
+    is_firewall_command, is_readonly_firewall_command, is_readonly_ip_command,
+};
 use crate::{CoreError, CoreResult};
 
 #[derive(Debug, Clone)]
@@ -16,9 +19,9 @@ pub struct PolicyEvaluation {
 
 const HIGH_RISK_COMMANDS: &[&str] = &[
     "rm", "rmdir", "dd", "mkfs", "fdisk", "parted", "wipefs", "shred", "reboot", "shutdown",
-    "poweroff", "halt", "init", "sudo", "su", "doas", "chmod", "chown", "chgrp", "iptables",
-    "ip6tables", "ufw", "nft", "firewall-cmd", "kill", "pkill", "killall", "passwd", "useradd",
-    "userdel", "usermod", "mount", "umount", "systemctl-poweroff",
+    "poweroff", "halt", "init", "sudo", "su", "doas", "chmod", "chown", "chgrp", "kill", "pkill",
+    "killall", "passwd", "useradd", "userdel", "usermod", "mount", "umount",
+    "systemctl-poweroff",
 ];
 
 const STRICT_READONLY_COMMANDS: &[&str] = &[
@@ -125,6 +128,19 @@ fn classify_single_segment(segment: &str) -> PolicyEvaluation {
         return PolicyEvaluation {
             risk: RiskLevel::HighRisk,
             reason: format!("high-risk command '{cmd}' requires explicit confirmation"),
+        };
+    }
+
+    if is_firewall_command(cmd) {
+        if is_readonly_firewall_command(cmd, args) {
+            return PolicyEvaluation {
+                risk: RiskLevel::ReadOnly,
+                reason: format!("read-only firewall inspection via '{cmd}'"),
+            };
+        }
+        return PolicyEvaluation {
+            risk: RiskLevel::HighRisk,
+            reason: format!("high-risk command '{cmd}' modifies firewall rules and requires explicit confirmation"),
         };
     }
 
@@ -267,11 +283,7 @@ fn classify_single_segment(segment: &str) -> PolicyEvaluation {
             };
         }
         "ip" => {
-            let sub = args.first().map(String::as_str).unwrap_or("");
-            let op = args.get(1).map(String::as_str).unwrap_or("show");
-            if matches!(sub, "addr" | "a" | "route" | "r" | "link" | "l" | "neigh")
-                && matches!(op, "" | "show" | "list" | "get")
-            {
+            if is_readonly_ip_command(args) {
                 return PolicyEvaluation {
                     risk: RiskLevel::ReadOnly,
                     reason: "read-only ip network inspection".into(),
