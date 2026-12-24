@@ -80,7 +80,6 @@
                             <ui:TextBox x:Name="LocalPortBox"
                                         AutomationProperties.AutomationId="TunnelLocalPortBox"
                                         Height="34" Padding="10,4" FontSize="14"
-                                        FontFamily="{StaticResource MonoFont}"
                                         Typography.NumeralAlignment="Tabular"
                                         VerticalContentAlignment="Center"
                                         ClearButtonEnabled="False" Text="8080"
@@ -93,7 +92,6 @@
                             <ui:TextBox x:Name="RemoteHostBox"
                                         AutomationProperties.AutomationId="TunnelRemoteHostBox"
                                         Height="34" Padding="10,4" FontSize="14"
-                                        FontFamily="{StaticResource MonoFont}"
                                         Typography.NumeralAlignment="Tabular"
                                         VerticalContentAlignment="Center"
                                         ClearButtonEnabled="False" Text="127.0.0.1"/>
@@ -105,7 +103,6 @@
                             <ui:TextBox x:Name="RemotePortBox"
                                         AutomationProperties.AutomationId="TunnelRemotePortBox"
                                         Height="34" Padding="10,4" FontSize="14"
-                                        FontFamily="{StaticResource MonoFont}"
                                         Typography.NumeralAlignment="Tabular"
                                         VerticalContentAlignment="Center"
                                         ClearButtonEnabled="False" Text="8080"/>

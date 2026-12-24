@@ -284,9 +284,6 @@ public partial class TerminalHostInfoSidebar : UserControl
         }
     }
 
-    private FontFamily ResolveMonoFont()
-        => TryFindResource("MonoFont") as FontFamily ?? new FontFamily("Cascadia Mono, Consolas, Courier New");
-
     private void RenderForwards()
     {
         ForwardsListPanel.Children.Clear();
@@ -445,24 +442,6 @@ public partial class TerminalHostInfoSidebar : UserControl
         HostTierHelper.Hardware => "真机 HW",
         HostTierHelper.ReadOnly => "只读 RO",
         _ => "宽松 DEV"
-    };
-
-    private static string GetTierBackgroundKey(string tier) => tier switch
-    {
-        HostTierHelper.Staging => "AccentSubtleBgBrush",
-        HostTierHelper.Prod => "StatusWarnBgBrush",
-        HostTierHelper.Hardware => "HandoverSoftBrush",
-        HostTierHelper.ReadOnly => "StatusDangerBgBrush",
-        _ => "StatusOnlineBgBrush"
-    };
-
-    private static string GetTierForegroundKey(string tier) => tier switch
-    {
-        HostTierHelper.Staging => "GpuAccentBrush",
-        HostTierHelper.Prod => "StatusWarnBrush",
-        HostTierHelper.Hardware => "HandoverBrush",
-        HostTierHelper.ReadOnly => "StatusDangerBrush",
-        _ => "StatusOnlineBrush"
     };
 
     private static string ShortGpuName(string name)
