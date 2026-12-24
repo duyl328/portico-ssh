@@ -18,6 +18,10 @@ public sealed class UiPreferences
     [JsonPropertyName("global_hotkey_enabled")] public bool GlobalHotkeyEnabled { get; set; } = true;
     [JsonPropertyName("global_hotkey_preset")] public string GlobalHotkeyPreset { get; set; } = "Ctrl+Alt+P";
     [JsonPropertyName("auto_reconnect_on_wake")] public bool AutoReconnectOnWake { get; set; } = true;
+    [JsonPropertyName("launch_at_login")] public bool LaunchAtLogin { get; set; } = false;
+    [JsonPropertyName("silent_tray_mode")] public bool SilentTrayMode { get; set; } = false;
+    [JsonPropertyName("persistent_terminal_tmux")] public bool PersistentTerminalTmux { get; set; } = false;
+    [JsonPropertyName("tmux_idle_ttl_mins")] public int TmuxIdleTtlMins { get; set; } = 480;
     [JsonPropertyName("minimize_to_tray_on_close")] public bool MinimizeToTrayOnClose { get; set; } = true;
     [JsonPropertyName("confirm_close_running_terminal")] public bool ConfirmCloseRunningTerminal { get; set; } = true;
     [JsonPropertyName("ai_approval_popup_enabled")] public bool AiApprovalPopupEnabled { get; set; } = true;

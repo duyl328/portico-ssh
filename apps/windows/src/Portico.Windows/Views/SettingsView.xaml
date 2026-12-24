@@ -3,368 +3,427 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              Background="Transparent">
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="28,20,28,32" MaxWidth="860">
-            <!-- 1. 外观与快捷键 -->
-            <ui:Card Padding="20,18" Margin="0,0,0,16"
-                     Background="{DynamicResource CardSurfaceBgBrush}"
-                     BorderBrush="{DynamicResource CardOutlineBrush}"
-                     BorderThickness="1"
-                     HorizontalContentAlignment="Stretch"
-                     VerticalContentAlignment="Stretch">
-                <StackPanel>
-                    <TextBlock Text="外观与快捷键" FontFamily="{StaticResource DisplayFont}" FontSize="14.5" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,14"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Background="Transparent">
+        <StackPanel Margin="24,14,24,32" MaxWidth="900">
+            <!-- 1. 外观与系统行为（独立 60-64px CardControl 行卡栈，间距 4px） -->
+            <TextBlock Text="外观与系统行为" Style="{StaticResource FluentBodyStrongStyle}" Margin="2,0,0,8"/>
 
-                    <DockPanel Margin="0,0,0,14">
-                        <Border DockPanel.Dock="Right" Style="{StaticResource SegmentedPillBorder}" VerticalAlignment="Center">
-                            <StackPanel Orientation="Horizontal">
-                                <RadioButton x:Name="RadSys" Content="跟随系统" GroupName="SetTheme" Style="{StaticResource SegmentedButton}" Tag="system" Checked="OnAppearanceChecked"/>
-                                <RadioButton x:Name="RadLight" Content="浅色" GroupName="SetTheme" Style="{StaticResource SegmentedButton}" Tag="light" Checked="OnAppearanceChecked"/>
-                                <RadioButton x:Name="RadDark" Content="深色" GroupName="SetTheme" Style="{StaticResource SegmentedButton}" Tag="dark" Checked="OnAppearanceChecked"/>
-                            </StackPanel>
-                        </Border>
-                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock Text="界面外观模式" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock Text="浅色 / 深色 / 跟随系统，跨多屏不同缩放比自动优化文字清晰度" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
+            <ui:CardControl Icon="{ui:SymbolIcon WeatherMoon20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="界面外观模式" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock Text="浅色 / 深色 / 跟随系统，跨多屏不同缩放比自动优化文字清晰度"
+                                   Style="{StaticResource FluentCaptionStyle}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <Border Style="{StaticResource FluentSegmentedBorder}" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="RadSys" Content="跟随系统" GroupName="SetTheme"
+                                     Style="{StaticResource FluentSegmentedButton}" Tag="system" Checked="OnAppearanceChecked"/>
+                        <RadioButton x:Name="RadLight" Content="浅色" GroupName="SetTheme"
+                                     Style="{StaticResource FluentSegmentedButton}" Tag="light" Checked="OnAppearanceChecked"/>
+                        <RadioButton x:Name="RadDark" Content="深色" GroupName="SetTheme"
+                                     Style="{StaticResource FluentSegmentedButton}" Tag="dark" Checked="OnAppearanceChecked"/>
+                    </StackPanel>
+                </Border>
+            </ui:CardControl>
+
+            <ui:CardControl Icon="{ui:SymbolIcon Keyboard20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="全局呼出快捷键" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock x:Name="TxtHotkeyStatus" Text="在任意应用前一键呼出或收起 Portico 窗口"
+                                   Style="{StaticResource FluentCaptionStyle}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Style="{StaticResource FluentSegmentedBorder}" VerticalAlignment="Center" Margin="0,0,10,0">
+                        <StackPanel x:Name="HotkeyPresetsPanel" AutomationProperties.AutomationId="SettingsHotkeyPresetsPanel" Orientation="Horizontal"/>
+                    </Border>
+                    <ui:ToggleSwitch x:Name="ChkHotkey" AutomationProperties.AutomationId="SettingsChkHotkey"
+                                     VerticalAlignment="Center" Checked="OnHotkeyToggled" Unchecked="OnHotkeyToggled"/>
+                </StackPanel>
+            </ui:CardControl>
+
+            <ui:CardControl Icon="{ui:SymbolIcon Power20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="登录时自动启动" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock x:Name="TxtAutoStartStatus"
+                                   Text="通过当前用户注册表 (HKCU Run) 随 Windows 登录启动，默认关闭不强制"
+                                   Style="{StaticResource FluentCaptionStyle}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch x:Name="ChkLaunchAtLogin" AutomationProperties.AutomationId="SettingsChkLaunchAtLogin"
+                                 VerticalAlignment="Center" Checked="OnAutoStartToggled" Unchecked="OnAutoStartToggled"/>
+            </ui:CardControl>
+
+            <ui:CardControl Icon="{ui:SymbolIcon Desktop20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="后台静默托盘常驻模式" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock Text="登录自启时以静默后台模式 (--background) 驻留系统托盘，保持 AI 审批与持久转发就绪"
+                                   Style="{StaticResource FluentCaptionStyle}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch x:Name="ChkSilentTrayMode" AutomationProperties.AutomationId="SettingsChkSilentTrayMode"
+                                 VerticalAlignment="Center" Checked="OnSilentTrayToggled" Unchecked="OnSilentTrayToggled"/>
+            </ui:CardControl>
+
+            <ui:CardControl Icon="{ui:SymbolIcon PanelRight20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="关闭窗口时最小化到系统托盘" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock Text="保持活跃 SSH 终端与端口转发不断开，点击托盘图标可随时恢复"
+                                   Style="{StaticResource FluentCaptionStyle}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch x:Name="ChkMinimizeToTray" AutomationProperties.AutomationId="SettingsChkMinimizeToTray"
+                                 VerticalAlignment="Center" Checked="OnBehaviorPrefChanged" Unchecked="OnBehaviorPrefChanged"/>
+            </ui:CardControl>
+
+            <ui:CardControl Icon="{ui:SymbolIcon SignOut20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="退出前确认活跃终端" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock Text="存在运行中的 SSH 会话时退出前弹出确认提醒"
+                                   Style="{StaticResource FluentCaptionStyle}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch x:Name="ChkConfirmCloseTerminal" AutomationProperties.AutomationId="SettingsChkConfirmCloseTerminal"
+                                 VerticalAlignment="Center" Checked="OnBehaviorPrefChanged" Unchecked="OnBehaviorPrefChanged"/>
+            </ui:CardControl>
+
+            <ui:CardControl Icon="{ui:SymbolIcon Alert20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="AI 审批右下角自动悬浮提醒" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock Text="收到 L3 高危或受控 AI 请求时以不抢焦点的 Fluent 浮窗提醒"
+                                   Style="{StaticResource FluentCaptionStyle}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch x:Name="ChkAiApprovalPopup" AutomationProperties.AutomationId="SettingsChkAiApprovalPopup"
+                                 VerticalAlignment="Center" Checked="OnBehaviorPrefChanged" Unchecked="OnBehaviorPrefChanged"/>
+            </ui:CardControl>
+
+            <!-- 2. 内嵌与外部终端 -->
+            <TextBlock Text="内嵌与外部终端" Style="{StaticResource FluentBodyStrongStyle}" Margin="2,16,0,8"/>
+
+            <ui:CardExpander x:Name="TerminalAppearanceExpander" AutomationProperties.AutomationId="SettingsTerminalAppearanceExpander"
+                             Icon="{ui:SymbolIcon WindowConsole20}" IsExpanded="True" HorizontalContentAlignment="Stretch"
+                             Padding="16,11" ContentPadding="16,12,16,10" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardExpander.Header>
+                    <Grid HorizontalAlignment="Stretch" Margin="0,0,12,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <TextBlock Text="内嵌终端配色与默认字号" Style="{StaticResource FluentBodyStyle}"/>
+                            <TextBlock Text="选择 ConPTY / xterm.js 6 款精选配色方案与默认等宽字号"
+                                       Style="{StaticResource FluentCaptionStyle}" Margin="0,2,0,0"/>
                         </StackPanel>
-                    </DockPanel>
-
-                    <Border Height="1" Background="{DynamicResource CardDividerBrush}" Margin="0,0,0,14"/>
-
-                    <DockPanel>
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:ToggleSwitch x:Name="ChkHotkey" VerticalAlignment="Center" Margin="0,0,12,0"
-                                             Checked="OnHotkeyToggled" Unchecked="OnHotkeyToggled"/>
-                            <Border Style="{StaticResource SegmentedPillBorder}" VerticalAlignment="Center">
-                                <StackPanel x:Name="HotkeyPresetsPanel" Orientation="Horizontal"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="字号" Style="{StaticResource FluentCaptionMutedStyle}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <Border Style="{StaticResource FluentSegmentedBorder}" VerticalAlignment="Center">
+                                <StackPanel x:Name="FontSizePanel" AutomationProperties.AutomationId="SettingsFontSizePanel" Orientation="Horizontal"/>
                             </Border>
                         </StackPanel>
-                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock Text="全局呼出快捷键" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock x:Name="TxtHotkeyStatus" Text="在任意应用前一键呼出或收起 Portico 窗口" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </DockPanel>
+                    </Grid>
+                </ui:CardExpander.Header>
+                <WrapPanel x:Name="SwatchesPanel" AutomationProperties.AutomationId="SettingsSwatchesPanel"/>
+            </ui:CardExpander>
 
-                    <Border Height="1" Background="{DynamicResource CardDividerBrush}" Margin="0,14,0,12"/>
+            <ui:CardControl Icon="{ui:SymbolIcon Open20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="外部终端应用偏好" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock Text="点击“外部终端打开”或 AI 终端接管时优先拉起的终端程序"
+                                   Style="{StaticResource FluentCaptionStyle}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ComboBox x:Name="ExternalTerminalCombo" AutomationProperties.AutomationId="SettingsExternalTerminalCombo"
+                          Width="196" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center"
+                          SelectionChanged="OnExternalTerminalChanged">
+                    <ComboBoxItem Content="自动探测（优先 WT）" Tag="auto"/>
+                    <ComboBoxItem Content="Windows Terminal" Tag="windows_terminal"/>
+                    <ComboBoxItem Content="WezTerm" Tag="wezterm"/>
+                    <ComboBoxItem Content="Alacritty" Tag="alacritty"/>
+                    <ComboBoxItem Content="命令提示符 (cmd)" Tag="cmd"/>
+                </ComboBox>
+            </ui:CardControl>
 
-                    <DockPanel Margin="0,0,0,10">
-                        <ui:ToggleSwitch x:Name="ChkMinimizeToTray" DockPanel.Dock="Right" VerticalAlignment="Center"
-                                         Checked="OnBehaviorPrefChanged" Unchecked="OnBehaviorPrefChanged"/>
-                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock Text="关闭窗口时最小化到系统托盘" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock Text="保持活跃 SSH 终端与端口转发不断开，点击托盘图标可随时恢复" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </DockPanel>
+            <!-- 3. 自动刷新与远程文件 -->
+            <TextBlock Text="自动刷新与远程文件" Style="{StaticResource FluentBodyStrongStyle}" Margin="2,16,0,8"/>
 
-                    <DockPanel Margin="0,0,0,10">
-                        <ui:ToggleSwitch x:Name="ChkConfirmCloseTerminal" DockPanel.Dock="Right" VerticalAlignment="Center"
-                                         Checked="OnBehaviorPrefChanged" Unchecked="OnBehaviorPrefChanged"/>
-                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock Text="退出前确认活跃终端" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock Text="存在运行中的 SSH 会话时退出前弹出确认提醒" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
+            <ui:CardExpander x:Name="AutoRefreshExpander" AutomationProperties.AutomationId="SettingsAutoRefreshExpander"
+                             Icon="{ui:SymbolIcon ArrowSync20}" IsExpanded="True" HorizontalContentAlignment="Stretch"
+                             Padding="16,11" ContentPadding="16,12,16,14" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardExpander.Header>
+                    <Grid HorizontalAlignment="Stretch" Margin="0,0,12,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <TextBlock Text="前台静默采样与后台零消耗休眠" Style="{StaticResource FluentBodyStyle}"/>
+                            <TextBlock Text="仅在窗口处于前台激活态时按间隔静默刷新，后台自动暂停"
+                                       Style="{StaticResource FluentCaptionStyle}" Margin="0,2,0,0"/>
                         </StackPanel>
-                    </DockPanel>
-
-                    <DockPanel>
-                        <ui:ToggleSwitch x:Name="ChkAiApprovalPopup" DockPanel.Dock="Right" VerticalAlignment="Center"
-                                         Checked="OnBehaviorPrefChanged" Unchecked="OnBehaviorPrefChanged"/>
-                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock Text="AI 审批右下角自动悬浮提醒" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock Text="收到 L3 高危或受控 AI 请求时以不抢焦点的 Fluent 浮窗提醒" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </DockPanel>
-                </StackPanel>
-            </ui:Card>
-
-            <!-- 2. 内嵌终端外观 -->
-            <ui:Card Padding="20,18" Margin="0,0,0,16"
-                     Background="{DynamicResource CardSurfaceBgBrush}"
-                     BorderBrush="{DynamicResource CardOutlineBrush}"
-                     BorderThickness="1"
-                     HorizontalContentAlignment="Stretch"
-                     VerticalContentAlignment="Stretch">
-                <StackPanel>
-                    <DockPanel Margin="0,0,0,14">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="字号" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                            <Border Style="{StaticResource SegmentedPillBorder}" VerticalAlignment="Center">
-                                <StackPanel x:Name="FontSizePanel" Orientation="Horizontal"/>
-                            </Border>
-                        </StackPanel>
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="内嵌终端外观" FontFamily="{StaticResource DisplayFont}" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock Text="选择 ConPTY 内嵌终端配色与默认字号" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </DockPanel>
-                    <WrapPanel x:Name="SwatchesPanel"/>
-                    <Border Height="1" Background="{DynamicResource CardDividerBrush}" Margin="0,8,0,14"/>
-                    <DockPanel>
-                        <ComboBox x:Name="ExternalTerminalCombo" DockPanel.Dock="Right" Width="190"
-                                  Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnExternalTerminalChanged">
-                            <ComboBoxItem Content="自动探测（优先 WT）" Tag="auto"/>
-                            <ComboBoxItem Content="Windows Terminal" Tag="windows_terminal"/>
-                            <ComboBoxItem Content="WezTerm" Tag="wezterm"/>
-                            <ComboBoxItem Content="Alacritty" Tag="alacritty"/>
-                            <ComboBoxItem Content="命令提示符 (cmd)" Tag="cmd"/>
+                        <ui:ToggleSwitch x:Name="ChkAutoRefresh" AutomationProperties.AutomationId="SettingsChkAutoRefresh"
+                                         Grid.Column="1" VerticalAlignment="Center" Checked="OnBehaviorPrefChanged" Unchecked="OnBehaviorPrefChanged"/>
+                    </Grid>
+                </ui:CardExpander.Header>
+                <UniformGrid Columns="4">
+                    <StackPanel Margin="0,0,10,0">
+                        <TextBlock Text="主机详情刷新" Style="{StaticResource FluentCaptionMutedStyle}" Margin="0,0,0,5"/>
+                        <ComboBox x:Name="DetailRefreshCombo" Height="32" Padding="10,4" FontSize="12"
+                                  Typography.NumeralAlignment="Tabular" VerticalContentAlignment="Center" SelectionChanged="OnRefreshIntervalChanged">
+                            <ComboBoxItem Content="每 3 秒" Tag="3"/>
+                            <ComboBoxItem Content="每 4 秒（默认）" Tag="4"/>
+                            <ComboBoxItem Content="每 5 秒" Tag="5"/>
+                            <ComboBoxItem Content="每 10 秒" Tag="10"/>
+                            <ComboBoxItem Content="仅手动" Tag="0"/>
                         </ComboBox>
-                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock Text="外部终端应用偏好" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock Text="点击“外部终端打开”或 AI 终端接管时优先拉起的终端程序" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </DockPanel>
-                </StackPanel>
-            </ui:Card>
-
-            <!-- 2.5 焦点感知自动刷新与 SFTP 策略 -->
-            <ui:Card Padding="20,18" Margin="0,0,0,16"
-                     Background="{DynamicResource CardSurfaceBgBrush}"
-                     BorderBrush="{DynamicResource CardOutlineBrush}"
-                     BorderThickness="1"
-                     HorizontalContentAlignment="Stretch"
-                     VerticalContentAlignment="Stretch">
-                <StackPanel>
-                    <DockPanel Margin="0,0,0,14">
-                        <ui:ToggleSwitch x:Name="ChkAutoRefresh" DockPanel.Dock="Right" VerticalAlignment="Center"
-                                         Checked="OnBehaviorPrefChanged" Unchecked="OnBehaviorPrefChanged"/>
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="自动刷新与远程文件策略" FontFamily="{StaticResource DisplayFont}" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock Text="仅在窗口处于前台激活态时按间隔静默刷新，后台自动暂停零消耗" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </DockPanel>
-
-                    <UniformGrid Columns="4" Margin="0,0,0,14">
-                        <StackPanel Margin="0,0,10,0">
-                            <TextBlock Text="主机详情刷新" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                            <ComboBox x:Name="DetailRefreshCombo" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnRefreshIntervalChanged">
-                                <ComboBoxItem Content="每 3 秒" Tag="3"/>
-                                <ComboBoxItem Content="每 4 秒（默认）" Tag="4"/>
-                                <ComboBoxItem Content="每 5 秒" Tag="5"/>
-                                <ComboBoxItem Content="每 10 秒" Tag="10"/>
-                                <ComboBoxItem Content="仅手动" Tag="0"/>
-                            </ComboBox>
-                        </StackPanel>
-                        <StackPanel Margin="0,0,10,0">
-                            <TextBlock Text="总览页刷新" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                            <ComboBox x:Name="OverviewRefreshCombo" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnRefreshIntervalChanged">
-                                <ComboBoxItem Content="每 10 秒" Tag="10"/>
-                                <ComboBoxItem Content="每 15 秒（默认）" Tag="15"/>
-                                <ComboBoxItem Content="每 30 秒" Tag="30"/>
-                                <ComboBoxItem Content="每 60 秒" Tag="60"/>
-                                <ComboBoxItem Content="仅手动" Tag="0"/>
-                            </ComboBox>
-                        </StackPanel>
-                        <StackPanel Margin="0,0,10,0">
-                            <TextBlock Text="容器页刷新" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                            <ComboBox x:Name="ContainerRefreshCombo" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnRefreshIntervalChanged">
-                                <ComboBoxItem Content="每 8 秒" Tag="8"/>
-                                <ComboBoxItem Content="每 12 秒（默认）" Tag="12"/>
-                                <ComboBoxItem Content="每 20 秒" Tag="20"/>
-                                <ComboBoxItem Content="每 30 秒" Tag="30"/>
-                                <ComboBoxItem Content="仅手动" Tag="0"/>
-                            </ComboBox>
-                        </StackPanel>
-                        <StackPanel>
-                            <TextBlock Text="离线主机退避" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                            <ComboBox x:Name="OfflineBackoffCombo" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnRefreshIntervalChanged">
-                                <ComboBoxItem Content="每 30 秒" Tag="30"/>
-                                <ComboBoxItem Content="每 60 秒（默认）" Tag="60"/>
-                                <ComboBoxItem Content="每 120 秒" Tag="120"/>
-                                <ComboBoxItem Content="仅手动" Tag="0"/>
-                            </ComboBox>
-                        </StackPanel>
-                    </UniformGrid>
-
-                    <Border Height="1" Background="{DynamicResource CardDividerBrush}" Margin="0,0,0,14"/>
-
-                    <DockPanel>
-                        <ComboBox x:Name="SftpPolicyCombo" DockPanel.Dock="Right" Width="190"
-                                  Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnSftpPolicyChanged">
-                            <ComboBoxItem Content="弹窗询问注入（默认）" Tag="ask"/>
-                            <ComboBoxItem Content="自动注入静态 Helper" Tag="auto"/>
-                            <ComboBoxItem Content="保持 Shell 兼容模式" Tag="fallback"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,10,0">
+                        <TextBlock Text="总览页刷新" Style="{StaticResource FluentCaptionMutedStyle}" Margin="0,0,0,5"/>
+                        <ComboBox x:Name="OverviewRefreshCombo" Height="32" Padding="10,4" FontSize="12"
+                                  Typography.NumeralAlignment="Tabular" VerticalContentAlignment="Center" SelectionChanged="OnRefreshIntervalChanged">
+                            <ComboBoxItem Content="每 10 秒" Tag="10"/>
+                            <ComboBoxItem Content="每 15 秒（默认）" Tag="15"/>
+                            <ComboBoxItem Content="每 30 秒" Tag="30"/>
+                            <ComboBoxItem Content="每 60 秒" Tag="60"/>
+                            <ComboBoxItem Content="仅手动" Tag="0"/>
                         </ComboBox>
-                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock Text="目标主机缺少 SFTP 时的处理策略" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock Text="针对 OpenWrt / Dropbear / Alpine 等精简系统自动加速文件传输" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </DockPanel>
-                </StackPanel>
-            </ui:Card>
-
-            <!-- 3. 连接与网络策略 -->
-            <ui:Card Padding="20,18" Margin="0,0,0,16"
-                     Background="{DynamicResource CardSurfaceBgBrush}"
-                     BorderBrush="{DynamicResource CardOutlineBrush}"
-                     BorderThickness="1"
-                     HorizontalContentAlignment="Stretch"
-                     VerticalContentAlignment="Stretch">
-                <StackPanel>
-                    <DockPanel Margin="0,0,0,14">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:Button Content="重置连接池" Appearance="Secondary" Height="30" Padding="11,4" Margin="0,0,8,0" Click="OnResetPoolClick"/>
-                            <ui:Button Content="保存策略" Appearance="Primary" Height="30" Padding="12,4" Click="OnSaveNetworkClick"/>
-                        </StackPanel>
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="连接与网络策略" FontFamily="{StaticResource DisplayFont}" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock Text="控制多入口探测超时、保活心跳与休眠唤醒恢复行为" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </DockPanel>
-
-                    <UniformGrid Columns="4" Margin="0,0,0,14">
-                        <StackPanel Margin="0,0,12,0">
-                            <TextBlock Text="探测超时 (ms)" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                            <ui:TextBox x:Name="ProbeTimeoutBox" Typography.NumeralAlignment="Tabular" Text="1200"/>
-                        </StackPanel>
-                        <StackPanel Margin="0,0,12,0">
-                            <TextBlock Text="连接超时 (秒)" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                            <ui:TextBox x:Name="ConnectTimeoutBox" Typography.NumeralAlignment="Tabular" Text="10"/>
-                        </StackPanel>
-                        <StackPanel Margin="0,0,12,0">
-                            <TextBlock Text="KeepAlive 间隔 (秒)" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                            <ui:TextBox x:Name="KeepaliveIntBox" Typography.NumeralAlignment="Tabular" Text="30"/>
-                        </StackPanel>
-                        <StackPanel>
-                            <TextBlock Text="KeepAlive 最大重试" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                            <ui:TextBox x:Name="KeepaliveMaxBox" Typography.NumeralAlignment="Tabular" Text="3"/>
-                        </StackPanel>
-                    </UniformGrid>
-
-                    <Border Height="1" Background="{DynamicResource CardDividerBrush}" Margin="0,0,0,12"/>
-
-                    <DockPanel Margin="0,0,0,12">
-                        <ui:ToggleSwitch x:Name="ChkWakeHeal" DockPanel.Dock="Right" VerticalAlignment="Center"
-                                         Checked="OnWakeHealChanged" Unchecked="OnWakeHealChanged"/>
-                        <TextBlock Text="系统休眠唤醒后自动重置 SSH 连接池并恢复持久转发规则"
-                                   Foreground="{DynamicResource TextBodyBrush}" FontSize="12.5" VerticalAlignment="Center"/>
-                    </DockPanel>
-
-                    <Border Height="1" Background="{DynamicResource CardDividerBrush}" Margin="0,0,0,12"/>
-
-                    <DockPanel Margin="0,0,0,10">
-                        <ui:ToggleSwitch x:Name="ChkPersistentTmux" DockPanel.Dock="Right" VerticalAlignment="Center"
-                                         Checked="OnTmuxPolicyChanged" Unchecked="OnTmuxPolicyChanged"/>
-                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock Text="终端断线自愈（远端 tmux 持久会话）" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock Text="默认关闭；开启后 Linux / macOS 交互终端自动挂入远端 tmux，断网或休眠后自动重连恢复现场（无 tmux 自动回退普通 Shell）" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0" TextWrapping="Wrap"/>
-                        </StackPanel>
-                    </DockPanel>
-
-                    <DockPanel x:Name="TmuxIdleTtlRow" Visibility="Collapsed">
-                        <ComboBox x:Name="TmuxIdleTtlCombo" DockPanel.Dock="Right" Width="190"
-                                  Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnTmuxTtlSelectionChanged">
-                            <ComboBoxItem Content="30 分钟" Tag="30"/>
-                            <ComboBoxItem Content="2 小时" Tag="120"/>
-                            <ComboBoxItem Content="8 小时（默认）" Tag="480"/>
-                            <ComboBoxItem Content="24 小时" Tag="1440"/>
-                            <ComboBoxItem Content="72 小时" Tag="4320"/>
-                            <ComboBoxItem Content="永不自动销毁" Tag="0"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,10,0">
+                        <TextBlock Text="容器页刷新" Style="{StaticResource FluentCaptionMutedStyle}" Margin="0,0,0,5"/>
+                        <ComboBox x:Name="ContainerRefreshCombo" Height="32" Padding="10,4" FontSize="12"
+                                  Typography.NumeralAlignment="Tabular" VerticalContentAlignment="Center" SelectionChanged="OnRefreshIntervalChanged">
+                            <ComboBoxItem Content="每 8 秒" Tag="8"/>
+                            <ComboBoxItem Content="每 12 秒（默认）" Tag="12"/>
+                            <ComboBoxItem Content="每 20 秒" Tag="20"/>
+                            <ComboBoxItem Content="每 30 秒" Tag="30"/>
+                            <ComboBoxItem Content="仅手动" Tag="0"/>
                         </ComboBox>
-                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock Text="断连闲置自动销毁时长" FontSize="12.5" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock Text="远端 tmux 会话在无客户端连接且无任何输出超过此时长后自动销毁，防止残留进程" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </DockPanel>
-                </StackPanel>
-            </ui:Card>
-
-            <!-- 4. 安全与本机生态 -->
-            <ui:Card Padding="20,18" Margin="0,0,0,16"
-                     Background="{DynamicResource CardSurfaceBgBrush}"
-                     BorderBrush="{DynamicResource CardOutlineBrush}"
-                     BorderThickness="1"
-                     HorizontalContentAlignment="Stretch"
-                     VerticalContentAlignment="Stretch">
-                <StackPanel>
-                    <TextBlock Text="密钥安全与本机生态" FontFamily="{StaticResource DisplayFont}" FontSize="14.5" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,14"/>
-
-                    <DockPanel Margin="0,0,0,14">
-                        <ui:Button DockPanel.Dock="Right" Content="管理密钥库…" Appearance="Secondary"
-                                   Height="30" Padding="11,4" VerticalAlignment="Center" Click="OnOpenVaultClick"/>
-                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock x:Name="TxtKeystore" Text="Windows DPAPI 加密托管" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock x:Name="TxtPipeInfo" Text="" FontSize="12" Typography.NumeralAlignment="Tabular"
-                                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
-                        </StackPanel>
-                    </DockPanel>
-
-                    <Border Height="1" Background="{DynamicResource CardDividerBrush}" Margin="0,0,0,14"/>
-
-                    <DockPanel Margin="0,0,0,14">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:Button x:Name="BtnUninstallAgents" Content="卸载集成" Appearance="Danger"
-                                       Height="30" Padding="10,4" Margin="0,0,8,0" VerticalAlignment="Center" Click="OnUninstallAgentsClick"/>
-                            <ui:Button x:Name="BtnInstallAgents" Content="一键同步 Skill + MCP" Appearance="Primary"
-                                       Height="30" Padding="12,4" VerticalAlignment="Center" Click="OnInstallAgentsClick"/>
-                        </StackPanel>
-                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock Text="本机 AI Agent 集成" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock x:Name="TxtAgents" Text="正在扫描本机已安装的 AI Agent…" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0" TextWrapping="Wrap"/>
-                        </StackPanel>
-                    </DockPanel>
-
-                    <Border Height="1" Background="{DynamicResource CardDividerBrush}" Margin="0,0,0,14"/>
-
+                    </StackPanel>
                     <StackPanel>
-                        <TextBlock Text="内置 SFTP 加速助手与 1Password 桥接" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                        <TextBlock x:Name="TxtHelpers" Text="支持通过 \\.\pipe\openssh-ssh-agent 调用 1Password / 系统 SSH Agent"
-                                   FontSize="12" Typography.NumeralAlignment="Tabular"
-                                   Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        <TextBlock Text="离线主机退避" Style="{StaticResource FluentCaptionMutedStyle}" Margin="0,0,0,5"/>
+                        <ComboBox x:Name="OfflineBackoffCombo" Height="32" Padding="10,4" FontSize="12"
+                                  Typography.NumeralAlignment="Tabular" VerticalContentAlignment="Center" SelectionChanged="OnRefreshIntervalChanged">
+                            <ComboBoxItem Content="每 30 秒" Tag="30"/>
+                            <ComboBoxItem Content="每 60 秒（默认）" Tag="60"/>
+                            <ComboBoxItem Content="每 120 秒" Tag="120"/>
+                            <ComboBoxItem Content="仅手动" Tag="0"/>
+                        </ComboBox>
+                    </StackPanel>
+                </UniformGrid>
+            </ui:CardExpander>
+
+            <ui:CardControl Icon="{ui:SymbolIcon Folder20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="目标主机缺少 SFTP 时的处理策略" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock Text="针对 OpenWrt / Dropbear / Alpine 等精简系统自动加速文件传输"
+                                   Style="{StaticResource FluentCaptionStyle}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ComboBox x:Name="SftpPolicyCombo" AutomationProperties.AutomationId="SettingsSftpPolicyCombo"
+                          Width="196" Height="32" Padding="10,4" FontSize="12" VerticalContentAlignment="Center"
+                          SelectionChanged="OnSftpPolicyChanged">
+                    <ComboBoxItem Content="弹窗询问注入（默认）" Tag="ask"/>
+                    <ComboBoxItem Content="自动注入静态 Helper" Tag="auto"/>
+                    <ComboBoxItem Content="保持 Shell 兼容模式" Tag="fallback"/>
+                </ComboBox>
+            </ui:CardControl>
+
+            <!-- 4. 连接、网络与终端断线自愈 -->
+            <TextBlock Text="连接、网络与终端断线自愈" Style="{StaticResource FluentBodyStrongStyle}" Margin="2,16,0,8"/>
+
+            <ui:CardExpander x:Name="TmuxHealExpander" AutomationProperties.AutomationId="SettingsTmuxHealExpander"
+                             Icon="{ui:SymbolIcon PlugConnected20}" IsExpanded="False" HorizontalContentAlignment="Stretch"
+                             Padding="16,11" ContentPadding="16,12,16,14" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardExpander.Header>
+                    <Grid HorizontalAlignment="Stretch" Margin="0,0,12,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <TextBlock Text="终端断线自愈（远端 tmux 持久会话）" Style="{StaticResource FluentBodyStyle}"/>
+                            <TextBlock Text="默认关闭；开启后 Linux / macOS 交互终端自动挂入远端 tmux，断网或休眠后自动重连恢复现场（无 tmux 自动回退普通 Shell）"
+                                       Style="{StaticResource FluentCaptionStyle}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <ui:ToggleSwitch x:Name="ChkPersistentTmux" AutomationProperties.AutomationId="SettingsChkPersistentTmux"
+                                         Grid.Column="1" VerticalAlignment="Center" Checked="OnTmuxPolicyChanged" Unchecked="OnTmuxPolicyChanged"/>
+                    </Grid>
+                </ui:CardExpander.Header>
+                <DockPanel x:Name="TmuxIdleTtlRow">
+                    <ComboBox x:Name="TmuxIdleTtlCombo" AutomationProperties.AutomationId="SettingsTmuxIdleTtlCombo"
+                              DockPanel.Dock="Right" Width="196" Height="32" Padding="10,4" FontSize="12"
+                              Typography.NumeralAlignment="Tabular" VerticalContentAlignment="Center" SelectionChanged="OnTmuxTtlSelectionChanged">
+                        <ComboBoxItem Content="30 分钟" Tag="30"/>
+                        <ComboBoxItem Content="2 小时" Tag="120"/>
+                        <ComboBoxItem Content="8 小时（默认）" Tag="480"/>
+                        <ComboBoxItem Content="24 小时" Tag="1440"/>
+                        <ComboBoxItem Content="72 小时" Tag="4320"/>
+                        <ComboBoxItem Content="永不自动销毁" Tag="0"/>
+                    </ComboBox>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="断连闲置自动销毁时长" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock Text="远端 tmux 会话在无客户端连接且无任何输出超过此时长后自动销毁，防止残留进程"
+                                   Style="{StaticResource FluentCaptionStyle}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+            </ui:CardExpander>
+
+            <ui:CardControl Icon="{ui:SymbolIcon ArrowClockwise20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="休眠唤醒自动恢复连接" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock Text="系统休眠唤醒后自动重置 SSH 连接池并恢复持久端口转发规则"
+                                   Style="{StaticResource FluentCaptionStyle}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch x:Name="ChkWakeHeal" AutomationProperties.AutomationId="SettingsChkWakeHeal"
+                                 VerticalAlignment="Center" Checked="OnWakeHealChanged" Unchecked="OnWakeHealChanged"/>
+            </ui:CardControl>
+
+            <ui:CardExpander x:Name="NetworkPolicyExpander" AutomationProperties.AutomationId="SettingsNetworkPolicyExpander"
+                             Icon="{ui:SymbolIcon Globe20}" IsExpanded="False" HorizontalContentAlignment="Stretch"
+                             Padding="16,11" ContentPadding="16,12,16,14" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardExpander.Header>
+                    <Grid HorizontalAlignment="Stretch" Margin="0,0,12,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <TextBlock Text="多入口探测超时与心跳保活" Style="{StaticResource FluentBodyStyle}"/>
+                            <TextBlock Text="控制并发路由测速超时、SSH 握手超时与 KeepAlive 断线检测阈值"
+                                       Style="{StaticResource FluentCaptionStyle}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <TextBlock x:Name="TxtNetworkSummary" Grid.Column="1" Text="探测 1200ms · 连接 10s · 保活 30s×3"
+                                   Style="{StaticResource FluentTabularCaptionMutedStyle}" VerticalAlignment="Center"/>
+                    </Grid>
+                </ui:CardExpander.Header>
+                <StackPanel>
+                    <UniformGrid Columns="4" Margin="0,0,0,12">
+                        <StackPanel Margin="0,0,10,0">
+                            <TextBlock Text="探测超时 (ms)" Style="{StaticResource FluentCaptionMutedStyle}" Margin="0,0,0,5"/>
+                            <ui:TextBox x:Name="ProbeTimeoutBox" FontSize="12" Typography.NumeralAlignment="Tabular" Text="1200"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,0">
+                            <TextBlock Text="连接超时 (秒)" Style="{StaticResource FluentCaptionMutedStyle}" Margin="0,0,0,5"/>
+                            <ui:TextBox x:Name="ConnectTimeoutBox" FontSize="12" Typography.NumeralAlignment="Tabular" Text="10"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,0">
+                            <TextBlock Text="KeepAlive 间隔 (秒)" Style="{StaticResource FluentCaptionMutedStyle}" Margin="0,0,0,5"/>
+                            <ui:TextBox x:Name="KeepaliveIntBox" FontSize="12" Typography.NumeralAlignment="Tabular" Text="30"/>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="KeepAlive 最大重试" Style="{StaticResource FluentCaptionMutedStyle}" Margin="0,0,0,5"/>
+                            <ui:TextBox x:Name="KeepaliveMaxBox" FontSize="12" Typography.NumeralAlignment="Tabular" Text="3"/>
+                        </StackPanel>
+                    </UniformGrid>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <ui:Button Content="重置连接池" Appearance="Secondary" Height="30" Padding="11,4" FontSize="12" Margin="0,0,8,0" Click="OnResetPoolClick"/>
+                        <ui:Button Content="保存网络策略" Appearance="Primary" Height="30" Padding="12,4" FontSize="12" Click="OnSaveNetworkClick"/>
                     </StackPanel>
                 </StackPanel>
-            </ui:Card>
+            </ui:CardExpander>
 
-            <!-- 5. 本地日志与脱敏诊断 -->
-            <ui:Card Padding="20,18"
-                     Background="{DynamicResource CardSurfaceBgBrush}"
-                     BorderBrush="{DynamicResource CardOutlineBrush}"
-                     BorderThickness="1"
-                     HorizontalContentAlignment="Stretch"
-                     VerticalContentAlignment="Stretch">
+            <!-- 5. 密钥安全、本机生态与脱敏诊断 -->
+            <TextBlock Text="密钥安全、本机生态与诊断" Style="{StaticResource FluentBodyStrongStyle}" Margin="2,16,0,8"/>
+
+            <ui:CardControl Icon="{ui:SymbolIcon Key20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock x:Name="TxtKeystore" Text="Windows DPAPI 加密托管" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock x:Name="TxtPipeInfo" Text="" Style="{StaticResource FluentTabularCaptionStyle}"
+                                   TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:Button Content="管理密钥库…" Appearance="Secondary" Height="30" Padding="11,4" FontSize="12" VerticalAlignment="Center" Click="OnOpenVaultClick"/>
+            </ui:CardControl>
+
+            <ui:CardControl Icon="{ui:SymbolIcon Code20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="本机 AI Agent 集成" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock x:Name="TxtAgents" Text="正在扫描本机已安装的 AI Agent…"
+                                   Style="{StaticResource FluentCaptionStyle}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <ui:Button x:Name="BtnUninstallAgents" Content="卸载集成" Appearance="Transparent"
+                               Foreground="{DynamicResource StatusDangerBrush}" Height="30" Padding="10,4" FontSize="12" Margin="0,0,6,0"
+                               Click="OnUninstallAgentsClick"/>
+                    <ui:Button x:Name="BtnInstallAgents" Content="一键同步 Skill + MCP" Appearance="Secondary"
+                               Height="30" Padding="12,4" FontSize="12" Click="OnInstallAgentsClick"/>
+                </StackPanel>
+            </ui:CardControl>
+
+            <ui:CardControl Icon="{ui:SymbolIcon KeyMultiple20}" MinHeight="62" Padding="16,11" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="内置 SFTP 加速助手与 1Password 桥接" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock x:Name="TxtHelpers" Text="支持通过 \\.\pipe\openssh-ssh-agent 调用 1Password / 系统 SSH Agent"
+                                   Style="{StaticResource FluentTabularCaptionStyle}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+            </ui:CardControl>
+
+            <ui:CardExpander x:Name="DiagnosticsExpander" AutomationProperties.AutomationId="SettingsDiagnosticsExpander"
+                             Icon="{ui:SymbolIcon Document20}" IsExpanded="True" HorizontalContentAlignment="Stretch"
+                             Padding="16,11" ContentPadding="16,12,16,14" CornerRadius="6" Margin="0,0,0,4">
+                <ui:CardExpander.Header>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                        <TextBlock Text="本地日志与脱敏诊断" Style="{StaticResource FluentBodyStyle}"/>
+                        <TextBlock x:Name="TxtTelemetryStats" Text="100% 本地脱敏日志与统计（零私钥/密码落盘）"
+                                   Style="{StaticResource FluentTabularCaptionStyle}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </ui:CardExpander.Header>
                 <StackPanel>
-                    <DockPanel Margin="0,0,0,14">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <CheckBox x:Name="ChkVerbose" Content="详细日志" VerticalAlignment="Center" Margin="0,0,10,0"
-                                      Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Checked="OnVerboseChanged" Unchecked="OnVerboseChanged"/>
-                            <ComboBox x:Name="LogFilterCombo" Width="128" Height="30" Padding="8,2" FontSize="11.5"
-                                      VerticalContentAlignment="Center" Margin="0,0,8,0" SelectionChanged="OnLogFilterComboChanged">
-                                <ComboBoxItem Content="全部" Tag="all" IsSelected="True"/>
-                                <ComboBoxItem Content="客户端 GUI" Tag="gui"/>
-                                <ComboBoxItem Content="守护进程" Tag="daemon"/>
-                                <ComboBoxItem Content="仅告警/错误" Tag="warn_error"/>
-                            </ComboBox>
-                            <ui:Button Content="刷新" Appearance="Secondary" Height="30" Padding="10,3" FontSize="12" Margin="0,0,6,0" Click="OnRefreshLogsClick"/>
-                            <ui:Button Content="打开目录" Appearance="Secondary" Height="30" Padding="10,3" FontSize="12" Click="OnOpenLogsFolderClick"/>
-                        </StackPanel>
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="本地日志与诊断" FontFamily="{StaticResource DisplayFont}" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                            <TextBlock x:Name="TxtTelemetryStats" Text="100% 本地脱敏日志与统计（零私钥/密码落盘）"
-                                       FontSize="12" Typography.NumeralAlignment="Tabular"
-                                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </DockPanel>
-
                     <Grid Margin="0,0,0,12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="8"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <ui:TextBox x:Name="DiagNoteBox" Grid.Column="0"
-                                    PlaceholderText="可选问题描述（将随脱敏诊断包一同导出）"
-                                    ToolTip="可选问题描述（将随脱敏诊断包一同导出）"/>
+                        <ui:TextBox x:Name="DiagNoteBox" Grid.Column="0" FontSize="12"
+                                    PlaceholderText="可选问题描述（将随脱敏诊断包一同导出）" ToolTip="可选问题描述（将随脱敏诊断包一同导出）"/>
                         <ui:Button x:Name="BtnExportDiag" Grid.Column="2" Content="导出完整诊断包 (Zip)"
-                                   Height="34" Padding="12,4" Appearance="Primary" Click="OnExportDiagClick"/>
+                                   Height="34" Padding="12,4" FontSize="12" Appearance="Primary" Click="OnExportDiagClick"/>
                     </Grid>
-
-                    <Border CornerRadius="6" Background="{DynamicResource CanvasSurfaceBgBrush}" Padding="12,10" MaxHeight="240">
+                    <DockPanel Margin="0,0,0,10">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:Button Content="刷新" Appearance="Transparent" Icon="{ui:SymbolIcon ArrowClockwise20}"
+                                       Height="30" Padding="9,3" FontSize="12" Margin="0,0,4,0" Click="OnRefreshLogsClick"/>
+                            <ui:Button Content="打开目录" Appearance="Transparent" Icon="{ui:SymbolIcon Folder20}"
+                                       Height="30" Padding="9,3" FontSize="12" Click="OnOpenLogsFolderClick"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ComboBox x:Name="LogFilterCombo" Width="134" Height="30" Padding="8,2" FontSize="12"
+                                      VerticalContentAlignment="Center" Margin="0,0,12,0" SelectionChanged="OnLogFilterComboChanged">
+                                <ComboBoxItem Content="全部日志" Tag="all" IsSelected="True"/>
+                                <ComboBoxItem Content="客户端 GUI" Tag="gui"/>
+                                <ComboBoxItem Content="守护进程" Tag="daemon"/>
+                                <ComboBoxItem Content="仅告警 / 错误" Tag="warn_error"/>
+                            </ComboBox>
+                            <CheckBox x:Name="ChkVerbose" Content="详细日志" VerticalAlignment="Center" FontSize="12"
+                                      Foreground="{DynamicResource TextFillColorSecondaryBrush}" Checked="OnVerboseChanged" Unchecked="OnVerboseChanged"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <Border CornerRadius="6" Background="{DynamicResource InsetSurfaceBgBrush}"
+                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="12,10" MaxHeight="240">
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <StackPanel x:Name="LogsPanel"/>
+                            <StackPanel x:Name="LogsPanel" AutomationProperties.AutomationId="SettingsLogsPanel"/>
                         </ScrollViewer>
                     </Border>
                 </StackPanel>
-            </ui:Card>
+            </ui:CardExpander>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

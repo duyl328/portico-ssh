@@ -98,6 +98,10 @@ await RunTest("UiPreferencesStore & TerminalPalettes & GlobalHotkeyService prese
     string tmpDir = Path.Combine(Path.GetTempPath(), $"portico-prefs-test-{Guid.NewGuid():N}");
     try
     {
+        var defaults = new UiPreferences();
+        Assert(!defaults.LaunchAtLogin && !defaults.SilentTrayMode && !defaults.PersistentTerminalTmux && defaults.TmuxIdleTtlMins == 480,
+            "macOS parity preferences must default OFF with 480m tmux TTL");
+
         var saved = new UiPreferences
         {
             Appearance = "light",
@@ -105,7 +109,11 @@ await RunTest("UiPreferencesStore & TerminalPalettes & GlobalHotkeyService prese
             TerminalFontSize = 14.5,
             SidebarWidth = 290,
             FleetLayout = "list",
-            GlobalHotkeyPreset = "Alt+Space"
+            GlobalHotkeyPreset = "Alt+Space",
+            LaunchAtLogin = true,
+            SilentTrayMode = true,
+            PersistentTerminalTmux = true,
+            TmuxIdleTtlMins = 1440
         };
         UiPreferencesStore.Save(tmpDir, saved);
         var loaded = UiPreferencesStore.Load(tmpDir);
@@ -114,6 +122,34 @@ await RunTest("UiPreferencesStore & TerminalPalettes & GlobalHotkeyService prese
         Assert(Math.Abs(loaded.TerminalFontSize - 14.5) < 0.01, "font size roundtrip");
         Assert(loaded.FleetLayout == "list", "fleet layout roundtrip");
         Assert(loaded.GlobalHotkeyPreset == "Alt+Space", "hotkey preset roundtrip");
+        Assert(loaded.LaunchAtLogin && loaded.SilentTrayMode && loaded.PersistentTerminalTmux && loaded.TmuxIdleTtlMins == 1440,
+            "macOS parity preference fields roundtrip");
+
+        string normalCmd = WindowsAutoStartService.BuildLaunchCommand(@"C:\Program Files\Portico\Portico.exe", silentTrayMode: false);
+        string silentCmd = WindowsAutoStartService.BuildLaunchCommand(@"C:\Program Files\Portico\Portico.exe", silentTrayMode: true);
+        Assert(normalCmd == "\"C:\\Program Files\\Portico\\Portico.exe\"", $"unexpected normal auto-start cmd: {normalCmd}");
+        Assert(silentCmd == "\"C:\\Program Files\\Portico\\Portico.exe\" --background", $"unexpected silent auto-start cmd: {silentCmd}");
+
+        if (OperatingSystem.IsWindows())
+        {
+            string testSubKey = $@"Software\PorticoTests\AutoStart_{Guid.NewGuid():N}";
+            try
+            {
+                var enableRes = WindowsAutoStartService.Apply(true, true, @"C:\Portico\Portico.exe", testSubKey, "PorticoTest");
+                Assert(enableRes.Success, $"HKCU auto-start apply failed: {enableRes.ErrorMessage}");
+                var stateOn = WindowsAutoStartService.Query(testSubKey, "PorticoTest");
+                Assert(stateOn.Enabled && stateOn.SilentBackground, "HKCU query must report Enabled + SilentBackground");
+
+                var disableRes = WindowsAutoStartService.Apply(false, false, null, testSubKey, "PorticoTest");
+                Assert(disableRes.Success, $"HKCU auto-start disable failed: {disableRes.ErrorMessage}");
+                var stateOff = WindowsAutoStartService.Query(testSubKey, "PorticoTest");
+                Assert(!stateOff.Enabled, "HKCU query must report Enabled=false after removal");
+            }
+            finally
+            {
+                try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(testSubKey, throwOnMissingSubKey: false); } catch { }
+            }
+        }
 
         Assert(TerminalPalettes.All.Count == 6, "6 curated terminal palettes");
         Assert(TerminalPalettes.IsFollowTheme("auto") && TerminalPalettes.IsFollowTheme("follow_theme") && !TerminalPalettes.IsFollowTheme("obsidian"), "Follow Theme detection");
