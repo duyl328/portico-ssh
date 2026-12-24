@@ -455,10 +455,11 @@ internal static class FullPageHitTestAndFlowTests
         assert(center.X > 0 && center.X < win.ActualWidth && center.Y > 0 && center.Y < win.ActualHeight,
             $"{label}: center point ({center.X:F1},{center.Y:F1}) lies outside window ({win.ActualWidth:F0}x{win.ActualHeight:F0})");
 
-        var hit = VisualTreeHelper.HitTest(win, center);
-        assert(hit?.VisualHit is not null, $"{label}: VisualTreeHelper.HitTest at {center} returned null");
-        assert(UiAutomationTests.IsDescendantOf(hit!.VisualHit, target),
-            $"{label}: HitTest at {center} hit '{hit.VisualHit.GetType().Name}' instead of '{target.Name}' (occluded by overlay!)");
+        // Use real WPF mouse routing InputHitTest (honors Visibility.Collapsed & IsHitTestVisible, per P-001)
+        var hit = win.InputHitTest(center) as DependencyObject;
+        assert(hit is not null, $"{label}: InputHitTest at {center} returned null");
+        assert(UiAutomationTests.IsDescendantOf(hit!, target),
+            $"{label}: InputHitTest at {center} hit '{hit!.GetType().Name}' instead of '{target.Name}' (occluded by overlay!)");
     }
 
     internal static void ActivateControl(ButtonBase button, Window win)
