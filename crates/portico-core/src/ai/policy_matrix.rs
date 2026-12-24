@@ -6,6 +6,7 @@ use portico_protocol::{
 };
 use uuid::Uuid;
 
+use crate::ai::network_policy::{is_firewall_command, is_readonly_firewall_command};
 use crate::ai::sudo_exec::command_requires_sudo;
 
 /// Default L2 countdown auto-approval duration in seconds when an approval watcher is connected.
@@ -261,9 +262,11 @@ fn is_destructive_command_inner(command: &str, depth: usize) -> bool {
         if matches!(
             c.as_str(),
             "rm" | "rmdir" | "unlink" | "shred" | "dd" | "mkfs" | "fdisk" | "parted" | "wipefs"
-                | "reboot" | "shutdown" | "poweroff" | "halt" | "init" | "truncate" | "iptables"
-                | "ip6tables" | "ufw" | "nft" | "firewall-cmd" | "kill" | "pkill" | "killall"
-        ) || c.starts_with("mkfs.") {
+                | "reboot" | "shutdown" | "poweroff" | "halt" | "init" | "truncate" | "kill"
+                | "pkill" | "killall"
+        ) || c.starts_with("mkfs.")
+            || (is_firewall_command(&c) && !is_readonly_firewall_command(&c, args))
+        {
             return true;
         }
         let sub = args.first().map(String::as_str).unwrap_or("");

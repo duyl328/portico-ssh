@@ -7,6 +7,7 @@ pub mod dossier_drift;
 pub mod friction_radar;
 pub mod host_dossier;
 pub mod native_prompt;
+pub mod network_policy;
 pub mod policy;
 pub mod policy_matrix;
 pub mod remote_dev;
