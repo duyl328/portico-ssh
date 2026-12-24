@@ -62,7 +62,7 @@
                 </StackPanel>
             </ui:TitleBar.Header>
 
-            <!-- Adaptive Native WPF-UI AutoSuggestBox hosted in TitleBar.CenterContent so narrow widths never overlap Brand or ApprovalPill -->
+            <!-- Adaptive Native WPF-UI AutoSuggestBox hosted in TitleBar.CenterContent: translucent capsule with single left search icon + right Ctrl+K -->
             <ui:TitleBar.CenterContent>
                 <Grid x:Name="TitleSearchContainer"
                       HorizontalAlignment="Stretch"
@@ -76,10 +76,12 @@
                                        AutomationProperties.AutomationId="TitleSearchBox"
                                        Height="30"
                                        FontSize="12"
-                                       Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                                       Background="{DynamicResource TitleSearchBgBrush}"
+                                       BorderBrush="{DynamicResource TitleSearchBorderBrush}"
+                                       BorderThickness="1"
+                                       Icon="{x:Null}"
                                        PlaceholderText="搜索主机、IP、标签…"
                                        ToolTip="搜索主机、IP、标签（回车直连终端，Shift+回车打开详情，Ctrl+K 命令面板）"
-                                       Icon="{ui:SymbolIcon Search16}"
                                        ClearButtonEnabled="True"
                                        UpdateTextOnSelect="False"
                                        MaxSuggestionListHeight="260"
@@ -88,14 +90,22 @@
                                        SuggestionChosen="OnSearchSuggestionChosen"
                                        QuerySubmitted="OnSearchQuerySubmitted"
                                        PreviewKeyDown="OnSearchPreviewKeyDown"/>
+                    <ui:SymbolIcon x:Name="SearchLeftIcon"
+                                   Symbol="Search16"
+                                   FontSize="14"
+                                   HorizontalAlignment="Left"
+                                   VerticalAlignment="Center"
+                                   Margin="10,0,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                   IsHitTestVisible="False"/>
                     <Border x:Name="SearchShortcutHint"
                             HorizontalAlignment="Right" VerticalAlignment="Center"
-                            Margin="0,0,34,0" Padding="5,1" CornerRadius="4"
-                            Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                            Margin="0,0,10,0" Padding="4,1" CornerRadius="4"
+                            Background="Transparent"
                             IsHitTestVisible="False"
                             IsVisibleChanged="OnSearchShortcutHintVisibleChanged"
                             SizeChanged="OnSearchShortcutHintSizeChanged">
-                        <TextBlock x:Name="TxtSearchShortcutHint" Text="Ctrl+K" Style="{StaticResource FluentMonoCaptionMutedStyle}"/>
+                        <TextBlock x:Name="TxtSearchShortcutHint" Text="Ctrl+K" Style="{StaticResource FluentTabularCaptionMutedStyle}"/>
                     </Border>
                 </Grid>
             </ui:TitleBar.CenterContent>
@@ -111,7 +121,7 @@
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse Width="6" Height="6" Fill="{DynamicResource StatusWarnBrush}" Margin="0,0,5,0"/>
                             <TextBlock x:Name="TxtApprovalPill" Text="待审批 AI (1)"
-                                       Style="{StaticResource FluentCaptionStyle}"
+                                       Style="{StaticResource FluentTabularCaptionStyle}"
                                        FontWeight="SemiBold"
                                        Foreground="{DynamicResource StatusWarnBrush}"/>
                         </StackPanel>
@@ -121,14 +131,6 @@
                                Icon="{ui:SymbolIcon WeatherMoon20}"
                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                ToolTip="切换浅色 / 深色主题" Click="OnToggleThemeClick"/>
-                    <ui:Button Appearance="Transparent" BorderThickness="0" Width="32" Height="32" Padding="0" Margin="0,0,2,0"
-                               Icon="{ui:SymbolIcon ArrowClockwise20}"
-                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                               ToolTip="刷新全部主机 (Ctrl+R)" Click="OnRefreshClick"/>
-                    <ui:Button x:Name="BtnAddHost" Appearance="Transparent" BorderThickness="0" Width="32" Height="32" Padding="0" Margin="0,0,2,0"
-                               Icon="{ui:SymbolIcon Add20}"
-                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                               ToolTip="添加主机 (Ctrl+N)" Click="OnAddHostClick"/>
                 </StackPanel>
             </ui:TitleBar.TrailingContent>
         </ui:TitleBar>
@@ -148,6 +150,16 @@
                            ItemInvoked="OnNavigationItemInvoked"
                            PaneOpened="OnNavigationPaneToggled"
                            PaneClosed="OnNavigationPaneToggled">
+            <ui:NavigationView.Style>
+                <Style TargetType="{x:Type ui:NavigationView}" BasedOn="{StaticResource {x:Type ui:NavigationView}}">
+                    <Setter Property="Margin" Value="5,0,0,0"/>
+                    <Style.Triggers>
+                        <Trigger Property="IsPaneOpen" Value="False">
+                            <Setter Property="Margin" Value="0"/>
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </ui:NavigationView.Style>
             <ui:NavigationView.Resources>
                 <!-- Let our explicit inset FluentLayerContainer own Layer 1 without double-stacking NavigationView's default backdrop -->
                 <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent"/>
@@ -188,7 +200,7 @@
                                     Background="{DynamicResource SubtleFillColorSecondaryBrush}"
                                     Visibility="Collapsed">
                                 <TextBlock x:Name="TxtContainersBadge" Text="0"
-                                           Style="{StaticResource FluentMonoCaptionStyle}"/>
+                                           Style="{StaticResource FluentTabularCaptionStyle}"/>
                             </Border>
                         </Grid>
                     </ui:NavigationViewItem.Content>
@@ -214,13 +226,13 @@
                                     Background="{DynamicResource StatusWarnBgBrush}"
                                     Visibility="Collapsed">
                                 <TextBlock x:Name="TxtAiPending" Text="0"
-                                           Style="{StaticResource FluentMonoCaptionStyle}"
+                                           Style="{StaticResource FluentTabularCaptionStyle}"
                                            FontWeight="SemiBold"
                                            Foreground="{DynamicResource StatusWarnBrush}"/>
                             </Border>
-                            <Ellipse x:Name="DotAiOnline" Grid.Column="1" Width="7" Height="7"
+                            <Ellipse x:Name="DotAiOnline" Grid.Column="1" Width="6" Height="6"
                                      Fill="{DynamicResource StatusOnlineBrush}" VerticalAlignment="Center"
-                                     Margin="0,0,2,0"/>
+                                     Margin="0,0,2,0" Visibility="Collapsed"/>
                         </Grid>
                     </ui:NavigationViewItem.Content>
                 </ui:NavigationViewItem>
@@ -243,9 +255,9 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock Grid.Column="0" Text="密钥库 Vault" VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
-                            <Ellipse x:Name="DotVaultStatus" Grid.Column="1" Width="7" Height="7"
-                                     Fill="{DynamicResource StatusOnlineBrush}" VerticalAlignment="Center"
-                                     Margin="0,0,2,0"/>
+                            <Ellipse x:Name="DotVaultStatus" Grid.Column="1" Width="6" Height="6"
+                                     Fill="{DynamicResource StatusWarnBrush}" VerticalAlignment="Center"
+                                     Margin="0,0,2,0" Visibility="Collapsed"/>
                         </Grid>
                     </ui:NavigationViewItem.Content>
                 </ui:NavigationViewItem>
@@ -289,8 +301,13 @@
                                     </Border>
 
                                     <ui:Button x:Name="BtnHeaderImport" Appearance="Secondary" Padding="11,5" FontSize="12"
+                                               Margin="0,0,8,0"
                                                Icon="{ui:SymbolIcon ArrowDownload20}" Content="导入 SSH Config"
                                                ToolTip="无损导入 ~/.ssh/config (Ctrl+I)" Click="OnImportSshClick"/>
+
+                                    <ui:Button x:Name="BtnAddHost" Appearance="Primary" Padding="11,5" FontSize="12"
+                                               Icon="{ui:SymbolIcon Add20}" Content="添加主机"
+                                               ToolTip="添加主机 (Ctrl+N)" Click="OnAddHostClick"/>
                                 </StackPanel>
 
                                 <StackPanel x:Name="HeaderStandardLeft" Orientation="Horizontal" VerticalAlignment="Center">
@@ -368,7 +385,7 @@
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,0,0">
                                             <TextBlock x:Name="TxtDetailSub" Text=""
-                                                       Style="{StaticResource FluentMonoCaptionStyle}"
+                                                       Style="{StaticResource FluentTabularCaptionStyle}"
                                                        VerticalAlignment="Center"/>
                                             <ui:Button Appearance="Transparent" BorderThickness="0" Width="22" Height="22" Padding="0" Margin="4,0,0,0"
                                                        Icon="{ui:SymbolIcon Copy16}"
@@ -414,13 +431,13 @@
                                 </StackPanel>
 
                                 <StackPanel x:Name="HeaderTerminalLeft" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse Width="7" Height="7" Fill="{DynamicResource StatusOnlineBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                    <Ellipse Width="6" Height="6" Fill="{DynamicResource StatusOnlineBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
                                     <TextBlock x:Name="TxtFullTermTitle" Text="Terminal"
                                                Style="{StaticResource FluentBodyStrongStyle}"
                                                VerticalAlignment="Center"/>
                                     <Border Style="{StaticResource FluentSubtleTag}" Margin="10,0,0,0">
                                         <TextBlock Text="ConPTY · Named Pipe Agent"
-                                                   Style="{StaticResource FluentMonoCaptionStyle}"/>
+                                                   Style="{StaticResource FluentTabularCaptionStyle}"/>
                                     </Border>
                                 </StackPanel>
                             </DockPanel>

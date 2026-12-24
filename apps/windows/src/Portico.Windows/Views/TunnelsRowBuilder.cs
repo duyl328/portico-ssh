@@ -133,7 +133,7 @@ internal static class TunnelsRowBuilder
 
         var trailing = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         trailing.Children.Add(FleetUiPrimitives.CreateSubtleTag(
-            r.KindFlag, "SubtleFillColorSecondaryBrush", "GpuAccentBrush", mono: true, bold: true));
+            r.KindFlag, "QuietTierBgBrush", "TextFillColorSecondaryBrush", bold: true, borderBrushKey: "QuietTierBorderBrush", tabular: true));
 
         if (r.AutoStart)
         {
@@ -146,7 +146,7 @@ internal static class TunnelsRowBuilder
         leftStack.Children.Add(titleRow);
 
         string sub = r.RouteDescription + (item.Active && item.ActiveConnections > 0 ? $" · {item.ActiveConnections} 活跃连接" : "");
-        var subTxt = FleetUiPrimitives.CreateCaptionText(sub, mono: true, muted: false);
+        var subTxt = FleetUiPrimitives.CreateCaptionText(sub, mono: false, muted: false, tabular: true);
         subTxt.TextTrimming = TextTrimming.CharacterEllipsis;
         subTxt.Margin = new Thickness(15, 2, 0, 0);
         leftStack.Children.Add(subTxt);
@@ -214,12 +214,12 @@ internal static class TunnelsRowBuilder
         var leftStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
 
         var specTxt = FleetUiPrimitives.CreateBodyStrongText(
-            $"127.0.0.1:{t.LocalPort} → {t.HostName} ({t.RemoteHost}:{t.RemotePort})", mono: true);
+            $"127.0.0.1:{t.LocalPort} → {t.HostName} ({t.RemoteHost}:{t.RemotePort})", mono: false, tabular: true);
         specTxt.TextTrimming = TextTrimming.CharacterEllipsis;
         leftStack.Children.Add(specTxt);
 
         string metaText = t.TtlSecs is not null ? $"TTL {t.TtlSecs}s · id {t.Id}" : $"id {t.Id}";
-        var metaTxt = FleetUiPrimitives.CreateCaptionText(metaText, mono: true, muted: true);
+        var metaTxt = FleetUiPrimitives.CreateCaptionText(metaText, mono: false, muted: true, tabular: true);
         metaTxt.TextTrimming = TextTrimming.CharacterEllipsis;
         metaTxt.Margin = new Thickness(0, 2, 0, 0);
         leftStack.Children.Add(metaTxt);
@@ -272,7 +272,7 @@ internal static class TunnelsRowBuilder
         if (!string.IsNullOrWhiteSpace(p.Container)) label += $" · docker:{p.Container}";
         else if (!string.IsNullOrWhiteSpace(p.Process)) label += $" · {p.Process}";
 
-        var portTxt = FleetUiPrimitives.CreateBodyStrongText(label, mono: true);
+        var portTxt = FleetUiPrimitives.CreateBodyStrongText(label, mono: false, tabular: true);
         portTxt.TextTrimming = TextTrimming.CharacterEllipsis;
         Grid.SetColumn(portTxt, 0);
         titleRow.Children.Add(portTxt);
@@ -287,7 +287,7 @@ internal static class TunnelsRowBuilder
         leftStack.Children.Add(titleRow);
 
         var bindTxt = FleetUiPrimitives.CreateCaptionText(
-            $"监听 {p.BindAddress}" + (p.Pid is not null ? $" · pid {p.Pid}" : ""), mono: true, muted: true);
+            $"监听 {p.BindAddress}" + (p.Pid is not null ? $" · pid {p.Pid}" : ""), mono: false, muted: true, tabular: true);
         bindTxt.TextTrimming = TextTrimming.CharacterEllipsis;
         bindTxt.Margin = new Thickness(0, 2, 0, 0);
         leftStack.Children.Add(bindTxt);

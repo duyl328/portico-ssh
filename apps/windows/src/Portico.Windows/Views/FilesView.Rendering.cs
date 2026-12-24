@@ -275,12 +275,12 @@ public partial class FilesView
             ? (_dirSizeCache.TryGetValue(entry.Path, out var ds) ? DisplayFormatters.FormatBytes(ds.TotalBytes) : "—")
             : DisplayFormatters.FormatBytes(entry.Size);
         bool dimSize = entry.IsDir && !_dirSizeCache.ContainsKey(entry.Path);
-        var size = FleetUiPrimitives.CreateCaptionText(sizeText, mono: true, muted: dimSize);
+        var size = FleetUiPrimitives.CreateCaptionText(sizeText, mono: false, muted: dimSize, tabular: true);
         size.TextAlignment = TextAlignment.Right;
         Grid.SetColumn(size, 2);
         grid.Children.Add(size);
 
-        var mod = FleetUiPrimitives.CreateCaptionText(FormatShortModified(entry.ModifiedAt), mono: true, muted: true);
+        var mod = FleetUiPrimitives.CreateCaptionText(FormatShortModified(entry.ModifiedAt), mono: false, muted: true, tabular: true);
         mod.TextAlignment = TextAlignment.Right;
         Grid.SetColumn(mod, 3);
         grid.Children.Add(mod);

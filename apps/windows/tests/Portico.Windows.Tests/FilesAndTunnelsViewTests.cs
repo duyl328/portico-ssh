@@ -244,11 +244,11 @@ internal static class FilesAndTunnelsViewTests
                && FindByAutomationId<Wpf.Ui.Controls.Button>(portsPanel, "BtnMapPort_6006") is not null,
             "Remote port sniffer cards must provide 1-click -L mapping buttons");
 
-        // 5. Strict 5-level Type Ramp + Mono/Tabular numerals
+        // 5. Strict 5-level Type Ramp + Tabular UI Sans numerals
         var portSpec = CollectDescendants<TextBlock>(portsPanel).First(t => t.Text.Contains(":8000", StringComparison.Ordinal));
-        assert(portSpec.FontFamily.Source.Contains("Cascadia Mono", StringComparison.OrdinalIgnoreCase)
+        assert(!portSpec.FontFamily.Source.Contains("Consolas", StringComparison.OrdinalIgnoreCase)
                && Typography.GetNumeralAlignment(portSpec) == FontNumeralAlignment.Tabular,
-            "Remote port numbers must use Cascadia Mono + Tabular numerals");
+            "Remote port numbers must use Tabular UI Sans numerals");
 
         VerifyTypeRamp(tunnelsView, "TunnelsView (-L mode with all 3 panels)", assert);
     }

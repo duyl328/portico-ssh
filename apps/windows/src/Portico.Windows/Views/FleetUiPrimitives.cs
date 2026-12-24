@@ -38,23 +38,30 @@ internal sealed record FleetDiskSummary(
 /// </summary>
 internal static class FleetUiPrimitives
 {
-    public const double StatusDotSize = 7.0;
+    public const double StatusDotSize = 6.0;
 
-    public static System.Windows.Controls.TextBlock CreateBodyStrongText(string text, bool mono = false)
+    public static System.Windows.Controls.TextBlock CreateBodyStrongText(string text, bool mono = false, bool tabular = false)
     {
         var tb = new System.Windows.Controls.TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center };
-        tb.SetResourceReference(FrameworkElement.StyleProperty, mono ? "FluentMonoBodyStrongStyle" : "FluentBodyStrongStyle");
+        string styleKey = mono
+            ? "FluentMonoBodyStrongStyle"
+            : tabular
+                ? "FluentTabularBodyStrongStyle"
+                : "FluentBodyStrongStyle";
+        tb.SetResourceReference(FrameworkElement.StyleProperty, styleKey);
         return tb;
     }
 
-    public static System.Windows.Controls.TextBlock CreateCaptionText(string text, bool mono = false, bool muted = false)
+    public static System.Windows.Controls.TextBlock CreateCaptionText(string text, bool mono = false, bool muted = false, bool tabular = false)
     {
         var tb = new System.Windows.Controls.TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center };
-        string styleKey = (mono, muted) switch
+        string styleKey = (mono, tabular, muted) switch
         {
-            (true, true) => "FluentMonoCaptionMutedStyle",
-            (true, false) => "FluentMonoCaptionStyle",
-            (false, true) => "FluentCaptionMutedStyle",
+            (true, _, true) => "FluentMonoCaptionMutedStyle",
+            (true, _, false) => "FluentMonoCaptionStyle",
+            (false, true, true) => "FluentTabularCaptionMutedStyle",
+            (false, true, false) => "FluentTabularCaptionStyle",
+            (false, false, true) => "FluentCaptionMutedStyle",
             _ => "FluentCaptionStyle"
         };
         tb.SetResourceReference(FrameworkElement.StyleProperty, styleKey);
@@ -68,27 +75,27 @@ internal static class FleetUiPrimitives
         return dot;
     }
 
-    public static ProgressBar CreateMetricBar(double? percent, string defaultFillBrushKey, double height = 3.0)
+    public static ProgressBar CreateMetricBar(double? percent, string defaultFillBrushKey = "AccentFillColorDefaultBrush", double height = 4.0)
     {
-        var bar = new ProgressBar { Minimum = 0, Maximum = 100, Value = percent.HasValue ? Math.Clamp(percent.Value, 0, 100) : 0, Height = height, Margin = new Thickness(0, 5, 0, 0) };
+        var bar = new ProgressBar { Minimum = 0, Maximum = 100, Value = percent.HasValue ? Math.Clamp(percent.Value, 0, 100) : 0, Height = height, Margin = new Thickness(0, 6, 0, 0) };
         bar.SetResourceReference(FrameworkElement.StyleProperty, "ModernProgressBar");
         bar.SetResourceReference(Control.ForegroundProperty, ResolveMetricFillBrushKey(percent, defaultFillBrushKey));
         return bar;
     }
 
-    public static string ResolveMetricFillBrushKey(double? percent, string defaultBrushKey)
+    public static string ResolveMetricFillBrushKey(double? percent, string defaultBrushKey = "AccentFillColorDefaultBrush")
     {
         if (!percent.HasValue) return "StatusMutedBrush";
-        if (percent.Value >= 92.0) return "StatusDangerBrush";
-        if (percent.Value >= 80.0) return "StatusWarnBrush";
-        return defaultBrushKey;
+        if (percent.Value >= 90.0) return "StatusDangerBrush";
+        if (percent.Value >= 75.0) return "StatusWarnBrush";
+        return "AccentFillColorDefaultBrush";
     }
 
     public static string ResolveUsageTextBrushKey(double? percent)
     {
         if (!percent.HasValue) return "TextFillColorTertiaryBrush";
-        if (percent.Value >= 92.0) return "StatusDangerBrush";
-        if (percent.Value >= 80.0) return "StatusWarnBrush";
+        if (percent.Value >= 90.0) return "StatusDangerBrush";
+        if (percent.Value >= 75.0) return "StatusWarnBrush";
         return "TextFillColorPrimaryBrush";
     }
 
@@ -99,36 +106,40 @@ internal static class FleetUiPrimitives
         bool mono = false,
         bool bold = false,
         string? dotBrushKey = null,
-        string? tooltip = null)
+        string? tooltip = null,
+        string? borderBrushKey = null,
+        bool tabular = false)
     {
         var pill = new Border
         {
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(7, 2, 7, 2),
             Margin = new Thickness(6, 0, 0, 0),
-            BorderThickness = new Thickness(0),
+            BorderThickness = string.IsNullOrEmpty(borderBrushKey) ? new Thickness(0) : new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center,
             ToolTip = tooltip,
             UseLayoutRounding = true,
             SnapsToDevicePixels = true
         };
         pill.SetResourceReference(Border.BackgroundProperty, bgKey);
+        if (!string.IsNullOrEmpty(borderBrushKey))
+            pill.SetResourceReference(Border.BorderBrushProperty, borderBrushKey);
 
         var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         if (!string.IsNullOrEmpty(dotBrushKey))
         {
             var dot = new Ellipse
             {
-                Width = 5,
-                Height = 5,
+                Width = 6,
+                Height = 6,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 4, 0)
+                Margin = new Thickness(0, 0, 5, 0)
             };
             dot.SetResourceReference(Shape.FillProperty, dotBrushKey);
             row.Children.Add(dot);
         }
 
-        var lbl = CreateCaptionText(text, mono: mono, muted: false);
+        var lbl = CreateCaptionText(text, mono: mono, muted: false, tabular: tabular);
         lbl.FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal;
         lbl.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, fgKey);
         row.Children.Add(lbl);
@@ -140,31 +151,33 @@ internal static class FleetUiPrimitives
     public static Border CreateTierTag(string rawTier)
     {
         string tier = HostTierHelper.Normalize(rawTier);
-        (string bgKey, string fgKey) = tier switch
-        {
-            HostTierHelper.Staging => ("SubtleFillColorSecondaryBrush", "GpuAccentBrush"),
-            HostTierHelper.Prod => ("StatusWarnBgBrush", "StatusWarnBrush"),
-            HostTierHelper.Hardware => ("HandoverSoftBrush", "HandoverBrush"),
-            HostTierHelper.ReadOnly => ("StatusDangerBgBrush", "StatusDangerBrush"),
-            _ => ("SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush")
-        };
+        // Healthy State is Quiet: environment tier tags (DEV / STG / PROD / HW / RO)
+        // stay neutral gray with a subtle border so amber/crimson belong solely to alerts.
         return CreateSubtleTag(
-            HostTierHelper.ShortBadge(tier), bgKey, fgKey, mono: false, bold: true,
-            tooltip: $"{HostTierHelper.DisplayName(tier)} · {HostTierHelper.PresetSubtitle(tier)}");
+            HostTierHelper.ShortBadge(tier),
+            bgKey: "QuietTierBgBrush",
+            fgKey: "TextFillColorSecondaryBrush",
+            mono: false,
+            bold: true,
+            tooltip: $"{HostTierHelper.DisplayName(tier)} · {HostTierHelper.PresetSubtitle(tier)}",
+            borderBrushKey: "QuietTierBorderBrush");
     }
 
     public static Border CreateLatencyPill(EndpointHit ep)
     {
         string routePrefix = ep.Label.Equals("default", StringComparison.OrdinalIgnoreCase) ? "" : $"{ep.Label} ";
+        // Healthy State is Quiet: < 150ms uses neutral muted pill + single 6px soft green dot.
+        // Only >= 150ms shifts to soft amber caution, >= 300ms to danger.
         (string bgKey, string fgKey, string dotKey) = ep.RttMs >= 300
             ? ("StatusDangerBgBrush", "StatusDangerBrush", "StatusDangerBrush")
-            : ep.RttMs >= 80
+            : ep.RttMs >= 150
                 ? ("StatusWarnBgBrush", "StatusWarnBrush", "StatusWarnBrush")
-                : ("StatusOnlineBgBrush", "StatusOnlineBrush", "StatusOnlineBrush");
+                : ("QuietLatencyBgBrush", "TextFillColorSecondaryBrush", "StatusOnlineBrush");
 
         return CreateSubtleTag(
-            $"{routePrefix}{ep.RttMs}ms", bgKey, fgKey, mono: true, bold: false, dotBrushKey: dotKey,
-            tooltip: $"当前路由：{ep.Label} ({ep.Address}:{ep.Port}) · RTT {ep.RttMs}ms");
+            $"{routePrefix}{ep.RttMs}ms", bgKey, fgKey, mono: false, bold: false, dotBrushKey: dotKey,
+            tooltip: $"当前路由：{ep.Label} ({ep.Address}:{ep.Port}) · RTT {ep.RttMs}ms",
+            tabular: true);
     }
 
     public static Border CreateExitedContainerPill(string hostId, int exitedCount, bool allStopped, Action<string> onHostContainers)
@@ -258,7 +271,8 @@ internal static class FleetUiPrimitives
         bool isFpConflict,
         bool needsAuth,
         bool failed,
-        bool compact = false)
+        bool compact = false,
+        double rightActionReserve = 0.0)
     {
         InfoBarSeverity severity;
         string title;
@@ -269,9 +283,9 @@ internal static class FleetUiPrimitives
         {
             var fp = FingerprintMismatchInfo.Parse(snap?.Error);
             severity = InfoBarSeverity.Warning;
-            title = compact ? "指纹冲突" : "SSH 指纹冲突";
+            title = compact ? "指纹冲突" : "远端公钥已变更";
             message = fp is not null
-                ? (compact ? $"公钥已变更（{ShortenFingerprint(fp.Actual)}）" : $"远端公钥指纹已变更（{ShortenFingerprint(fp.Actual)}），核验并信任后恢复采集。")
+                ? (compact ? $"公钥已变更（{ShortenFingerprint(fp.Actual)}）" : $"新指纹 {ShortenFingerprint(fp.Actual)}，核验并信任后恢复。")
                 : "远端主机公钥指纹已变更，核验后恢复连接。";
             if (fp is not null)
                 tooltip = $"期望指纹：{fp.Expected}\n实际指纹：{fp.Actual}";
@@ -279,13 +293,13 @@ internal static class FleetUiPrimitives
         else if (needsAuth)
         {
             severity = InfoBarSeverity.Warning;
-            title = compact ? "待认证" : "需要身份验证";
+            title = compact ? "待认证" : "凭证需要重新验证";
             string rawMsg = !string.IsNullOrWhiteSpace(snap?.AuthGuidance?.Summary)
                 ? snap!.AuthGuidance!.Summary!
                 : snap?.AuthGuidance is not null
                     ? DisplayFormatters.FormatAuthGuidanceSummary(snap.AuthGuidance)
                     : "需要完成 2FA 验证或部署 SSH 密钥以恢复连接。";
-            message = compact ? TruncateSingleLine(rawMsg, 48) : rawMsg;
+            message = compact ? TruncateSingleLine(rawMsg, 48) : TruncateSingleLine(rawMsg, 64);
         }
         else if (failed)
         {
@@ -293,7 +307,7 @@ internal static class FleetUiPrimitives
             title = "连接失败";
             message = string.IsNullOrWhiteSpace(snap?.Error)
                 ? "无法建立 SSH 连接，请检查网络路由或端口可达性。"
-                : TruncateSingleLine(snap.Error, compact ? 48 : 96);
+                : TruncateSingleLine(snap.Error, compact ? 48 : 72);
         }
         else
         {
@@ -305,13 +319,14 @@ internal static class FleetUiPrimitives
             message = compact ? TruncateSingleLine(rawHint, 48) : rawHint;
         }
 
+        double rightPad = rightActionReserve > 0 ? rightActionReserve : 10.0;
         var bar = new InfoBar
         {
             Title = title,
             Message = message,
             Severity = severity,
             FontSize = 12,
-            Padding = compact ? new Thickness(10, 4, 10, 4) : new Thickness(10, 8, 10, 8),
+            Padding = compact ? new Thickness(10, 4, rightPad, 4) : new Thickness(10, 8, rightPad, 8),
             MinHeight = 0,
             IsOpen = true,
             IsClosable = false,
@@ -331,7 +346,7 @@ internal static class FleetUiPrimitives
         if (isFpConflict)
             return ("核验指纹", () => cb.OnSelectHost(host.Id), "SSH 公钥指纹已变更 · 一键核验", "StatusWarnBrush");
         if (needsAuth)
-            return ("去认证", () => cb.OnAuth(host), "需要身份验证 (2FA / 密钥部署)", "StatusWarnBrush");
+            return ("重新验证", () => cb.OnAuth(host), "需要身份验证 (2FA / 密钥部署)", "StatusWarnBrush");
         if (failed)
             return ("查看诊断", () => cb.OnSelectHost(host.Id), "无法连接 · 查看网络与日志诊断", "StatusDangerBrush");
         return ("查看详情", () => cb.OnSelectHost(host.Id), "等待首次探测 · 点击查看详情", "TextFillColorTertiaryBrush");
@@ -432,11 +447,11 @@ internal static class FleetUiPrimitives
         const double tib = 1024d * 1024 * 1024 * 1024;
         const double gib = 1024d * 1024 * 1024;
         const double mib = 1024d * 1024;
-        if (bytes >= tib) return $"{bytes / tib:F1}T";
-        if (bytes >= 100 * gib) return $"{bytes / gib:F0}G";
-        if (bytes >= gib) return $"{bytes / gib:F1}G";
-        if (bytes >= mib) return $"{bytes / mib:F0}M";
-        return $"{bytes / 1024d:F0}K";
+        if (bytes >= tib) return $"{bytes / tib:F1} TiB";
+        if (bytes >= 100 * gib) return $"{bytes / gib:F0} GiB";
+        if (bytes >= gib) return $"{bytes / gib:F1} GiB";
+        if (bytes >= mib) return $"{bytes / mib:F0} MiB";
+        return $"{bytes / 1024d:F0} KiB";
     }
 
     public static string FormatCompactBytes(ulong bytes)
@@ -444,9 +459,9 @@ internal static class FleetUiPrimitives
         const double tib = 1024d * 1024 * 1024 * 1024;
         const double gib = 1024d * 1024 * 1024;
         const double mib = 1024d * 1024;
-        if (bytes >= tib) return $"{bytes / tib:F1}T";
-        if (bytes >= gib) return $"{bytes / gib:F0}G";
-        return $"{bytes / mib:F0}M";
+        if (bytes >= tib) return $"{bytes / tib:F1} TiB";
+        if (bytes >= gib) return $"{bytes / gib:F0} GiB";
+        return $"{bytes / mib:F0} MiB";
     }
 
     public static string FormatCompactUptime(long? seconds)

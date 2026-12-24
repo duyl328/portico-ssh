@@ -15,180 +15,203 @@
 
         <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="RootPanel" MaxWidth="960" Margin="20,16,20,28">
-                <!-- Smart Fingerprint Conflict Notice (Native Fluent 2 InfoBar) -->
-                <ui:InfoBar x:Name="FingerprintInfoBar"
-                            Severity="Warning"
-                            IsClosable="False"
-                            IsOpen="False"
-                            Visibility="Collapsed"
-                            FontSize="12"
-                            Padding="12,10"
-                            Margin="0,0,0,14"
-                            Title="检测到主机 SSH 指纹变更 / 同 IP 不同设备">
-                    <StackPanel Margin="0,6,0,0">
-                        <TextBlock x:Name="TxtFpValues"
-                                   Style="{StaticResource FluentMonoCaptionStyle}"
-                                   TextWrapping="Wrap"
-                                   Margin="0,0,0,8"/>
-                        <DockPanel LastChildFill="False">
-                            <ui:Button x:Name="BtnSwitchSibling"
-                                       DockPanel.Dock="Left"
-                                       Content="切换到已有设备"
-                                       Appearance="Primary"
-                                       Height="32"
-                                       Padding="12,4"
-                                       FontSize="12"
-                                       Visibility="Collapsed"
-                                       Click="OnSwitchSiblingClick"/>
-                            <WrapPanel x:Name="FpActionBar" Orientation="Horizontal" VerticalAlignment="Center">
-                                <ui:TextBox x:Name="FpNewNameBox"
-                                            Width="200"
-                                            Height="32"
-                                            Padding="10,4"
-                                            FontSize="12"
-                                            ClearButtonEnabled="False"
-                                            VerticalContentAlignment="Center"
-                                            Margin="0,0,8,4"/>
-                                <ui:Button Content="另存为独立设备"
+                <!-- Smart Fingerprint Conflict Notice (Native Fluent 2 InfoBar + visible action card; WPF-UI 4.3 InfoBar ignores Content) -->
+                <StackPanel Margin="0,0,0,14" Visibility="{Binding Visibility, ElementName=FingerprintInfoBar}">
+                    <ui:InfoBar x:Name="FingerprintInfoBar"
+                                Severity="Warning"
+                                IsClosable="False"
+                                IsOpen="False"
+                                Visibility="Collapsed"
+                                FontSize="12"
+                                Padding="12,10"
+                                Title="检测到主机 SSH 指纹变更 / 同 IP 不同设备"/>
+                    <Border Background="{DynamicResource ElevatedCardBgBrush}"
+                            BorderBrush="{DynamicResource ElevatedCardBorderBrush}"
+                            BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,6,0,0">
+                        <StackPanel>
+                            <TextBlock x:Name="TxtFpValues"
+                                       Style="{StaticResource FluentMonoCaptionStyle}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,0,0,8"/>
+                            <DockPanel LastChildFill="False">
+                                <ui:Button x:Name="BtnSwitchSibling"
+                                           DockPanel.Dock="Left"
+                                           Content="切换到已有设备"
+                                           Appearance="Primary"
+                                           Height="32"
+                                           Padding="12,4"
+                                           FontSize="12"
+                                           Visibility="Collapsed"
+                                           Click="OnSwitchSiblingClick"/>
+                                <WrapPanel x:Name="FpActionBar" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <ui:TextBox x:Name="FpNewNameBox"
+                                                Width="200"
+                                                Height="32"
+                                                Padding="10,4"
+                                                FontSize="12"
+                                                ClearButtonEnabled="False"
+                                                VerticalContentAlignment="Center"
+                                                Margin="0,0,8,4"/>
+                                    <ui:Button Content="另存为独立设备"
+                                               Appearance="Primary"
+                                               Height="32"
+                                               Padding="12,4"
+                                               FontSize="12"
+                                               Margin="0,0,8,4"
+                                               Click="OnCloneFingerprintClick"/>
+                                    <ui:Button Content="信任新指纹并重连"
+                                               Appearance="Secondary"
+                                               Height="32"
+                                               Padding="12,4"
+                                               FontSize="12"
+                                               Margin="0,0,0,4"
+                                               Click="OnTrustFingerprintClick"/>
+                                </WrapPanel>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- Inline Auth Guidance Notice (Native Fluent 2 InfoBar + visible action card) -->
+                <StackPanel Margin="0,0,0,14" Visibility="{Binding Visibility, ElementName=AuthGuidanceInfoBar}">
+                    <ui:InfoBar x:Name="AuthGuidanceInfoBar"
+                                Severity="Warning"
+                                IsClosable="False"
+                                IsOpen="False"
+                                Visibility="Collapsed"
+                                FontSize="12"
+                                Padding="12,10"
+                                Title="需要验证身份"/>
+                    <Border Background="{DynamicResource ElevatedCardBgBrush}"
+                            BorderBrush="{DynamicResource ElevatedCardBorderBrush}"
+                            BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,6,0,0">
+                        <StackPanel>
+                            <WrapPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <ui:Button x:Name="BtnGuidanceUnlockVault"
+                                           Visibility="Collapsed"
+                                           Content="解锁密钥库并自动连接"
+                                           Appearance="Primary"
+                                           Icon="{ui:SymbolIcon LockOpen20}"
+                                           Height="32"
+                                           Padding="12,4"
+                                           FontSize="12"
+                                           Margin="0,0,8,4"
+                                           Click="OnGuidanceUnlockVaultClick"/>
+                                <ui:Button x:Name="BtnGuidanceOnePassword"
+                                           Visibility="Collapsed"
                                            Appearance="Primary"
                                            Height="32"
                                            Padding="12,4"
                                            FontSize="12"
                                            Margin="0,0,8,4"
-                                           Click="OnCloneFingerprintClick"/>
-                                <ui:Button Content="信任新指纹并重连"
+                                           Click="OnGuidanceOnePasswordClick">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse x:Name="DotGuidanceOpMatched"
+                                                 Width="6"
+                                                 Height="6"
+                                                 Fill="{DynamicResource StatusOnlineBrush}"
+                                                 Margin="0,0,6,0"
+                                                 VerticalAlignment="Center"
+                                                 Visibility="Collapsed"/>
+                                        <TextBlock x:Name="TxtGuidanceOnePassword"
+                                                   Text="使用 1Password 授权连接"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </ui:Button>
+                                <ui:Button x:Name="BtnGuidanceRetry"
+                                           Content="重试"
                                            Appearance="Secondary"
                                            Height="32"
-                                           Padding="12,4"
+                                           Padding="10,4"
+                                           FontSize="12"
+                                           Margin="0,0,8,4"
+                                           Click="OnGuidanceRetryClick"/>
+                                <ui:Button Content="更多方式"
+                                           Appearance="Secondary"
+                                           Height="32"
+                                           Padding="10,4"
                                            FontSize="12"
                                            Margin="0,0,0,4"
-                                           Click="OnTrustFingerprintClick"/>
+                                           Click="OnAuthClick"/>
                             </WrapPanel>
-                        </DockPanel>
-                    </StackPanel>
-                </ui:InfoBar>
 
-                <!-- Inline Auth Guidance Notice (Native Fluent 2 InfoBar) -->
-                <ui:InfoBar x:Name="AuthGuidanceInfoBar"
-                            Severity="Warning"
-                            IsClosable="False"
-                            IsOpen="False"
-                            Visibility="Collapsed"
-                            FontSize="12"
-                            Padding="12,10"
-                            Margin="0,0,0,14"
-                            Title="需要验证身份">
-                    <StackPanel Margin="0,8,0,0">
-                        <WrapPanel Orientation="Horizontal" Margin="0,0,0,8">
-                            <ui:Button x:Name="BtnGuidanceUnlockVault"
+                            <DockPanel Margin="0,0,0,6">
+                                <ui:Button x:Name="BtnGuidanceLogin"
+                                           DockPanel.Dock="Right"
+                                           Content="验证并连接"
+                                           Appearance="Primary"
+                                           Height="34"
+                                           Padding="14,4"
+                                           FontSize="12"
+                                           Margin="8,0,0,0"
+                                           Click="OnGuidancePasswordConnectClick"/>
+                                <ui:PasswordBox x:Name="GuidancePasswordBox"
+                                                Height="34"
+                                                FontSize="12"
+                                                PlaceholderText="输入 SSH 登录密码"
+                                                RevealButtonEnabled="True"
+                                                PasswordChanged="OnGuidancePasswordChanged"
+                                                KeyDown="OnGuidancePasswordKeyDown"/>
+                            </DockPanel>
+
+                            <TextBlock x:Name="TxtGuidanceWhitespaceWarn"
                                        Visibility="Collapsed"
-                                       Content="解锁密钥库并自动连接"
-                                       Appearance="Primary"
-                                       Icon="{ui:SymbolIcon LockOpen20}"
-                                       Height="32"
-                                       Padding="12,4"
-                                       FontSize="12"
-                                       Margin="0,0,8,4"
-                                       Click="OnGuidanceUnlockVaultClick"/>
-                            <ui:Button x:Name="BtnGuidanceOnePassword"
-                                       Visibility="Collapsed"
-                                       Appearance="Primary"
-                                       Height="32"
-                                       Padding="12,4"
-                                       FontSize="12"
-                                       Margin="0,0,8,4"
-                                       Click="OnGuidanceOnePasswordClick">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse x:Name="DotGuidanceOpMatched"
-                                             Width="6"
-                                             Height="6"
-                                             Fill="{DynamicResource StatusOnlineBrush}"
-                                             Margin="0,0,6,0"
-                                             VerticalAlignment="Center"
-                                             Visibility="Collapsed"/>
-                                    <TextBlock x:Name="TxtGuidanceOnePassword"
-                                               Text="使用 1Password 授权连接"
-                                               FontSize="12"
-                                               VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </ui:Button>
-                            <ui:Button x:Name="BtnGuidanceRetry"
-                                       Content="重试"
-                                       Appearance="Secondary"
-                                       Height="32"
-                                       Padding="10,4"
-                                       FontSize="12"
-                                       Margin="0,0,8,4"
-                                       Click="OnGuidanceRetryClick"/>
-                            <ui:Button Content="更多方式"
-                                       Appearance="Secondary"
-                                       Height="32"
-                                       Padding="10,4"
-                                       FontSize="12"
-                                       Margin="0,0,0,4"
-                                       Click="OnAuthClick"/>
-                        </WrapPanel>
-
-                        <DockPanel Margin="0,0,0,6">
-                            <ui:Button x:Name="BtnGuidanceLogin"
-                                       DockPanel.Dock="Right"
-                                       Content="验证并连接"
-                                       Appearance="Primary"
-                                       Height="34"
-                                       Padding="14,4"
-                                       FontSize="12"
-                                       Margin="8,0,0,0"
-                                       Click="OnGuidancePasswordConnectClick"/>
-                            <ui:PasswordBox x:Name="GuidancePasswordBox"
-                                            Height="34"
-                                            FontSize="12"
-                                            PlaceholderText="输入 SSH 登录密码"
-                                            RevealButtonEnabled="True"
-                                            PasswordChanged="OnGuidancePasswordChanged"
-                                            KeyDown="OnGuidancePasswordKeyDown"/>
-                        </DockPanel>
-
-                        <TextBlock x:Name="TxtGuidanceWhitespaceWarn"
-                                   Visibility="Collapsed"
-                                   Text="注意：密码首尾包含空格，请确认复制粘贴是否多余。"
-                                   Style="{StaticResource FluentCaptionStyle}"
-                                   Foreground="{DynamicResource StatusWarnBrush}"
-                                   Margin="0,0,0,6"/>
-
-                        <CheckBox x:Name="ChkGuidanceEnrollKey" IsChecked="True" FontSize="12" VerticalContentAlignment="Center">
-                            <TextBlock Text="连通后自动配置免密密钥（生成专属 Ed25519 写入远端 authorized_keys）"
+                                       Text="注意：密码首尾包含空格，请确认复制粘贴是否多余。"
                                        Style="{StaticResource FluentCaptionStyle}"
-                                       TextWrapping="Wrap"/>
-                        </CheckBox>
+                                       Foreground="{DynamicResource StatusWarnBrush}"
+                                       Margin="0,0,0,6"/>
 
-                        <TextBlock x:Name="TxtGuidanceInlineError"
-                                   Visibility="Collapsed"
-                                   Style="{StaticResource FluentCaptionStyle}"
-                                   Foreground="{DynamicResource StatusDangerBrush}"
-                                   TextWrapping="Wrap"
-                                   Margin="0,6,0,0"/>
-                    </StackPanel>
-                </ui:InfoBar>
+                            <CheckBox x:Name="ChkGuidanceEnrollKey" IsChecked="True" FontSize="12" VerticalContentAlignment="Center">
+                                <TextBlock Text="连通后自动配置免密密钥（生成专属 Ed25519 写入远端 authorized_keys）"
+                                           Style="{StaticResource FluentCaptionStyle}"
+                                           TextWrapping="Wrap"/>
+                            </CheckBox>
 
-                <!-- Generic Connection Error Notice (Native Fluent 2 InfoBar) -->
-                <ui:InfoBar x:Name="ErrorInfoBar"
-                            Severity="Error"
-                            IsClosable="False"
-                            IsOpen="False"
-                            Visibility="Collapsed"
-                            FontSize="12"
-                            Padding="12,10"
-                            Margin="0,0,0,14"
-                            Title="连接异常">
-                    <ui:Button Content="打开认证助手"
-                               Appearance="Secondary"
-                               Height="30"
-                               Padding="10,4"
-                               FontSize="12"
-                               Margin="0,6,0,0"
-                               HorizontalAlignment="Left"
-                               Click="OnAuthClick"/>
-                </ui:InfoBar>
+                            <TextBlock x:Name="TxtGuidanceInlineError"
+                                       Visibility="Collapsed"
+                                       Style="{StaticResource FluentCaptionStyle}"
+                                       Foreground="{DynamicResource StatusDangerBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,6,0,0"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- Generic Connection Error Notice (Native Fluent 2 InfoBar + non-overlapping right action column) -->
+                <Border Margin="0,0,0,14" CornerRadius="6" BorderThickness="1"
+                        Background="{DynamicResource SystemFillColorCriticalBackgroundBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        Visibility="{Binding Visibility, ElementName=ErrorInfoBar}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ui:InfoBar x:Name="ErrorInfoBar"
+                                    Grid.Column="0"
+                                    Severity="Error"
+                                    IsClosable="False"
+                                    IsOpen="False"
+                                    Visibility="Collapsed"
+                                    BorderThickness="0"
+                                    FontSize="12"
+                                    Title="连接异常">
+                            <ui:InfoBar.Resources>
+                                <SolidColorBrush x:Key="SystemFillColorCriticalBackgroundBrush" Color="Transparent"/>
+                            </ui:InfoBar.Resources>
+                        </ui:InfoBar>
+                        <ui:Button Grid.Column="1"
+                                   Content="打开认证助手"
+                                   Appearance="Secondary"
+                                   Height="28"
+                                   Padding="10,4"
+                                   FontSize="12"
+                                   Margin="0,0,12,0"
+                                   VerticalAlignment="Center"
+                                   Click="OnAuthClick"/>
+                    </Grid>
+                </Border>
 
                 <!-- Collapsible Server Specs CardExpander (Collapsed by default) -->
                 <ui:CardExpander x:Name="SpecsExpander"
@@ -220,7 +243,7 @@
                             <TextBlock x:Name="TxtSpecUptime"
                                        Grid.Column="2"
                                        Text=""
-                                       Style="{StaticResource FluentMonoCaptionMutedStyle}"
+                                       Style="{StaticResource FluentTabularCaptionMutedStyle}"
                                        VerticalAlignment="Center"/>
                         </Grid>
                     </ui:CardExpander.Header>
@@ -228,7 +251,7 @@
                     <StackPanel x:Name="SpecsRowsPanel"/>
                 </ui:CardExpander>
 
-                <!-- Live Telemetry Header + Network Strip -->
+                <!-- Live Telemetry Header + Network Strip (DockPanel prevents left-edge clipping in narrow split pane) -->
                 <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
@@ -237,29 +260,34 @@
                     <TextBlock Grid.Column="0"
                                Text="实时资源采样"
                                Style="{StaticResource FluentBodyStrongStyle}"
-                               Margin="0,0,10,0"
+                               Margin="0,0,12,0"
                                VerticalAlignment="Center"/>
-                    <StackPanel x:Name="TelemetryNetStrip"
-                                Grid.Column="1"
-                                HorizontalAlignment="Right"
-                                Orientation="Horizontal"
-                                VerticalAlignment="Center"
-                                Visibility="Collapsed">
+                    <Grid x:Name="TelemetryNetStrip"
+                          Grid.Column="1"
+                          HorizontalAlignment="Right"
+                          VerticalAlignment="Center"
+                          Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
                         <TextBlock x:Name="TxtNetSpeeds"
+                                   Grid.Column="0"
                                    Text=""
-                                   Style="{StaticResource FluentMonoCaptionStyle}"
+                                   Style="{StaticResource FluentTabularCaptionStyle}"
                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                    Margin="0,0,10,0"
                                    VerticalAlignment="Center"/>
                         <TextBlock x:Name="TxtNetTotals"
+                                   Grid.Column="1"
                                    Text=""
-                                   Style="{StaticResource FluentMonoCaptionMutedStyle}"
+                                   Style="{StaticResource FluentTabularCaptionMutedStyle}"
                                    TextTrimming="CharacterEllipsis"
                                    VerticalAlignment="Center"/>
-                    </StackPanel>
+                    </Grid>
                 </Grid>
 
-                <!-- 3 Clean Fluent 2 Slim ProgressBar Resource Cards (CPU/GPU, RAM/VRAM, Total Storage) -->
+                <!-- 3 Clean Fluent 2 Single-Track 4px ProgressBar Resource Cards (CPU/GPU, RAM/VRAM, Total Storage) -->
                 <UniformGrid x:Name="TelemetryCardsGrid" Columns="3" Margin="0,0,0,16">
                     <!-- Card 1: CPU / GPU -->
                     <ui:Card x:Name="CardCompute" Style="{StaticResource FluentSurfaceCard}" Padding="14,12" Margin="0,0,10,0">
@@ -273,9 +301,7 @@
                                 <TextBlock x:Name="TxtComputeKpi"
                                            DockPanel.Dock="Right"
                                            Text="—"
-                                           Style="{StaticResource FluentTitleStyle}"
-                                           FontFamily="{StaticResource MonoFont}"
-                                           Typography.NumeralAlignment="Tabular"
+                                           Style="{StaticResource FluentTabularTitleStyle}"
                                            VerticalAlignment="Bottom"/>
                                 <TextBlock x:Name="TxtComputeLabel"
                                            Text="CPU 负载"
@@ -286,7 +312,7 @@
                             <TextBlock x:Name="TxtComputeDetail"
                                        Grid.Row="2"
                                        Text="CPU —"
-                                       Style="{StaticResource FluentMonoCaptionStyle}"
+                                       Style="{StaticResource FluentTabularCaptionStyle}"
                                        TextTrimming="CharacterEllipsis"/>
                         </Grid>
                     </ui:Card>
@@ -303,9 +329,7 @@
                                 <TextBlock x:Name="TxtMemoryKpi"
                                            DockPanel.Dock="Right"
                                            Text="—"
-                                           Style="{StaticResource FluentTitleStyle}"
-                                           FontFamily="{StaticResource MonoFont}"
-                                           Typography.NumeralAlignment="Tabular"
+                                           Style="{StaticResource FluentTabularTitleStyle}"
                                            VerticalAlignment="Bottom"/>
                                 <TextBlock x:Name="TxtMemoryLabel"
                                            Text="内存"
@@ -316,7 +340,7 @@
                             <TextBlock x:Name="TxtMemoryDetail"
                                        Grid.Row="2"
                                        Text="内存 —"
-                                       Style="{StaticResource FluentMonoCaptionStyle}"
+                                       Style="{StaticResource FluentTabularCaptionStyle}"
                                        TextTrimming="CharacterEllipsis"/>
                         </Grid>
                     </ui:Card>
@@ -333,9 +357,7 @@
                                 <TextBlock x:Name="TxtStorageKpi"
                                            DockPanel.Dock="Right"
                                            Text="—"
-                                           Style="{StaticResource FluentTitleStyle}"
-                                           FontFamily="{StaticResource MonoFont}"
-                                           Typography.NumeralAlignment="Tabular"
+                                           Style="{StaticResource FluentTabularTitleStyle}"
                                            VerticalAlignment="Bottom"/>
                                 <TextBlock x:Name="TxtStorageLabel"
                                            Text="存储空间"
@@ -346,7 +368,7 @@
                             <TextBlock x:Name="TxtStorageDetail"
                                        Grid.Row="2"
                                        Text="磁盘 —"
-                                       Style="{StaticResource FluentMonoCaptionStyle}"
+                                       Style="{StaticResource FluentTabularCaptionStyle}"
                                        TextTrimming="CharacterEllipsis"/>
                         </Grid>
                     </ui:Card>
@@ -533,7 +555,7 @@
                     <StackPanel x:Name="RightContainersHost" Visibility="Collapsed" VerticalAlignment="Top">
                         <TextBlock x:Name="TxtRightContainersSummary"
                                    Text=""
-                                   Style="{StaticResource FluentMonoCaptionStyle}"
+                                   Style="{StaticResource FluentTabularCaptionStyle}"
                                    Margin="2,0,0,10"/>
                         <StackPanel x:Name="RightContainersPanel"/>
                     </StackPanel>

@@ -148,7 +148,7 @@ internal static class HostDetailSectionsBuilder
         titleRow.Children.Add(nameTxt);
         header.Children.Add(titleRow);
 
-        var rootTxt = FleetUiPrimitives.CreateCaptionText(ws.Root, mono: true, muted: true);
+        var rootTxt = FleetUiPrimitives.CreateCaptionText(ws.Root, mono: false, muted: true, tabular: true);
         rootTxt.TextTrimming = TextTrimming.CharacterEllipsis;
         rootTxt.Margin = new Thickness(20, 2, 0, 0);
         header.Children.Add(rootTxt);
@@ -239,7 +239,7 @@ internal static class HostDetailSectionsBuilder
 
         header.Children.Add(topLine);
 
-        var addr = FleetUiPrimitives.CreateCaptionText($"{ep.Address}:{ep.Port}", mono: true, muted: false);
+        var addr = FleetUiPrimitives.CreateCaptionText($"{ep.Address}:{ep.Port}", mono: false, muted: false, tabular: true);
         addr.Margin = new Thickness(14, 2, 0, 0);
         addr.TextTrimming = TextTrimming.CharacterEllipsis;
         header.Children.Add(addr);
@@ -327,7 +327,7 @@ internal static class HostDetailSectionsBuilder
         if (!string.IsNullOrWhiteSpace(c.Status)) subParts.Add(c.Status);
         if (c.CpuPercent is not null) subParts.Add($"CPU {c.CpuPercent:F1}%");
         if (!string.IsNullOrWhiteSpace(c.EffectiveMemoryDisplay)) subParts.Add(c.EffectiveMemoryDisplay!);
-        var subTxt = FleetUiPrimitives.CreateCaptionText(string.Join(" · ", subParts), mono: true, muted: false);
+        var subTxt = FleetUiPrimitives.CreateCaptionText(string.Join(" · ", subParts), mono: false, muted: false, tabular: true);
         subTxt.TextTrimming = TextTrimming.CharacterEllipsis;
         subTxt.Margin = new Thickness(14, 2, 0, 0);
         header.Children.Add(subTxt);
@@ -398,10 +398,10 @@ internal static class HostDetailSectionsBuilder
     {
         (string bgKey, string fgKey, string dotKey) = rttMs >= 300
             ? ("StatusDangerBgBrush", "StatusDangerBrush", "StatusDangerBrush")
-            : rttMs >= 80
+            : rttMs >= 150
                 ? ("StatusWarnBgBrush", "StatusWarnBrush", "StatusWarnBrush")
-                : ("StatusOnlineBgBrush", "StatusOnlineBrush", "StatusOnlineBrush");
-        return FleetUiPrimitives.CreateSubtleTag($"已命中 · {rttMs}ms", bgKey, fgKey, mono: true, bold: false, dotBrushKey: dotKey);
+                : ("QuietLatencyBgBrush", "TextFillColorSecondaryBrush", "StatusOnlineBrush");
+        return FleetUiPrimitives.CreateSubtleTag($"已命中 · {rttMs}ms", bgKey, fgKey, mono: false, bold: false, dotBrushKey: dotKey, tabular: true);
     }
 
     private static void AddKeyValue(Panel panel, string key, string value, bool mono)
@@ -417,7 +417,7 @@ internal static class HostDetailSectionsBuilder
         grid.Children.Add(k);
 
         var v = new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
-        v.SetResourceReference(FrameworkElement.StyleProperty, mono ? "FluentMonoBodyStyle" : "FluentBodyStyle");
+        v.SetResourceReference(FrameworkElement.StyleProperty, mono ? "FluentTabularBodyStyle" : "FluentBodyStyle");
         Grid.SetColumn(v, 1);
         grid.Children.Add(v);
         panel.Children.Add(grid);

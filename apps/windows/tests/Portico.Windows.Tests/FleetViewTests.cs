@@ -58,14 +58,14 @@ internal static class FleetViewTests
         // Strict 5-level Fluent 2 Type Ramp across all rendered TextBlocks in Card mode
         VerifyTypeRamp(fleet, "Card mode", assert);
 
-        // Online GPU host card: 3px ProgressBars (CPU, GPU, Mem, VRAM), Mono Tabular values, cumulative traffic, hover tools & 1 persistent button
+        // Online GPU host card: strictly 2 single-track 4px ProgressBars (CPU/GPU + Mem/VRAM), Tabular UI Sans values, cumulative traffic, hover overflow & ghost action group
         var gpuCard = FindByAutomationId<Card>(cardsGrid, "FleetCard_h-5090");
         assert(gpuCard is not null, "Online GPU host card must exist");
         assert(gpuCard!.ContextMenu is not null, "Host card must retain right-click ContextMenu");
 
         var gpuBars = CollectDescendants<ProgressBar>(gpuCard);
-        assert(gpuBars.Count == 4,
-            $"GPU host card must render 4 slim ProgressBars (CPU, GPU, Mem, VRAM), got {gpuBars.Count}");
+        assert(gpuBars.Count == 2,
+            $"GPU host card must render strictly 2 single-track ProgressBars (CPU/GPU + Mem/VRAM, no double-stacked tracks), got {gpuBars.Count}");
         assert(gpuBars.All(b => b.Height is >= 3.0 and <= 4.0),
             "All Fleet card ProgressBars must be 3-4px tall");
 
@@ -76,33 +76,34 @@ internal static class FleetViewTests
             "Metric value must use BodyStrong (14px SemiBold)");
         assert(cpuValTb.Margin.Left >= 6.0,
             "Metric value must keep >= 6px left margin from label to prevent narrow-column collision");
-        assert(cpuValTb.FontFamily.Source.Contains("Cascadia Mono", StringComparison.OrdinalIgnoreCase)
+        assert(!cpuValTb.FontFamily.Source.Contains("Consolas", StringComparison.OrdinalIgnoreCase)
+               && !cpuValTb.FontFamily.Source.Contains("Cascadia Mono", StringComparison.OrdinalIgnoreCase)
                && Typography.GetNumeralAlignment(cpuValTb) == FontNumeralAlignment.Tabular,
-            "Metric value must bind Cascadia Mono + Tabular numerals");
+            "UI metric value must bind Segoe UI Variable Text + Tabular numerals (never Consolas/Cascadia Mono)");
 
         var subTb = FindByAutomationId<System.Windows.Controls.TextBlock>(gpuCard, "FleetCardSub_h-5090");
         assert(subTb is not null && subTb!.Text.Contains("RTX 5090", StringComparison.Ordinal),
             "Card subtitle must render full-width user@ip + hardware string outside the right-button grid");
 
-        var cumulativeTb = gpuTexts.FirstOrDefault(tb => tb.Text.StartsWith("累计 ↓", StringComparison.Ordinal));
+        var cumulativeTb = gpuTexts.FirstOrDefault(tb => tb.Text.StartsWith("累计 ↓ ", StringComparison.Ordinal));
         assert(cumulativeTb is not null
-               && cumulativeTb.Text.Contains("↑", StringComparison.Ordinal)
+               && cumulativeTb.Text.Contains("↑ ", StringComparison.Ordinal)
                && Math.Abs(cumulativeTb.FontSize - 12.0) < 0.01,
-            "Online host card must render compact cumulative RX/TX traffic (↓ & ↑) at 12px Caption size");
+            "Online host card must render compact cumulative RX/TX traffic with space after arrows (↓ / ↑) at 12px Caption size");
 
         var hoverTools = FindByAutomationId<Panel>(gpuCard, "FleetCardHoverTools_h-5090");
         assert(hoverTools is not null && Math.Abs(hoverTools!.Opacity) < 0.01 && !hoverTools.IsHitTestVisible,
-            "Secondary card actions must start hidden (Opacity=0, IsHitTestVisible=false) until hover");
+            "Secondary card overflow tools must start hidden (Opacity=0, IsHitTestVisible=false) until hover");
         assert(LogicalTreeHelper.GetParent(hoverTools!) is Border overlayBorder
                && Math.Abs(overlayBorder.Opacity) < 0.01
                && !overlayBorder.IsHitTestVisible,
             "Card hover tools must sit inside a zero-footprint floating overlay Border");
 
-        var persistentButtons = CollectDescendants<Wpf.Ui.Controls.Button>(gpuCard)
+        var ghostButtons = CollectDescendants<Wpf.Ui.Controls.Button>(gpuCard)
             .Where(b => !IsDescendantOf(b, hoverTools!))
             .ToList();
-        assert(persistentButtons.Count == 1,
-            $"Online card must have at most 1 persistent action button, got {persistentButtons.Count}");
+        assert(ghostButtons.Count == 2 && ghostButtons.All(b => b.Appearance == ControlAppearance.Transparent),
+            $"Online card header must expose borderless transparent ghost actions (SFTP + Terminal), got {ghostButtons.Count}");
 
         var btnTerm = FindByAutomationId<Wpf.Ui.Controls.Button>(gpuCard, "BtnFleetTerm_h-5090")!;
         btnTerm.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, btnTerm));

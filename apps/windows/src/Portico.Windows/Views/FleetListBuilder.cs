@@ -64,8 +64,8 @@ internal static class FleetListBuilder
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        // Col 0: Host Identity
-        var identity = BuildIdentityColumn(host, snap, connected: true, dotBrushKey: "StatusOnlineBrush");
+        // Col 0: Host Identity (OS vector icon leads, no duplicate leading dot)
+        var identity = BuildIdentityColumn(host, snap, connected: true);
         Grid.SetColumn(identity, 0);
         grid.Children.Add(identity);
 
@@ -75,7 +75,6 @@ internal static class FleetListBuilder
         var cpuCol = BuildCompactBarColumn(
             "CPU",
             snap.CpuPercent,
-            defaultFillKey: "AccentFillColorDefaultBrush",
             tooltip: FleetUiPrimitives.BuildComputeTooltip(snap, gpu));
         Grid.SetColumn(cpuCol, 2);
         grid.Children.Add(cpuCol);
@@ -85,7 +84,6 @@ internal static class FleetListBuilder
         var memCol = BuildCompactBarColumn(
             "内存",
             memPct,
-            defaultFillKey: "StatusOnlineBrush",
             tooltip: FleetUiPrimitives.BuildMemoryTooltip(snap, gpu));
         Grid.SetColumn(memCol, 4);
         grid.Children.Add(memCol);
@@ -95,7 +93,6 @@ internal static class FleetListBuilder
         var diskCol = BuildCompactBarColumn(
             "磁盘",
             disk.UsedPercent,
-            defaultFillKey: "AccentFillColorDefaultBrush",
             tooltip: disk.Tooltip);
         Grid.SetColumn(diskCol, 6);
         grid.Children.Add(diskCol);
@@ -110,7 +107,7 @@ internal static class FleetListBuilder
         Grid.SetColumn(netCol, 10);
         grid.Children.Add(netCol);
 
-        // Col 12: Hover-reveal secondary Subtle icons + 1 persistent Terminal button
+        // Col 12: Hover-reveal secondary Subtle icons + borderless ghost Terminal button
         var actions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -149,12 +146,15 @@ internal static class FleetListBuilder
         var btnTerm = new Wpf.Ui.Controls.Button
         {
             Content = "终端",
-            Appearance = ControlAppearance.Secondary,
+            Appearance = ControlAppearance.Transparent,
+            BorderThickness = new Thickness(0),
             FontSize = 12,
-            Padding = new Thickness(10, 4, 10, 4),
+            Padding = new Thickness(9, 4, 9, 4),
             MinHeight = 28,
+            Icon = new SymbolIcon(SymbolRegular.WindowConsole20) { FontSize = 14 },
             ToolTip = $"在内嵌终端连接 {host.Name}"
         };
+        btnTerm.SetResourceReference(Control.ForegroundProperty, "TextFillColorSecondaryBrush");
         AutomationProperties.SetAutomationId(btnTerm, $"BtnFleetTerm_{host.Id}");
         btnTerm.Click += (_, ev) =>
         {
@@ -185,13 +185,7 @@ internal static class FleetListBuilder
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        string dotBrush = isFpConflict || needsAuth
-            ? "StatusWarnBrush"
-            : failed
-                ? "StatusDangerBrush"
-                : "StatusMutedBrush";
-
-        var identity = BuildIdentityColumn(host, snap, connected: false, dotBrushKey: dotBrush);
+        var identity = BuildIdentityColumn(host, snap, connected: false);
         Grid.SetColumn(identity, 0);
         grid.Children.Add(identity);
 
@@ -239,14 +233,8 @@ internal static class FleetListBuilder
         return grid;
     }
 
-    private static DockPanel BuildIdentityColumn(HostItem host, HostSnapshot? snap, bool connected, string dotBrushKey)
+    private static StackPanel BuildIdentityColumn(HostItem host, HostSnapshot? snap, bool connected)
     {
-        var dock = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
-
-        var dot = FleetUiPrimitives.CreateStatusDot(dotBrushKey, new Thickness(0, 0, 10, 0));
-        DockPanel.SetDock(dot, Dock.Left);
-        dock.Children.Add(dot);
-
         var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         var titleGrid = new Grid
         {
@@ -258,8 +246,8 @@ internal static class FleetListBuilder
         titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var osIcon = OsBadgeFactory.Create(snap?.System?.OsName ?? host.Profile.OsHint, 15);
-        osIcon.Margin = new Thickness(0, 0, 6, 0);
+        var osIcon = OsBadgeFactory.Create(snap?.System?.OsName ?? host.Profile.OsHint, 16);
+        osIcon.Margin = new Thickness(0, 0, 7, 0);
         Grid.SetColumn(osIcon, 0);
         titleGrid.Children.Add(osIcon);
 
@@ -279,8 +267,8 @@ internal static class FleetListBuilder
         if (host.EffectiveTransportMode.IsBastionShell)
         {
             trailingBadges.Children.Add(FleetUiPrimitives.CreateSubtleTag(
-                "堡垒机", "HandoverSoftBrush", "HandoverBrush", bold: true,
-                tooltip: "堡垒机交互式通道 (Bastion Shell)"));
+                "堡垒机", "QuietTierBgBrush", "TextFillColorSecondaryBrush", bold: true,
+                tooltip: "堡垒机交互式通道 (Bastion Shell)", borderBrushKey: "QuietTierBorderBrush"));
         }
 
         var groupTb = FleetUiPrimitives.CreateCaptionText(DisplayFormatters.HostDisplayGroup(host), mono: false, muted: true);
@@ -294,22 +282,21 @@ internal static class FleetListBuilder
         info.Children.Add(titleGrid);
 
         string subtitle = FleetUiPrimitives.BuildHostSubtitle(host, snap, connected);
-        var subTb = FleetUiPrimitives.CreateCaptionText(subtitle, mono: true, muted: false);
+        var subTb = FleetUiPrimitives.CreateCaptionText(subtitle, mono: false, muted: false, tabular: true);
         subTb.Margin = new Thickness(0, 2, 0, 0);
         subTb.TextTrimming = TextTrimming.CharacterEllipsis;
         subTb.ToolTip = subtitle;
         info.Children.Add(subTb);
 
-        dock.Children.Add(info);
-        return dock;
+        return info;
     }
 
-    private static StackPanel BuildCompactBarColumn(string label, double? percent, string defaultFillKey, string tooltip)
+    private static StackPanel BuildCompactBarColumn(string label, double? percent, string tooltip)
     {
         var col = new StackPanel { VerticalAlignment = VerticalAlignment.Center, ToolTip = tooltip };
 
         var header = new DockPanel();
-        var valTb = FleetUiPrimitives.CreateBodyStrongText(percent.HasValue ? $"{percent.Value:F0}%" : "—", mono: true);
+        var valTb = FleetUiPrimitives.CreateBodyStrongText(percent.HasValue ? $"{percent.Value:F0}%" : "—", mono: false, tabular: true);
         valTb.Margin = new Thickness(6, 0, 0, 0);
         valTb.SetResourceReference(
             System.Windows.Controls.TextBlock.ForegroundProperty,
@@ -321,7 +308,7 @@ internal static class FleetListBuilder
         header.Children.Add(lblTb);
         col.Children.Add(header);
 
-        col.Children.Add(FleetUiPrimitives.CreateMetricBar(percent, defaultFillKey, height: 3.0));
+        col.Children.Add(FleetUiPrimitives.CreateMetricBar(percent, height: 4.0));
         return col;
     }
 
@@ -335,7 +322,7 @@ internal static class FleetListBuilder
         if (gpu?.TemperatureC is not null && total == 0)
         {
             col.Children.Add(FleetUiPrimitives.CreateCaptionText("GPU 温度", mono: false, muted: true));
-            var tempTb = FleetUiPrimitives.CreateBodyStrongText($"{gpu.TemperatureC.Value:F0}°C", mono: true);
+            var tempTb = FleetUiPrimitives.CreateBodyStrongText($"{gpu.TemperatureC.Value:F0}°C", mono: false, tabular: true);
             tempTb.SetResourceReference(
                 System.Windows.Controls.TextBlock.ForegroundProperty,
                 gpu.TemperatureC.Value >= 80 ? "StatusWarnBrush" : "TextFillColorPrimaryBrush");
@@ -346,7 +333,7 @@ internal static class FleetListBuilder
         col.Children.Add(FleetUiPrimitives.CreateCaptionText("容器", mono: false, muted: true));
         var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-        var ratioTb = FleetUiPrimitives.CreateBodyStrongText(total > 0 ? $"{running}/{total}" : "—", mono: true);
+        var ratioTb = FleetUiPrimitives.CreateBodyStrongText(total > 0 ? $"{running}/{total}" : "—", mono: false, tabular: true);
         ratioTb.SetResourceReference(
             System.Windows.Controls.TextBlock.ForegroundProperty,
             total == 0 ? "TextFillColorTertiaryBrush" : exited > 0 ? "StatusWarnBrush" : "TextFillColorPrimaryBrush");
@@ -377,16 +364,32 @@ internal static class FleetListBuilder
 
         if (snap.Network is not null)
         {
-            string live = $"↓{FleetUiPrimitives.FormatCompactSpeed(snap.Network.RxBytesPerSec)} ↑{FleetUiPrimitives.FormatCompactSpeed(snap.Network.TxBytesPerSec)}";
-            var liveTb = FleetUiPrimitives.CreateCaptionText(live, mono: true, muted: false);
+            string live = $"↓ {FleetUiPrimitives.FormatCompactSpeed(snap.Network.RxBytesPerSec)}  ↑ {FleetUiPrimitives.FormatCompactSpeed(snap.Network.TxBytesPerSec)}";
+            var liveTb = FleetUiPrimitives.CreateCaptionText(live, mono: false, muted: false, tabular: true);
             liveTb.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
             liveTb.TextTrimming = TextTrimming.CharacterEllipsis;
-            liveTb.ToolTip = $"实时 {live} · 累计 ↓{DisplayFormatters.FormatBytes(snap.Network.RxBytesTotal)} ↑{DisplayFormatters.FormatBytes(snap.Network.TxBytesTotal)}";
+            liveTb.ToolTip = $"实时 {live} · 累计 ↓ {DisplayFormatters.FormatBytes(snap.Network.RxBytesTotal)}  ↑ {DisplayFormatters.FormatBytes(snap.Network.TxBytesTotal)}";
             col.Children.Add(liveTb);
         }
         else
         {
-            col.Children.Add(FleetUiPrimitives.CreateCaptionText("↓— ↑—", mono: true, muted: true));
+            col.Children.Add(FleetUiPrimitives.CreateCaptionText("↓ —  ↑ —", mono: false, muted: true, tabular: true));
+        }
+
+        var metaRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 2, 0, 0)
+        };
+        if (snap.ActiveEndpoint is not null)
+        {
+            string dotKey = snap.ActiveEndpoint.RttMs >= 300
+                ? "StatusDangerBrush"
+                : snap.ActiveEndpoint.RttMs >= 150
+                    ? "StatusWarnBrush"
+                    : "StatusOnlineBrush";
+            metaRow.Children.Add(FleetUiPrimitives.CreateStatusDot(dotKey, new Thickness(0, 0, 5, 0)));
         }
 
         var parts = new List<string>();
@@ -401,16 +404,16 @@ internal static class FleetListBuilder
             parts.Add(FleetUiPrimitives.FormatCompactUptime(snap.System.UptimeSecs));
 
         string metaStr = parts.Count > 0 ? string.Join(" · ", parts) : "—";
-        var metaTb = FleetUiPrimitives.CreateCaptionText(metaStr, mono: true, muted: true);
-        metaTb.Margin = new Thickness(0, 2, 0, 0);
+        var metaTb = FleetUiPrimitives.CreateCaptionText(metaStr, mono: false, muted: true, tabular: true);
         metaTb.TextTrimming = TextTrimming.CharacterEllipsis;
-        if (snap.ActiveEndpoint is not null && snap.ActiveEndpoint.RttMs >= 80)
+        if (snap.ActiveEndpoint is not null && snap.ActiveEndpoint.RttMs >= 150)
         {
             metaTb.SetResourceReference(
                 System.Windows.Controls.TextBlock.ForegroundProperty,
                 snap.ActiveEndpoint.RttMs >= 300 ? "StatusDangerBrush" : "StatusWarnBrush");
         }
-        col.Children.Add(metaTb);
+        metaRow.Children.Add(metaTb);
+        col.Children.Add(metaRow);
         return col;
     }
 }

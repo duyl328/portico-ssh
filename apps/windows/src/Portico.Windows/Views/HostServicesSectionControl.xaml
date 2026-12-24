@@ -109,26 +109,42 @@
                       Unchecked="OnFilterChanged"/>
         </Grid>
 
-        <!-- Native Fluent 2 InfoBar for Failed / Starting / AutoStart-Inactive Alerts -->
-        <ui:InfoBar x:Name="AlertInfoBar"
-                    Severity="Warning"
-                    IsClosable="False"
-                    IsOpen="False"
-                    Visibility="Collapsed"
-                    FontSize="12"
-                    Padding="10,8"
-                    Margin="0,0,0,10"
-                    Title="服务状态提醒">
-            <ui:Button x:Name="BtnJumpStarting"
-                       Content="仅看异常"
-                       Appearance="Secondary"
-                       Height="28"
-                       Padding="10,2"
-                       FontSize="12"
-                       Margin="0,6,0,0"
-                       HorizontalAlignment="Left"
-                       Click="OnJumpStartingClick"/>
-        </ui:InfoBar>
+        <!-- Native Fluent 2 InfoBar + non-overlapping right action column (seamless SystemFillColor background) -->
+        <Border Margin="0,0,0,10" CornerRadius="6" BorderThickness="1"
+                Background="{DynamicResource SystemFillColorCriticalBackgroundBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                Visibility="{Binding Visibility, ElementName=AlertInfoBar}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <ui:InfoBar x:Name="AlertInfoBar"
+                            Grid.Column="0"
+                            Severity="Warning"
+                            IsClosable="False"
+                            IsOpen="False"
+                            Visibility="Collapsed"
+                            BorderThickness="0"
+                            FontSize="12"
+                            Title="服务状态提醒">
+                    <ui:InfoBar.Resources>
+                        <SolidColorBrush x:Key="SystemFillColorCautionBackgroundBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="SystemFillColorCriticalBackgroundBrush" Color="Transparent"/>
+                    </ui:InfoBar.Resources>
+                </ui:InfoBar>
+                <ui:Button x:Name="BtnJumpStarting"
+                           Grid.Column="1"
+                           Content="仅看异常"
+                           Appearance="Secondary"
+                           Height="28"
+                           Padding="10,2"
+                           FontSize="12"
+                           Margin="0,0,10,0"
+                           VerticalAlignment="Center"
+                           Click="OnJumpStartingClick"/>
+            </Grid>
+        </Border>
 
         <!-- Native Fluent 2 InfoBar for Fetch Errors -->
         <ui:InfoBar x:Name="ErrorInfoBar"

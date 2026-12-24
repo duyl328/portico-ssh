@@ -41,7 +41,7 @@
                                         Style="{StaticResource FluentSubtleTag}"
                                         HorizontalAlignment="Left">
                                     <TextBlock x:Name="TxtEndpointRtt" Text="--"
-                                               Style="{StaticResource FluentMonoCaptionStyle}"
+                                               Style="{StaticResource FluentTabularCaptionStyle}"
                                                TextTrimming="CharacterEllipsis" MaxWidth="156"/>
                                 </Border>
                             </StackPanel>
@@ -58,7 +58,7 @@
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,8">
                                     <TextBlock x:Name="TxtAiTierActive" DockPanel.Dock="Right" Text="宽松 DEV"
-                                               Style="{StaticResource FluentMonoCaptionMutedStyle}"
+                                               Style="{StaticResource FluentTabularCaptionMutedStyle}"
                                                VerticalAlignment="Center"/>
                                     <TextBlock Text="AI 权限分级" FontSize="12" FontWeight="SemiBold"
                                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"
@@ -93,7 +93,7 @@
                                 <StackPanel Margin="0,0,0,8">
                                     <DockPanel Margin="0,0,0,4">
                                         <TextBlock x:Name="TxtCpuVal" DockPanel.Dock="Right" Text="--"
-                                                   Style="{StaticResource FluentMonoCaptionStyle}"
+                                                   Style="{StaticResource FluentTabularCaptionStyle}"
                                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                         <TextBlock Text="CPU" Style="{StaticResource FluentCaptionStyle}"/>
                                     </DockPanel>
@@ -105,7 +105,7 @@
                                 <StackPanel Margin="0,0,0,8">
                                     <DockPanel Margin="0,0,0,4">
                                         <TextBlock x:Name="TxtRamVal" DockPanel.Dock="Right" Text="--"
-                                                   Style="{StaticResource FluentMonoCaptionStyle}"
+                                                   Style="{StaticResource FluentTabularCaptionStyle}"
                                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                         <TextBlock Text="内存" Style="{StaticResource FluentCaptionStyle}"/>
                                     </DockPanel>
@@ -117,7 +117,7 @@
                                 <StackPanel Margin="0,0,0,2">
                                     <DockPanel Margin="0,0,0,4">
                                         <TextBlock x:Name="TxtDiskVal" DockPanel.Dock="Right" Text="--"
-                                                   Style="{StaticResource FluentMonoCaptionStyle}"
+                                                   Style="{StaticResource FluentTabularCaptionStyle}"
                                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                         <TextBlock Text="磁盘" Style="{StaticResource FluentCaptionStyle}"/>
                                     </DockPanel>
@@ -125,33 +125,33 @@
                                                  Style="{StaticResource ModernProgressBar}"/>
                                 </StackPanel>
 
-                                <!-- Dedicated GPU Utilization, Temperature & Blue VRAM Monitor -->
+                                <!-- Dedicated GPU Utilization, Temperature & VRAM Monitor -->
                                 <Border x:Name="GpuSection" Margin="0,8,0,0" Padding="0,8,0,0"
                                         BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                                         BorderThickness="0,1,0,0" Visibility="Collapsed">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,4">
                                             <TextBlock x:Name="TxtGpuVal" DockPanel.Dock="Right" Text="--"
-                                                       Style="{StaticResource FluentMonoCaptionStyle}"
+                                                       Style="{StaticResource FluentTabularCaptionStyle}"
                                                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                             <TextBlock x:Name="TxtGpuLabel" Text="GPU" FontSize="12" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource GpuAccentBrush}"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                                        TextTrimming="CharacterEllipsis" MaxWidth="104"/>
                                         </DockPanel>
                                         <ProgressBar x:Name="BarGpu" Minimum="0" Maximum="100" Value="0"
                                                      Style="{StaticResource ModernProgressBar}"
-                                                     Foreground="{DynamicResource GpuAccentBrush}"/>
+                                                     Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
 
                                         <StackPanel x:Name="GpuVramSection" Margin="0,6,0,0" Visibility="Collapsed">
                                             <DockPanel Margin="0,0,0,3">
                                                 <TextBlock x:Name="TxtGpuVram" DockPanel.Dock="Right" Text="--"
-                                                           Style="{StaticResource FluentMonoCaptionStyle}"
+                                                           Style="{StaticResource FluentTabularCaptionStyle}"
                                                            TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock Text="VRAM" Style="{StaticResource FluentMonoCaptionMutedStyle}"/>
+                                                <TextBlock Text="VRAM" Style="{StaticResource FluentTabularCaptionMutedStyle}"/>
                                             </DockPanel>
                                             <ProgressBar x:Name="BarGpuVram" Minimum="0" Maximum="100" Value="0"
                                                          Style="{StaticResource ModernProgressBar}"
-                                                         Foreground="{DynamicResource GpuAccentBrush}"/>
+                                                         Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
@@ -165,7 +165,7 @@
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,6">
                                     <TextBlock x:Name="TxtForwardsCount" DockPanel.Dock="Right" Text="0"
-                                               Style="{StaticResource FluentMonoCaptionMutedStyle}"/>
+                                               Style="{StaticResource FluentTabularCaptionMutedStyle}"/>
                                     <TextBlock Text="活跃端口转发" FontSize="12" FontWeight="SemiBold"
                                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                 </DockPanel>
@@ -180,7 +180,7 @@
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,6">
                                     <TextBlock x:Name="TxtContainersCount" DockPanel.Dock="Right" Text="0/0"
-                                               Style="{StaticResource FluentMonoCaptionMutedStyle}"/>
+                                               Style="{StaticResource FluentTabularCaptionMutedStyle}"/>
                                     <TextBlock Text="Docker 容器" FontSize="12" FontWeight="SemiBold"
                                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                 </DockPanel>
@@ -237,38 +237,38 @@
                     <TextBlock Text="CPU" Style="{StaticResource FluentCaptionMutedStyle}"
                                VerticalAlignment="Center" Margin="0,0,4,0"/>
                     <TextBlock x:Name="TxtCompactCpu" Text="--"
-                               Style="{StaticResource FluentMonoCaptionStyle}"
+                               Style="{StaticResource FluentTabularCaptionStyle}"
                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                VerticalAlignment="Center" Margin="0,0,10,0"/>
 
                     <TextBlock Text="RAM" Style="{StaticResource FluentCaptionMutedStyle}"
                                VerticalAlignment="Center" Margin="0,0,4,0"/>
                     <TextBlock x:Name="TxtCompactRam" Text="--"
-                               Style="{StaticResource FluentMonoCaptionStyle}"
+                               Style="{StaticResource FluentTabularCaptionStyle}"
                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                VerticalAlignment="Center" Margin="0,0,10,0"/>
 
                     <TextBlock Text="DISK" Style="{StaticResource FluentCaptionMutedStyle}"
                                VerticalAlignment="Center" Margin="0,0,4,0"/>
                     <TextBlock x:Name="TxtCompactDisk" Text="--"
-                               Style="{StaticResource FluentMonoCaptionStyle}"
+                               Style="{StaticResource FluentTabularCaptionStyle}"
                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                VerticalAlignment="Center" Margin="0,0,10,0"/>
 
                     <StackPanel x:Name="CompactGpuPanel" Orientation="Horizontal"
                                 VerticalAlignment="Center" Visibility="Collapsed" Margin="0,0,10,0">
                         <TextBlock Text="GPU" FontSize="12" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource GpuAccentBrush}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                    VerticalAlignment="Center" Margin="0,0,4,0"/>
                         <TextBlock x:Name="TxtCompactGpu" Text="--"
-                                   Style="{StaticResource FluentMonoCaptionStyle}"
+                                   Style="{StaticResource FluentTabularCaptionStyle}"
                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                    VerticalAlignment="Center"/>
                     </StackPanel>
 
                     <Border Style="{StaticResource FluentSubtleTag}" VerticalAlignment="Center">
                         <TextBlock x:Name="TxtCompactRtt" Text="--"
-                                   Style="{StaticResource FluentMonoCaptionStyle}"/>
+                                   Style="{StaticResource FluentTabularCaptionStyle}"/>
                     </Border>
                 </StackPanel>
             </DockPanel>

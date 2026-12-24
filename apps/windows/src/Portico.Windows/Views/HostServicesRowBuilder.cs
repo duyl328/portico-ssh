@@ -67,18 +67,18 @@ internal static class HostServicesRowBuilder
         Grid.SetColumn(dot, 0);
         topLine.Children.Add(dot);
 
-        var nameText = FleetUiPrimitives.CreateBodyStrongText(svc.Name, mono: true);
+        var nameText = FleetUiPrimitives.CreateBodyStrongText(svc.Name);
         nameText.TextTrimming = TextTrimming.CharacterEllipsis;
         Grid.SetColumn(nameText, 1);
         topLine.Children.Add(nameText);
 
         var trailing = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         trailing.Children.Add(FleetUiPrimitives.CreateSubtleTag(
-            cb.FormatManagerLabel(svc.Manager, svc.Scope), "SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush"));
+            cb.FormatManagerLabel(svc.Manager, svc.Scope), "QuietTierBgBrush", "TextFillColorSecondaryBrush"));
 
         if (svc.Pid is not null)
         {
-            var pidTxt = FleetUiPrimitives.CreateCaptionText($"PID {svc.Pid}", mono: true, muted: true);
+            var pidTxt = FleetUiPrimitives.CreateCaptionText($"PID {svc.Pid}", mono: false, muted: true, tabular: true);
             pidTxt.Margin = new Thickness(8, 0, 0, 0);
             trailing.Children.Add(pidTxt);
         }
@@ -156,14 +156,21 @@ internal static class HostServicesRowBuilder
             bool canRestart = svc.IsRunning || svc.IsStarting;
             string label = canRestart ? "重启" : "启动";
             string action = canRestart ? "restart" : "start";
-            var btn = MakeSmallButton(label, canRestart ? ControlAppearance.Secondary : ControlAppearance.Primary, isEnabled: !isBusy);
+            var btn = MakeSmallButton(label, canRestart ? ControlAppearance.Transparent : ControlAppearance.Primary, isEnabled: !isBusy);
+            if (canRestart)
+            {
+                btn.BorderThickness = new Thickness(0);
+                btn.SetResourceReference(Control.ForegroundProperty, "TextFillColorSecondaryBrush");
+            }
             AutomationProperties.SetAutomationId(btn, $"BtnSvcPrimary_{svc.Name}");
             btn.Click += (_, e) => { e.Handled = true; cb.OnLifecycleAction(svc, action, label); };
             return btn;
         }
         if (logCmd is not null)
         {
-            var btn = MakeSmallButton("日志", ControlAppearance.Secondary);
+            var btn = MakeSmallButton("日志", ControlAppearance.Transparent);
+            btn.BorderThickness = new Thickness(0);
+            btn.SetResourceReference(Control.ForegroundProperty, "TextFillColorSecondaryBrush");
             AutomationProperties.SetAutomationId(btn, $"BtnSvcPrimary_{svc.Name}");
             btn.Click += (_, e) => { e.Handled = true; cb.OnOpenTerminalCommand(logCmd); };
             return btn;
@@ -281,29 +288,48 @@ internal static class HostServicesRowBuilder
         return dock;
     }
 
-    private static InfoBar BuildPrivilegeInfoBar(
+    private static UIElement BuildPrivilegeInfoBar(
         HostServiceEntry svc, string key, ServiceActionResultModel privPrompt, HostServiceRowCallbacks cb)
     {
         string sudoCmd = !string.IsNullOrWhiteSpace(privPrompt.SuggestedTerminalCommand)
             ? privPrompt.SuggestedTerminalCommand
             : cb.BuildFallbackSudoCommand(svc, privPrompt.Action);
 
-        var sudoBtn = MakeSmallButton("在终端使用 sudo 执行", ControlAppearance.Secondary, SymbolRegular.WindowConsole20, new Thickness(0, 6, 0, 0));
-        sudoBtn.HorizontalAlignment = HorizontalAlignment.Left;
-        sudoBtn.Click += (_, _) => { cb.OnDismissPrivilegePrompt(key); cb.OnOpenTerminalCommand(sudoCmd); };
+        var surface = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+        surface.SetResourceReference(Border.BackgroundProperty, "SystemFillColorCautionBackgroundBrush");
+        surface.SetResourceReference(Border.BorderBrushProperty, "CardStrokeColorDefaultBrush");
 
-        return new InfoBar
+        var host = new Grid();
+        host.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        host.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var bar = new InfoBar
         {
             Title = "需要管理员权限",
             Message = string.IsNullOrWhiteSpace(privPrompt.Message) ? "此服务操作需要管理员权限（sudo）。" : privPrompt.Message,
             Severity = InfoBarSeverity.Warning,
+            BorderThickness = new Thickness(0),
             FontSize = 12,
-            Padding = new Thickness(10, 8, 10, 8),
-            Margin = new Thickness(0, 0, 0, 8),
             IsOpen = true,
-            IsClosable = false,
-            Content = sudoBtn
+            IsClosable = false
         };
+        bar.Resources["SystemFillColorCautionBackgroundBrush"] = System.Windows.Media.Brushes.Transparent;
+        Grid.SetColumn(bar, 0);
+        host.Children.Add(bar);
+
+        var sudoBtn = MakeSmallButton("在终端使用 sudo 执行", ControlAppearance.Secondary, SymbolRegular.WindowConsole20, new Thickness(0, 0, 10, 0));
+        sudoBtn.VerticalAlignment = VerticalAlignment.Center;
+        sudoBtn.Click += (_, _) => { cb.OnDismissPrivilegePrompt(key); cb.OnOpenTerminalCommand(sudoCmd); };
+        Grid.SetColumn(sudoBtn, 1);
+        host.Children.Add(sudoBtn);
+
+        surface.Child = host;
+        return surface;
     }
 
     private static InfoBar BuildInlineErrorInfoBar(string title, string message) => new()
@@ -326,27 +352,27 @@ internal static class HostServicesRowBuilder
         if (!string.IsNullOrEmpty(stateSummary))
             metricsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag($"状态 {stateSummary}", "SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush"));
         if ((info.MainPid ?? svc.Pid) is uint pid)
-            metricsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag($"PID {pid}", "SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush", mono: true));
+            metricsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag($"PID {pid}", "QuietTierBgBrush", "TextFillColorSecondaryBrush", tabular: true));
         if (info.MemoryBytes is > 0)
-            metricsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag($"内存 {DisplayFormatters.FormatBytes(info.MemoryBytes)}", "SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush", mono: true));
+            metricsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag($"内存 {DisplayFormatters.FormatBytes(info.MemoryBytes)}", "QuietTierBgBrush", "TextFillColorSecondaryBrush", tabular: true));
         if (info.TasksCurrent is > 0)
-            metricsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag($"任务 {info.TasksCurrent}", "SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush", mono: true));
+            metricsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag($"任务 {info.TasksCurrent}", "QuietTierBgBrush", "TextFillColorSecondaryBrush", tabular: true));
         if (info.StartupDurationMs is > 0)
         {
             string dur = info.StartupDurationMs.Value >= 1000 ? $"启动 {info.StartupDurationMs.Value / 1000.0:F2}s" : $"启动 {info.StartupDurationMs.Value}ms";
-            metricsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag(dur, "SubtleFillColorSecondaryBrush",
-                info.StartupDurationMs.Value >= 3000 ? "StatusWarnBrush" : "GpuAccentBrush", mono: true));
+            metricsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag(dur, "QuietTierBgBrush",
+                info.StartupDurationMs.Value >= 3000 ? "StatusWarnBrush" : "TextFillColorSecondaryBrush", tabular: true));
         }
         if (!string.IsNullOrWhiteSpace(info.ExitCode))
-            metricsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag($"退出码 {info.ExitCode}", "StatusDangerBgBrush", "StatusDangerBrush", mono: true, bold: true));
+            metricsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag($"退出码 {info.ExitCode}", "StatusDangerBgBrush", "StatusDangerBrush", bold: true, tabular: true));
         if (metricsWrap.Children.Count > 0) content.Children.Add(metricsWrap);
 
         if (!string.IsNullOrWhiteSpace(info.ActiveEnterTimestamp))
-            content.Children.Add(BuildMetaRow("状态变更", info.ActiveEnterTimestamp, mono: true, copyable: false, cb.OnStatusMessage));
+            content.Children.Add(BuildMetaRow("状态变更", info.ActiveEnterTimestamp, mono: false, copyable: false, cb.OnStatusMessage));
         if (!string.IsNullOrWhiteSpace(info.WorkingDir))
-            content.Children.Add(BuildMetaRow("工作目录", info.WorkingDir, mono: true, copyable: true, cb.OnStatusMessage));
+            content.Children.Add(BuildMetaRow("工作目录", info.WorkingDir, mono: false, copyable: true, cb.OnStatusMessage));
         if (!string.IsNullOrWhiteSpace(info.UnitFilePath))
-            content.Children.Add(BuildMetaRow("配置文件", info.UnitFilePath, mono: true, copyable: true, cb.OnStatusMessage));
+            content.Children.Add(BuildMetaRow("配置文件", info.UnitFilePath, mono: false, copyable: true, cb.OnStatusMessage));
         string? execStart = !string.IsNullOrWhiteSpace(info.ExecStart) ? info.ExecStart : svc.CommandOrPath;
         if (!string.IsNullOrWhiteSpace(execStart))
             content.Children.Add(BuildMetaRow("启动命令", execStart, mono: true, copyable: true, cb.OnStatusMessage));
@@ -360,7 +386,7 @@ internal static class HostServicesRowBuilder
             portsDock.Children.Add(lbl);
             var portsWrap = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 0, 0, 0) };
             foreach (ushort port in info.ListeningPorts.Distinct().OrderBy(p => p))
-                portsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag($":{port}", "StatusOnlineBgBrush", "StatusOnlineBrush", mono: true, dotBrushKey: "StatusOnlineBrush"));
+                portsWrap.Children.Add(FleetUiPrimitives.CreateSubtleTag($":{port}", "QuietLatencyBgBrush", "TextFillColorSecondaryBrush", dotBrushKey: "StatusOnlineBrush", tabular: true));
             portsDock.Children.Add(portsWrap);
             content.Children.Add(portsDock);
         }
@@ -451,7 +477,7 @@ internal static class HostServicesRowBuilder
 
     private static UIElement BuildStateBadge(HostServiceEntry svc) => svc.State switch
     {
-        "running" => FleetUiPrimitives.CreateSubtleTag(svc.StateLabel, "StatusOnlineBgBrush", "StatusOnlineBrush", dotBrushKey: "StatusOnlineBrush"),
+        "running" => FleetUiPrimitives.CreateSubtleTag(svc.StateLabel, "QuietLatencyBgBrush", "TextFillColorSecondaryBrush", dotBrushKey: "StatusOnlineBrush"),
         "starting" or "stopping" => FleetUiPrimitives.CreateSubtleTag(svc.StateLabel, "StatusWarnBgBrush", "StatusWarnBrush", bold: true),
         "failed" => FleetUiPrimitives.CreateSubtleTag(svc.StateLabel, "StatusDangerBgBrush", "StatusDangerBrush", bold: true),
         _ => FleetUiPrimitives.CreateSubtleTag(svc.StateLabel, "SubtleFillColorSecondaryBrush", "TextFillColorTertiaryBrush")

@@ -125,7 +125,7 @@
                     <DockPanel LastChildFill="False">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock x:Name="TxtSearchMatches" Text=""
-                                       Style="{StaticResource FluentMonoCaptionStyle}"
+                                       Style="{StaticResource FluentTabularCaptionStyle}"
                                        VerticalAlignment="Center" Margin="0,0,8,0"/>
                             <ui:Button Appearance="Transparent" BorderThickness="0"
                                        Icon="{ui:SymbolIcon ArrowUp16}" Padding="6,4" Margin="0,0,2,0"
@@ -152,22 +152,38 @@
                     </DockPanel>
                 </Border>
 
-                <!-- Non-Blocking Disconnect / Reconnect Official Fluent 2 InfoBar -->
-                <ui:InfoBar x:Name="DisconnectInfoBar" Grid.Row="1"
-                            AutomationProperties.AutomationId="DisconnectInfoBar"
-                            Severity="Warning" IsClosable="False" IsOpen="False"
-                            Visibility="Collapsed" FontSize="12" Padding="12,8" Margin="10,8,10,0"
-                            Title="终端会话已断开">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,6,0,0">
-                        <ui:Button x:Name="BtnReconnectTab" Appearance="Primary"
-                                   Icon="{ui:SymbolIcon ArrowClockwise20}" Content="重新连接"
-                                   Padding="10,4" FontSize="12" Margin="0,0,6,0"
-                                   Click="OnReconnectTabClick"/>
-                        <ui:Button x:Name="BtnCloseDisconnectedTab" Appearance="Secondary"
-                                   Content="关闭标签" Padding="8,4" FontSize="12"
-                                   Click="OnCloseDisconnectedTabClick"/>
-                    </StackPanel>
-                </ui:InfoBar>
+                <!-- Non-Blocking Disconnect / Reconnect Official Fluent 2 InfoBar + non-overlapping right action column -->
+                <Border Grid.Row="1" Margin="10,8,10,0" CornerRadius="6" BorderThickness="1"
+                        Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        Visibility="{Binding Visibility, ElementName=DisconnectInfoBar}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ui:InfoBar x:Name="DisconnectInfoBar"
+                                    Grid.Column="0"
+                                    AutomationProperties.AutomationId="DisconnectInfoBar"
+                                    Severity="Warning" IsClosable="False" IsOpen="False"
+                                    Visibility="Collapsed" BorderThickness="0"
+                                    FontSize="12"
+                                    Title="终端会话已断开">
+                            <ui:InfoBar.Resources>
+                                <SolidColorBrush x:Key="SystemFillColorCautionBackgroundBrush" Color="Transparent"/>
+                            </ui:InfoBar.Resources>
+                        </ui:InfoBar>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                            <ui:Button x:Name="BtnReconnectTab" Appearance="Primary"
+                                       Icon="{ui:SymbolIcon ArrowClockwise20}" Content="重新连接"
+                                       Padding="10,4" FontSize="12" Margin="0,0,6,0"
+                                       Click="OnReconnectTabClick"/>
+                            <ui:Button x:Name="BtnCloseDisconnectedTab" Appearance="Secondary"
+                                       Content="关闭标签" Padding="8,4" FontSize="12"
+                                       Click="OnCloseDisconnectedTabClick"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
 
                 <!-- Real VT100/ANSI xterm.js (WebView2) + Optional Side-by-Side Split Pane -->
                 <Grid x:Name="TerminalSurface" Grid.Row="2" Background="{DynamicResource TermCanvasBgBrush}">
@@ -244,7 +260,7 @@
                                 <TextBlock Text="SFTP 文件抽屉" Style="{StaticResource FluentBodyStrongStyle}"
                                            VerticalAlignment="Center"/>
                                 <TextBlock x:Name="TxtSftpDrawerHost" Text=""
-                                           Style="{StaticResource FluentMonoCaptionStyle}"
+                                           Style="{StaticResource FluentTabularCaptionStyle}"
                                            VerticalAlignment="Center" Margin="8,0,0,0"
                                            TextTrimming="CharacterEllipsis" MaxWidth="200"/>
                             </StackPanel>
@@ -320,25 +336,25 @@
                         <StackPanel x:Name="StatusTierButtonsPanel" Orientation="Horizontal" VerticalAlignment="Center">
                             <ui:Button x:Name="BtnStatusTierDev" Appearance="Transparent" BorderThickness="0"
                                        AutomationProperties.AutomationId="BtnStatusTierDev"
-                                       Content="DEV" Tag="dev" FontSize="12" FontFamily="{StaticResource MonoFont}"
+                                       Content="DEV" Tag="dev" FontSize="12"
                                        Padding="8,2" Margin="0,0,2,0"
                                        Foreground="{DynamicResource TermChromeSecondaryBrush}"
                                        Click="OnStatusTierClick"/>
                             <ui:Button x:Name="BtnStatusTierStg" Appearance="Transparent" BorderThickness="0"
                                        AutomationProperties.AutomationId="BtnStatusTierStg"
-                                       Content="STG" Tag="staging" FontSize="12" FontFamily="{StaticResource MonoFont}"
+                                       Content="STG" Tag="staging" FontSize="12"
                                        Padding="8,2" Margin="0,0,2,0"
                                        Foreground="{DynamicResource TermChromeSecondaryBrush}"
                                        Click="OnStatusTierClick"/>
                             <ui:Button x:Name="BtnStatusTierProd" Appearance="Transparent" BorderThickness="0"
                                        AutomationProperties.AutomationId="BtnStatusTierProd"
-                                       Content="PROD" Tag="prod" FontSize="12" FontFamily="{StaticResource MonoFont}"
+                                       Content="PROD" Tag="prod" FontSize="12"
                                        Padding="8,2" Margin="0,0,2,0"
                                        Foreground="{DynamicResource TermChromeSecondaryBrush}"
                                        Click="OnStatusTierClick"/>
                             <ui:Button x:Name="BtnStatusTierRo" Appearance="Transparent" BorderThickness="0"
                                        AutomationProperties.AutomationId="BtnStatusTierRo"
-                                       Content="RO" Tag="read_only" FontSize="12" FontFamily="{StaticResource MonoFont}"
+                                       Content="RO" Tag="read_only" FontSize="12"
                                        Padding="8,2"
                                        Foreground="{DynamicResource TermChromeSecondaryBrush}"
                                        Click="OnStatusTierClick"/>
@@ -361,14 +377,13 @@
                                      Fill="{DynamicResource StatusOnlineBrush}" VerticalAlignment="Center"/>
                             <TextBlock x:Name="TxtConPtyLabel" Text="CONPTY"
                                        FontSize="12" FontWeight="SemiBold"
-                                       FontFamily="{StaticResource MonoFont}"
                                        Typography.NumeralAlignment="Tabular"
                                        Foreground="{DynamicResource TermChromePrimaryBrush}"
                                        VerticalAlignment="Center"/>
                         </StackPanel>
                     </Border>
                     <TextBlock x:Name="TxtStatusEndpoint" Grid.Column="1" Text="未连接"
-                               FontSize="12" FontFamily="{StaticResource MonoFont}"
+                               FontSize="12"
                                Typography.NumeralAlignment="Tabular"
                                TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource TermChromePrimaryBrush}"
@@ -378,7 +393,7 @@
                                    Foreground="{DynamicResource TermChromeMutedBrush}"
                                    Margin="7,0" VerticalAlignment="Center"/>
                         <TextBlock x:Name="TxtStatusDims" Text="120 × 32"
-                                   FontSize="12" FontFamily="{StaticResource MonoFont}"
+                                   FontSize="12"
                                    Typography.NumeralAlignment="Tabular"
                                    Foreground="{DynamicResource TermChromeSecondaryBrush}"
                                    VerticalAlignment="Center"/>

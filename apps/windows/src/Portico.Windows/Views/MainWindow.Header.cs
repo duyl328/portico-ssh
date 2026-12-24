@@ -35,6 +35,10 @@ public partial class MainWindow
             return;
 
         innerTextBox.ApplyTemplate();
+        innerTextBox.SetResourceReference(Control.BackgroundProperty, "TitleSearchBgBrush");
+        innerTextBox.SetResourceReference(Control.BorderBrushProperty, "TitleSearchBorderBrush");
+        if (innerTextBox.Template?.FindName("ControlIconRight", innerTextBox) is UIElement rightSearchIcon)
+            rightSearchIcon.Visibility = Visibility.Collapsed;
         _defaultSearchTextBoxPadding ??= innerTextBox.Padding;
         Thickness basePadding = _defaultSearchTextBoxPadding.Value;
 
@@ -52,31 +56,42 @@ public partial class MainWindow
                 hintWidth = SearchShortcutHint.DesiredSize.Width;
             }
             if (hintWidth <= 0)
-                hintWidth = 52.0;
+                hintWidth = 44.0;
 
-            double rightIconWidth = 26.0;
+            double rightIconWidth = 0.0;
             if (innerTextBox.Template?.FindName("ControlIconRight", innerTextBox) is FrameworkElement rightIcon
-                && rightIcon.ActualWidth > 0)
+                && rightIcon.Visibility == Visibility.Visible && rightIcon.ActualWidth > 0)
             {
                 rightIconWidth = rightIcon.ActualWidth + rightIcon.Margin.Left + rightIcon.Margin.Right;
             }
 
             double hintRightOffset = SearchShortcutHint.Margin.Right;
+            double desiredLeft = Math.Max(basePadding.Left, 30.0);
             double desiredRightClearance = Math.Ceiling(
                 Math.Max(basePadding.Right, (hintRightOffset + hintWidth + 10.0) - rightIconWidth));
 
-            if (Math.Abs(innerTextBox.Padding.Right - desiredRightClearance) > 0.5)
+            if (Math.Abs(innerTextBox.Padding.Left - desiredLeft) > 0.5
+                || Math.Abs(innerTextBox.Padding.Right - desiredRightClearance) > 0.5)
             {
                 innerTextBox.Padding = new Thickness(
-                    basePadding.Left,
+                    desiredLeft,
                     basePadding.Top,
                     desiredRightClearance,
                     basePadding.Bottom);
             }
         }
-        else if (Math.Abs(innerTextBox.Padding.Right - basePadding.Right) > 0.5)
+        else
         {
-            innerTextBox.Padding = basePadding;
+            double desiredLeft = Math.Max(basePadding.Left, 30.0);
+            if (Math.Abs(innerTextBox.Padding.Left - desiredLeft) > 0.5
+                || Math.Abs(innerTextBox.Padding.Right - basePadding.Right) > 0.5)
+            {
+                innerTextBox.Padding = new Thickness(
+                    desiredLeft,
+                    basePadding.Top,
+                    basePadding.Right,
+                    basePadding.Bottom);
+            }
         }
     }
 
@@ -144,6 +159,7 @@ public partial class MainWindow
         bool showStatusTools = _activeSection == "status" && _hosts.Count > 0;
         DisplayModePill.Visibility = showStatusTools ? Visibility.Visible : Visibility.Collapsed;
         BtnHeaderImport.Visibility = _activeSection == "status" ? Visibility.Visible : Visibility.Collapsed;
+        BtnAddHost.Visibility = _activeSection == "status" ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateDetailHeader(HostItem host)
@@ -185,7 +201,7 @@ public partial class MainWindow
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 6, 0)
             };
-            tb.SetResourceReference(FrameworkElement.StyleProperty, "FluentMonoCaptionMutedStyle");
+            tb.SetResourceReference(FrameworkElement.StyleProperty, "FluentTabularCaptionMutedStyle");
             return tb;
         }
 

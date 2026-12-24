@@ -235,19 +235,23 @@ public static class UiAutomationTests
             FlushDispatcher(win);
             assert(nav.IsPaneOpen == wasOpen, "Clicking BtnPaneToggle again must restore RootNavigation.IsPaneOpen");
 
-            // 3. Verify TitleBar trailing buttons (🌙 ↻ +) share the exact vertical centerline with Minimize/Maximize/Close caption buttons!
+            // 3. Verify TitleBar trailing button (🌙) shares the exact vertical centerline with Minimize/Maximize/Close caption buttons,
+            //    and primary '+ 添加主机' CTA (BtnAddHost) lives in HeaderStandardBar next to '导入 SSH Config'.
             var themeBtn = win.FindName("BtnThemeToggle") as ButtonBase;
             var addBtn = win.FindName("BtnAddHost") as ButtonBase;
+            var headerStandardBar = win.FindName("HeaderStandardBar") as DependencyObject;
             var titleBar = win.FindName("RootTitleBar") as TitleBar;
-            assert(themeBtn is not null && addBtn is not null && titleBar is not null, "TitleBar buttons must exist");
+            assert(themeBtn is not null && addBtn is not null && titleBar is not null && headerStandardBar is not null, "TitleBar and header buttons must exist");
+            assert(IsDescendantOf(addBtn!, headerStandardBar!) && !IsDescendantOf(addBtn!, titleBar!),
+                "Primary BtnAddHost CTA must be placed in HeaderStandardBar rather than TitleBar");
             ThemeManager.SyncTitleBarsInTree(win, ThemeManager.Current, null);
             FlushDispatcher(win);
             var captionBtn = FindFirstVisualChild<TitleBarButton>(titleBar!, b => b.Visibility == Visibility.Visible && b.ActualWidth > 0);
             assert(captionBtn is not null, "TitleBar must contain visible TitleBarButton caption controls");
-            double addCenterY = addBtn!.TransformToAncestor(win).Transform(new Point(addBtn.ActualWidth / 2, addBtn.ActualHeight / 2)).Y;
+            double themeCenterY = themeBtn!.TransformToAncestor(win).Transform(new Point(themeBtn.ActualWidth / 2, themeBtn.ActualHeight / 2)).Y;
             double capCenterY = captionBtn!.TransformToAncestor(win).Transform(new Point(captionBtn.ActualWidth / 2, captionBtn.ActualHeight / 2)).Y;
-            assert(Math.Abs(addCenterY - capCenterY) <= 1.5,
-                $"TitleBar trailing buttons (Y={addCenterY:F1}) must align vertically with window caption buttons (Y={capCenterY:F1}, h={captionBtn.ActualHeight:F1})");
+            assert(Math.Abs(themeCenterY - capCenterY) <= 1.5,
+                $"TitleBar trailing buttons (Y={themeCenterY:F1}) must align vertically with window caption buttons (Y={capCenterY:F1}, h={captionBtn.ActualHeight:F1})");
 
             var beforeTheme = ThemeManager.Current;
             InvokeButtonBase(themeBtn!);
@@ -459,7 +463,7 @@ public static class UiAutomationTests
             }
         }
 
-        // 2. Verify locked 5-level Type Ramp, Mono/Tabular, Pivot, Segmented, and 3px ModernProgressBar styles exist
+        // 2. Verify locked 5-level Type Ramp, Tabular Sans, Mono, Pivot, Segmented, and 4px ModernProgressBar styles exist
         string[] requiredStyles =
         [
             "FluentTitleStyle",
@@ -468,6 +472,11 @@ public static class UiAutomationTests
             "FluentBodyStyle",
             "FluentCaptionStyle",
             "FluentCaptionMutedStyle",
+            "FluentTabularTitleStyle",
+            "FluentTabularBodyStrongStyle",
+            "FluentTabularBodyStyle",
+            "FluentTabularCaptionStyle",
+            "FluentTabularCaptionMutedStyle",
             "FluentMonoBodyStrongStyle",
             "FluentMonoBodyStyle",
             "FluentMonoCaptionStyle",
@@ -487,7 +496,7 @@ public static class UiAutomationTests
         }
 
         var pb = new ProgressBar { Style = (Style)app.FindResource("ModernProgressBar") };
-        assert(Math.Abs(pb.Height - 3.0) < 0.01, $"ModernProgressBar must be 3px tall, got {pb.Height}");
+        assert(Math.Abs(pb.Height - 4.0) < 0.01, $"ModernProgressBar must be 4px tall, got {pb.Height}");
 
         // 3. Verify native WPF-UI 4.3.0 brushes & Portico semantic tokens resolve and switch cleanly Light <-> Dark
         string[] requiredNativeKeys =

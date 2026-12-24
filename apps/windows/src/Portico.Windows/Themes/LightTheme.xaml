@@ -31,15 +31,26 @@
     <SolidColorBrush x:Key="StatusDangerSolidBrush" Color="{StaticResource StatusDangerSolidColor}"/>
     <SolidColorBrush x:Key="StatusMutedBrush" Color="{StaticResource StatusMutedColor}"/>
 
-    <!-- 2. Portico Domain Accents & ConPTY Terminal Surface -->
+    <!-- 2. Portico Domain Accents, Quiet Healthy Surfaces & ConPTY Terminal Surface -->
     <Color x:Key="GpuAccentColor">#0078D4</Color>
     <Color x:Key="HandoverColor">#6B3FA0</Color>
     <Color x:Key="HandoverSoftColor">#176B3FA0</Color>
     <Color x:Key="TerminalBgColor">#0F1117</Color>
     <Color x:Key="TerminalFgColor">#E2E8F0</Color>
-    <Color x:Key="MetricTrackColor">#16000000</Color>
-    <Color x:Key="AccentSubtleBgColor">#17005FB8</Color>
-    <Color x:Key="InsetSurfaceBgColor">#D9F3F5F9</Color>
+    <Color x:Key="MetricTrackColor">#14000000</Color>
+    <Color x:Key="AccentSubtleBgColor">#14005FB8</Color>
+    <Color x:Key="InsetSurfaceBgColor">#F6F7F9</Color>
+
+    <!-- Crisp Light 3-Layer Surfaces (#F3F4F6 Base -> #FAFAFB Canvas -> #FFFFFF Elevated Card) -->
+    <Color x:Key="WorkspaceCanvasBgColor">#FAFAFB</Color>
+    <Color x:Key="WorkspaceCanvasBorderColor">#0F000000</Color>
+    <Color x:Key="ElevatedCardBgColor">#FFFFFF</Color>
+    <Color x:Key="ElevatedCardHoverBgColor">#FCFCFD</Color>
+    <Color x:Key="QuietLatencyBgColor">#F3F4F6</Color>
+    <Color x:Key="QuietTierBgColor">#F3F4F6</Color>
+    <Color x:Key="QuietTierBorderColor">#14000000</Color>
+    <Color x:Key="TitleSearchBgColor">#99FFFFFF</Color>
+    <Color x:Key="TitleSearchBorderColor">#12000000</Color>
 
     <SolidColorBrush x:Key="GpuAccentBrush" Color="{StaticResource GpuAccentColor}"/>
     <SolidColorBrush x:Key="HandoverBrush" Color="{StaticResource HandoverColor}"/>
@@ -50,11 +61,26 @@
     <SolidColorBrush x:Key="AccentSubtleBgBrush" Color="{StaticResource AccentSubtleBgColor}"/>
     <SolidColorBrush x:Key="InsetSurfaceBgBrush" Color="{StaticResource InsetSurfaceBgColor}"/>
 
-    <!-- OffscreenRenderer / Win10 Mica Alt Fallback Backdrop -->
+    <SolidColorBrush x:Key="WorkspaceCanvasBgBrush" Color="{StaticResource WorkspaceCanvasBgColor}"/>
+    <SolidColorBrush x:Key="WorkspaceCanvasBorderBrush" Color="{StaticResource WorkspaceCanvasBorderColor}"/>
+    <SolidColorBrush x:Key="ElevatedCardBgBrush" Color="{StaticResource ElevatedCardBgColor}"/>
+    <SolidColorBrush x:Key="ElevatedCardHoverBgBrush" Color="{StaticResource ElevatedCardHoverBgColor}"/>
+    <LinearGradientBrush x:Key="ElevatedCardBorderBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#0F000000" Offset="0"/>
+        <GradientStop Color="#0F000000" Offset="0.88"/>
+        <GradientStop Color="#1F000000" Offset="1"/>
+    </LinearGradientBrush>
+    <SolidColorBrush x:Key="QuietLatencyBgBrush" Color="{StaticResource QuietLatencyBgColor}"/>
+    <SolidColorBrush x:Key="QuietTierBgBrush" Color="{StaticResource QuietTierBgColor}"/>
+    <SolidColorBrush x:Key="QuietTierBorderBrush" Color="{StaticResource QuietTierBorderColor}"/>
+    <SolidColorBrush x:Key="TitleSearchBgBrush" Color="{StaticResource TitleSearchBgColor}"/>
+    <SolidColorBrush x:Key="TitleSearchBorderBrush" Color="{StaticResource TitleSearchBorderColor}"/>
+
+    <!-- OffscreenRenderer / Win10 Mica Alt Fallback Backdrop (Crisp Neutral #F3F4F6) -->
     <LinearGradientBrush x:Key="MicaFallbackBrush" StartPoint="0,0" EndPoint="1,1">
-        <GradientStop Color="#EEF2F8" Offset="0"/>
-        <GradientStop Color="#E7ECF4" Offset="0.5"/>
-        <GradientStop Color="#ECEFF6" Offset="1"/>
+        <GradientStop Color="#F3F4F6" Offset="0"/>
+        <GradientStop Color="#F1F3F5" Offset="0.5"/>
+        <GradientStop Color="#F3F4F6" Offset="1"/>
     </LinearGradientBrush>
 
     <!-- ======================================================================

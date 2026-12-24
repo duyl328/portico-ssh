@@ -52,20 +52,20 @@ internal static class HostDetailViewTests
         assert(specTexts.Any(t => t.Contains("密钥库 Vault 托管", StringComparison.Ordinal)),
             "Specs CardExpander must include auth hosting mode");
 
-        // 4. 3 Fluent slim ProgressBar resource cards (CPU/GPU with temp, RAM/VRAM, Total Storage)
+        // 4. 3 Fluent single-track 4px ProgressBar resource cards (CPU/GPU with temp, RAM/VRAM, Total Storage)
         var computeBars = CollectDescendants<ProgressBar>((DependencyObject)detail.FindName("ComputeBarsPanel")!);
         var memoryBars = CollectDescendants<ProgressBar>((DependencyObject)detail.FindName("MemoryBarsPanel")!);
         var storageBars = CollectDescendants<ProgressBar>((DependencyObject)detail.FindName("StorageBarsPanel")!);
-        assert(computeBars.Count == 2 && memoryBars.Count == 2 && storageBars.Count == 1,
-            $"Expected 2 compute bars (CPU+GPU), 2 memory bars (RAM+VRAM), 1 storage bar; got {computeBars.Count}/{memoryBars.Count}/{storageBars.Count}");
+        assert(computeBars.Count == 1 && memoryBars.Count == 1 && storageBars.Count == 1,
+            $"Expected 1 single-track bar per metric slot (compute/memory/storage); got {computeBars.Count}/{memoryBars.Count}/{storageBars.Count}");
         assert(computeBars.Concat(memoryBars).Concat(storageBars).All(b => b.Height is >= 3.0 and <= 4.0),
             "All telemetry card ProgressBars must be 3-4px slim Fluent bars");
 
         var txtComputeDetail = (TextBlock)detail.FindName("TxtComputeDetail")!;
         assert(txtComputeDetail.Text.Contains("54°C", StringComparison.Ordinal)
-               && txtComputeDetail.FontFamily.Source.Contains("Cascadia Mono", StringComparison.OrdinalIgnoreCase)
+               && !txtComputeDetail.FontFamily.Source.Contains("Consolas", StringComparison.OrdinalIgnoreCase)
                && Typography.GetNumeralAlignment(txtComputeDetail) == FontNumeralAlignment.Tabular,
-            "CPU/GPU card detail must show GPU temperature with Cascadia Mono + Tabular numerals");
+            "CPU/GPU card detail must show GPU temperature with Tabular UI Sans numerals");
 
         // 5. Multi-mount disk storage independent ProgressBars
         var disksPanel = (Panel)detail.FindName("DisksPanel")!;

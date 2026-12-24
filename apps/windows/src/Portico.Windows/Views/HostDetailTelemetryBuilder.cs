@@ -109,21 +109,22 @@ internal static class HostDetailTelemetryBuilder
     {
         var gpu = snap?.Gpus.FirstOrDefault();
 
-        // Card 1: CPU / GPU (with temperature)
+        // Card 1: CPU / GPU (with temperature) — strictly 1 single-track 4px ProgressBar
         double? cpuPct = snap?.CpuPercent;
         double? gpuPct = gpu?.UtilizationPercent;
+        double? computeMax = (cpuPct, gpuPct) switch
+        {
+            (double c, double g) => Math.Max(c, g),
+            (double c, null) => c,
+            (null, double g) => g,
+            _ => null
+        };
         txtComputeLabel.Text = gpu is not null ? "CPU / GPU" : "CPU 负载";
         txtComputeKpi.Text = cpuPct.HasValue ? $"{cpuPct.Value:F0}%" : "—";
-        txtComputeKpi.SetResourceReference(TextBlock.ForegroundProperty, FleetUiPrimitives.ResolveUsageTextBrushKey(cpuPct));
+        txtComputeKpi.SetResourceReference(TextBlock.ForegroundProperty, FleetUiPrimitives.ResolveUsageTextBrushKey(computeMax));
 
         computeBarsPanel.Children.Clear();
-        computeBarsPanel.Children.Add(FleetUiPrimitives.CreateMetricBar(cpuPct, "AccentFillColorDefaultBrush"));
-        if (gpu is not null)
-        {
-            var gpuBar = FleetUiPrimitives.CreateMetricBar(gpuPct, "GpuAccentBrush");
-            gpuBar.Margin = new Thickness(0, 4, 0, 0);
-            computeBarsPanel.Children.Add(gpuBar);
-        }
+        computeBarsPanel.Children.Add(FleetUiPrimitives.CreateMetricBar(computeMax, height: 4.0));
 
         string cpuPart = cpuPct.HasValue
             ? $"CPU {cpuPct.Value:F1}%{(gpu is null && snap?.System?.CpuCores is not null ? $" · {snap.System.CpuCores} 核" : "")}"
@@ -140,31 +141,32 @@ internal static class HostDetailTelemetryBuilder
         }
         txtComputeDetail.ToolTip = FleetUiPrimitives.BuildComputeTooltip(snap, gpu);
 
-        // Card 2: RAM / VRAM
+        // Card 2: RAM / VRAM — strictly 1 single-track 4px ProgressBar
         double? ramPct = snap?.Memory is { TotalBytes: > 0 } m ? m.Percent : null;
         double? vramPct = gpu is { MemoryUsedMb: not null, MemoryTotalMb: > 0 }
             ? gpu.MemoryUsedMb.Value * 100.0 / gpu.MemoryTotalMb.Value
             : null;
+        double? memMax = (ramPct, vramPct) switch
+        {
+            (double mp, double vp) => Math.Max(mp, vp),
+            (double mp, null) => mp,
+            (null, double vp) => vp,
+            _ => null
+        };
 
         txtMemoryLabel.Text = vramPct.HasValue ? "内存 / 显存" : "内存";
         txtMemoryKpi.Text = ramPct.HasValue ? $"{ramPct.Value:F0}%" : "—";
-        txtMemoryKpi.SetResourceReference(TextBlock.ForegroundProperty, FleetUiPrimitives.ResolveUsageTextBrushKey(ramPct));
+        txtMemoryKpi.SetResourceReference(TextBlock.ForegroundProperty, FleetUiPrimitives.ResolveUsageTextBrushKey(memMax));
 
         memoryBarsPanel.Children.Clear();
-        memoryBarsPanel.Children.Add(FleetUiPrimitives.CreateMetricBar(ramPct, "StatusOnlineBrush"));
-        if (vramPct.HasValue)
-        {
-            var vramBar = FleetUiPrimitives.CreateMetricBar(vramPct, "GpuAccentBrush");
-            vramBar.Margin = new Thickness(0, 4, 0, 0);
-            memoryBarsPanel.Children.Add(vramBar);
-        }
+        memoryBarsPanel.Children.Add(FleetUiPrimitives.CreateMetricBar(memMax, height: 4.0));
 
         string ramDetail = snap?.Memory is { TotalBytes: > 0 } mem
             ? $"{FleetUiPrimitives.FormatCompactBytes(mem.UsedBytes)} / {FleetUiPrimitives.FormatCompactBytes(mem.TotalBytes)}"
             : "内存 —";
         if (gpu is { MemoryUsedMb: not null, MemoryTotalMb: > 0 })
         {
-            string vramText = $"VRAM {gpu.MemoryUsedMb.Value / 1024.0:F1}G/{gpu.MemoryTotalMb.Value / 1024.0:F1}G";
+            string vramText = $"VRAM {gpu.MemoryUsedMb.Value / 1024.0:F1} / {gpu.MemoryTotalMb.Value / 1024.0:F1} GiB";
             txtMemoryDetail.Text = $"{ramDetail} · {vramText}";
         }
         else
@@ -173,14 +175,14 @@ internal static class HostDetailTelemetryBuilder
         }
         txtMemoryDetail.ToolTip = FleetUiPrimitives.BuildMemoryTooltip(snap, gpu);
 
-        // Card 3: Total Storage
+        // Card 3: Total Storage — single-track 4px ProgressBar with unified brand accent
         var diskSummary = FleetUiPrimitives.BuildDiskSummary(snap);
         txtStorageLabel.Text = diskSummary.DiskCount > 1 ? $"总存储 ({diskSummary.DiskCount} 盘)" : "存储空间";
         txtStorageKpi.Text = diskSummary.UsedPercent.HasValue ? $"{diskSummary.UsedPercent.Value:F0}%" : "—";
         txtStorageKpi.SetResourceReference(TextBlock.ForegroundProperty, FleetUiPrimitives.ResolveUsageTextBrushKey(diskSummary.UsedPercent));
 
         storageBarsPanel.Children.Clear();
-        storageBarsPanel.Children.Add(FleetUiPrimitives.CreateMetricBar(diskSummary.UsedPercent, "StatusOnlineBrush"));
+        storageBarsPanel.Children.Add(FleetUiPrimitives.CreateMetricBar(diskSummary.UsedPercent, height: 4.0));
         txtStorageDetail.Text = diskSummary.TotalBytes > 0
             ? $"已用 {diskSummary.UsedText} · 可用 {diskSummary.FreeText}"
             : "磁盘 —";
@@ -189,14 +191,14 @@ internal static class HostDetailTelemetryBuilder
         // Multi-GPU breakdown (shown when >= 2 GPUs detected)
         RenderMultiGpuSection(snap, multiGpuSection, txtMultiGpuHeader, multiGpuPanel);
 
-        // Live network speed & cumulative traffic strip
+        // Live network speed & cumulative traffic strip (space after ↓ / ↑)
         if (snap?.Network is not null)
         {
             telemetryNetStrip.Visibility = Visibility.Visible;
             string rx = FleetUiPrimitives.FormatCompactSpeed(snap.Network.RxBytesPerSec);
             string tx = FleetUiPrimitives.FormatCompactSpeed(snap.Network.TxBytesPerSec);
-            txtNetSpeeds.Text = $"↓ {rx} · ↑ {tx}";
-            txtNetTotals.Text = $"累计 ↓{FleetUiPrimitives.FormatCompactTraffic(snap.Network.RxBytesTotal)} ↑{FleetUiPrimitives.FormatCompactTraffic(snap.Network.TxBytesTotal)}";
+            txtNetSpeeds.Text = $"↓ {rx}  ↑ {tx}";
+            txtNetTotals.Text = $"累计 ↓ {FleetUiPrimitives.FormatCompactTraffic(snap.Network.RxBytesTotal)}  ↑ {FleetUiPrimitives.FormatCompactTraffic(snap.Network.TxBytesTotal)}";
             txtNetTotals.ToolTip = $"累计下载 {DisplayFormatters.FormatBytes(snap.Network.RxBytesTotal)} · 累计上传 {DisplayFormatters.FormatBytes(snap.Network.TxBytesTotal)}";
         }
         else
@@ -229,22 +231,23 @@ internal static class HostDetailTelemetryBuilder
             var top = new DockPanel();
             var right = FleetUiPrimitives.CreateCaptionText(
                 $"{DisplayFormatters.FormatBytes(d.UsedBytes)} / {DisplayFormatters.FormatBytes(d.TotalBytes)} · 可用 {DisplayFormatters.FormatBytes(free)} ({d.Percent:F0}%)",
-                mono: true,
-                muted: false);
+                mono: false,
+                muted: false,
+                tabular: true);
             if (d.Percent >= 90)
                 right.SetResourceReference(TextBlock.ForegroundProperty, "StatusDangerBrush");
-            else if (d.Percent >= 80)
+            else if (d.Percent >= 75)
                 right.SetResourceReference(TextBlock.ForegroundProperty, "StatusWarnBrush");
             DockPanel.SetDock(right, Dock.Right);
             top.Children.Add(right);
 
-            var mount = FleetUiPrimitives.CreateBodyStrongText(d.Mount, mono: true);
+            var mount = FleetUiPrimitives.CreateBodyStrongText(d.Mount, mono: false, tabular: true);
             mount.TextTrimming = TextTrimming.CharacterEllipsis;
             mount.Margin = new Thickness(0, 0, 10, 0);
             top.Children.Add(mount);
             item.Children.Add(top);
 
-            var bar = FleetUiPrimitives.CreateMetricBar(d.Percent, "StatusOnlineBrush");
+            var bar = FleetUiPrimitives.CreateMetricBar(d.Percent, height: 4.0);
             AutomationProperties.SetAutomationId(bar, $"HostDiskBar_{i}");
             item.Children.Add(bar);
             disksPanel.Children.Add(item);
@@ -287,7 +290,7 @@ internal static class HostDetailTelemetryBuilder
             string vramStr = gVramPct.HasValue ? $"{g.MemoryUsedMb / 1024.0:F1}/{g.MemoryTotalMb / 1024.0:F1}G" : "—";
             string tempStr = g.TemperatureC.HasValue ? $"{g.TemperatureC:F0}°C" : "—";
 
-            var metrics = FleetUiPrimitives.CreateCaptionText($"利用 {utilStr} · 显存 {vramStr} · {tempStr}", mono: true, muted: false);
+            var metrics = FleetUiPrimitives.CreateCaptionText($"利用 {utilStr} · 显存 {vramStr} · {tempStr}", mono: false, muted: false, tabular: true);
             DockPanel.SetDock(metrics, Dock.Right);
             row.Children.Add(metrics);
 
@@ -297,7 +300,7 @@ internal static class HostDetailTelemetryBuilder
             row.Children.Add(name);
             stack.Children.Add(row);
 
-            stack.Children.Add(FleetUiPrimitives.CreateMetricBar(g.UtilizationPercent, "GpuAccentBrush"));
+            stack.Children.Add(FleetUiPrimitives.CreateMetricBar(g.UtilizationPercent, height: 4.0));
             multiGpuPanel.Children.Add(stack);
         }
     }
@@ -319,7 +322,7 @@ internal static class HostDetailTelemetryBuilder
         Grid.SetColumn(lbl, 0);
         grid.Children.Add(lbl);
 
-        var val = FleetUiPrimitives.CreateCaptionText(value, mono: mono, muted: false);
+        var val = FleetUiPrimitives.CreateCaptionText(value, mono: false, muted: false, tabular: mono);
         val.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
         val.TextTrimming = TextTrimming.CharacterEllipsis;
         val.ToolTip = $"{value}\n点击复制";

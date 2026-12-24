@@ -129,7 +129,6 @@ public partial class TerminalHostInfoSidebar : UserControl
         TierChipsGrid.Children.Clear();
 
         string hostId = _host?.Id ?? "";
-        var mono = ResolveMonoFont();
         foreach (var (tier, label) in QuickTiers)
         {
             bool selected = string.Equals(activeTier, tier, StringComparison.OrdinalIgnoreCase)
@@ -139,12 +138,11 @@ public partial class TerminalHostInfoSidebar : UserControl
             {
                 Text = label,
                 FontSize = 12,
-                FontFamily = mono,
                 FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            tb.SetResourceReference(TextBlock.ForegroundProperty, selected ? GetTierForegroundKey(tier) : "TextFillColorSecondaryBrush");
+            tb.SetResourceReference(TextBlock.ForegroundProperty, selected ? "TextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush");
 
             var chip = new Border
             {
@@ -160,7 +158,7 @@ public partial class TerminalHostInfoSidebar : UserControl
 
             if (selected)
             {
-                chip.SetResourceReference(Border.BackgroundProperty, GetTierBackgroundKey(tier));
+                chip.SetResourceReference(Border.BackgroundProperty, "ControlFillColorDefaultBrush");
                 chip.SetResourceReference(Border.BorderBrushProperty, "ControlElevationBorderBrush");
             }
             else
@@ -266,7 +264,7 @@ public partial class TerminalHostInfoSidebar : UserControl
         string utilText = $"{Math.Round(util):0}%{tempPart}";
         TxtGpuVal.Text = utilText;
         BarGpu.Value = util;
-        BarGpu.SetResourceReference(ProgressBar.ForegroundProperty, util >= 90 ? "StatusDangerBrush" : "GpuAccentBrush");
+        BarGpu.SetResourceReference(ProgressBar.ForegroundProperty, MetricBrushKey(util));
 
         CompactGpuPanel.Visibility = Visibility.Visible;
         TxtCompactGpu.Text = utilText;
@@ -276,7 +274,7 @@ public partial class TerminalHostInfoSidebar : UserControl
             double vramPct = Math.Clamp(used * 100.0 / total, 0, 100);
             TxtGpuVram.Text = $"{used / 1024.0:0.0} / {total / 1024.0:0.0} GiB";
             BarGpuVram.Value = vramPct;
-            BarGpuVram.SetResourceReference(ProgressBar.ForegroundProperty, vramPct >= 92 ? "StatusWarnBrush" : "GpuAccentBrush");
+            BarGpuVram.SetResourceReference(ProgressBar.ForegroundProperty, MetricBrushKey(vramPct));
             GpuVramSection.Visibility = Visibility.Visible;
         }
         else
@@ -304,7 +302,6 @@ public partial class TerminalHostInfoSidebar : UserControl
             return;
         }
 
-        var mono = ResolveMonoFont();
         foreach (var item in active.Take(4))
         {
             var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
@@ -323,9 +320,9 @@ public partial class TerminalHostInfoSidebar : UserControl
             {
                 Text = item.Rule.KindFlag,
                 FontSize = 12,
-                FontFamily = mono,
                 VerticalAlignment = VerticalAlignment.Center
             };
+            Typography.SetNumeralAlignment(badge, FontNumeralAlignment.Tabular);
             badge.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorTertiaryBrush");
             DockPanel.SetDock(badge, Dock.Right);
             row.Children.Add(badge);
@@ -337,7 +334,6 @@ public partial class TerminalHostInfoSidebar : UserControl
             {
                 Text = route,
                 FontSize = 12,
-                FontFamily = mono,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -362,7 +358,6 @@ public partial class TerminalHostInfoSidebar : UserControl
         }
 
         string hostId = _host?.Id ?? "";
-        var mono = ResolveMonoFont();
         var ordered = containers
             .OrderByDescending(c => string.Equals(c.State, "running", StringComparison.OrdinalIgnoreCase))
             .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
@@ -399,7 +394,6 @@ public partial class TerminalHostInfoSidebar : UserControl
             {
                 Text = ctr.Name,
                 FontSize = 12,
-                FontFamily = mono,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -442,7 +436,7 @@ public partial class TerminalHostInfoSidebar : UserControl
     }
 
     private static string MetricBrushKey(double pct)
-        => pct >= 88 ? "StatusDangerBrush" : pct >= 75 ? "StatusWarnBrush" : "StatusOnlineBrush";
+        => pct >= 90 ? "StatusDangerBrush" : pct >= 75 ? "StatusWarnBrush" : "AccentFillColorDefaultBrush";
 
     private static string FormatTierSummary(string tier) => HostTierHelper.Normalize(tier) switch
     {

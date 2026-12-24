@@ -307,11 +307,12 @@ public partial class MainWindow
         else
         {
             BadgeAiPending.Visibility = Visibility.Collapsed;
-            DotAiOnline.Visibility = Visibility.Visible;
+            DotAiOnline.Visibility = Visibility.Collapsed;
         }
 
-        DotVaultStatus.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
-            vaultUnlocked ? "StatusOnlineBrush" : "StatusWarnBrush");
+        // Healthy State is Quiet: Vault unlocked is default, never show a bright green dot;
+        // locked state is communicated quietly via the closed lock icon.
+        DotVaultStatus.Visibility = Visibility.Collapsed;
         NavVault.Icon = new SymbolIcon(vaultUnlocked ? SymbolRegular.LockOpen20 : SymbolRegular.LockClosed20);
     }
 

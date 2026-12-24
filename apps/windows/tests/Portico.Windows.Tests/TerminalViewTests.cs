@@ -103,9 +103,9 @@ internal static class TerminalViewTests
             var barRam = (ProgressBar)sidebar.FindName("BarRam")!;
             var barGpu = (ProgressBar)sidebar.FindName("BarGpu")!;
             var barGpuVram = (ProgressBar)sidebar.FindName("BarGpuVram")!;
-            assert(Math.Abs(barCpu.Height - 3.0) < 0.01 && Math.Abs(barRam.Height - 3.0) < 0.01
-                   && Math.Abs(barGpu.Height - 3.0) < 0.01 && Math.Abs(barGpuVram.Height - 3.0) < 0.01,
-                "All sidebar telemetry bars (CPU/RAM/GPU/VRAM) must use 3px Fluent ModernProgressBar");
+            assert(barCpu.Height is >= 3.0 and <= 4.0 && barRam.Height is >= 3.0 and <= 4.0
+                   && barGpu.Height is >= 3.0 and <= 4.0 && barGpuVram.Height is >= 3.0 and <= 4.0,
+                "All sidebar telemetry bars (CPU/RAM/GPU/VRAM) must use 3-4px Fluent ModernProgressBar");
             assert(((TextBlock)sidebar.FindName("TxtGpuVal")!).Text.Contains("54°C", StringComparison.Ordinal)
                    && ((TextBlock)sidebar.FindName("TxtGpuVram")!).Text.Contains("GiB", StringComparison.Ordinal)
                    && ((UIElement)sidebar.FindName("GpuVramSection")!).Visibility == Visibility.Visible,

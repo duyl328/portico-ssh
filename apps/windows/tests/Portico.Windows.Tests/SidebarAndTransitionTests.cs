@@ -102,8 +102,9 @@ internal static class SidebarAndTransitionTests
         var rttBlock = textBlocks.FirstOrDefault(tb => tb.Text == "12ms");
         assert(rttBlock is not null, "Online device row must display RTT latency annotation (12ms)");
         assert(Math.Abs(rttBlock!.FontSize - 12.0) < 0.01, $"RTT FontSize must be 12, got {rttBlock.FontSize}");
-        assert(rttBlock.FontFamily.Source.Contains("Cascadia Mono", StringComparison.OrdinalIgnoreCase),
-            $"RTT must use Cascadia Mono, got '{rttBlock.FontFamily.Source}'");
+        assert(!rttBlock.FontFamily.Source.Contains("Consolas", StringComparison.OrdinalIgnoreCase)
+               && !rttBlock.FontFamily.Source.Contains("Cascadia Mono", StringComparison.OrdinalIgnoreCase),
+            $"RTT must use Tabular UI Sans instead of Mono, got '{rttBlock.FontFamily.Source}'");
         assert(Typography.GetNumeralAlignment(rttBlock) == FontNumeralAlignment.Tabular,
             "RTT annotation must bind Tabular numeral alignment");
 

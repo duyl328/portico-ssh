@@ -8,8 +8,8 @@
          All visual surfaces, elevation strokes, and 3-tier inks bind dynamically
          to official WPF-UI 4.3.0 Fluent 2 resources or Portico semantic tokens.
          ====================================================================== -->
-    <FontFamily x:Key="UiFont">Segoe UI, Microsoft YaHei UI</FontFamily>
-    <FontFamily x:Key="DisplayFont">Segoe UI, Microsoft YaHei UI</FontFamily>
+    <FontFamily x:Key="UiFont">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
+    <FontFamily x:Key="DisplayFont">Segoe UI Variable Display, Segoe UI, Microsoft YaHei UI</FontFamily>
     <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Courier New</FontFamily>
 
     <!-- Do NOT override ContextMenu, MenuItem, Separator, ToolTip, ScrollBar, CheckBox, ComboBox,
@@ -85,8 +85,35 @@
     </Style>
 
     <!-- ======================================================================
-         MONOSPACE + TABULAR NUMERAL STYLES (Cascadia Mono + Tabular Figures)
-         For KPI numbers, IP:Port, RTT latency, bandwidth, ports, SHA256 fingerprints
+         UI TABULAR NUMERAL SANS STYLES (Segoe UI Variable Text + Tabular Figures)
+         Mandatory for all UI metrics: %, disk capacity, network speeds, RTT ms,
+         uptime, PID, user@IP subtitles, port mappings, and status bar counters.
+         ====================================================================== -->
+    <Style x:Key="FluentTabularTitleStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentTitleStyle}">
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <Style x:Key="FluentTabularBodyStrongStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentBodyStrongStyle}">
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <Style x:Key="FluentTabularBodyStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentBodyStyle}">
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <Style x:Key="FluentTabularCaptionStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentCaptionStyle}">
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <Style x:Key="FluentTabularCaptionMutedStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentCaptionMutedStyle}">
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+
+    <!-- ======================================================================
+         STRICT MONOSPACE + TABULAR STYLES (Cascadia Mono, Consolas)
+         Strictly limited to 4 scopes: (1) ConPTY/xterm.js terminal canvas,
+         (2) Shell command code blocks, (3) SHA256 fingerprints & SSH public keys,
+         (4) SFTP POSIX permission strings (e.g. rw/rx mode flags).
          ====================================================================== -->
     <Style x:Key="FluentMonoBodyStrongStyle" TargetType="TextBlock" BasedOn="{StaticResource FluentBodyStrongStyle}">
         <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
@@ -109,11 +136,11 @@
     </Style>
 
     <!-- ======================================================================
-         FLUENT 2 3-LAYER SURFACES & ELEVATED CARDS (ControlElevationBorderBrush)
+         FLUENT 2 3-LAYER SURFACES & ELEVATED CARDS (Crisp Light/Dark Separation)
          ====================================================================== -->
     <Style x:Key="FluentLayerContainer" TargetType="Border">
-        <Setter Property="Background" Value="{DynamicResource LayerFillColorDefaultBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+        <Setter Property="Background" Value="{DynamicResource WorkspaceCanvasBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkspaceCanvasBorderBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="CornerRadius" Value="8"/>
         <Setter Property="UseLayoutRounding" Value="True"/>
@@ -124,8 +151,8 @@
         <Setter Property="Padding" Value="16,14"/>
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
         <Setter Property="VerticalContentAlignment" Value="Stretch"/>
-        <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+        <Setter Property="Background" Value="{DynamicResource ElevatedCardBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ElevatedCardBorderBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="UseLayoutRounding" Value="True"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
@@ -136,7 +163,7 @@
         <Setter Property="Cursor" Value="Hand"/>
         <Style.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-                <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}"/>
+                <Setter Property="Background" Value="{DynamicResource ElevatedCardHoverBgBrush}"/>
             </Trigger>
         </Style.Triggers>
     </Style>
@@ -264,12 +291,12 @@
     <Style x:Key="SegmentedButton" TargetType="RadioButton" BasedOn="{StaticResource FluentSegmentedButton}"/>
 
     <!-- ======================================================================
-         3PX SLIM FLUENT 2 PROGRESS BAR (ModernProgressBar)
-         Callers bind Foreground to AccentFillColorDefaultBrush, StatusOnlineBrush,
-         StatusWarnBrush, StatusDangerBrush, or GpuAccentBrush.
+         4PX SINGLE-TRACK FLUENT 2 PROGRESS BAR (ModernProgressBar)
+         Healthy (< 75%) uses AccentFillColorDefaultBrush; Caution (75-89%) uses
+         StatusWarnBrush; Critical (>= 90%) uses StatusDangerBrush.
          ====================================================================== -->
     <Style x:Key="ModernProgressBar" TargetType="ProgressBar">
-        <Setter Property="Height" Value="3"/>
+        <Setter Property="Height" Value="4"/>
         <Setter Property="Background" Value="{DynamicResource MetricTrackBrush}"/>
         <Setter Property="Foreground" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
         <Setter Property="UseLayoutRounding" Value="True"/>
@@ -280,11 +307,11 @@
                     <Grid>
                         <Border x:Name="PART_Track"
                                 Background="{TemplateBinding Background}"
-                                CornerRadius="1.5"/>
+                                CornerRadius="2"/>
                         <Border x:Name="PART_Indicator"
                                 HorizontalAlignment="Left"
                                 Background="{TemplateBinding Foreground}"
-                                CornerRadius="1.5"/>
+                                CornerRadius="2"/>
                     </Grid>
                 </ControlTemplate>
             </Setter.Value>

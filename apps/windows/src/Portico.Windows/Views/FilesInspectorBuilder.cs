@@ -79,30 +79,31 @@ internal static class FilesInspectorBuilder
 
         target.Children.Add(MakeDivider(new Thickness(0, 0, 0, 12)));
 
-        AddMetaRow(target, "路径", detailed.Path, mono: true, bodySize: false);
+        AddMetaRow(target, "路径", detailed.Path, mono: false, bodySize: false, tabular: true);
         if (detailed.IsDir)
         {
             string dirSz = dirSize is not null
                 ? $"{DisplayFormatters.FormatBytes(dirSize.TotalBytes)}" + (dirSize.FileCount is not null ? $"（{dirSize.FileCount} 个文件）" : "")
                 : "目录（点击更多可计算总大小）";
-            AddMetaRow(target, "大小", dirSz, mono: dirSize is not null, bodySize: dirSize is not null);
+            AddMetaRow(target, "大小", dirSz, mono: false, bodySize: dirSize is not null, tabular: dirSize is not null);
         }
         else
         {
-            AddMetaRow(target, "大小", DisplayFormatters.FormatBytes(detailed.Size), mono: true, bodySize: true);
+            AddMetaRow(target, "大小", DisplayFormatters.FormatBytes(detailed.Size), mono: false, bodySize: true, tabular: true);
         }
 
         string perms = string.IsNullOrWhiteSpace(detailed.Permissions)
             ? (detailed.IsDir ? "drwxr-xr-x" : "-rw-r--r--")
             : detailed.Permissions!;
+        // Scope 4: SFTP POSIX permissions retain monospace font
         AddMetaRow(target, "权限", perms, mono: true, bodySize: true);
 
         if (!string.IsNullOrWhiteSpace(detailed.Owner) || !string.IsNullOrWhiteSpace(detailed.Group))
-            AddMetaRow(target, "所有者", $"{detailed.Owner ?? "-"}:{detailed.Group ?? "-"}", mono: true, bodySize: false);
+            AddMetaRow(target, "所有者", $"{detailed.Owner ?? "-"}:{detailed.Group ?? "-"}", mono: false, bodySize: false, tabular: true);
         if (!string.IsNullOrWhiteSpace(detailed.SymlinkTarget))
-            AddMetaRow(target, "链接目标", detailed.SymlinkTarget!, mono: true, bodySize: false);
+            AddMetaRow(target, "链接目标", detailed.SymlinkTarget!, mono: false, bodySize: false, tabular: true);
         if (!string.IsNullOrWhiteSpace(detailed.ModifiedAt))
-            AddMetaRow(target, "修改时间", cb.FormatModified(detailed.ModifiedAt), mono: true, bodySize: false);
+            AddMetaRow(target, "修改时间", cb.FormatModified(detailed.ModifiedAt), mono: false, bodySize: false, tabular: true);
 
         target.Children.Add(MakeDivider(new Thickness(0, 10, 0, 12)));
 
@@ -222,7 +223,7 @@ internal static class FilesInspectorBuilder
         string statText = j.Status == "running"
             ? $"{statusCn} · {DisplayFormatters.FormatSpeed(j.EffectiveSpeedBps)}"
             : statusCn;
-        var stat = FleetUiPrimitives.CreateCaptionText(statText, mono: true, muted: false);
+        var stat = FleetUiPrimitives.CreateCaptionText(statText, mono: false, muted: false, tabular: true);
         stat.Margin = new Thickness(10, 0, 0, 0);
         if (j.Status == "failed")
             stat.SetResourceReference(TextBlock.ForegroundProperty, "StatusDangerBrush");
@@ -231,7 +232,7 @@ internal static class FilesInspectorBuilder
         DockPanel.SetDock(stat, Dock.Right);
         topLine.Children.Add(stat);
 
-        var lbl = FleetUiPrimitives.CreateBodyStrongText($"{j.EffectiveLabel} ({pct:F0}%)", mono: true);
+        var lbl = FleetUiPrimitives.CreateBodyStrongText($"{j.EffectiveLabel} ({pct:F0}%)", mono: false, tabular: true);
         lbl.TextTrimming = TextTrimming.CharacterEllipsis;
         topLine.Children.Add(lbl);
         left.Children.Add(topLine);
@@ -248,7 +249,7 @@ internal static class FilesInspectorBuilder
         bar.SetResourceReference(Control.ForegroundProperty,
             j.Status == "failed" ? "StatusDangerBrush"
             : j.Status == "paused" ? "StatusWarnBrush"
-            : "StatusOnlineBrush");
+            : "AccentFillColorDefaultBrush");
         left.Children.Add(bar);
 
         if (!string.IsNullOrWhiteSpace(j.EffectiveError))
@@ -301,7 +302,7 @@ internal static class FilesInspectorBuilder
         return menu;
     }
 
-    private static void AddMetaRow(Panel target, string label, string value, bool mono, bool bodySize)
+    private static void AddMetaRow(Panel target, string label, string value, bool mono, bool bodySize, bool tabular = false)
     {
         var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
         sp.Children.Add(FleetUiPrimitives.CreateCaptionText(label, muted: true));
@@ -312,11 +313,13 @@ internal static class FilesInspectorBuilder
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 2, 0, 0)
         };
-        string styleKey = (mono, bodySize) switch
+        string styleKey = (mono, tabular, bodySize) switch
         {
-            (true, true) => "FluentMonoBodyStyle",
-            (true, false) => "FluentMonoCaptionStyle",
-            (false, true) => "FluentBodyStyle",
+            (true, _, true) => "FluentMonoBodyStyle",
+            (true, _, false) => "FluentMonoCaptionStyle",
+            (false, true, true) => "FluentTabularBodyStyle",
+            (false, true, false) => "FluentTabularCaptionStyle",
+            (false, false, true) => "FluentBodyStyle",
             _ => "FluentCaptionStyle"
         };
         val.SetResourceReference(FrameworkElement.StyleProperty, styleKey);

@@ -13,7 +13,7 @@ namespace Portico.Windows.Views;
 
 public partial class FleetView : UserControl
 {
-    private const double CardMinWidth = 344.0;
+    private const double CardMinWidth = 304.0;
     private const double CardGap = 12.0;
 
     private enum FleetFilterKind { All, Group, Tag, Tier, Alert }

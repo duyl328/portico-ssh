@@ -123,16 +123,20 @@ internal static class CardRowTruncationAndActionTests
             Source = new Uri("pack://application:,,,/Portico;component/Themes/LightTheme.xaml", UriKind.Absolute)
         });
 
-        var uiFont = new FontFamily("Segoe UI, Microsoft YaHei UI");
+        var uiFont = new FontFamily("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI");
         var monoFont = new FontFamily("Cascadia Mono, Consolas, Courier New");
         panel.Resources["UiFont"] = uiFont;
         panel.Resources["MonoFont"] = monoFont;
         panel.Resources["FluentBodyStrongStyle"] = BuildTextStyle(uiFont, 14.0, FontWeights.SemiBold, tabular: false);
+        panel.Resources["FluentTabularBodyStrongStyle"] = BuildTextStyle(uiFont, 14.0, FontWeights.SemiBold, tabular: true);
         panel.Resources["FluentMonoBodyStrongStyle"] = BuildTextStyle(monoFont, 14.0, FontWeights.SemiBold, tabular: true);
         panel.Resources["FluentBodyStyle"] = BuildTextStyle(uiFont, 14.0, FontWeights.Normal, tabular: false);
+        panel.Resources["FluentTabularBodyStyle"] = BuildTextStyle(uiFont, 14.0, FontWeights.Normal, tabular: true);
         panel.Resources["FluentMonoBodyStyle"] = BuildTextStyle(monoFont, 14.0, FontWeights.Normal, tabular: true);
         panel.Resources["FluentCaptionStyle"] = BuildTextStyle(uiFont, 12.0, FontWeights.Normal, tabular: false);
         panel.Resources["FluentCaptionMutedStyle"] = BuildTextStyle(uiFont, 12.0, FontWeights.Normal, tabular: false);
+        panel.Resources["FluentTabularCaptionStyle"] = BuildTextStyle(uiFont, 12.0, FontWeights.Normal, tabular: true);
+        panel.Resources["FluentTabularCaptionMutedStyle"] = BuildTextStyle(uiFont, 12.0, FontWeights.Normal, tabular: true);
         panel.Resources["FluentMonoCaptionStyle"] = BuildTextStyle(monoFont, 12.0, FontWeights.Normal, tabular: true);
         panel.Resources["FluentMonoCaptionMutedStyle"] = BuildTextStyle(monoFont, 12.0, FontWeights.Normal, tabular: true);
         return panel;

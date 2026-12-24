@@ -14,7 +14,7 @@ public sealed record SidebarTerminalEntry(string Id, string Title, string HostId
 
 public partial class SidebarView : UserControl
 {
-    private const double StatusDotSize = 7.0;
+    private const double StatusDotSize = 6.0;
 
     private List<HostItem> _hosts = new();
     private Dictionary<string, HostSnapshot> _snapshots = new();
@@ -275,7 +275,7 @@ public partial class SidebarView : UserControl
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(6, 0, 0, 0)
             };
-            metaText.SetResourceReference(FrameworkElement.StyleProperty, "FluentMonoCaptionMutedStyle");
+            metaText.SetResourceReference(FrameworkElement.StyleProperty, "FluentTabularCaptionMutedStyle");
             metaText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, statusBrushKey);
             DockPanel.SetDock(metaText, Dock.Right);
             dock.Children.Add(metaText);
@@ -367,14 +367,11 @@ public partial class SidebarView : UserControl
 
         if (snap.Reachable && snap.ActiveEndpoint is not null)
         {
-            string sev = DisplayFormatters.RttSeverity(snap.ActiveEndpoint.RttMs);
-            string fgKey = sev switch
-            {
-                "ok" => "StatusOnlineBrush",
-                "warn" => "StatusWarnBrush",
-                "danger" => "StatusDangerBrush",
-                _ => "TextFillColorTertiaryBrush"
-            };
+            string fgKey = snap.ActiveEndpoint.RttMs >= 300
+                ? "StatusDangerBrush"
+                : snap.ActiveEndpoint.RttMs >= 150
+                    ? "StatusWarnBrush"
+                    : "TextFillColorTertiaryBrush";
             return ($"{snap.ActiveEndpoint.RttMs}ms", fgKey);
         }
 

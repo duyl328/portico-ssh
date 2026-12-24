@@ -104,7 +104,6 @@ internal static class TerminalChromeRenderer
             {
                 Text = tab.Title,
                 FontSize = 12,
-                FontFamily = monoFont,
                 FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
                 Foreground = active ? chrome.TextPrimary : chrome.TextSecondary,
                 VerticalAlignment = VerticalAlignment.Center
@@ -173,9 +172,9 @@ internal static class TerminalChromeRenderer
         }
         else if (online)
         {
-            badgeConPty.Background = chrome.ConPtyOnlineBackground;
+            badgeConPty.Background = chrome.PillTrackBackground;
             dotStatusConnection.Fill = chrome.ConPtyOnlineForeground;
-            txtConPtyLabel.Foreground = chrome.ConPtyOnlineForeground;
+            txtConPtyLabel.Foreground = chrome.TextPrimary;
             txtConPtyLabel.Text = "CONPTY";
         }
         else
@@ -201,10 +200,10 @@ internal static class TerminalChromeRenderer
         string activeTier = host?.EffectiveTier ?? HostTierHelper.Dev;
         string prodCompare = activeTier == HostTierHelper.Hardware ? HostTierHelper.Prod : activeTier;
 
-        UpdateStatusTierButton(btnDev, HostTierHelper.Dev, activeTier, hasHost, chrome.ConPtyOnlineBackground, chrome.ConPtyOnlineForeground, chrome);
-        UpdateStatusTierButton(btnStg, HostTierHelper.Staging, activeTier, hasHost, chrome.ConPtyAccentBackground, chrome.ConPtyAccentForeground, chrome);
-        UpdateStatusTierButton(btnProd, HostTierHelper.Prod, prodCompare, hasHost, chrome.ConPtyWarnBackground, chrome.ConPtyWarnForeground, chrome);
-        UpdateStatusTierButton(btnRo, HostTierHelper.ReadOnly, activeTier, hasHost, chrome.ConPtyDangerBackground, chrome.ConPtyDangerForeground, chrome);
+        UpdateStatusTierButton(btnDev, HostTierHelper.Dev, activeTier, hasHost, chrome.TabActiveBackground, chrome.TextPrimary, chrome);
+        UpdateStatusTierButton(btnStg, HostTierHelper.Staging, activeTier, hasHost, chrome.TabActiveBackground, chrome.TextPrimary, chrome);
+        UpdateStatusTierButton(btnProd, HostTierHelper.Prod, prodCompare, hasHost, chrome.TabActiveBackground, chrome.TextPrimary, chrome);
+        UpdateStatusTierButton(btnRo, HostTierHelper.ReadOnly, activeTier, hasHost, chrome.TabActiveBackground, chrome.TextPrimary, chrome);
     }
 
     private static void UpdateStatusTierButton(
