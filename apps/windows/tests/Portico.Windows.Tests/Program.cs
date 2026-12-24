@@ -27,6 +27,7 @@ async Task RunTest(string name, Func<Task> body)
 Console.WriteLine("Running Portico.Windows unit, DPAPI, ConPTY, Named Pipe IPC & STA UI Automation tests...");
 
 await CoreProtocolAndStorageTests.RunAllAsync(RunTest, Assert);
+await ModelsDecompositionAndLineLimitTests.RunAllAsync(RunTest, Assert);
 await DaemonSchemaAndSecurityTests.RunAllAsync(RunTest, Assert);
 await FluentDialogAndOverlayTests.RunAllAsync(RunTest, Assert);
 await CoreDialogsTests.RunUnitTestsAsync(RunTest, Assert);
