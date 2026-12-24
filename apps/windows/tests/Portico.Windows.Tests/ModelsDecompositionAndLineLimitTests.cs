@@ -33,9 +33,10 @@ internal static class ModelsDecompositionAndLineLimitTests
             return Task.CompletedTask;
         });
 
-        await runTest("Models/*.cs and all non-generated apps/windows .cs/.xaml files stay <= 600 lines", () =>
+        await runTest("Models/*.cs and all non-generated apps/windows .cs/.xaml files stay <= 600 lines (and P-001 InputHitTest guard)", () =>
         {
             VerifySourceLineLimits(assert);
+            VerifyNoRawVisualHitTestInTests(assert);
             return Task.CompletedTask;
         });
     }
@@ -345,6 +346,31 @@ internal static class ModelsDecompositionAndLineLimitTests
         }
 
         assert(oversized.Count == 0, $"Files exceeding 600 lines: {string.Join(", ", oversized)}");
+    }
+
+    private static void VerifyNoRawVisualHitTestInTests(Action<bool, string> assert)
+    {
+        string testsDir = Path.Combine(ResolveAppsWindowsDirectory(), "tests");
+        assert(Directory.Exists(testsDir), $"Tests directory not found: {testsDir}");
+        const string forbiddenCall = "VisualTreeHelper" + ".HitTest(";
+        var offenders = new List<string>();
+        foreach (string file in Directory.EnumerateFiles(testsDir, "*.cs", SearchOption.AllDirectories))
+        {
+            string normalized = file.Replace('\\', '/');
+            if (normalized.Contains("/bin/", StringComparison.OrdinalIgnoreCase) || normalized.Contains("/obj/", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string[] lines = File.ReadAllLines(file);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string trimmed = lines[i].TrimStart();
+                if (trimmed.StartsWith("//", StringComparison.Ordinal))
+                    continue;
+                if (trimmed.Contains(forbiddenCall, StringComparison.Ordinal))
+                    offenders.Add($"{Path.GetFileName(file)}:{i + 1}");
+            }
+        }
+        assert(offenders.Count == 0,
+            $"P-001 regression: use win.InputHitTest instead of raw VisualTreeHelper.HitTest in STA tests ({string.Join(", ", offenders)})");
     }
 
     private static string ResolveAppsWindowsDirectory()

@@ -26,7 +26,7 @@ namespace Portico.Windows.Tests;
 /// 1) Static contract guard proving OffscreenRenderer covers all 8+ routes (Light & Dark),
 ///    >= 10 native ContentDialogs (Light & Dark), dual-mode ApprovalPopupWindow (Light & Dark),
 ///    >= 35 total PNGs, zero filename collisions, and <= 600 lines across QA & core test files.
-/// 2) Full-page VisualTreeHelper.HitTest zero-occlusion assertions across every MainWindow route
+/// 2) Full-page InputHitTest zero-occlusion assertions across every MainWindow route
 ///    (Fleet Cards/List, Host Detail Overview/Files/Tunnels, Fullscreen Terminal, Containers,
 ///    Commands 3 sub-tabs, AI Center, Vault, Settings) + TitleBar + NavigationView rail.
 /// 3) Integrated MainWindow flows for dynamic context sidebar switching, fullscreen terminal
@@ -200,8 +200,10 @@ internal static class FullPageHitTestAndFlowTests
         var segments = breadcrumbBar.ItemsSource?.Cast<BreadcrumbSegment>().ToList() ?? [];
         assert(segments.Count == 3 && segments[^1].Label == "portico-prod",
             $"MainWindow FilesView BreadcrumbBar must show 3 segments ending in 'portico-prod', got {segments.Count}");
+        var btnBack = (ButtonBase)filesView.FindName("BtnBack")!;
+        assert(!btnBack.IsEnabled, "Files.BtnBack must be disabled when navigation back-stack is empty");
         AssertHitTestableNames(win, filesView, "Files",
-            ["BtnBack", "BreadcrumbBorder", "BtnEditPath", "SearchBox", "BtnRecursiveToggle"], assert);
+            ["BtnNavMenu", "BreadcrumbBorder", "BtnEditPath", "SearchBox", "BtnRecursiveToggle"], assert);
 
         var crumbItems = CollectVisualChildren<BreadcrumbBarItem>(breadcrumbBar)
             .OrderByDescending(i => i.ActualWidth)
@@ -362,9 +364,9 @@ internal static class FullPageHitTestAndFlowTests
             assert(probeWebView.Visibility == Visibility.Hidden && dialogContainer.IsHitTestVisible,
                 "Active ContentDialog must hide visible WebView2 and enable modal RootContentDialogContainer hit-testing");
 
-            var centerHit = VisualTreeHelper.HitTest(win, new Point(win.ActualWidth / 2.0, win.ActualHeight / 2.0));
-            assert(centerHit?.VisualHit is not null && UiAutomationTests.IsDescendantOf(centerHit.VisualHit, dialogContainer),
-                $"Active ContentDialog modal layer must capture window-center HitTest (hit {centerHit?.VisualHit?.GetType().Name ?? "null"})");
+            var centerHit = win.InputHitTest(new Point(win.ActualWidth / 2.0, win.ActualHeight / 2.0)) as DependencyObject;
+            assert(centerHit is not null && UiAutomationTests.IsDescendantOf(centerHit, dialogContainer),
+                $"Active ContentDialog modal layer must capture window-center InputHitTest (hit {centerHit?.GetType().Name ?? "null"})");
 
             assert(win.DialogService.TryDismissActiveDialog(ContentDialogResult.None),
                 "TryDismissActiveDialog must dismiss active ContentDialog");
@@ -445,8 +447,8 @@ internal static class FullPageHitTestAndFlowTests
 
     internal static void AssertHitTestable(Window win, FrameworkElement target, string label, Action<bool, string> assert)
     {
-        assert(target.Visibility == Visibility.Visible && target.IsHitTestVisible,
-            $"{label}: element must be Visible and IsHitTestVisible (vis={target.Visibility}, hit={target.IsHitTestVisible})");
+        assert(target.Visibility == Visibility.Visible && target.IsHitTestVisible && target.IsEnabled,
+            $"{label}: element must be Visible, IsHitTestVisible, and IsEnabled (vis={target.Visibility}, hit={target.IsHitTestVisible}, enabled={target.IsEnabled})");
         assert(target.ActualWidth >= 12 && target.ActualHeight >= 12,
             $"{label}: element must have valid hit area (got {target.ActualWidth:F1}x{target.ActualHeight:F1})");
 
