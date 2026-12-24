@@ -245,6 +245,20 @@ internal static class MainShellContentDialogWiringTests
                 TimeSpan.FromSeconds(3));
             AssertDialogDismissedAndAirspaceResumed(win, dialogContainer!, probeWebView, bridge, "KbiChallengeDialog", assert);
 
+            // 4b. Canceling a queued KBI challenge behind an active user dialog must NOT dismiss the unrelated user dialog
+            var userDialogTask = win.DialogService.ShowConfirmAsync("用户操作弹窗", "排队中的 KBI 超时取消不应误关此弹窗");
+            PumpUntil(win, () => win.DialogService.HasActiveDialog, TimeSpan.FromSeconds(3));
+            assert(win.TryShowKbiChallengeDialogForTesting(kbi2), "Second KBI challenge should queue behind active user dialog");
+            PumpUntil(win, () => win.ActiveKbiChallengeIdForTesting == kbi2.ChallengeId, TimeSpan.FromSeconds(2));
+            win.CancelActiveKbiChallengeForTesting();
+            PumpUntil(win, () => win.ActiveKbiChallengeIdForTesting is null, TimeSpan.FromSeconds(3));
+            assert(!userDialogTask.IsCompleted && win.DialogService.HasActiveDialog && dialogHost!.Content is ContentDialog,
+                "Canceling queued KBI challenge must leave the active unrelated user ContentDialog open");
+            assert(win.DialogService.TryDismissActiveDialog(ContentDialogResult.None),
+                "Unrelated user ContentDialog must dismiss cleanly afterwards");
+            PumpUntil(win, () => userDialogTask.IsCompleted && !win.DialogService.IsOverlaySuspended, TimeSpan.FromSeconds(3));
+            AssertDialogDismissedAndAirspaceResumed(win, dialogContainer!, probeWebView, bridge, "QueuedKbiCancelGuard", assert);
+
             // 5. MainWindow.Lifecycle exit confirmation cancel flow keeps MainWindow alive and restores Airspace
             var exitTask = win.ConfirmAndQuitAsync("当前仍有 1 个活跃的 SSH 终端会话正在运行。\n确定要退出并断开吗？");
             PumpUntil(win, () => win.DialogService.HasActiveDialog, TimeSpan.FromSeconds(3));

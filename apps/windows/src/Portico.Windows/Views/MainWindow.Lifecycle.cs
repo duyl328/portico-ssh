@@ -144,14 +144,28 @@ public partial class MainWindow
         return true;
     }
 
+    internal void CancelActiveKbiChallengeForTesting() => CancelActiveKbiChallenge();
+
     private void CancelActiveKbiChallenge()
     {
+        string? challengeId = _activeKbiChallengeId;
         var cts = Interlocked.Exchange(ref _activeKbiCts, null);
         if (cts is not null)
         {
             try { cts.Cancel(); } catch (ObjectDisposedException) { }
-            _dialogService.TryDismissActiveDialog(Wpf.Ui.Controls.ContentDialogResult.None);
+            if (IsActiveDialogMatchingKbiChallenge(challengeId))
+                _dialogService.TryDismissActiveDialog(Wpf.Ui.Controls.ContentDialogResult.None);
         }
+    }
+
+    private bool IsActiveDialogMatchingKbiChallenge(string? challengeId)
+    {
+        if (string.IsNullOrEmpty(challengeId))
+            return false;
+
+        return RootContentDialogHost.Content is Wpf.Ui.Controls.ContentDialog activeDialog
+            && activeDialog.Content is KbiChallengeDialogBody kbiBody
+            && string.Equals(kbiBody.CurrentChallengeId, challengeId, StringComparison.OrdinalIgnoreCase);
     }
 
     private void ShowKbiChallengeDialog(KbiChallengeModel challenge)

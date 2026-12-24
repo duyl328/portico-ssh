@@ -426,6 +426,9 @@ public static class UiAutomationTests
 
             // 21. Verify T-305c file & Vault dialogs as native Fluent 2 ContentDialogs + backward-compatible Mica Alt windows
             FileAndVaultDialogsTests.RunOnSta(win, hosts, dummyClient, assert);
+
+            // 22. Verify M3-GAP-1-2 MainWindow & core/security/vault/settings/AI production ContentDialog wiring + Airspace sync
+            MainShellContentDialogWiringTests.RunOnSta(win, hosts, assert);
         }
         finally
         {
