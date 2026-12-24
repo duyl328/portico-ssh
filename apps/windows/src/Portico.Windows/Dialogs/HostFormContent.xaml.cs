@@ -65,27 +65,44 @@ public partial class HostFormContent : UserControl
         NameBox.Focus();
     }
 
+    public void LoadVaultSecrets(
+        IEnumerable<(string Id, string Label, string Kind)> secrets,
+        string? selectedSecretId = null)
+    {
+        VaultSecretCombo.Items.Clear();
+        string? targetId = !string.IsNullOrWhiteSpace(selectedSecretId)
+            ? selectedSecretId
+            : _initialVaultSecretId;
+
+        int matchIdx = -1;
+        foreach (var (id, label, kind) in secrets)
+        {
+            string display = string.IsNullOrWhiteSpace(kind) ? label : $"{label} ({kind})";
+            VaultSecretCombo.Items.Add(new ComboBoxItem { Content = display, Tag = id });
+            if (!string.IsNullOrWhiteSpace(targetId)
+                && string.Equals(id, targetId, StringComparison.OrdinalIgnoreCase))
+            {
+                matchIdx = VaultSecretCombo.Items.Count - 1;
+            }
+        }
+
+        if (matchIdx >= 0) VaultSecretCombo.SelectedIndex = matchIdx;
+        else if (VaultSecretCombo.Items.Count > 0) VaultSecretCombo.SelectedIndex = 0;
+    }
+
     public async Task LoadVaultSecretsAsync()
     {
         try
         {
             var items = await _client.CallAsync<List<System.Text.Json.Nodes.JsonObject>>("vault.list");
-            VaultSecretCombo.Items.Clear();
-            int matchIdx = -1;
-            foreach (var it in items)
+            var secrets = items.Select(it =>
             {
                 string id = it["id"]?.GetValue<string>() ?? string.Empty;
                 string label = it["label"]?.GetValue<string>() ?? id;
                 string kind = it["kind"]?.GetValue<string>() ?? string.Empty;
-                VaultSecretCombo.Items.Add(new ComboBoxItem { Content = $"{label} ({kind})", Tag = id });
-                if (!string.IsNullOrWhiteSpace(_initialVaultSecretId)
-                    && string.Equals(id, _initialVaultSecretId, StringComparison.OrdinalIgnoreCase))
-                {
-                    matchIdx = VaultSecretCombo.Items.Count - 1;
-                }
-            }
-            if (matchIdx >= 0) VaultSecretCombo.SelectedIndex = matchIdx;
-            else if (VaultSecretCombo.Items.Count > 0) VaultSecretCombo.SelectedIndex = 0;
+                return (id, label, kind);
+            });
+            LoadVaultSecrets(secrets);
         }
         catch { }
     }

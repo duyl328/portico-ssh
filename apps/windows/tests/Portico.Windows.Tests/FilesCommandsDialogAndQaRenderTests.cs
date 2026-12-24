@@ -117,6 +117,19 @@ internal static class FilesCommandsDialogAndQaRenderTests
                    && qaDialogsSrc.Contains("new ApprovalPopupWindow", StringComparison.Ordinal),
                 "OffscreenRenderer.Dialogs.cs must name RootContentDialogContainer, enforce non-blank InvalidOperationException guard, and keep ApprovalPopupWindow independent");
 
+            foreach (string relPath in new[]
+            {
+                Path.Combine("Dialogs", "HostFormContent.xaml"),
+                Path.Combine("Dialogs", "HostFormContent.xaml.cs"),
+                Path.Combine("Services", "FluentDialogService.cs")
+            })
+            {
+                string fullPath = Path.Combine(srcRoot, relPath);
+                assert(File.Exists(fullPath), $"Missing dialog/service file: {fullPath}");
+                int lines = File.ReadAllText(fullPath).Split('\n').Length;
+                assert(lines <= MaxFileLines, $"{relPath} exceeds {MaxFileLines}-line limit ({lines} lines)");
+            }
+
             return Task.CompletedTask;
         });
     }
@@ -287,6 +300,28 @@ internal static class FilesCommandsDialogAndQaRenderTests
                     string fileName = theme == AppThemeMode.Light ? spec.LightFileName : spec.DarkFileName;
                     string outPath = Path.Combine(tempOutDir, fileName);
                     OffscreenRenderer.RenderContentDialogSnapshot(dialog!, spec.PreferredWidth, spec.PreferredHeight, outPath, app!, theme);
+
+                    assert(dialog!.Content is not ScrollViewer,
+                        $"QA spec '{spec.Id}' ({theme}) must not leave a redundant top-level ScrollViewer after FluentDialogService normalization");
+                    if (dialog.Content is UserControl bodyUc && bodyUc.Content is ScrollViewer rootSv)
+                    {
+                        assert(rootSv.VerticalScrollBarVisibility == ScrollBarVisibility.Disabled,
+                            $"QA spec '{spec.Id}' ({theme}) root UserControl ScrollViewer must be disabled to prevent nested scrollbars");
+                    }
+
+                    if (spec.Id == "host-form")
+                    {
+                        assert(dialog.Content is HostFormContent,
+                            $"QA spec 'host-form' ({theme}) must unwrap directly to HostFormContent");
+                        var hf = (HostFormContent)dialog.Content!;
+                        assert(hf.Padding.Right >= FluentDialogService.ScrollBarSafeRightPadding,
+                            $"HostFormContent must reserve >= {FluentDialogService.ScrollBarSafeRightPadding}px right padding for scrollbar clearance");
+                        var vaultCombo = hf.FindName("VaultSecretCombo") as System.Windows.Controls.ComboBox;
+                        assert(vaultCombo is not null && vaultCombo.Items.Count >= 1 && vaultCombo.SelectedItem is ComboBoxItem sel
+                               && !string.IsNullOrWhiteSpace(sel.Content?.ToString()),
+                            $"QA spec 'host-form' ({theme}) VaultSecretCombo must have a populated selected Vault credential");
+                    }
+
                     AssertPngIsNotBlankBackground(outPath, $"{spec.Id} ({theme})", assert);
                 }
             }
