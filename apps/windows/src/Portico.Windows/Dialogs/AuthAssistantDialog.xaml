@@ -2,100 +2,47 @@
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-                 Title="智能 SSH 认证助手" Width="540" MaxHeight="680" SizeToContent="Height"
-                 WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-                 ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
-                 Background="{DynamicResource CanvasSurfaceBgBrush}"
-                 Foreground="{DynamicResource TextPrimaryBrush}"
-                 UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled">
-    <Grid Background="{DynamicResource CanvasSurfaceBgBrush}">
+                 Title="智能 SSH 认证助手"
+                 Width="540"
+                 MaxHeight="680"
+                 SizeToContent="Height"
+                 WindowStartupLocation="CenterOwner"
+                 ResizeMode="NoResize"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Tabbed"
+                 WindowCornerPreference="Round"
+                 Background="Transparent"
+                 Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                 UseLayoutRounding="True"
+                 SnapsToDevicePixels="True"
+                 TextOptions.TextFormattingMode="Ideal"
+                 TextOptions.TextRenderingMode="Grayscale">
+    <Grid Background="{DynamicResource ContentDialogBackground}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <ui:TitleBar x:Name="DlgTitleBar" Grid.Row="0" Height="40" Title="智能认证助手"
-                     Foreground="{DynamicResource TextPrimaryBrush}"
-                     ButtonsForeground="{DynamicResource TextPrimaryBrush}"
-                     ShowMinimize="False" ShowMaximize="False" ShowClose="True"
-                     CloseWindowByDoubleClickOnIcon="False">
-            <ui:TitleBar.Icon>
-                <ui:SymbolIcon Symbol="Key20" Foreground="{DynamicResource NavAccentBarBrush}" FontSize="16"/>
-            </ui:TitleBar.Icon>
-        </ui:TitleBar>
+        <!-- ContentDialog Body Surface -->
+        <Border Grid.Row="0"
+                Background="{DynamicResource ContentDialogTopOverlay}"
+                BorderBrush="{DynamicResource ContentDialogSeparatorBorderBrush}"
+                BorderThickness="0,0,0,1"
+                Padding="24,20,24,18"
+                MouseLeftButtonDown="OnDialogSurfaceDrag">
+            <ContentPresenter x:Name="BodyHost"/>
+        </Border>
 
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-            <StackPanel Margin="20,8,20,16">
-                <TextBlock x:Name="TxtSummary"
-                           Text="支持 1Password / Windows SSH Agent 授权登录、静默密钥探测、密码登录自动建钥，或直接绑定已有密钥。"
-                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
-
-                <!-- 1. 1Password / SSH Agent + Silent Auto-Auth -->
-                <ui:Card Background="{DynamicResource CardSurfaceBgBrush}"
-                         BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
-                         HorizontalContentAlignment="Stretch" Padding="14,12" Margin="0,0,0,10">
-                    <StackPanel>
-                        <TextBlock Text="密钥与 1Password / SSH Agent 认证" FontSize="13" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,4"/>
-                        <TextBlock Text="通过 Windows 命名管道直连 1Password 或 OpenSSH Agent，亦可静默尝试 Vault 与本机密钥。"
-                                   FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                        <WrapPanel Orientation="Horizontal">
-                            <ui:Button x:Name="BtnOnePasswordAuth" Appearance="Primary" Icon="{ui:SymbolIcon Shield20}"
-                                       Content="1Password / Agent 授权" Margin="0,0,8,4" Click="OnOnePasswordAuthClick"/>
-                            <ui:Button x:Name="BtnAutoAuth" Appearance="Secondary" Content="静默自动探测" Margin="0,0,8,4" Click="OnAutoAuthClick"/>
-                            <ui:Button x:Name="BtnUpgradeKey" Appearance="Secondary" Content="升级独立 Ed25519 密钥" Margin="0,0,0,4" Click="OnUpgradeKeyClick"/>
-                        </WrapPanel>
-                    </StackPanel>
-                </ui:Card>
-
-                <!-- 2. Password Login & Optional Enroll -->
-                <ui:Card Background="{DynamicResource CardSurfaceBgBrush}"
-                         BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
-                         HorizontalContentAlignment="Stretch" Padding="14,12" Margin="0,0,0,10">
-                    <StackPanel>
-                        <TextBlock Text="密码登录与自动签发密钥" FontSize="13" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8"/>
-                        <ui:PasswordBox x:Name="PasswordBox" PlaceholderText="请输入 SSH 登录密码"
-                                        RevealButtonEnabled="True" Margin="0,0,0,6"
-                                        PasswordChanged="OnPasswordInputChanged"/>
-                        <TextBlock x:Name="TxtWhitespaceWarn" Visibility="Collapsed"
-                                   Text="注意：密码首尾包含空格，如为复制粘贴请确认是否多余。"
-                                   FontSize="11.5" Foreground="{DynamicResource BadgeWarnFgBrush}" Margin="0,0,0,6"/>
-                        <CheckBox x:Name="ChkAutoEnroll"
-                                  Content="登录成功后自动生成、部署并验证本主机独立 Ed25519 密钥（推荐）"
-                                  IsChecked="True" FontSize="12" Margin="0,2,0,10"/>
-                        <ui:Button x:Name="BtnPasswordConnect" Appearance="Primary" Content="使用密码连接"
-                                   HorizontalAlignment="Left" Click="OnPasswordConnectClick"/>
-                    </StackPanel>
-                </ui:Card>
-
-                <!-- 3. Bind Existing Vault Key or Local Private Key -->
-                <ui:Card Background="{DynamicResource CardSurfaceBgBrush}"
-                         BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
-                         HorizontalContentAlignment="Stretch" Padding="14,12">
-                    <StackPanel>
-                        <TextBlock Text="选择已有密钥绑定" FontSize="13" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8"/>
-                        <DockPanel Margin="0,0,0,8">
-                            <ui:Button x:Name="BtnBindVaultKey" DockPanel.Dock="Right" Appearance="Secondary"
-                                       Content="绑定所选密钥" Margin="8,0,0,0" Click="OnBindVaultKeyClick"/>
-                            <ComboBox x:Name="ExistingVaultKeysCombo" Height="34" Padding="10,4" FontSize="12" VerticalContentAlignment="Center"/>
-                        </DockPanel>
-                        <ui:Button x:Name="BtnBindLocalKeyFile" Appearance="Secondary" Content="选择本地私钥文件绑定…"
-                                   HorizontalAlignment="Left" Click="OnBindLocalKeyFileClick"/>
-                    </StackPanel>
-                </ui:Card>
-
-                <ui:InfoBar x:Name="ResultInfoBar" Severity="Informational" IsClosable="False" IsOpen="False"
-                            Margin="0,12,0,0"/>
-            </StackPanel>
-        </ScrollViewer>
-
-        <Border Grid.Row="2" Background="{DynamicResource AppSurfaceBgBrush}"
-                BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,1,0,0"
-                Padding="20,11">
-            <ui:Button Content="关闭" Appearance="Secondary" HorizontalAlignment="Right" IsCancel="True"/>
+        <!-- Standard Fluent 2 ContentDialog Gray Footer Bar -->
+        <Border Grid.Row="1"
+                Background="{DynamicResource ContentDialogBackground}"
+                Padding="24,16">
+            <ui:Button x:Name="BtnClose"
+                       Content="关闭"
+                       Appearance="Secondary"
+                       MinWidth="88"
+                       HorizontalAlignment="Right"
+                       IsCancel="True"/>
         </Border>
     </Grid>
 </ui:FluentWindow>

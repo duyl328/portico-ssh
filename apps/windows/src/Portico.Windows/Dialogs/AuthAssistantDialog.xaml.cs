@@ -1,216 +1,92 @@
-using System.IO;
-using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
-using Microsoft.Win32;
+using System.Windows.Input;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
-using Wpf.Ui.Controls;
+using WpfUi = Wpf.Ui.Controls;
 
 namespace Portico.Windows.Dialogs;
 
-public partial class AuthAssistantDialog : FluentWindow
+public partial class AuthAssistantDialog : WpfUi.FluentWindow
 {
-    private readonly DaemonClient _client;
-    private readonly HostItem _host;
+    private readonly AuthAssistantDialogBody _body;
 
-    public bool AuthChanged { get; private set; }
+    public bool AuthChanged => _body.AuthChanged;
+    public AuthAssistantDialogBody Body => _body;
 
     public AuthAssistantDialog(DaemonClient client, HostItem host)
+        : this(client, host, autoLoadVaultKeys: true)
+    {
+    }
+
+    public AuthAssistantDialog(DaemonClient client, HostItem host, bool autoLoadVaultKeys)
     {
         InitializeComponent();
-        _client = client;
-        _host = host;
-        DlgTitleBar.Title = $"智能认证助手 · {host.Name}";
-        Loaded += async (_, _) =>
+        Title = $"智能认证助手 · {host.Name}";
+        _body = new AuthAssistantDialogBody(client, host, autoLoadVaultKeys)
         {
-            ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
-            await LoadExistingVaultKeysAsync();
+            ShowInlineHeader = true
         };
+        BodyHost.Content = _body;
+
+        Loaded += (_, _) => ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
+        Closed += (_, _) => _body.ClearSensitiveInputs();
     }
 
-    private void OnPasswordInputChanged(object sender, RoutedEventArgs e)
+    public static WpfUi.ContentDialog CreateContentDialog(
+        DaemonClient client,
+        HostItem host,
+        out AuthAssistantDialogBody body,
+        bool autoLoadVaultKeys = true)
     {
-        string pw = PasswordBox.Password;
-        bool hasEdgeSpace = pw.Length > 0 && (char.IsWhiteSpace(pw[0]) || char.IsWhiteSpace(pw[^1]));
-        TxtWhitespaceWarn.Visibility = hasEdgeSpace ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private async Task LoadExistingVaultKeysAsync()
-    {
-        try
+        var innerBody = new AuthAssistantDialogBody(client, host, autoLoadVaultKeys)
         {
-            var items = await _client.CallAsync<List<JsonObject>>("vault.list");
-            ExistingVaultKeysCombo.Items.Clear();
-            foreach (var it in items)
-            {
-                string id = it["id"]?.GetValue<string>() ?? "";
-                string label = it["label"]?.GetValue<string>() ?? id;
-                string kind = it["kind"]?.GetValue<string>() ?? "";
-                ExistingVaultKeysCombo.Items.Add(new ComboBoxItem { Content = $"{label} ({kind})", Tag = id });
-            }
-            if (ExistingVaultKeysCombo.Items.Count > 0) ExistingVaultKeysCombo.SelectedIndex = 0;
-        }
-        catch { }
-    }
-
-    private void SetStatus(string text, InfoBarSeverity severity = InfoBarSeverity.Informational)
-    {
-        ResultInfoBar.Severity = severity;
-        ResultInfoBar.Message = text;
-        ResultInfoBar.IsOpen = !string.IsNullOrWhiteSpace(text);
-    }
-
-    private void SetButtonsEnabled(bool enabled)
-    {
-        BtnOnePasswordAuth.IsEnabled = enabled;
-        BtnAutoAuth.IsEnabled = enabled;
-        BtnUpgradeKey.IsEnabled = enabled;
-        BtnPasswordConnect.IsEnabled = enabled;
-        BtnBindVaultKey.IsEnabled = enabled;
-        BtnBindLocalKeyFile.IsEnabled = enabled;
-    }
-
-    private async void OnBindVaultKeyClick(object sender, RoutedEventArgs e)
-    {
-        string? secretId = (ExistingVaultKeysCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
-        if (string.IsNullOrWhiteSpace(secretId))
-        {
-            SetStatus("请先在下拉列表中选择一把密钥库凭证。", InfoBarSeverity.Warning);
-            return;
-        }
-        SetButtonsEnabled(false);
-        try
-        {
-            await _client.CallRawAsync("host.update", new Dictionary<string, object?>
-            {
-                ["host"] = _host.Id,
-                ["auth"] = new Dictionary<string, object?> { ["type"] = "vault_secret", ["secret_id"] = secretId }
-            });
-            SetStatus("已绑定所选密钥库凭证，正在重新探测连接…", InfoBarSeverity.Success);
-            AuthChanged = true;
-        }
-        catch (Exception ex) { SetStatus($"绑定密钥库凭证失败：{ex.Message}", InfoBarSeverity.Error); }
-        finally { SetButtonsEnabled(true); }
-    }
-
-    private async void OnBindLocalKeyFileClick(object sender, RoutedEventArgs e)
-    {
-        var dlg = new OpenFileDialog
-        {
-            Title = "选择 SSH 本地私钥文件",
-            InitialDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh")
+            ShowInlineHeader = false
         };
-        if (dlg.ShowDialog() != true) return;
-        SetButtonsEnabled(false);
-        try
+        body = innerBody;
+
+        var dialog = new WpfUi.ContentDialog
         {
-            await _client.CallRawAsync("host.update", new Dictionary<string, object?>
-            {
-                ["host"] = _host.Id,
-                ["auth"] = new Dictionary<string, object?> { ["type"] = "external_key_file", ["path"] = dlg.FileName }
-            });
-            SetStatus($"已绑定本地私钥：{dlg.FileName}", InfoBarSeverity.Success);
-            AuthChanged = true;
-        }
-        catch (Exception ex) { SetStatus($"绑定本地私钥失败：{ex.Message}", InfoBarSeverity.Error); }
-        finally { SetButtonsEnabled(true); }
+            Title = $"智能认证助手 · {host.Name}",
+            Content = innerBody,
+            PrimaryButtonText = string.Empty,
+            SecondaryButtonText = string.Empty,
+            CloseButtonText = "关闭",
+            CloseButtonAppearance = WpfUi.ControlAppearance.Secondary,
+            DefaultButton = WpfUi.ContentDialogButton.Close,
+            IsFooterVisible = true,
+            DialogMaxWidth = 560,
+            DialogMaxHeight = 680
+        };
+
+        dialog.Closed += (_, _) => innerBody.ClearSensitiveInputs();
+        return dialog;
     }
 
-    private async void OnOnePasswordAuthClick(object sender, RoutedEventArgs e)
+    public static async Task<bool> ShowAsync(
+        IFluentDialogService dialogService,
+        DaemonClient client,
+        HostItem host,
+        CancellationToken cancellationToken = default)
     {
-        SetButtonsEnabled(false);
-        SetStatus("正在请求 1Password / Windows SSH Agent 授权（如弹出 Windows Hello / 1Password 确认请点击允许）…");
-        try
-        {
-            JsonNode? res = await _client.CallRawAsync("host.auto_auth", new Dictionary<string, object?>
-            {
-                ["host"] = _host.Id,
-                ["allow_interactive_agent"] = true,
-                ["enroll_dedicated_key"] = ChkAutoEnroll.IsChecked == true,
-                ["trust_new_fingerprint"] = true
-            }, TimeSpan.FromSeconds(45));
-            bool ok = res?["authenticated"]?.GetValue<bool>() == true;
-            string msg = res?["guidance"]?["summary"]?.GetValue<string>()
-                         ?? res?["error"]?.GetValue<string>()
-                         ?? res?["message"]?.GetValue<string>()
-                         ?? (ok ? "1Password / SSH Agent 认证成功。" : "未能通过 1Password / Agent 认证，请确认已在 1Password 设置中开启 SSH Agent。");
-            SetStatus(msg, ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
-            if (ok) AuthChanged = true;
-        }
-        catch (Exception ex) { SetStatus($"1Password / Agent 授权失败：{ex.Message}", InfoBarSeverity.Error); }
-        finally { SetButtonsEnabled(true); }
+        ArgumentNullException.ThrowIfNull(dialogService);
+        var dialog = CreateContentDialog(client, host, out var body, autoLoadVaultKeys: true);
+        await dialogService.ShowDialogAsync(dialog, allowEscapeCancel: true, cancellationToken);
+        return body.AuthChanged;
     }
 
-    private async void OnAutoAuthClick(object sender, RoutedEventArgs e)
-    {
-        SetButtonsEnabled(false);
-        SetStatus("正在执行静默 SSH 认证探测（Vault + 本机密钥 + Agent）…");
-        try
-        {
-            JsonNode? res = await _client.CallRawAsync("host.auto_auth", new Dictionary<string, object?>
-            {
-                ["host"] = _host.Id,
-                ["allow_interactive_agent"] = false,
-                ["trust_new_fingerprint"] = true
-            }, TimeSpan.FromSeconds(30));
-            bool ok = res?["authenticated"]?.GetValue<bool>() == true;
-            string msg = res?["guidance"]?["summary"]?.GetValue<string>()
-                         ?? res?["error"]?.GetValue<string>()
-                         ?? res?["message"]?.GetValue<string>()
-                         ?? (ok ? "认证成功。" : "未找到可用免密凭据，请使用 1Password / Agent 授权或输入密码。");
-            SetStatus(msg, ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
-            if (ok) AuthChanged = true;
-        }
-        catch (Exception ex) { SetStatus($"自动探测失败：{ex.Message}", InfoBarSeverity.Error); }
-        finally { SetButtonsEnabled(true); }
-    }
+    public static WpfUi.ContentDialog CreateQaRenderDialog(DaemonClient client, HostItem host) =>
+        CreateContentDialog(client, host, out _, autoLoadVaultKeys: false);
 
-    private async void OnUpgradeKeyClick(object sender, RoutedEventArgs e)
-    {
-        SetButtonsEnabled(false);
-        SetStatus("正在生成、部署并验证独立 Ed25519 密钥…");
-        try
-        {
-            await _client.CallRawAsync("host.upgrade_to_dedicated_key", new Dictionary<string, object?>
-            {
-                ["host"] = _host.Id
-            }, TimeSpan.FromSeconds(35));
-            SetStatus("独立 Ed25519 密钥已部署、验证通过并绑定至该主机。", InfoBarSeverity.Success);
-            AuthChanged = true;
-        }
-        catch (Exception ex) { SetStatus($"升级独立密钥失败：{ex.Message}", InfoBarSeverity.Error); }
-        finally { SetButtonsEnabled(true); }
-    }
+    public static Window CreateQaRenderWindow(DaemonClient client, HostItem host) =>
+        new AuthAssistantDialog(client, host, autoLoadVaultKeys: false);
 
-    private async void OnPasswordConnectClick(object sender, RoutedEventArgs e)
+    private void OnDialogSurfaceDrag(object sender, MouseButtonEventArgs e)
     {
-        string pw = PasswordBox.Password;
-        if (string.IsNullOrEmpty(pw))
+        if (e.ChangedButton == MouseButton.Left && e.OriginalSource is Border or Grid or TextBlock)
         {
-            SetStatus("请先输入 SSH 登录密码。", InfoBarSeverity.Warning);
-            return;
+            try { DragMove(); } catch { }
         }
-        SetButtonsEnabled(false);
-        SetStatus("正在使用密码认证…");
-        try
-        {
-            await _client.CallRawAsync("host.connect_with_password", new Dictionary<string, object?>
-            {
-                ["host"] = _host.Id,
-                ["password"] = pw,
-                ["save_mode"] = ChkAutoEnroll.IsChecked == true ? "enroll_key" : "save_password",
-                ["trust_new_fingerprint"] = true
-            }, TimeSpan.FromSeconds(35));
-            PasswordBox.Clear();
-            TxtWhitespaceWarn.Visibility = Visibility.Collapsed;
-            SetStatus(ChkAutoEnroll.IsChecked == true
-                ? "连接成功，已自动签发独立 Ed25519 密钥并存入加密 Vault。"
-                : "连接成功，密码已加密存入本地 Vault。", InfoBarSeverity.Success);
-            AuthChanged = true;
-        }
-        catch (Exception ex) { SetStatus($"密码连接失败：{ex.Message}", InfoBarSeverity.Error); }
-        finally { SetButtonsEnabled(true); }
     }
 }

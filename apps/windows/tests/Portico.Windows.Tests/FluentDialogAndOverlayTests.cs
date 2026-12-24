@@ -175,5 +175,8 @@ internal static class FluentDialogAndOverlayTests
                 throw staError;
             return Task.CompletedTask;
         });
+
+        await runTest("T-305b Security & Auth dialogs route native ContentDialog through FluentDialogService with WebView2 Airspace sync",
+            () => SecurityAuthDialogsTests.VerifyFluentDialogServiceIntegrationAsync(assert));
     }
 }

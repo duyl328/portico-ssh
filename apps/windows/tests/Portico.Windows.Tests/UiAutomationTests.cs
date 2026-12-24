@@ -420,6 +420,9 @@ public static class UiAutomationTests
 
             // 19. Verify T-305a core business dialogs as native Fluent 2 ContentDialogs + backward-compatible Mica Alt windows
             CoreDialogsTests.RunOnSta(win, hosts, snaps, dummyClient, assert);
+
+            // 20. Verify T-305b Security & Auth ContentDialogs (KeyDetail, KbiChallenge, OnePasswordImport, AuthAssistant)
+            SecurityAuthDialogsTests.RunOnSta(assert);
         }
         finally
         {
