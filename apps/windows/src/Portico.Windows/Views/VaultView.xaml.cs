@@ -13,6 +13,7 @@ public partial class VaultView : UserControl
 {
     private DaemonClient? _client;
     private WindowsKeyStore? _keyStore;
+    private IFluentDialogService? _dialogService;
     private List<HostItem> _hosts = new();
     private bool _unlocked = true;
 
@@ -26,11 +27,15 @@ public partial class VaultView : UserControl
         InitializeComponent();
     }
 
-    public void Attach(DaemonClient client, WindowsKeyStore keyStore)
+    public void Attach(DaemonClient client, WindowsKeyStore keyStore, IFluentDialogService? dialogService = null)
     {
         _client = client;
         _keyStore = keyStore;
+        _dialogService = dialogService;
     }
+
+    private IFluentDialogService? ResolveDialogService() =>
+        _dialogService ?? (Window.GetWindow(this) as MainWindow)?.DialogService;
 
     public void SetHosts(IReadOnlyList<HostItem> hosts)
     {
@@ -208,21 +213,20 @@ public partial class VaultView : UserControl
             catch { }
         }
 
-        var dlg = new KeyDetailDialog(
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
+        var result = await KeyDetailDialog.ShowAsync(
+            dialogService,
             new SecurityPolicyService(_client),
             item.Id,
             item.Name,
             item.Kind,
             resolvedPubKey,
             resolvedFingerprint,
-            _hosts)
-        {
-            Owner = Window.GetWindow(this)
-        };
-        dlg.ShowDialog();
+            _hosts);
 
-        if (dlg.EnrollResultBanner.Visibility == Visibility.Visible &&
-            dlg.VerifiedBadge.Visibility == Visibility.Visible)
+        if (result.DeployedAndVerified)
         {
             HostsChanged?.Invoke();
             ToastRequested?.Invoke($"已完成密钥「{item.Name}」的主机部署并同步状态");
@@ -238,20 +242,27 @@ public partial class VaultView : UserControl
             return;
         }
 
-        var dlg = new OnePasswordImportDialog(_client) { Owner = Window.GetWindow(this) };
-        dlg.ShowDialog();
-        if (dlg.ImportedCount > 0)
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
+        try
         {
-            ToastRequested?.Invoke($"已从 1Password 导入 {dlg.ImportedCount} 把 SSH 密钥");
-            await RefreshAsync();
+            int importedCount = await OnePasswordImportDialog.ShowAsync(dialogService, _client);
+            if (importedCount > 0)
+            {
+                ToastRequested?.Invoke($"已从 1Password 导入 {importedCount} 把 SSH 密钥");
+                await RefreshAsync();
+            }
         }
+        catch (OperationCanceledException) { }
     }
 
     private async Task RevealAndCopyAsync(string id, string name)
     {
         if (_client is null) return;
-        var owner = Window.GetWindow(this);
-        if (!ConfirmDialog.ShowConfirm(owner, "安全查看凭据",
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+        if (!await ConfirmDialog.ShowConfirmAsync(dialogService, "安全查看凭据",
                 $"确定解密「{name}」并将其复制到剪贴板？",
                 confirmLabel: "解密并复制"))
             return;
@@ -277,7 +288,9 @@ public partial class VaultView : UserControl
     private async Task DeleteSecretAsync(string id, string name)
     {
         if (_client is null) return;
-        if (!ConfirmDialog.ShowConfirm(Window.GetWindow(this), "删除托管凭据",
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+        if (!await ConfirmDialog.ShowConfirmAsync(dialogService, "删除托管凭据",
                 $"确定从密钥库删除「{name}」？删除后无法恢复。",
                 confirmLabel: "确认删除", isDestructive: true))
             return;
@@ -314,12 +327,17 @@ public partial class VaultView : UserControl
         }
     }
 
-    private void OnAddSecretClick(object sender, RoutedEventArgs e)
+    private async void OnAddSecretClick(object sender, RoutedEventArgs e)
     {
         if (_client is null || _keyStore is null) { OpenVaultDialogRequested?.Invoke(); return; }
-        var dlg = new VaultDialog(_client, _keyStore, openAddForm: true) { Owner = Window.GetWindow(this) };
-        dlg.ShowDialog();
-        _ = RefreshAsync();
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) { OpenVaultDialogRequested?.Invoke(); return; }
+        try
+        {
+            await VaultDialog.ShowAsync(dialogService, _client, _keyStore, openAddForm: true);
+            await RefreshAsync();
+        }
+        catch (OperationCanceledException) { }
     }
 
     private void OnExportBackupClick(object sender, RoutedEventArgs e) => OpenVaultDialogRequested?.Invoke();

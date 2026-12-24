@@ -10,6 +10,7 @@ namespace Portico.Windows.Views;
 public partial class HostDetailView : UserControl
 {
     private DaemonClient? _client;
+    private IFluentDialogService? _dialogService;
     private SecurityPolicyService? _policyService;
     private HostItem? _host;
     private HostSnapshot? _lastSnap;
@@ -184,13 +185,17 @@ public partial class HostDetailView : UserControl
         Controls.ViewTransitionHelper.AnimatePageEnter(showContainers ? RightContainersHost : RightServicesHost, 5, 140);
     }
 
-    public void Attach(DaemonClient client)
+    public void Attach(DaemonClient client, IFluentDialogService? dialogService = null)
     {
         _client = client;
+        _dialogService = dialogService;
         _policyService = new SecurityPolicyService(client);
         SecurityPolicySection.Initialize(_policyService);
         ServicesSection.Initialize(_policyService);
     }
+
+    private IFluentDialogService? ResolveDialogService() =>
+        _dialogService ?? (Window.GetWindow(this) as MainWindow)?.DialogService;
 
     public void SetPolicyRules(IReadOnlyList<PolicyRuleItem> rules)
     {
@@ -436,15 +441,23 @@ public partial class HostDetailView : UserControl
         if (_host is not null && _mismatch is not null) TrustFingerprintRequested?.Invoke(_host, _mismatch.Actual);
     }
 
-    private void OnAddWorkspaceClick(object sender, RoutedEventArgs e)
+    private async void OnAddWorkspaceClick(object sender, RoutedEventArgs e)
     {
         if (_host is null) return;
-        var dlg = new Dialogs.WorkspaceFormDialog(_host.Name, defaultRoot: _host.Profile.WorkDir ?? "/home/dev/app")
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
+        var host = _host;
+        try
         {
-            Owner = Window.GetWindow(this)
-        };
-        if (dlg.ShowDialog() == true)
-            AddWorkspaceRequested?.Invoke(_host, dlg.WorkspaceName, dlg.WorkspaceRoot);
+            var result = await Dialogs.WorkspaceFormDialog.ShowAsync(
+                dialogService,
+                host.Name,
+                defaultRoot: host.Profile.WorkDir ?? "/home/dev/app");
+            if (result is not null)
+                AddWorkspaceRequested?.Invoke(host, result.Name, result.RootPath);
+        }
+        catch (OperationCanceledException) { }
     }
 
     private async Task FetchHostServicesAsync(HostItem host, bool silent)

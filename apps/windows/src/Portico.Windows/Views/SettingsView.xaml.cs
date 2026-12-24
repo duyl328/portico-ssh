@@ -14,6 +14,7 @@ public partial class SettingsView : UserControl
     private DaemonClient? _client;
     private WindowsKeyStore? _keyStore;
     private TelemetryTracker? _telemetry;
+    private IFluentDialogService? _dialogService;
     private UiPreferences _prefs = new();
     private List<TelemetryLogEntryModel> _logs = new();
     private bool _suppress;
@@ -28,17 +29,26 @@ public partial class SettingsView : UserControl
         InitializeComponent();
     }
 
-    public void Attach(DaemonClient client, WindowsKeyStore keyStore, TelemetryTracker telemetry, UiPreferences prefs)
+    public void Attach(
+        DaemonClient client,
+        WindowsKeyStore keyStore,
+        TelemetryTracker telemetry,
+        UiPreferences prefs,
+        IFluentDialogService? dialogService = null)
     {
         _client = client;
         _keyStore = keyStore;
         _telemetry = telemetry;
+        _dialogService = dialogService;
         _prefs = prefs;
         _qaFixtureMode = false;
         SyncControlsFromPrefs();
         TxtKeystore.Text = keyStore.GetStatus().Label;
         TxtPipeInfo.Text = $"Named Pipe: {client.PipeEndpoint}";
     }
+
+    private IFluentDialogService? ResolveDialogService() =>
+        _dialogService ?? (Window.GetWindow(this) as MainWindow)?.DialogService;
 
     public void SetHotkeyRegistered(bool ok)
     {
@@ -475,7 +485,9 @@ public partial class SettingsView : UserControl
     private async void OnUninstallAgentsClick(object sender, RoutedEventArgs e)
     {
         if (_client is null) return;
-        if (!ConfirmDialog.ShowConfirm(Window.GetWindow(this), "卸载 AI Agent 集成",
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+        if (!await ConfirmDialog.ShowConfirmAsync(dialogService, "卸载 AI Agent 集成",
                 "确定从本机已检测到的 AI Agent 中移除 Portico Skill 与 MCP 配置？",
                 confirmLabel: "确认卸载", isDestructive: true))
             return;

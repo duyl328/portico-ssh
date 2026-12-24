@@ -176,9 +176,11 @@ public partial class MainWindow
         catch (Exception ex) { ShowToast($"导入失败: {ex.Message}"); }
     }
 
-    private async Task MergeHostsAsync(HostItem primary, HostItem secondary)
+    internal async Task MergeHostsAsync(HostItem primary, HostItem secondary)
     {
-        if (!ConfirmDialog.ShowConfirm(this, "合并同机多入口",
+        if (!await ConfirmDialog.ShowConfirmAsync(
+                _dialogService,
+                "合并同机多入口",
                 $"将「{secondary.Name}」的所有网络入口合并入「{primary.Name}」，并移除重复条目？\n合并后将自动按延迟与可用性智能选路。",
                 confirmLabel: "确认合并"))
             return;
@@ -198,11 +200,14 @@ public partial class MainWindow
         catch (Exception ex) { ShowToast($"合并主机失败: {ex.Message}"); }
     }
 
-    private async Task ConfirmDeleteHostAsync(HostItem host)
+    internal async Task ConfirmDeleteHostAsync(HostItem host)
     {
-        if (!ConfirmDialog.ShowConfirm(this, "移除主机",
+        if (!await ConfirmDialog.ShowConfirmAsync(
+                _dialogService,
+                "移除主机",
                 $"确定从 Portico 移除主机「{host.Name}」？\n（不会改动远端服务器或 ~/.ssh/config）",
-                confirmLabel: "移除主机", isDestructive: true))
+                confirmLabel: "移除主机",
+                isDestructive: true))
             return;
         try
         {
@@ -215,57 +220,83 @@ public partial class MainWindow
         catch (Exception ex) { ShowToast($"删除失败: {ex.Message}"); }
     }
 
-    private void OpenHostForm(HostItem? existing)
-    {
-        var dlg = new HostFormDialog(_client, existing) { Owner = this };
-        if (dlg.ShowDialog() == true) _ = ReloadHostsAsync();
-    }
+    private void OpenHostForm(HostItem? existing) => _ = OpenHostFormAsync(existing);
 
-    private void OpenAuthAssistant(HostItem host)
+    internal async Task OpenHostFormAsync(HostItem? existing)
     {
-        var dlg = new AuthAssistantDialog(_client, host) { Owner = this };
-        dlg.ShowDialog();
-        if (dlg.AuthChanged)
+        try
         {
-            _ = ReloadHostsAsync();
-            _ = ProbeSingleHostAsync(host.Id);
+            if (await HostFormDialog.ShowAsync(_dialogService, _client, existing))
+                await ReloadHostsAsync();
         }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { _telemetry.Logger.Debug("ui", "host_form.failed", ex.Message); }
     }
 
-    private void OpenVaultDialog()
+    private void OpenAuthAssistant(HostItem host) => _ = OpenAuthAssistantAsync(host);
+
+    internal async Task OpenAuthAssistantAsync(HostItem host)
     {
-        var dlg = new VaultDialog(_client, _keyStore) { Owner = this };
-        dlg.ShowDialog();
-        if (!_offlineDemoMode) _ = VaultView.RefreshAsync();
-    }
-
-    private void OpenQuickJump()
-    {
-        var dlg = new QuickJumpDialog(_hosts, _snapshots) { Owner = this };
-        if (dlg.ShowDialog() != true) return;
-
-        if (!string.IsNullOrEmpty(dlg.SelectedCommandId))
+        try
         {
-            ExecuteCommandPaletteAction(dlg.SelectedCommandId);
-            return;
-        }
-
-        if (dlg.ChosenHost is not null)
-        {
-            switch (dlg.SelectedAction)
+            if (await AuthAssistantDialog.ShowAsync(_dialogService, _client, host))
             {
-                case QuickJumpAction.Files:
-                    OpenHostDetail(dlg.ChosenHost.Id, "files");
-                    break;
-                case QuickJumpAction.Detail:
-                    OpenHostDetail(dlg.ChosenHost.Id, "overview");
-                    break;
-                default:
-                    if (dlg.OpenTerminal) _ = OpenDockedTerminalForHostAsync(dlg.ChosenHost);
-                    else OpenHostDetail(dlg.ChosenHost.Id, "overview");
-                    break;
+                await ReloadHostsAsync();
+                await ProbeSingleHostAsync(host.Id);
             }
         }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { _telemetry.Logger.Debug("ui", "auth_assistant.failed", ex.Message, host: host.Name); }
+    }
+
+    private void OpenVaultDialog() => _ = OpenVaultDialogAsync();
+
+    internal async Task OpenVaultDialogAsync()
+    {
+        try
+        {
+            await VaultDialog.ShowAsync(_dialogService, _client, _keyStore);
+            if (!_offlineDemoMode)
+                await VaultView.RefreshAsync();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { _telemetry.Logger.Debug("ui", "vault_dialog.failed", ex.Message); }
+    }
+
+    private void OpenQuickJump() => _ = OpenQuickJumpAsync();
+
+    internal async Task OpenQuickJumpAsync()
+    {
+        try
+        {
+            var result = await QuickJumpDialog.ShowAsync(_dialogService, _hosts, _snapshots);
+            if (result is null) return;
+
+            if (!string.IsNullOrEmpty(result.CommandId))
+            {
+                ExecuteCommandPaletteAction(result.CommandId);
+                return;
+            }
+
+            if (result.Host is not null)
+            {
+                switch (result.Action)
+                {
+                    case QuickJumpAction.Files:
+                        OpenHostDetail(result.Host.Id, "files");
+                        break;
+                    case QuickJumpAction.Detail:
+                        OpenHostDetail(result.Host.Id, "overview");
+                        break;
+                    default:
+                        if (result.OpenTerminal) _ = OpenDockedTerminalForHostAsync(result.Host);
+                        else OpenHostDetail(result.Host.Id, "overview");
+                        break;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { _telemetry.Logger.Debug("ui", "quick_jump.failed", ex.Message); }
     }
 
     private void ExecuteCommandPaletteAction(string commandId)
@@ -297,15 +328,21 @@ public partial class MainWindow
         }
     }
 
-    private void OpenOnePasswordImportDialog()
+    private void OpenOnePasswordImportDialog() => _ = OpenOnePasswordImportDialogAsync();
+
+    internal async Task OpenOnePasswordImportDialogAsync()
     {
-        var dlg = new OnePasswordImportDialog(_client) { Owner = this };
-        dlg.ShowDialog();
-        if (dlg.ImportedCount > 0)
+        try
         {
-            ShowToast($"已从 1Password 导入 {dlg.ImportedCount} 个 SSH 密钥至密钥库");
-            _ = VaultView.RefreshAsync();
+            int importedCount = await OnePasswordImportDialog.ShowAsync(_dialogService, _client);
+            if (importedCount > 0)
+            {
+                ShowToast($"已从 1Password 导入 {importedCount} 个 SSH 密钥至密钥库");
+                await VaultView.RefreshAsync();
+            }
         }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { _telemetry.Logger.Debug("ui", "onepassword_import.failed", ex.Message); }
     }
 
     private async Task QuickChangeHostTierAsync(string hostId, string newTier)
@@ -333,7 +370,9 @@ public partial class MainWindow
     {
         var suggestions = Services.HostMergeHelper.DetectMergeSuggestions(_hosts);
         if (suggestions.Count == 0) return;
-        if (!ConfirmDialog.ShowConfirm(this, "一键合并全部同机多入口",
+        if (!await ConfirmDialog.ShowConfirmAsync(
+                _dialogService,
+                "一键合并全部同机多入口",
                 $"检测到 {suggestions.Count} 组同机多入口主机，确定全部合并吗？\n合并后将保留主记录并自动按延迟选路。",
                 confirmLabel: "合并全部"))
             return;
