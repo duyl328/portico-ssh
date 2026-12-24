@@ -1,6 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
+using System.Windows.Input;
 using Portico.Windows.Services;
 using Portico.Windows.Themes;
 using WpfUi = Wpf.Ui.Controls;
@@ -9,331 +9,143 @@ namespace Portico.Windows.Dialogs;
 
 public partial class OnePasswordImportDialog : WpfUi.FluentWindow
 {
-    private readonly DaemonClient _daemon;
-    private readonly List<OnePasswordKeyItem> _items = new();
-    private readonly Dictionary<string, CheckBox> _checkBoxes = new(StringComparer.Ordinal);
-    private string? _opPath;
-    private bool _vaultUnlocked = true;
-    private bool _busy;
+    private readonly OnePasswordImportDialogBody _body;
 
-    public int ImportedCount { get; private set; }
+    public int ImportedCount => _body.ImportedCount;
+    public OnePasswordImportDialogBody Body => _body;
 
     public OnePasswordImportDialog(DaemonClient daemon)
+        : this(daemon, autoScan: true)
+    {
+    }
+
+    public OnePasswordImportDialog(DaemonClient daemon, bool autoScan)
     {
         InitializeComponent();
-        _daemon = daemon;
-        Loaded += async (_, _) =>
+        _body = new OnePasswordImportDialogBody(daemon, autoScan)
         {
-            ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
-            await CheckAndScanAsync();
+            ShowInlineHeader = true,
+            ShowInlineStatusFooter = false
         };
+        BodyHost.Content = _body;
+
+        _body.PrimaryActionStateChanged += (canImport, text) =>
+        {
+            BtnImportSelected.IsEnabled = canImport;
+            BtnImportSelected.Content = text;
+        };
+        _body.FooterStatusChanged += status => TxtFooterStatus.Text = status;
+        _body.ImportCompletedCloseRequested += () =>
+        {
+            try { DialogResult = true; } catch { }
+            Close();
+        };
+
+        Loaded += (_, _) => ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
     }
 
-    private async Task CheckAndScanAsync()
+    public void LoadQaFixture(
+        IReadOnlyList<OnePasswordKeyItem>? items = null,
+        bool vaultUnlocked = true,
+        string cliVersion = "2.30.0") =>
+        _body.LoadQaFixture(items, vaultUnlocked, cliVersion);
+
+    public static WpfUi.ContentDialog CreateContentDialog(
+        DaemonClient daemon,
+        out OnePasswordImportDialogBody body,
+        bool autoScan = true)
     {
-        if (_busy) return;
-        _busy = true;
-        ShowLoading("正在检测 1Password CLI 并扫描 SSH 密钥…");
-        TxtImportFeedback.Visibility = Visibility.Collapsed;
-        TxtGuidanceNotice.Text = "";
-
-        try
+        var innerBody = new OnePasswordImportDialogBody(daemon, autoScan)
         {
-            await RefreshVaultStatusAsync();
+            ShowInlineHeader = false,
+            ShowInlineStatusFooter = true
+        };
+        body = innerBody;
 
-            var (available, opPath, versionOrError) = await WindowsDiscoveryService.CheckOpCliAsync();
-            if (!available || string.IsNullOrWhiteSpace(opPath))
-            {
-                _opPath = null;
-                ShowGuidance(
-                    "尚未检测到可用的 1Password CLI（op.exe）",
-                    versionOrError);
+        bool allowClose = false;
+        var dialog = new WpfUi.ContentDialog
+        {
+            Title = "从 1Password 导入 SSH 密钥",
+            Content = innerBody,
+            PrimaryButtonText = innerBody.GetPrimaryButtonText(),
+            CloseButtonText = "取消",
+            PrimaryButtonAppearance = WpfUi.ControlAppearance.Primary,
+            CloseButtonAppearance = WpfUi.ControlAppearance.Secondary,
+            DefaultButton = WpfUi.ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = innerBody.CanImport,
+            IsFooterVisible = true,
+            DialogMaxWidth = 560,
+            DialogMaxHeight = 680
+        };
+
+        innerBody.PrimaryActionStateChanged += (canImport, text) =>
+        {
+            dialog.IsPrimaryButtonEnabled = canImport;
+            dialog.PrimaryButtonText = text;
+        };
+
+        innerBody.ImportCompletedCloseRequested += () =>
+        {
+            allowClose = true;
+            dialog.Hide(WpfUi.ContentDialogResult.Primary);
+        };
+
+        dialog.Closing += (sender, args) =>
+        {
+            if (allowClose)
                 return;
+
+            if (args.Result == WpfUi.ContentDialogResult.Primary)
+            {
+                args.Cancel = true;
+                _ = innerBody.ImportSelectedAsync();
             }
+        };
 
-            _opPath = opPath;
-            TxtFooterStatus.Text = $"1Password CLI {versionOrError}";
-            ShowLoading("正在从 1Password 读取 SSH 密钥列表（如弹出授权请点击允许）…");
-
-            var found = await WindowsDiscoveryService.ListOnePasswordSshKeysAsync(opPath);
-            _items.Clear();
-            _items.AddRange(found);
-            RenderDiscoveredKeys();
-        }
-        catch (Exception ex)
-        {
-            ShowGuidance(
-                "无法读取 1Password SSH 密钥列表",
-                ex.Message);
-        }
-        finally
-        {
-            _busy = false;
-            UpdateImportButtonState();
-        }
+        return dialog;
     }
 
-    private async Task RefreshVaultStatusAsync()
+    public static async Task<int> ShowAsync(
+        IFluentDialogService dialogService,
+        DaemonClient daemon,
+        CancellationToken cancellationToken = default)
     {
-        try
-        {
-            var status = await _daemon.CallRawAsync("vault.status");
-            _vaultUnlocked = status?["unlocked"]?.GetValue<bool>() == true;
-        }
-        catch
-        {
-            _vaultUnlocked = true;
-        }
-        VaultLockedBanner.Visibility = _vaultUnlocked ? Visibility.Collapsed : Visibility.Visible;
+        ArgumentNullException.ThrowIfNull(dialogService);
+        var dialog = CreateContentDialog(daemon, out var body, autoScan: true);
+        await dialogService.ShowDialogAsync(dialog, allowEscapeCancel: true, cancellationToken);
+        return body.ImportedCount;
     }
 
-    private void ShowLoading(string message)
+    public static WpfUi.ContentDialog CreateQaRenderDialog(
+        DaemonClient daemon,
+        IReadOnlyList<OnePasswordKeyItem>? qaFixtureItems = null,
+        bool vaultUnlocked = true)
     {
-        TxtLoadingStatus.Text = message;
-        LoadingPanel.Visibility = Visibility.Visible;
-        GuidancePanel.Visibility = Visibility.Collapsed;
-        KeysCard.Visibility = Visibility.Collapsed;
+        var dialog = CreateContentDialog(daemon, out var body, autoScan: false);
+        body.LoadQaFixture(qaFixtureItems, vaultUnlocked);
+        return dialog;
     }
 
-    private void ShowGuidance(string title, string? detail)
+    public static Window CreateQaRenderWindow(
+        DaemonClient daemon,
+        IReadOnlyList<OnePasswordKeyItem>? qaFixtureItems = null,
+        bool vaultUnlocked = true)
     {
-        TxtGuidanceTitle.Text = title;
-        if (!string.IsNullOrWhiteSpace(detail))
-        {
-            TxtGuidanceError.Text = detail;
-            TxtGuidanceError.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            TxtGuidanceError.Visibility = Visibility.Collapsed;
-        }
-        LoadingPanel.Visibility = Visibility.Collapsed;
-        KeysCard.Visibility = Visibility.Collapsed;
-        GuidancePanel.Visibility = Visibility.Visible;
+        var win = new OnePasswordImportDialog(daemon, autoScan: false);
+        win.LoadQaFixture(qaFixtureItems, vaultUnlocked);
+        return win;
     }
-
-    private void RenderDiscoveredKeys()
-    {
-        LoadingPanel.Visibility = Visibility.Collapsed;
-        GuidancePanel.Visibility = Visibility.Collapsed;
-        KeysCard.Visibility = Visibility.Visible;
-
-        KeysListPanel.Children.Clear();
-        _checkBoxes.Clear();
-        TxtDiscoveredHeader.Text = $"已发现 {_items.Count} 把 SSH 密钥";
-
-        if (_items.Count == 0)
-        {
-            var empty = new TextBlock
-            {
-                Text = "1Password 已连通，但未找到类型为「SSH Key」的条目。请确认密钥已保存为 SSH Key 类别后点击右上角刷新。",
-                FontSize = 12,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(4, 18, 4, 18)
-            };
-            empty.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            KeysListPanel.Children.Add(empty);
-            UpdateImportButtonState();
-            return;
-        }
-
-        for (int i = 0; i < _items.Count; i++)
-        {
-            var item = _items[i];
-            if (i > 0)
-            {
-                var sep = new Border { Height = 1 };
-                sep.SetResourceReference(Border.BackgroundProperty, "CardDividerBrush");
-                KeysListPanel.Children.Add(sep);
-            }
-
-            var row = new Border
-            {
-                Background = Brushes.Transparent,
-                Padding = new Thickness(4, 9, 4, 9)
-            };
-
-            var cb = new CheckBox
-            {
-                IsChecked = true,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch
-            };
-            cb.Checked += (_, _) => UpdateImportButtonState();
-            cb.Unchecked += (_, _) => UpdateImportButtonState();
-
-            var body = new StackPanel { Margin = new Thickness(4, 0, 0, 0) };
-            var topLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-            var titleTxt = new TextBlock
-            {
-                Text = item.Title,
-                FontSize = 12.5,
-                FontWeight = FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            titleTxt.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
-            topLine.Children.Add(titleTxt);
-
-            if (!string.IsNullOrWhiteSpace(item.VaultName))
-            {
-                var vaultPill = new Border
-                {
-                    CornerRadius = new CornerRadius(4),
-                    Padding = new Thickness(6, 1.5, 6, 1.5),
-                    Margin = new Thickness(8, 0, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                vaultPill.SetResourceReference(Border.BackgroundProperty, "LatencyPillBgBrush");
-                var vaultTxt = new TextBlock
-                {
-                    Text = item.VaultName,
-                    FontSize = 10.5,
-                    FontWeight = FontWeights.Medium
-                };
-                vaultTxt.SetResourceReference(TextBlock.ForegroundProperty, "LatencyPillFgBrush");
-                vaultPill.Child = vaultTxt;
-                topLine.Children.Add(vaultPill);
-            }
-
-            body.Children.Add(topLine);
-
-            if (!string.IsNullOrWhiteSpace(item.Fingerprint))
-            {
-                var fpTxt = new TextBlock
-                {
-                    Text = item.Fingerprint,
-                    FontFamily = (FontFamily)FindResource("MonoFont"),
-                    FontSize = 11,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    Margin = new Thickness(0, 3, 0, 0)
-                };
-                fpTxt.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-                body.Children.Add(fpTxt);
-            }
-            else if (!string.IsNullOrWhiteSpace(item.KeyType))
-            {
-                var typeTxt = new TextBlock
-                {
-                    Text = item.KeyType,
-                    FontSize = 11,
-                    Margin = new Thickness(0, 2, 0, 0)
-                };
-                typeTxt.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-                body.Children.Add(typeTxt);
-            }
-
-            cb.Content = body;
-            _checkBoxes[item.Id] = cb;
-            row.Child = cb;
-            KeysListPanel.Children.Add(row);
-        }
-
-        UpdateImportButtonState();
-    }
-
-    private List<OnePasswordKeyItem> GetSelectedItems() =>
-        _items.Where(item => _checkBoxes.TryGetValue(item.Id, out var cb) && cb.IsChecked == true).ToList();
-
-    private void UpdateImportButtonState()
-    {
-        int selectedCount = GetSelectedItems().Count;
-        bool canImport = !_busy && _vaultUnlocked && _opPath is not null && selectedCount > 0;
-        BtnImportSelected.IsEnabled = canImport;
-        BtnImportSelected.Content = selectedCount > 0
-            ? $"导入选中项到 Portico 密钥库（{selectedCount}）"
-            : "导入选中项到 Portico 密钥库";
-    }
-
-    private void OnSelectAllClick(object sender, RoutedEventArgs e)
-    {
-        foreach (var cb in _checkBoxes.Values)
-            cb.IsChecked = true;
-        UpdateImportButtonState();
-    }
-
-    private void OnSelectNoneClick(object sender, RoutedEventArgs e)
-    {
-        foreach (var cb in _checkBoxes.Values)
-            cb.IsChecked = false;
-        UpdateImportButtonState();
-    }
-
-    private void OnCopyInstallCmdClick(object sender, RoutedEventArgs e)
-    {
-        Clipboard.SetText(TxtInstallCmd.Text);
-        TxtGuidanceNotice.Text = "已复制安装命令";
-    }
-
-    private async void OnRecheckClick(object sender, RoutedEventArgs e) => await CheckAndScanAsync();
 
     private async void OnImportSelectedClick(object sender, RoutedEventArgs e)
     {
-        if (_busy || string.IsNullOrWhiteSpace(_opPath)) return;
-        var targets = GetSelectedItems();
-        if (targets.Count == 0) return;
+        await _body.ImportSelectedAsync();
+    }
 
-        _busy = true;
-        BtnImportSelected.IsEnabled = false;
-        TxtImportFeedback.Visibility = Visibility.Collapsed;
-
-        int success = 0;
-        var failures = new List<string>();
-
-        try
+    private void OnDialogSurfaceDrag(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton == MouseButton.Left && e.OriginalSource is Border or Grid or TextBlock)
         {
-            for (int i = 0; i < targets.Count; i++)
-            {
-                var item = targets[i];
-                TxtFooterStatus.Text = $"正在导入 {i + 1}/{targets.Count}：{item.Title}…";
-                try
-                {
-                    var (privateKeyPem, publicKey) = await WindowsDiscoveryService.ReadOnePasswordSshKeyAsync(_opPath, item.Id);
-
-                    var payload = new Dictionary<string, object?>
-                    {
-                        ["kind"] = "ssh_private_key",
-                        ["private_key_pem"] = privateKeyPem
-                    };
-                    string? effectivePub = !string.IsNullOrWhiteSpace(publicKey) ? publicKey : item.PublicKey;
-                    if (!string.IsNullOrWhiteSpace(effectivePub))
-                        payload["public_key"] = effectivePub.Trim();
-
-                    string secretName = string.IsNullOrWhiteSpace(item.Title) ? $"1p-{item.Id}" : item.Title.Trim();
-                    await _daemon.CallRawAsync("vault.put_secret", new Dictionary<string, object?>
-                    {
-                        ["name"] = secretName,
-                        ["payload"] = payload
-                    });
-
-                    success++;
-                    ImportedCount++;
-                }
-                catch (Exception ex)
-                {
-                    failures.Add($"{item.Title}: {ex.Message}");
-                }
-            }
+            try { DragMove(); } catch { }
         }
-        finally
-        {
-            _busy = false;
-            UpdateImportButtonState();
-        }
-
-        if (failures.Count == 0 && success > 0)
-        {
-            TxtFooterStatus.Text = $"已成功导入 {success} 把 SSH 密钥";
-            DialogResult = true;
-            Close();
-            return;
-        }
-
-        TxtImportFeedback.Text = success > 0
-            ? $"已成功导入 {success} 把密钥，另有 {failures.Count} 项失败：{string.Join("；", failures)}"
-            : $"导入失败：{string.Join("；", failures)}";
-        TxtImportFeedback.SetResourceReference(TextBlock.ForegroundProperty, "BadgeDangerFgBrush");
-        TxtImportFeedback.Visibility = Visibility.Visible;
-        TxtFooterStatus.Text = success > 0 ? $"部分导入完成（成功 {success} / 失败 {failures.Count}）" : "导入未完成";
     }
 }
