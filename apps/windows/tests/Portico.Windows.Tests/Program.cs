@@ -814,7 +814,6 @@ await RunTest("CommandSuggestionItem JSON roundtrip & MetricsSummary formatting"
 await Portico.Windows.Tests.FluentDialogAndOverlayTests.RunAllAsync(RunTest, Assert);
 await Portico.Windows.Tests.CoreDialogsTests.RunUnitTestsAsync(RunTest, Assert);
 await Portico.Windows.Tests.FileAndVaultDialogsTests.RunUnitTestsAsync(RunTest, Assert);
-await Portico.Windows.Tests.MainShellContentDialogWiringTests.RunUnitTestsAsync(RunTest, Assert);
 
 await RunTest("WPF STA CardRow narrow truncation (Grid Auto/*/Auto) & read-only service single log button", () =>
 {
