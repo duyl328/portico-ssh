@@ -413,6 +413,7 @@ public static class UiAutomationTests
 
             // 17. Verify Fluent 2 ApprovalPopupWindow Mica Alt, dual-mode (L3 SUDO & STG L2 InfoBar pause/resume + JIT + Learn), batch queue & Font Purity
             ApprovalPopupWindowTests.RunOnSta(assert);
+            ApprovalPopupWindowTests.VerifyMainWindowQueueWiringOnSta(win, assert);
         }
         finally
         {

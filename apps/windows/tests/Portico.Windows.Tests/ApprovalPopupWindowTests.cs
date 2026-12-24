@@ -7,6 +7,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
+using Portico.Windows.Views;
 using Wpf.Ui.Controls;
 using Button = Wpf.Ui.Controls.Button;
 using PasswordBox = Wpf.Ui.Controls.PasswordBox;
@@ -95,6 +96,21 @@ internal static class ApprovalPopupWindowTests
 
             popup.Show();
             FlushDispatcher(popup);
+
+            // 1b. Verify CommandBox dark-surface hover/focus contrast overrides (prevents Light-mode whiteout)
+            var commandBox = (System.Windows.Controls.TextBox)popup.FindName("CommandBox")!;
+            foreach (string key in new[]
+            {
+                "TextControlBackgroundPointerOver",
+                "TextControlBackgroundFocused",
+                "TextControlBorderBrushFocused",
+                "ControlFillColorSecondaryBrush",
+                "ControlFillColorInputActiveBrush"
+            })
+            {
+                assert(commandBox.Resources[key] is SolidColorBrush scb && scb.Color == Colors.Transparent,
+                    $"CommandBox must override '{key}' to Transparent to preserve dark-surface contrast in Light mode");
+            }
 
             // 2. Verify Mode 1: L3 SUDO + Host Cautions InfoBar + Batch Queue 1/3
             var queuePill = (Border)popup.FindName("QueuePill")!;
@@ -294,6 +310,96 @@ internal static class ApprovalPopupWindowTests
         finally
         {
             popup.ForceClose();
+        }
+    }
+
+    public static void VerifyMainWindowQueueWiringOnSta(MainWindow mainWindow, Action<bool, string> assert)
+    {
+        var rec1 = new ApprovalRecord
+        {
+            Id = "mw-apr-1",
+            HostName = "5090-gpu-lab",
+            HostTier = "prod",
+            Effect = "ask",
+            RequiresTouchId = true,
+            Command = "sudo systemctl restart docker",
+            Risk = "high_risk",
+            Reason = "Sudo restart",
+            State = "pending",
+            Source = "Antigravity MCP",
+            CreatedAt = DateTimeOffset.UtcNow.ToString("O")
+        };
+        var rec2 = new ApprovalRecord
+        {
+            Id = "mw-apr-2",
+            HostName = "gomami-jp",
+            HostTier = "staging",
+            Effect = "countdown_auto",
+            CountdownSecs = 10,
+            Command = "docker restart trace-gateway",
+            Risk = "controlled",
+            Reason = "STG L2 countdown",
+            State = "pending",
+            Source = "Codex CLI",
+            CreatedAt = DateTimeOffset.UtcNow.ToString("O")
+        };
+        var rec3 = new ApprovalRecord
+        {
+            Id = "mw-apr-3",
+            HostName = "arm-robot-01",
+            HostTier = "hardware",
+            Effect = "handover_only",
+            Command = "ros2 topic pub /arm/cmd geometry_msgs/Twist",
+            Risk = "high_risk",
+            Reason = "Hardware manual execution",
+            State = "pending",
+            Source = "cli-ai",
+            CreatedAt = DateTimeOffset.UtcNow.ToString("O")
+        };
+
+        try
+        {
+            // Background arrival #1 must open without stealing focus (no Activate)
+            mainWindow.ShowOrEnqueueApprovalPopup(rec1, userInitiated: false);
+            FlushDispatcher(mainWindow);
+            var popup = mainWindow.ActiveApprovalPopup;
+            assert(popup is not null && popup.IsVisible, "MainWindow must open ActiveApprovalPopup for first background approval");
+            assert(!mainWindow.LastApprovalPopupActivated,
+                "Background tray approval (userInitiated=false) must NEVER call Activate() so ShowActivated=False holds");
+            assert(popup!.QueueCount == 1 && popup.CurrentApprovalId == rec1.Id,
+                $"Expected queue count 1 at '{rec1.Id}', got {popup.QueueCount} / '{popup.CurrentApprovalId}'");
+
+            // Background arrival #2 must enqueue into the SAME popup instance without dropping or stealing focus
+            mainWindow.ShowOrEnqueueApprovalPopup(rec2, userInitiated: false);
+            FlushDispatcher(popup);
+            assert(ReferenceEquals(mainWindow.ActiveApprovalPopup, popup),
+                "Second concurrent approval must reuse the active ApprovalPopupWindow instance");
+            assert(!mainWindow.LastApprovalPopupActivated,
+                "Background enqueue (userInitiated=false) must NOT steal focus");
+            assert(popup.QueueCount == 2 && popup.CurrentApprovalId == rec1.Id,
+                $"Background enqueue must keep active item '{rec1.Id}' and raise QueueCount to 2 (got {popup.QueueCount} / '{popup.CurrentApprovalId}')");
+            var txtQueue = (TextBlock)popup.FindName("TxtQueueCount")!;
+            assert(txtQueue.Text == "1 / 2", $"MainWindow batch queue pill expected '1 / 2', got '{txtQueue.Text}'");
+
+            // User-initiated click on approval #3 must enqueue, focus new item, and activate popup
+            mainWindow.ShowOrEnqueueApprovalPopup(rec3, userInitiated: true);
+            FlushDispatcher(popup);
+            assert(ReferenceEquals(mainWindow.ActiveApprovalPopup, popup),
+                "User-initiated approval must enqueue into the active ApprovalPopupWindow instance");
+            assert(mainWindow.LastApprovalPopupActivated,
+                "User-initiated approval (userInitiated=true) must activate the popup");
+            assert(popup.QueueCount == 3 && popup.CurrentApprovalId == rec3.Id && txtQueue.Text == "3 / 3",
+                $"User-initiated enqueue must focus '{rec3.Id}' at '3 / 3' (got '{popup.CurrentApprovalId}' / '{txtQueue.Text}')");
+
+            // Closing popup must clear MainWindow._approvalPopup state cleanly
+            popup.ForceClose();
+            FlushDispatcher(mainWindow);
+            assert(mainWindow.ActiveApprovalPopup is null,
+                "Closing ApprovalPopupWindow must clear MainWindow.ActiveApprovalPopup");
+        }
+        finally
+        {
+            mainWindow.ActiveApprovalPopup?.ForceClose();
         }
     }
 

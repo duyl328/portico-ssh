@@ -213,10 +213,25 @@
                                  Padding="12,10"
                                  Background="Transparent"
                                  Foreground="{DynamicResource TerminalFgBrush}"
+                                 CaretBrush="{DynamicResource TerminalFgBrush}"
                                  FontFamily="{StaticResource MonoFont}"
                                  FontSize="12"
                                  MaxHeight="116"
-                                 VerticalScrollBarVisibility="Auto"/>
+                                 VerticalScrollBarVisibility="Auto">
+                            <TextBox.Resources>
+                                <SolidColorBrush x:Key="ControlFillColorDefaultBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="ControlFillColorSecondaryBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="ControlFillColorInputActiveBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="ControlStrokeColorDefaultBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="ControlStrokeColorSecondaryBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextControlBackground" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent"/>
+                            </TextBox.Resources>
+                        </TextBox>
                     </Grid>
                 </Border>
 
