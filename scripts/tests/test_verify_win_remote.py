@@ -3,11 +3,9 @@
 
 from __future__ import annotations
 
-import base64
 import io
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -21,14 +19,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts import verify_win_remote, win_remote_sync  # noqa: E402
-
-
-def _extract_manifest(prune_cmd: str) -> list[str]:
-    match = re.search(r"FromBase64String\('([A-Za-z0-9+/=]+)'\)", prune_cmd)
-    if not match:
-        raise AssertionError("Prune command missing Base64 manifest payload")
-    raw = base64.b64decode(match.group(1)).decode("utf-8")
-    return [line for line in raw.split("\n") if line]
 
 
 def _make_fake_repo(base: Path) -> Path:
@@ -83,45 +73,7 @@ class WinRemoteSyncTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 win_remote_sync.build_local_source_manifest(empty_repo)
 
-    def test_prune_command_filters_manifest_and_guards_bin_obj_and_quotes(self) -> None:
-        cmd = win_remote_sync.build_orphan_prune_command([
-            "apps/windows/src/Portico.Windows/Controls/HostTierBadgeFactory.cs",
-            "apps/windows/tests/Portico.Windows.Tests/Unit.cs",
-            "apps/windows/src/Portico.Windows/obj/Release/App.g.cs",
-            "apps/windows/src/Portico.Windows/BIN/Debug/Temp.xaml",
-            "apps/windows/src/Portico.Windows/Portico.Windows.csproj",
-            "apps/windows/scripts/NotSource.cs",
-        ])
-        self.assertEqual(
-            _extract_manifest(cmd),
-            [
-                "apps/windows/src/Portico.Windows/Controls/HostTierBadgeFactory.cs",
-                "apps/windows/tests/Portico.Windows.Tests/Unit.cs",
-            ],
-        )
-        self.assertNotIn('\\"', cmd)
-        self.assertNotIn('\\\\"', cmd)
-        self.assertNotIn('"', cmd)
-        self.assertIn("$targets = @('apps\\windows\\src', 'apps\\windows\\tests')", cmd)
-        self.assertIn("if ($item.Name -ieq 'bin' -or $item.Name -ieq 'obj') { continue }", cmd)
-        self.assertIn("if ($keep.Count -eq 0) { throw ", cmd)
-        self.assertIn("Remove-Item -LiteralPath $item.FullName -Force", cmd)
-        self.assertIn("[System.StringComparer]::OrdinalIgnoreCase", cmd)
-
-    def test_prune_command_rejects_unsafe_and_empty_manifests(self) -> None:
-        for bad in (
-            [],
-            ["apps/windows/src/Portico.Windows/obj/App.g.cs"],
-            ["apps/windows/src/../escape.cs"],
-            ["/apps/windows/src/Abs.cs"],
-            ["C:/portico/apps/windows/src/Drive.cs"],
-            ["apps/windows/src/Bad\nLine.cs"],
-        ):
-            with self.subTest(bad=bad):
-                with self.assertRaises(ValueError):
-                    win_remote_sync.build_orphan_prune_command(bad)
-
-    def test_sync_and_prune_updates_remote_root_and_omits_deleted_orphan(self) -> None:
+    def test_sync_and_prune_deletes_only_real_orphans_with_short_commands(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = _make_fake_repo(Path(tmp))
             cli = _make_fake_cli(Path(tmp))
@@ -140,6 +92,17 @@ class WinRemoteSyncTests(unittest.TestCase):
                 _cli: Path, host: str, workspace: str, remote_cmd: str, step: str, **kwargs: object
             ):
                 events.append((step, remote_cmd))
+                if step == "prune-orphans-list":
+                    return {
+                        "status": "ok",
+                        "exit_code": 0,
+                        "lines": [
+                            "apps/windows/src/Portico.Windows/App.xaml",
+                            "apps/windows/src/Portico.Windows/Controls/HostTierBadgeFactory.cs",
+                            "apps/windows/src/Portico.Windows/Controls/MetricRingControl.cs",
+                            "apps/windows/src/Portico.Windows/obj/Release/net10.0-windows/App.g.cs",
+                        ],
+                    }
                 return {"status": "ok", "exit_code": 0}
 
             updated_root = win_remote_sync.sync_and_prune_windows(
@@ -158,16 +121,15 @@ class WinRemoteSyncTests(unittest.TestCase):
             )
 
             self.assertEqual(updated_root, r"C:\Users\weiyp\src\portico-windows")
-            self.assertEqual([name for name, _ in events], ["sync", "prune-orphans"])
-            manifest = _extract_manifest(events[1][1])
-            self.assertNotIn(
-                "apps/windows/src/Portico.Windows/Controls/MetricRingControl.cs",
-                manifest,
-            )
-            self.assertNotIn(
-                "apps/windows/src/Portico.Windows/obj/Release/net10.0-windows/App.g.cs",
-                manifest,
-            )
+            self.assertEqual([name for name, _ in events], ["sync", "prune-orphans-list", "prune-orphans-delete-1"])
+            list_cmd = events[1][1]
+            del_cmd = events[2][1]
+            self.assertNotIn("\n", list_cmd)
+            self.assertLess(len(list_cmd), 500)
+            self.assertNotIn("\n", del_cmd)
+            self.assertLess(len(del_cmd), 2000)
+            self.assertIn("MetricRingControl.cs", del_cmd)
+            self.assertNotIn("App.g.cs", del_cmd)
 
     def test_sync_failure_stops_before_prune(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -216,7 +178,7 @@ class VerifyWinRemoteCliTests(unittest.TestCase):
             }
         ])
 
-    def test_main_sync_prunes_before_build_and_uses_valid_ps_paths(self) -> None:
+    def test_main_sync_prunes_before_build_and_uses_short_single_line_ps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = _make_fake_repo(Path(tmp))
             cli = _make_fake_cli(Path(tmp))
@@ -230,6 +192,19 @@ class VerifyWinRemoteCliTests(unittest.TestCase):
                     return subprocess.CompletedProcess(
                         cmd, 0,
                         json.dumps({"remote_dir": r"C:\Users\weiyp\src\portico-windows", "files_synced": 4}),
+                        "",
+                    )
+                if cmd[1] == "exec" and "Get-ChildItem" in cmd[-1]:
+                    return subprocess.CompletedProcess(
+                        cmd, 0,
+                        json.dumps({
+                            "status": "ok",
+                            "exit_code": 0,
+                            "lines": [
+                                "apps/windows/src/Portico.Windows/App.xaml",
+                                "apps/windows/src/Portico.Windows/Controls/MetricRingControl.cs",
+                            ],
+                        }),
                         "",
                     )
                 return subprocess.CompletedProcess(
@@ -251,10 +226,11 @@ class VerifyWinRemoteCliTests(unittest.TestCase):
 
             self.assertEqual(rc, 0)
             remote_cmds = [cmd[-1] for cmd in captured if cmd[1] == "exec"]
-            self.assertEqual(len(remote_cmds), 5)
-            # 0: prune-orphans, 1: dotnet-build, 2: cargo-test, 3: e2e-self-test, 4: install
-            prune_cmd, build_cmd, cargo_cmd, e2e_cmd, install_cmd = remote_cmds
-            self.assertIn("FromBase64String", prune_cmd)
+            # 0: list, 1: delete orphan, 2: dotnet-build, 3: cargo-test, 4: e2e, 5: install
+            self.assertEqual(len(remote_cmds), 6)
+            list_cmd, del_cmd, build_cmd, cargo_cmd, e2e_cmd, install_cmd = remote_cmds
+            self.assertIn("Get-ChildItem", list_cmd)
+            self.assertIn("MetricRingControl.cs", del_cmd)
             self.assertIn("dotnet build", build_cmd)
             self.assertEqual(
                 cargo_cmd,
@@ -266,6 +242,8 @@ class VerifyWinRemoteCliTests(unittest.TestCase):
                 "$env:Path = $env:USERPROFILE + '\\.cargo\\bin;' + $env:Path; .\\apps\\windows\\scripts\\install.ps1",
             )
             for cmd_str in remote_cmds:
+                self.assertNotIn("\n", cmd_str)
+                self.assertLess(len(cmd_str), 2000)
                 self.assertNotIn('\\"', cmd_str)
                 self.assertNotIn('\\\\"', cmd_str)
 
@@ -286,7 +264,7 @@ class VerifyWinRemoteCliTests(unittest.TestCase):
 
             output = buf.getvalue()
             self.assertEqual(rc, 0)
-            self.assertIn("[DRY-RUN] [prune-orphans]", output)
+            self.assertIn("[DRY-RUN] [prune-orphans-list]", output)
             self.assertIn(
                 "$env:Path = $env:USERPROFILE + '\\.cargo\\bin;' + $env:Path; cargo test --workspace",
                 output,
