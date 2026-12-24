@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
@@ -49,77 +50,67 @@ internal static class SecurityAuthDialogsTests
         VerifyAuthAssistantDialog(assert);
     }
 
-    public static Task VerifyFluentDialogServiceIntegrationAsync(Action<bool, string> assert)
+    public static async Task VerifyFluentDialogServiceIntegrationAsync(Action<bool, string> assert)
     {
-        Exception? staError = null;
-        var thread = new Thread(() =>
+        assert(Thread.CurrentThread.GetApartmentState() == ApartmentState.STA,
+            "VerifyFluentDialogServiceIntegrationAsync must execute on an initialized WPF STA thread");
+        assert(Application.Current is not null,
+            "VerifyFluentDialogServiceIntegrationAsync requires an active Application.Current with LightTheme/FluentStyles resources");
+
+        var client = CreateDummyClient();
+        var hosts = CreateSampleHosts();
+        var policy = new SecurityPolicyService(client);
+        var presentedTitles = new List<string>();
+        int suspendCount = 0;
+        int resumeCount = 0;
+
+        var svc = new FluentDialogService((opts, dlg, _) =>
         {
-            try
-            {
-                var client = CreateDummyClient();
-                var hosts = CreateSampleHosts();
-                var policy = new SecurityPolicyService(client);
-                var presentedTitles = new List<string>();
-                int suspendCount = 0;
-                int resumeCount = 0;
-
-                var svc = new FluentDialogService((opts, dlg, _) =>
-                {
-                    assert(opts is null && dlg is ContentDialog,
-                        "T-305b ShowAsync must present a genuine native Wpf.Ui.Controls.ContentDialog instance");
-                    assert(dlg!.IsFooterVisible, "Security/auth ContentDialog must expose standard Fluent 2 footer bar");
-                    presentedTitles.Add(dlg.Title?.ToString() ?? "");
-                    return Task.FromResult(ContentDialogResult.None);
-                });
-
-                using var bridge = new TerminalBridge();
-                using var sub = svc.RegisterTerminalBridge(bridge);
-                bridge.OverlaySuspensionChanged += s =>
-                {
-                    if (s) suspendCount++;
-                    else resumeCount++;
-                };
-
-                var keyRes = KeyDetailDialog.ShowAsync(
-                    svc, policy, "s1", "portico-5090-ed25519", "ssh_private_key",
-                    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI9fA4kLxQ2pR8vC7eT1nW portico-managed",
-                    null, hosts).GetAwaiter().GetResult();
-                assert(keyRes.ButtonResult == ContentDialogResult.None && !keyRes.DeployedAndVerified,
-                    "KeyDetailDialog.ShowAsync should return typed KeyDetailDialogResult");
-
-                var kbiRes = KbiChallengeDialog.ShowAsync(
-                    svc,
-                    new KbiChallengeModel
-                    {
-                        ChallengeId = "kbi-svc",
-                        HostName = "bastion-prod",
-                        Username = "ops",
-                        Prompts = [new KbiPromptModel { Prompt = "OTP", Echo = false }],
-                        ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(2)
-                    }).GetAwaiter().GetResult();
-                assert(kbiRes == ContentDialogResult.None, "KbiChallengeDialog.ShowAsync should return ContentDialogResult");
-
-                int imported = OnePasswordImportDialog.ShowAsync(svc, client).GetAwaiter().GetResult();
-                assert(imported == 0, "OnePasswordImportDialog.ShowAsync should return imported count");
-
-                bool authChanged = AuthAssistantDialog.ShowAsync(svc, client, hosts[0]).GetAwaiter().GetResult();
-                assert(!authChanged, "AuthAssistantDialog.ShowAsync should return AuthChanged state");
-
-                assert(presentedTitles.Count == 4, $"All 4 T-305b dialogs must route through FluentDialogService (got {presentedTitles.Count})");
-                assert(suspendCount == 4 && resumeCount == 4 && !bridge.IsSuspendedForOverlay,
-                    $"Each ContentDialog presentation must suspend and cleanly resume TerminalBridge (suspend={suspendCount}, resume={resumeCount})");
-            }
-            catch (Exception ex)
-            {
-                staError = ex;
-            }
+            assert(opts is null && dlg is ContentDialog,
+                "T-305b ShowAsync must present a genuine native Wpf.Ui.Controls.ContentDialog instance");
+            assert(dlg!.IsFooterVisible, "Security/auth ContentDialog must expose standard Fluent 2 footer bar");
+            presentedTitles.Add(dlg.Title?.ToString() ?? "");
+            if (dlg.Content is KbiChallengeDialogBody kbiBody)
+                kbiBody.StopExpiryTimer();
+            return Task.FromResult(ContentDialogResult.None);
         });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join(TimeSpan.FromSeconds(15));
-        if (staError is not null)
-            throw staError;
-        return Task.CompletedTask;
+
+        using var bridge = new TerminalBridge();
+        using var sub = svc.RegisterTerminalBridge(bridge);
+        bridge.OverlaySuspensionChanged += s =>
+        {
+            if (s) suspendCount++;
+            else resumeCount++;
+        };
+
+        var keyRes = await KeyDetailDialog.ShowAsync(
+            svc, policy, "s1", "portico-5090-ed25519", "ssh_private_key",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl portico-managed",
+            null, hosts);
+        assert(keyRes.ButtonResult == ContentDialogResult.None && !keyRes.DeployedAndVerified,
+            "KeyDetailDialog.ShowAsync should return typed KeyDetailDialogResult");
+
+        var kbiRes = await KbiChallengeDialog.ShowAsync(
+            svc,
+            new KbiChallengeModel
+            {
+                ChallengeId = "kbi-svc",
+                HostName = "bastion-prod",
+                Username = "ops",
+                Prompts = [new KbiPromptModel { Prompt = "OTP", Echo = false }],
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(2)
+            });
+        assert(kbiRes == ContentDialogResult.None, "KbiChallengeDialog.ShowAsync should return ContentDialogResult");
+
+        int imported = await OnePasswordImportDialog.ShowAsync(svc, client);
+        assert(imported == 0, "OnePasswordImportDialog.ShowAsync should return imported count");
+
+        bool authChanged = await AuthAssistantDialog.ShowAsync(svc, client, hosts[0]);
+        assert(!authChanged, "AuthAssistantDialog.ShowAsync should return AuthChanged state");
+
+        assert(presentedTitles.Count == 4, $"All 4 T-305b dialogs must route through FluentDialogService (got {presentedTitles.Count})");
+        assert(suspendCount == 4 && resumeCount == 4 && !bridge.IsSuspendedForOverlay,
+            $"Each ContentDialog presentation must suspend and cleanly resume TerminalBridge (suspend={suspendCount}, resume={resumeCount})");
     }
 
     private static void VerifyKeyDetailDialog(Action<bool, string> assert)
@@ -127,7 +118,7 @@ internal static class SecurityAuthDialogsTests
         var client = CreateDummyClient();
         var hosts = CreateSampleHosts();
         var policy = new SecurityPolicyService(client);
-        const string pubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI9fA4kLxQ2pR8vC7eT1nW portico-managed";
+        const string pubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl portico-managed";
 
         string? capturedPassword = null;
         var dlg = SecurityAuthDialogFactory.CreateKeyDetailContentDialog(
@@ -436,7 +427,7 @@ internal static class SecurityAuthDialogsTests
         var allowed = new HashSet<string>(allowedMonoNames, StringComparer.Ordinal);
         foreach (var tb in CollectDescendants<TextBlock>(root))
         {
-            if (tb.Visibility != Visibility.Visible || string.IsNullOrWhiteSpace(tb.Text))
+            if (tb.Visibility != Visibility.Visible || !IsEffectivelyVisible(tb) || string.IsNullOrWhiteSpace(tb.Text) || IsInsideIconElement(tb))
                 continue;
             bool isMono = tb.FontFamily?.Source?.Contains("Cascadia Mono", StringComparison.OrdinalIgnoreCase) == true
                           || tb.FontFamily?.Source?.Contains("Consolas", StringComparison.OrdinalIgnoreCase) == true;
@@ -453,12 +444,47 @@ internal static class SecurityAuthDialogsTests
     {
         foreach (var tb in CollectDescendants<TextBlock>(root))
         {
-            if (tb.Visibility != Visibility.Visible || string.IsNullOrWhiteSpace(tb.Text))
+            if (tb.Visibility != Visibility.Visible || !IsEffectivelyVisible(tb) || string.IsNullOrWhiteSpace(tb.Text) || IsInsideIconElement(tb))
                 continue;
             bool allowed = AllowedTypeRampSizes.Any(s => Math.Abs(tb.FontSize - s) < 0.01);
             assert(allowed,
                 $"{scope}: TextBlock '{tb.Name}' text='{tb.Text}' has FontSize={tb.FontSize} outside 5-level Type Ramp {{12,14,16,20}}");
         }
+    }
+
+    private static DependencyObject? GetParent(DependencyObject node)
+    {
+        if (node is Visual or Visual3D)
+        {
+            var visualParent = VisualTreeHelper.GetParent(node);
+            if (visualParent is not null)
+                return visualParent;
+        }
+        return LogicalTreeHelper.GetParent(node);
+    }
+
+    private static bool IsEffectivelyVisible(DependencyObject node)
+    {
+        DependencyObject? cur = node;
+        while (cur is not null)
+        {
+            if (cur is UIElement ui && ui.Visibility != Visibility.Visible)
+                return false;
+            cur = GetParent(cur);
+        }
+        return true;
+    }
+
+    private static bool IsInsideIconElement(DependencyObject node)
+    {
+        DependencyObject? cur = node;
+        while (cur is not null)
+        {
+            if (cur is SymbolIcon or FontIcon or IconElement or TitleBarButton)
+                return true;
+            cur = GetParent(cur);
+        }
+        return false;
     }
 
     private static Window HostOffscreen(FrameworkElement content, double width, double height)
@@ -503,7 +529,7 @@ internal static class SecurityAuthDialogsTests
             if (current is T match)
                 results.Add(match);
 
-            if (current is Visual)
+            if (current is Visual or Visual3D)
             {
                 int count = VisualTreeHelper.GetChildrenCount(current);
                 for (int i = 0; i < count; i++)

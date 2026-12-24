@@ -150,7 +150,7 @@ public partial class ChmodContent : UserControl
 
     private void OnOctalChanged(object sender, TextChangedEventArgs e)
     {
-        if (_syncing) return;
+        if (_syncing || !IsInitialized || TxtSymbolic is null || ValidationInfoBar is null) return;
         if (TryParseOctal(OctalBox.Text, out uint val))
         {
             // Never overwrite OctalBox.Text while user is typing (preserves 4-digit entry like "0755" and backspace).

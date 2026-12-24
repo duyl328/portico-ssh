@@ -5,6 +5,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Portico.Windows.Models;
@@ -267,6 +268,17 @@ internal static class ContainersViewTests
         }
     }
 
+    private static DependencyObject? GetParent(DependencyObject node)
+    {
+        if (node is Visual or Visual3D)
+        {
+            var visualParent = VisualTreeHelper.GetParent(node);
+            if (visualParent is not null)
+                return visualParent;
+        }
+        return LogicalTreeHelper.GetParent(node);
+    }
+
     private static bool IsInsideIconElement(DependencyObject node)
     {
         DependencyObject? cur = node;
@@ -274,7 +286,7 @@ internal static class ContainersViewTests
         {
             if (cur is SymbolIcon or FontIcon or IconElement)
                 return true;
-            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+            cur = GetParent(cur);
         }
         return false;
     }
@@ -302,11 +314,14 @@ internal static class ContainersViewTests
             if (cur is T match && !ReferenceEquals(cur, root))
                 yield return match;
 
-            int vCount = VisualTreeHelper.GetChildrenCount(cur);
-            for (int i = 0; i < vCount; i++)
+            if (cur is Visual or Visual3D)
             {
-                var child = VisualTreeHelper.GetChild(cur, i);
-                if (visited.Add(child)) queue.Enqueue(child);
+                int vCount = VisualTreeHelper.GetChildrenCount(cur);
+                for (int i = 0; i < vCount; i++)
+                {
+                    var child = VisualTreeHelper.GetChild(cur, i);
+                    if (child is not null && visited.Add(child)) queue.Enqueue(child);
+                }
             }
 
             foreach (var logicalChild in LogicalTreeHelper.GetChildren(cur))

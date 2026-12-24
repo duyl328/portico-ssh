@@ -6,6 +6,7 @@ using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 using Portico.Windows.Views;
 using Wpf.Ui.Controls;
@@ -272,6 +273,17 @@ internal static class TitleBarAndCompactRailLayoutTests
         return new Rect(topLeft, new Size(element.ActualWidth, element.ActualHeight));
     }
 
+    private static DependencyObject? GetParent(DependencyObject node)
+    {
+        if (node is Visual or Visual3D)
+        {
+            var visualParent = VisualTreeHelper.GetParent(node);
+            if (visualParent is not null)
+                return visualParent;
+        }
+        return LogicalTreeHelper.GetParent(node);
+    }
+
     private static string DescribeVisualPath(DependencyObject? node)
     {
         if (node is null) return "null";
@@ -281,7 +293,7 @@ internal static class TitleBarAndCompactRailLayoutTests
         {
             string name = cur is FrameworkElement fe && !string.IsNullOrEmpty(fe.Name) ? $"#{fe.Name}" : "";
             parts.Add($"{cur.GetType().Name}{name}");
-            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+            cur = GetParent(cur);
         }
         return string.Join(" -> ", parts);
     }
@@ -292,7 +304,7 @@ internal static class TitleBarAndCompactRailLayoutTests
         while (cur is not null)
         {
             if (ReferenceEquals(cur, ancestor)) return true;
-            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+            cur = GetParent(cur);
         }
         return false;
     }

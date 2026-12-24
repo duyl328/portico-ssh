@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Automation.Peers;
@@ -5,6 +6,7 @@ using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 using Portico.Windows;
 using Portico.Windows.Dialogs;
@@ -422,7 +424,10 @@ public static class UiAutomationTests
             CoreDialogsTests.RunOnSta(win, hosts, snaps, dummyClient, assert);
 
             // 20. Verify T-305b Security & Auth ContentDialogs (KeyDetail, KbiChallenge, OnePasswordImport, AuthAssistant)
+            //     including FluentDialogService + TerminalBridge Airspace routing under initialized LightTheme/FluentStyles context
             SecurityAuthDialogsTests.RunOnSta(assert);
+            WaitForStaTask(win, SecurityAuthDialogsTests.VerifyFluentDialogServiceIntegrationAsync(assert), TimeSpan.FromSeconds(15));
+            VisualTreeSafetyAndAuthDialogStaTests.RunOnSta(win, app, hosts, dummyClient, assert);
 
             // 21. Verify T-305c file & Vault dialogs as native Fluent 2 ContentDialogs + backward-compatible Mica Alt windows
             FileAndVaultDialogsTests.RunOnSta(win, hosts, dummyClient, assert);
@@ -451,18 +456,29 @@ public static class UiAutomationTests
         }
     }
 
-    private static bool IsDescendantOf(DependencyObject node, DependencyObject ancestor)
+    internal static bool IsDescendantOf(DependencyObject node, DependencyObject ancestor)
     {
         DependencyObject? cur = node;
         while (cur is not null)
         {
             if (ReferenceEquals(cur, ancestor)) return true;
-            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+            cur = GetParent(cur);
         }
         return false;
     }
 
-    private static T? FindFirstVisualChild<T>(DependencyObject root, Func<T, bool>? predicate = null) where T : DependencyObject
+    internal static DependencyObject? GetParent(DependencyObject node)
+    {
+        if (node is Visual or Visual3D)
+        {
+            var visualParent = VisualTreeHelper.GetParent(node);
+            if (visualParent is not null)
+                return visualParent;
+        }
+        return LogicalTreeHelper.GetParent(node);
+    }
+
+    internal static T? FindFirstVisualChild<T>(DependencyObject root, Func<T, bool>? predicate = null) where T : DependencyObject
     {
         var q = new Queue<DependencyObject>();
         q.Enqueue(root);
@@ -470,11 +486,29 @@ public static class UiAutomationTests
         {
             var cur = q.Dequeue();
             if (cur is T match && (predicate is null || predicate(match))) return match;
-            int n = VisualTreeHelper.GetChildrenCount(cur);
-            for (int i = 0; i < n; i++)
-                q.Enqueue(VisualTreeHelper.GetChild(cur, i));
+            if (cur is Visual or Visual3D)
+            {
+                int n = VisualTreeHelper.GetChildrenCount(cur);
+                for (int i = 0; i < n; i++)
+                    q.Enqueue(VisualTreeHelper.GetChild(cur, i));
+            }
         }
         return null;
+    }
+
+    private static void WaitForStaTask(Window win, Task task, TimeSpan timeout)
+    {
+        var sw = Stopwatch.StartNew();
+        while (!task.IsCompleted && sw.Elapsed < timeout)
+        {
+            FlushDispatcher(win);
+            if (!task.IsCompleted)
+                Thread.Sleep(10);
+        }
+        FlushDispatcher(win);
+        if (!task.IsCompleted)
+            throw new TimeoutException($"STA async task did not complete within {timeout.TotalSeconds:F1}s");
+        task.GetAwaiter().GetResult();
     }
 
     private static void VerifyFluent2ThemeContract(Application app, Action<bool, string> assert)

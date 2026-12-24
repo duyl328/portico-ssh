@@ -110,7 +110,6 @@
                         Grid.Column="1"
                         FontSize="14"
                         Typography.NumeralAlignment="Tabular"
-                        Text="0644"
                         TextChanged="OnOctalChanged"/>
 
             <!-- Authorized MonoFont scope #4: SFTP POSIX permission string -->

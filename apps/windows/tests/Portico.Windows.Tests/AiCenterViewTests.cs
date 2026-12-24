@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 using Portico.Windows.Models;
 using Portico.Windows.Views;
@@ -296,6 +297,17 @@ internal static class AiCenterViewTests
         }
     }
 
+    private static DependencyObject? GetParent(DependencyObject node)
+    {
+        if (node is Visual or Visual3D)
+        {
+            var visualParent = VisualTreeHelper.GetParent(node);
+            if (visualParent is not null)
+                return visualParent;
+        }
+        return LogicalTreeHelper.GetParent(node);
+    }
+
     private static bool IsInsideAutomationId(DependencyObject node, string automationId)
     {
         DependencyObject? cur = node;
@@ -303,7 +315,7 @@ internal static class AiCenterViewTests
         {
             if (string.Equals(AutomationProperties.GetAutomationId(cur), automationId, StringComparison.Ordinal))
                 return true;
-            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+            cur = GetParent(cur);
         }
         return false;
     }
@@ -315,7 +327,7 @@ internal static class AiCenterViewTests
         {
             if (cur is UIElement ui && ui.Visibility != Visibility.Visible)
                 return false;
-            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+            cur = GetParent(cur);
         }
         return true;
     }
@@ -327,7 +339,7 @@ internal static class AiCenterViewTests
         {
             if (cur is SymbolIcon or FontIcon or IconElement)
                 return true;
-            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+            cur = GetParent(cur);
         }
         return false;
     }
@@ -351,12 +363,15 @@ internal static class AiCenterViewTests
             if (cur is T match && !ReferenceEquals(cur, root))
                 list.Add(match);
 
-            int vCount = VisualTreeHelper.GetChildrenCount(cur);
-            for (int i = 0; i < vCount; i++)
+            if (cur is Visual or Visual3D)
             {
-                var child = VisualTreeHelper.GetChild(cur, i);
-                if (visited.Add(child))
-                    queue.Enqueue(child);
+                int vCount = VisualTreeHelper.GetChildrenCount(cur);
+                for (int i = 0; i < vCount; i++)
+                {
+                    var child = VisualTreeHelper.GetChild(cur, i);
+                    if (child is not null && visited.Add(child))
+                        queue.Enqueue(child);
+                }
             }
 
             foreach (var child in LogicalTreeHelper.GetChildren(cur))
