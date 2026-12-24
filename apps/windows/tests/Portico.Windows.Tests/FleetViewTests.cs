@@ -51,9 +51,9 @@ internal static class FleetViewTests
         assert(filterChips.Children.Count >= 5,
             $"Filter bar must include All, Groups, Tiers, Alert, and Tags (got {filterChips.Children.Count})");
 
-        // Zero MetricRingControl anywhere in FleetView
-        assert(CollectDescendants<MetricRingControl>(fleet).Count == 0,
-            "FleetView card wall must completely abolish MetricRingControl");
+        // Legacy MetricRingControl permanently removed from assembly
+        assert(typeof(FleetView).Assembly.GetType("Portico.Windows.Controls.MetricRingControl") is null,
+            "MetricRingControl must remain permanently deleted from Portico.Windows");
 
         // Strict 5-level Fluent 2 Type Ramp across all rendered TextBlocks in Card mode
         VerifyTypeRamp(fleet, "Card mode", assert);
@@ -140,8 +140,8 @@ internal static class FleetViewTests
             "List mode must display ListCard and collapse CardsGrid");
         assert(listPanel.Children.Count == hosts.Count,
             $"ListPanel must render {hosts.Count} independent Card rows, got {listPanel.Children.Count}");
-        assert(CollectDescendants<MetricRingControl>(fleet).Count == 0,
-            "FleetView list mode must have zero MetricRingControl instances");
+        assert(typeof(FleetView).Assembly.GetType("Portico.Windows.Controls.MetricRingControl") is null,
+            "FleetView list mode must never reintroduce MetricRingControl");
 
         VerifyTypeRamp(fleet, "List mode", assert);
 

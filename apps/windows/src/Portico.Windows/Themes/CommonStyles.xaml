@@ -286,10 +286,6 @@
         </Setter>
     </Style>
 
-    <!-- DEPRECATED Aliases (migrate existing views to FluentSegmentedBorder / FluentSegmentedButton -> delete in T-401) -->
-    <Style x:Key="SegmentedPillBorder" TargetType="Border" BasedOn="{StaticResource FluentSegmentedBorder}"/>
-    <Style x:Key="SegmentedButton" TargetType="RadioButton" BasedOn="{StaticResource FluentSegmentedButton}"/>
-
     <!-- ======================================================================
          4PX SINGLE-TRACK FLUENT 2 PROGRESS BAR (ModernProgressBar)
          Healthy (< 75%) uses AccentFillColorDefaultBrush; Caution (75-89%) uses

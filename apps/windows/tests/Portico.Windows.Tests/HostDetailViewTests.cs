@@ -3,7 +3,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
-using Portico.Windows.Controls;
 using Portico.Windows.Models;
 using Portico.Windows.Views;
 using Wpf.Ui.Controls;
@@ -32,9 +31,9 @@ internal static class HostDetailViewTests
         detail.UpdateHost(host, snap, [host]);
         detail.LoadQaServicesReport(host, services);
 
-        // 1. Zero MetricRingControl anywhere in HostDetailView
-        assert(CollectDescendants<MetricRingControl>(detail).Count == 0,
-            "HostDetailView must completely abolish MetricRingControl");
+        // 1. Legacy MetricRingControl permanently removed from assembly
+        assert(typeof(HostDetailView).Assembly.GetType("Portico.Windows.Controls.MetricRingControl") is null,
+            "MetricRingControl must remain permanently deleted from Portico.Windows");
 
         // 2. Strict 5-level Fluent 2 Type Ramp across HostDetailView, ServicesSection & SecurityPolicySection
         VerifyTypeRamp(detail, "HostDetailView (online GPU host)", assert);

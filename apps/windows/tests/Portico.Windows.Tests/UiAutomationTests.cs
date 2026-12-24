@@ -606,6 +606,9 @@ public static class UiAutomationTests
 
         // Restore Light mode for the subsequent UI automation flow
         ThemeManager.Apply(AppThemeMode.Light, app);
+
+        // 4. Verify T-401 legacy cleanup (MetricRingControl & deprecated segmented aliases removed) + quiet HostTierBadgeFactory
+        Fluent2CleanupAndTierBadgeTests.RunOnSta(app, assert);
     }
 
     private static void FlushDispatcher(Window win)

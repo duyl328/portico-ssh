@@ -84,76 +84,16 @@
     </LinearGradientBrush>
 
     <!-- ======================================================================
-         DEPRECATED Legacy Compatibility Aliases (Wave 1-3 Consumer Migration -> Delete in T-401)
-         Aligned to Fluent 2 Light translucent / low-saturation prototype tokens so unmigrated
-         views stay crash-free without overriding any WPF-UI official resource key.
+         Remaining Legacy Compatibility Aliases (only keys still referenced by
+         non-migrated Controls/QA callers: HostContextMenuFactory, OsBadgeFactory,
+         OffscreenRenderer, ThemeManager; all 12 Ring*Brush and zero-ref keys deleted in T-401)
          ====================================================================== -->
-    <Color x:Key="AppSurfaceBgColor">#EEF2F8</Color>
-    <Color x:Key="CanvasSurfaceBgColor">#A3FFFFFF</Color>
-    <Color x:Key="CanvasBorderColor">#0F000000</Color>
     <Color x:Key="CardSurfaceBgColor">#DBFFFFFF</Color>
-    <Color x:Key="CardOutlineColor">#0F000000</Color>
-    <Color x:Key="CardOutlineHoverColor">#22000000</Color>
-    <Color x:Key="CardDividerColor">#0F000000</Color>
-
-    <Color x:Key="NavSelectedBgColor">#11000000</Color>
-    <Color x:Key="NavHoverBgColor">#0A000000</Color>
-    <Color x:Key="NavPressedBgColor">#0A000000</Color>
-    <Color x:Key="NavAccentBarColor">#005FB8</Color>
-    <Color x:Key="SegmentedTrackBgColor">#0A000000</Color>
-
-    <Color x:Key="SearchBgColor">#E6FFFFFF</Color>
-    <Color x:Key="SearchBorderColor">#0F000000</Color>
-    <Color x:Key="SearchAccentLineColor">#005FB8</Color>
-
     <Color x:Key="TextPrimaryColor">#E4000000</Color>
-    <Color x:Key="TextBodyColor">#E4000000</Color>
     <Color x:Key="TextSecondaryColor">#9C000000</Color>
-    <Color x:Key="TextTertiaryColor">#70000000</Color>
 
-    <SolidColorBrush x:Key="AppSurfaceBgBrush" Color="{StaticResource AppSurfaceBgColor}"/>
-    <SolidColorBrush x:Key="CanvasSurfaceBgBrush" Color="{StaticResource CanvasSurfaceBgColor}"/>
-    <SolidColorBrush x:Key="CanvasBorderBrush" Color="{StaticResource CanvasBorderColor}"/>
     <SolidColorBrush x:Key="CardSurfaceBgBrush" Color="{StaticResource CardSurfaceBgColor}"/>
-    <SolidColorBrush x:Key="CardOutlineBrush" Color="{StaticResource CardOutlineColor}"/>
-    <SolidColorBrush x:Key="CardOutlineHoverBrush" Color="{StaticResource CardOutlineHoverColor}"/>
-    <SolidColorBrush x:Key="CardDividerBrush" Color="{StaticResource CardDividerColor}"/>
-
-    <SolidColorBrush x:Key="NavSelectedBgBrush" Color="{StaticResource NavSelectedBgColor}"/>
-    <SolidColorBrush x:Key="NavHoverBgBrush" Color="{StaticResource NavHoverBgColor}"/>
-    <SolidColorBrush x:Key="NavPressedBgBrush" Color="{StaticResource NavPressedBgColor}"/>
-    <SolidColorBrush x:Key="NavAccentBarBrush" Color="{StaticResource NavAccentBarColor}"/>
-    <SolidColorBrush x:Key="SegmentedTrackBgBrush" Color="{StaticResource SegmentedTrackBgColor}"/>
-
-    <SolidColorBrush x:Key="SearchBgBrush" Color="{StaticResource SearchBgColor}"/>
-    <SolidColorBrush x:Key="SearchBorderBrush" Color="{StaticResource SearchBorderColor}"/>
-    <SolidColorBrush x:Key="SearchAccentLineBrush" Color="{StaticResource SearchAccentLineColor}"/>
-
     <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimaryColor}"/>
-    <SolidColorBrush x:Key="TextBodyBrush" Color="{StaticResource TextBodyColor}"/>
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondaryColor}"/>
-    <SolidColorBrush x:Key="TextTertiaryBrush" Color="{StaticResource TextTertiaryColor}"/>
-
-    <SolidColorBrush x:Key="LatencyPillBgBrush" Color="{StaticResource NavHoverBgColor}"/>
-    <SolidColorBrush x:Key="LatencyPillFgBrush" Color="{StaticResource TextSecondaryColor}"/>
-    <SolidColorBrush x:Key="BadgeSuccessBgBrush" Color="{StaticResource StatusOnlineBgColor}"/>
-    <SolidColorBrush x:Key="BadgeSuccessFgBrush" Color="{StaticResource StatusOnlineColor}"/>
-    <SolidColorBrush x:Key="BadgeWarnBgBrush" Color="{StaticResource StatusWarnBgColor}"/>
-    <SolidColorBrush x:Key="BadgeWarnFgBrush" Color="{StaticResource StatusWarnColor}"/>
-    <SolidColorBrush x:Key="BadgeDangerBgBrush" Color="{StaticResource StatusDangerBgColor}"/>
     <SolidColorBrush x:Key="BadgeDangerFgBrush" Color="{StaticResource StatusDangerColor}"/>
-    <SolidColorBrush x:Key="ActionAmberBrush" Color="{StaticResource StatusWarnColor}"/>
-
-    <SolidColorBrush x:Key="RingNormalBrush" Color="{StaticResource StatusOnlineColor}"/>
-    <SolidColorBrush x:Key="RingNormalTextBrush" Color="{StaticResource TextPrimaryColor}"/>
-    <SolidColorBrush x:Key="RingWarnBrush" Color="{StaticResource StatusWarnColor}"/>
-    <SolidColorBrush x:Key="RingWarnTextBrush" Color="{StaticResource StatusWarnColor}"/>
-    <SolidColorBrush x:Key="RingDangerBrush" Color="{StaticResource StatusDangerColor}"/>
-    <SolidColorBrush x:Key="RingDangerTextBrush" Color="{StaticResource StatusDangerColor}"/>
-    <SolidColorBrush x:Key="RingDualInnerBrush" Color="{StaticResource StatusOnlineColor}"/>
-    <SolidColorBrush x:Key="RingDualInnerTextBrush" Color="{StaticResource TextPrimaryColor}"/>
-    <SolidColorBrush x:Key="RingDualOuterBrush" Color="{StaticResource GpuAccentColor}"/>
-    <SolidColorBrush x:Key="RingDualOuterTextBrush" Color="{StaticResource TextPrimaryColor}"/>
-    <SolidColorBrush x:Key="RingTrackBrush" Color="{StaticResource MetricTrackColor}"/>
-    <SolidColorBrush x:Key="RingEmptyDashBrush" Color="{StaticResource TextTertiaryColor}"/>
 </ResourceDictionary>

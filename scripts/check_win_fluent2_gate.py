@@ -7,12 +7,17 @@ Checks:
      Type Ramp {12, 14, 16, 20}, excluding SymbolIcon/FontIcon sizing and terminal
      canvas font sizes.
   3. NO_STUB_MARKER: Any deferred task/fix comment marker or unimplemented exception stub.
+  4. NO_DEPRECATED_LEGACY_UI: Removed MetricRingControl, legacy SegmentedPillBorder /
+     SegmentedButton aliases, or deprecated Ring*Brush keys anywhere (including Themes/).
+  5. NO_INFOBAR_CONTENT: Putting interactive children inside <ui:InfoBar.Content>
+     (silently dropped by WPF-UI 4.3.0 InfoBar template; use 2-column Grid P-002 layout).
+  6. FILE_TOO_LARGE: Source files under Views/Dialogs/Controls/Themes exceeding 600 lines.
 
 Modes:
   --changed   Inspect added lines relative to git merge-base (+ untracked files)
               under apps/windows/src/Portico.Windows/.
-  --all       Full-file scan across apps/windows/src/Portico.Windows/Views and
-              apps/windows/src/Portico.Windows/Dialogs.
+  --all       Full-file scan across apps/windows/src/Portico.Windows/Views,
+              Dialogs, and Themes.
 """
 
 from __future__ import annotations
@@ -27,12 +32,22 @@ from pathlib import Path
 from typing import Iterable
 
 ALLOWED_FONT_SIZES = {12.0, 14.0, 16.0, 20.0}
+MAX_SOURCE_LINES = 600
+LINE_LIMIT_SUBDIRS = {"Views", "Dialogs", "Controls", "Themes"}
 SUPPORTED_EXTENSIONS = {".xaml", ".cs"}
 SKIP_DIR_NAMES = {"bin", "obj", ".vs", "Assets"}
 WIN_SRC_REL = Path("apps/windows/src/Portico.Windows")
-ALL_SCAN_SUBDIRS = ("Views", "Dialogs")
+ALL_SCAN_SUBDIRS = ("Views", "Dialogs", "Themes")
 
 HEX_COLOR_RE = re.compile(r"(?<![0-9A-Fa-f])#(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6})(?![0-9A-Fa-f])")
+DEPRECATED_LEGACY_UI_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:"
+    r"MetricRingControl|"
+    r"SegmentedPillBorder|SegmentedButton|"
+    r"Ring(?:Normal|Warn|Danger|DualInner|DualOuter|Track|EmptyDash)(?:Text)?Brush"
+    r")(?![A-Za-z0-9_])"
+)
+INFOBAR_CONTENT_RE = re.compile(r"<\s*(?:[A-Za-z0-9_]+:)?InfoBar\.Content\b")
 _STUB_COMMENT_TOKENS = ("TO" + "DO", "FIX" + "ME")
 _UNIMPL_EXCEPTION_TOKEN = "Not" + "ImplementedException"
 STUB_COMMENT_RE = re.compile(
@@ -77,6 +92,14 @@ def find_repo_root(explicit_root: str | None) -> Path:
 def is_in_themes(rel_path: str) -> bool:
     parts = Path(rel_path).parts
     return "Themes" in parts
+
+
+def is_line_limit_checked(rel_path: str) -> bool:
+    try:
+        rel = Path(rel_path).relative_to(WIN_SRC_REL)
+    except ValueError:
+        return False
+    return bool(rel.parts) and rel.parts[0] in LINE_LIMIT_SUBDIRS
 
 
 def is_supported_win_source(rel_path: str) -> bool:
@@ -320,6 +343,17 @@ def inspect_file(
     cs_icon_lines = build_cs_symbol_icon_lines(lines) if suffix == ".cs" else set()
 
     violations: list[Violation] = []
+    if is_line_limit_checked(rel_path) and len(lines) > MAX_SOURCE_LINES:
+        violations.append(
+            Violation(
+                rule="FILE_TOO_LARGE",
+                path=rel_path,
+                line=len(lines),
+                message=f"File has {len(lines)} lines (limit <= {MAX_SOURCE_LINES})",
+                snippet=f"total_lines={len(lines)}",
+            )
+        )
+
     in_xml_comment = False
 
     for line_no, line in enumerate(lines, start=1):
@@ -371,6 +405,31 @@ def inspect_file(
             continue
 
         code_line = strip_inline_comment(line, suffix)
+
+        # Rule 4: Removed legacy ring control, ring brush tokens, and deprecated segmented aliases (checked everywhere, incl. Themes/).
+        legacy_match = DEPRECATED_LEGACY_UI_RE.search(code_line)
+        if legacy_match:
+            violations.append(
+                Violation(
+                    rule="NO_DEPRECATED_LEGACY_UI",
+                    path=rel_path,
+                    line=line_no,
+                    message=f"Reference to removed legacy control/style/resource: {legacy_match.group(0)}",
+                    snippet=snippet,
+                )
+            )
+
+        # Rule 5: WPF-UI 4.3.0 InfoBar.Content drops interactive children (P-002).
+        if suffix == ".xaml" and INFOBAR_CONTENT_RE.search(code_line):
+            violations.append(
+                Violation(
+                    rule="NO_INFOBAR_CONTENT",
+                    path=rel_path,
+                    line=line_no,
+                    message="Do not place children in InfoBar.Content; use 2-column Grid inside Caution/Info Border (P-002)",
+                    snippet=snippet,
+                )
+            )
 
         # Rule 1: Hardcoded #RRGGBB / #AARRGGBB outside Themes/.
         if not in_themes:
@@ -454,7 +513,7 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
     mode.add_argument(
         "--all",
         action="store_true",
-        help="Scan all files under apps/windows/src/Portico.Windows/Views and Dialogs.",
+        help="Scan all files under apps/windows/src/Portico.Windows/Views, Dialogs, and Themes.",
     )
     parser.add_argument(
         "--base",
@@ -486,7 +545,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     try:
         if scan_all:
             targets = collect_all_target_files(repo_root)
-            scope_desc = "all (Views + Dialogs)"
+            scope_desc = "all (Views + Dialogs + Themes)"
             scanned_files = len(targets)
             for rel in targets:
                 violations.extend(inspect_file(repo_root, rel, target_lines=None))
