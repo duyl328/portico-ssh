@@ -100,6 +100,53 @@ public static partial class OffscreenRenderer
         new("settings-light", "settings", "15b-settings-light.png", AppThemeMode.Light, "settings", null, "overview", false, false, false, "grid", false)
     ];
 
+    internal sealed record QaApprovalPopupSpec(
+        string Id,
+        string Mode,
+        string LightFileName,
+        string DarkFileName,
+        int Width,
+        Func<ApprovalPopupWindow> CreateWindow);
+
+    internal static IReadOnlyList<QaApprovalPopupSpec> BuildApprovalPopupSpecs() =>
+        BuildApprovalPopupSpecs(BuildSampleFixtures());
+
+    private static IReadOnlyList<QaApprovalPopupSpec> BuildApprovalPopupSpecs(QaFixture fx) =>
+    [
+        new(
+            "approval-sudo",
+            "l3_sudo",
+            "21-dialog-approval-light.png",
+            "20-dialog-approval-dark.png",
+            460,
+            () => new ApprovalPopupWindow(fx.Approvals[0])),
+        new(
+            "approval-stg-countdown",
+            "stg_countdown",
+            "32-dialog-approval-stg-light.png",
+            "32b-dialog-approval-stg-dark.png",
+            460,
+            () => new ApprovalPopupWindow(fx.Approvals[1]))
+    ];
+
+    internal static void RenderApprovalPopupSnapshot(
+        ApprovalPopupWindow popup,
+        int width,
+        string outPath,
+        Application app,
+        AppThemeMode theme)
+    {
+        ArgumentNullException.ThrowIfNull(popup);
+        ArgumentNullException.ThrowIfNull(app);
+
+        string? outDir = Path.GetDirectoryName(outPath);
+        if (!string.IsNullOrEmpty(outDir))
+            Directory.CreateDirectory(outDir);
+
+        ThemeManager.Apply(theme, app);
+        RenderDialogSnapshot(popup, width, 0, outPath, app);
+    }
+
     public static void RenderAll(string outputDir, Application app)
     {
         Controls.ViewTransitionHelper.SuppressAnimations = true;
@@ -113,9 +160,17 @@ public static partial class OffscreenRenderer
         }
 
         // Render all 13 main-window Fluent 2 native ContentDialogs (Light & Dark),
-        // independent Mica Alt ApprovalPopupWindow dual-mode renders (L3 SUDO & STG Countdown, Light & Dark),
-        // and Menu/Snackbar showcases.
+        // independent Mica Alt ApprovalPopupWindow renders, and Menu/Snackbar showcases.
         RenderAllDialogs(outputDir, app, dummyClient, fx);
+
+        // Complete dual-mode ApprovalPopupWindow Dark coverage (STG L2 countdown in Dark theme).
+        var stgSpec = BuildApprovalPopupSpecs(fx).First(s => s.Mode == "stg_countdown");
+        RenderApprovalPopupSnapshot(
+            stgSpec.CreateWindow(),
+            stgSpec.Width,
+            Path.Combine(outputDir, stgSpec.DarkFileName),
+            app,
+            AppThemeMode.Dark);
     }
 
     internal static void RenderRouteScenario(
