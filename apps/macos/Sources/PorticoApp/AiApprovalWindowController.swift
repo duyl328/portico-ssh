@@ -241,7 +241,7 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
             renderedApprovalId = record.id
             renderedApprovalHadInput = needsInput
             renderedPendingCount = pendingCount
-            resizePanel(targetPanel, hostingController: hostingController, minWidth: pendingCount >= 2 ? 460 : 440, minHeight: 184)
+            resizePanel(targetPanel, hostingController: hostingController, minWidth: pendingCount >= 2 ? 460 : 520, minHeight: 184)
         }
         targetPanel.hudPolicy = desiredPolicy
         targetPanel.becomesKeyOnlyIfNeeded = desiredPolicy.becomesKeyOnlyIfNeeded
@@ -388,7 +388,7 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
 
         let hc = NSHostingController(rootView: rootView)
         let p = FloatingHudPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 440, height: 240),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 240),
             styleMask: [.nonactivatingPanel, .borderless],
             policy: policy
         )
@@ -475,7 +475,7 @@ final class AiApprovalWindowController: NSObject, NSWindowDelegate {
         }
         DispatchQueue.main.async { [weak self, weak targetPanel] in
             guard let self, let targetPanel, targetPanel.isVisible else { return }
-            self.resizePanel(targetPanel, hostingController: self.hostingController, minWidth: 440, minHeight: 184)
+            self.resizePanel(targetPanel, hostingController: self.hostingController, minWidth: 460, minHeight: 184)
             self.repositionKbiPanelIfVisible()
         }
     }

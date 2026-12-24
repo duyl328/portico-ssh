@@ -318,6 +318,17 @@ pub enum ApprovalState {
     Expired,
 }
 
+/// Compact summary of a recent AI action executed just before an approval prompt,
+/// giving the user instant context on *why* the current command is being requested.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalContextStep {
+    pub action: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub timestamp: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalRecord {
     pub id: Uuid,
@@ -332,6 +343,21 @@ pub struct ApprovalRecord {
     /// Optional brief human-readable task / intent supplied by the calling AI agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// Optional AI session identifier propagated from MCP/CLI activity tracking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Normalized agent family (`antigravity`, `claude`, `codex`, `cursor`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_kind: Option<String>,
+    /// Short session label (e.g. `#731edb` or configured MCP label).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_label: Option<String>,
+    /// Caller project or workspace name (explicit `project`/`workspace` or basename of caller cwd).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_project: Option<String>,
+    /// Up to 3 recent meaningful actions in the same AI session/host prior to this approval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_context: Vec<ApprovalContextStep>,
     pub state: ApprovalState,
     pub created_at: DateTime<Utc>,
     #[serde(default)]

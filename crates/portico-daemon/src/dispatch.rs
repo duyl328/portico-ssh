@@ -46,7 +46,10 @@ pub async fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcRes
         .and_then(|v| v.as_str())
         .map(str::to_string);
 
-    let res = dispatch_inner(state, &req.method, req.params).await;
+    let caller_ctx = crate::approval_context::extract_caller_context(&req.params);
+    let res = crate::approval_context::CALLER_CONTEXT
+        .scope(caller_ctx, dispatch_inner(state, &req.method, req.params))
+        .await;
     let duration_ms = started.elapsed().as_millis() as u64;
 
     match res {

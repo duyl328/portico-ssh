@@ -2,13 +2,25 @@ import SwiftUI
 
 /// Normalizes raw MCP/CLI `source` labels into concise, recognizable Agent names.
 enum AiApprovalAgentPresentation {
-    static func displayName(for rawSource: String?) -> String {
-        guard let raw = rawSource?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+    static func displayName(for rawSource: String?, agentKind: String? = nil) -> String {
+        let candidate: String? = {
+            if let kind = agentKind?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !kind.isEmpty,
+               kind.lowercased() != "mcp",
+               kind.lowercased() != "cli"
+            {
+                return kind
+            }
+            return rawSource?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }()
+        guard let raw = candidate, !raw.isEmpty else {
             return "AI Agent"
         }
         let cleaned = raw
             .replacingOccurrences(of: "-mcp-client", with: "")
             .replacingOccurrences(of: "_mcp_client", with: "")
+            .replacingOccurrences(of: "-client", with: "")
+            .replacingOccurrences(of: "_client", with: "")
         switch cleaned.lowercased() {
         case "antigravity": return "Antigravity"
         case "claude-code", "claude_code", "claude": return "Claude Code"
@@ -22,23 +34,34 @@ enum AiApprovalAgentPresentation {
     }
 }
 
-/// Compact pill identifying which AI Agent initiated the remote request.
+/// Compact pill identifying which AI Agent (and optional project/session) initiated the request.
 struct AiApprovalAgentBadge: View {
     let source: String?
+    var agentKind: String? = nil
+    var contextLabel: String? = nil
+
+    private var labelText: String {
+        let agent = AiApprovalAgentPresentation.displayName(for: source, agentKind: agentKind)
+        if let ctx = contextLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !ctx.isEmpty {
+            return "\(agent) · \(ctx)"
+        }
+        return agent
+    }
 
     var body: some View {
         HStack(spacing: 3.5) {
             Image(systemName: "sparkles")
                 .font(.system(size: 8.5, weight: .semibold))
-            Text(AiApprovalAgentPresentation.displayName(for: source))
+            Text(labelText)
                 .font(.system(size: 10, weight: .medium))
                 .lineLimit(1)
+                .truncationMode(.tail)
         }
         .foregroundStyle(PorticoTheme.gpuRingFill)
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .background(PorticoTheme.gpuRingFill.opacity(0.11), in: Capsule())
-        .fixedSize()
+        .frame(maxWidth: 200, alignment: .leading)
     }
 }
 
@@ -295,7 +318,11 @@ struct AiApprovalBatchCard: View {
             }
 
             if distinctAgents.count == 1, let first = records.first {
-                AiApprovalAgentBadge(source: first.source)
+                AiApprovalAgentBadge(
+                    source: first.source,
+                    agentKind: first.agent_kind,
+                    contextLabel: first.callerContextBadgeLabel
+                )
             }
 
             Spacer(minLength: 4)
@@ -434,7 +461,11 @@ struct AiApprovalBatchCard: View {
                     }
 
                     if distinctAgents.count > 1 {
-                        AiApprovalAgentBadge(source: item.source)
+                        AiApprovalAgentBadge(
+                            source: item.source,
+                            agentKind: item.agent_kind,
+                            contextLabel: item.callerContextBadgeLabel
+                        )
                     }
 
                     if let task = item.displayTask {

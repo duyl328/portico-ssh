@@ -736,6 +736,37 @@ struct SimpleOkResult: Codable {
     let ok: Bool
 }
 
+struct ApprovalContextStepModel: Codable, Identifiable, Equatable, Sendable {
+    let action: String
+    let summary: String
+    let host: String?
+    let timestamp: String
+
+    var id: String { "\(timestamp)|\(action)|\(summary)" }
+
+    var shortTimeLabel: String {
+        if let tIdx = timestamp.firstIndex(of: "T") {
+            let afterT = timestamp[timestamp.index(after: tIdx)...]
+            if afterT.count >= 8 {
+                return String(afterT.prefix(8))
+            }
+        }
+        return String(timestamp.prefix(8))
+    }
+
+    var actionBadgeLabel: String {
+        switch action {
+        case "remote.cp": return "传输"
+        case "remote.sync": return "同步"
+        case "fs_write": return "写入"
+        case "fs_patch": return "修改"
+        case "fs_read": return "读取"
+        case "exec", "exec_start": return "执行"
+        default: return action
+        }
+    }
+}
+
 struct AiApprovalRecord: Codable, Identifiable, Equatable {
     let id: String
     let host_name: String
@@ -745,11 +776,18 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
     let host_cautions: [String]
     let source: String?
     let task: String?
+    let session_id: String?
+    let agent_kind: String?
+    let session_label: String?
+    let caller_project: String?
+    let recent_context: [ApprovalContextStepModel]
     let state: String
     let created_at: String
 
     enum CodingKeys: String, CodingKey {
-        case id, host_name, command, risk, reason, host_cautions, source, task, state, created_at
+        case id, host_name, command, risk, reason, host_cautions, source, task
+        case session_id, agent_kind, session_label, caller_project, recent_context
+        case state, created_at
     }
 
     init(
@@ -761,6 +799,11 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
         host_cautions: [String] = [],
         source: String? = nil,
         task: String? = nil,
+        session_id: String? = nil,
+        agent_kind: String? = nil,
+        session_label: String? = nil,
+        caller_project: String? = nil,
+        recent_context: [ApprovalContextStepModel] = [],
         state: String,
         created_at: String
     ) {
@@ -772,6 +815,11 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
         self.host_cautions = host_cautions
         self.source = source
         self.task = task
+        self.session_id = session_id
+        self.agent_kind = agent_kind
+        self.session_label = session_label
+        self.caller_project = caller_project
+        self.recent_context = recent_context
         self.state = state
         self.created_at = created_at
     }
@@ -787,6 +835,11 @@ struct AiApprovalRecord: Codable, Identifiable, Equatable {
         host_cautions = try c.decodeIfPresent([String].self, forKey: .host_cautions) ?? []
         source = try c.decodeIfPresent(String.self, forKey: .source)
         task = try c.decodeIfPresent(String.self, forKey: .task)
+        session_id = try c.decodeIfPresent(String.self, forKey: .session_id)
+        agent_kind = try c.decodeIfPresent(String.self, forKey: .agent_kind)
+        session_label = try c.decodeIfPresent(String.self, forKey: .session_label)
+        caller_project = try c.decodeIfPresent(String.self, forKey: .caller_project)
+        recent_context = try c.decodeIfPresent([ApprovalContextStepModel].self, forKey: .recent_context) ?? []
         state = try c.decode(String.self, forKey: .state)
         created_at = try c.decode(String.self, forKey: .created_at)
     }
