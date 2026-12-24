@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using Portico.Windows.Models;
 
@@ -10,6 +11,10 @@ namespace Portico.Windows.Controls;
 /// </summary>
 public static class HostTierBadgeFactory
 {
+    public const string BackgroundBrushKey = "QuietTierBgBrush";
+    public const string BorderBrushKey = "QuietTierBorderBrush";
+    public const string ForegroundBrushKey = "TextFillColorSecondaryBrush";
+
     public static Border Create(string? rawTier, bool compact = true)
     {
         string tier = HostTierHelper.Normalize(rawTier);
@@ -24,7 +29,8 @@ public static class HostTierBadgeFactory
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
         };
-        label.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+        label.SetResourceReference(TextBlock.FontFamilyProperty, "UiFont");
+        label.SetResourceReference(TextBlock.ForegroundProperty, ForegroundBrushKey);
 
         var badge = new Border
         {
@@ -37,8 +43,9 @@ public static class HostTierBadgeFactory
             SnapsToDevicePixels = true,
             Child = label
         };
-        badge.SetResourceReference(Border.BackgroundProperty, "QuietTierBgBrush");
-        badge.SetResourceReference(Border.BorderBrushProperty, "QuietTierBorderBrush");
+        AutomationProperties.SetAutomationId(badge, $"HostTierBadge_{tier}");
+        badge.SetResourceReference(Border.BackgroundProperty, BackgroundBrushKey);
+        badge.SetResourceReference(Border.BorderBrushProperty, BorderBrushKey);
         return badge;
     }
 }
