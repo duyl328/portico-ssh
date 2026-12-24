@@ -53,6 +53,7 @@ public partial class MainWindow : FluentWindow
     private readonly bool _offlineDemoMode;
     private readonly bool _startMinimizedToTray;
     private bool _approvalPopupOpen;
+    private Dialogs.ApprovalPopupWindow? _approvalPopup;
     private Dialogs.KbiChallengeDialog? _activeKbiDialog;
     private readonly HashSet<string> _dismissedKbiIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _suppressDetailTabEvent;
@@ -183,6 +184,7 @@ public partial class MainWindow : FluentWindow
             _refreshTimer.Stop();
             _editTimer.Stop();
             try { _activeKbiDialog?.Close(); } catch { }
+            try { _approvalPopup?.ForceClose(); } catch { }
             if (!_offlineDemoMode)
             {
                 try { Task.Run(() => _policyService.UnregisterWatcherAsync(_watcherId)).Wait(TimeSpan.FromMilliseconds(600)); } catch { }

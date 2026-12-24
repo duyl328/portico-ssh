@@ -284,6 +284,9 @@ public partial class MainWindow
         UpdateShellState();
     }
 
+    internal ApprovalPopupWindow? ActiveApprovalPopup => _approvalPopup;
+    internal bool LastApprovalPopupActivated { get; private set; }
+
     private void OnNewPendingApproval(ApprovalRecord rec)
     {
         if (_offlineDemoMode || !_prefs.AiApprovalPopupEnabled) return;
@@ -292,9 +295,24 @@ public partial class MainWindow
 
     private void OpenApprovalPopupForRecord(ApprovalRecord rec, bool userInitiated)
     {
-        if (_offlineDemoMode || (!userInitiated && _approvalPopupOpen)) return;
+        if (_offlineDemoMode) return;
+        ShowOrEnqueueApprovalPopup(rec, userInitiated);
+    }
+
+    internal void ShowOrEnqueueApprovalPopup(ApprovalRecord rec, bool userInitiated)
+    {
+        if (_approvalPopup is { IsVisible: true } existing)
+        {
+            existing.EnqueueApproval(rec, focusNew: userInitiated);
+            LastApprovalPopupActivated = userInitiated;
+            if (userInitiated)
+                existing.Activate();
+            return;
+        }
+
         _approvalPopupOpen = true;
         var popup = new ApprovalPopupWindow(rec);
+        _approvalPopup = popup;
         popup.ApproveRequested += async id => await AiCenterView.DecideAsync(id, true);
         popup.RejectRequested += async id => await AiCenterView.DecideAsync(id, false);
         popup.HandoverRequested += async id => await AiCenterView.HandoverAsync(id);
@@ -329,9 +347,16 @@ public partial class MainWindow
                 ShowToast($"记住规则失败: {ex.Message}");
             }
         };
-        popup.Closed += (_, _) => _approvalPopupOpen = false;
+        popup.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_approvalPopup, popup))
+                _approvalPopup = null;
+            _approvalPopupOpen = false;
+        };
         popup.Show();
-        popup.Activate();
+        LastApprovalPopupActivated = userInitiated;
+        if (userInitiated)
+            popup.Activate();
     }
 
     private void RestoreFromTray()

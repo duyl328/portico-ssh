@@ -2,200 +2,467 @@
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-                 Title="AI 命令安全审批" Width="460" MaxHeight="680" SizeToContent="Height"
-                 WindowStartupLocation="Manual" Topmost="True" ShowActivated="False" ShowInTaskbar="False" ResizeMode="NoResize"
-                 ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
-                 Background="{DynamicResource CanvasSurfaceBgBrush}"
-                 Foreground="{DynamicResource TextPrimaryBrush}"
-                 UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled">
-    <Grid Background="{DynamicResource CanvasSurfaceBgBrush}">
+                 xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+                 Title="AI 命令安全审批"
+                 Width="460"
+                 MaxHeight="680"
+                 SizeToContent="Height"
+                 WindowStartupLocation="Manual"
+                 Topmost="True"
+                 ShowActivated="False"
+                 ShowInTaskbar="False"
+                 ResizeMode="NoResize"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Tabbed"
+                 WindowCornerPreference="Round"
+                 Background="Transparent"
+                 Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                 UseLayoutRounding="True"
+                 SnapsToDevicePixels="True"
+                 TextOptions.TextFormattingMode="Ideal"
+                 TextOptions.TextRenderingMode="Grayscale"
+                 KeyDown="OnWindowKeyDown">
+    <Grid Background="Transparent">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <ui:TitleBar Grid.Row="0" Height="38" Title="AI 命令安全审批"
-                     Foreground="{DynamicResource TextPrimaryBrush}"
-                     ButtonsForeground="{DynamicResource TextPrimaryBrush}"
-                     ShowMinimize="False" ShowMaximize="False" ShowClose="True"
+        <!-- Row 0: Native Fluent 2 TitleBar on Mica Alt Backdrop -->
+        <ui:TitleBar x:Name="PopupTitleBar"
+                     Grid.Row="0"
+                     Height="40"
+                     Title="AI 命令安全审批"
+                     Background="Transparent"
+                     Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                     ButtonsForeground="{DynamicResource TextFillColorPrimaryBrush}"
+                     ShowMinimize="False"
+                     ShowMaximize="False"
+                     ShowClose="True"
                      CloseWindowByDoubleClickOnIcon="False">
             <ui:TitleBar.Icon>
-                <ui:SymbolIcon x:Name="TitleBarIcon" Symbol="ShieldError20" Foreground="{DynamicResource ActionAmberBrush}" FontSize="16"/>
+                <ui:SymbolIcon x:Name="TitleBarIcon"
+                               Symbol="ShieldError20"
+                               Foreground="{DynamicResource StatusWarnBrush}"
+                               FontSize="16"/>
             </ui:TitleBar.Icon>
             <ui:TitleBar.TrailingContent>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,4,0">
-                    <Border x:Name="QueuePill" Visibility="Collapsed" CornerRadius="4" Padding="6,2"
-                            Background="{DynamicResource LatencyPillBgBrush}" VerticalAlignment="Center" Margin="0,0,5,0">
-                        <TextBlock x:Name="TxtQueueCount" Text="" FontFamily="{StaticResource UiFont}"
-                                   FontSize="11" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource LatencyPillFgBrush}"
-                                   Typography.NumeralAlignment="Tabular"/>
+                <StackPanel Orientation="Horizontal"
+                            VerticalAlignment="Center"
+                            Margin="0,0,4,0"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                    <!-- Batch Queue Switcher Pill -->
+                    <Border x:Name="QueuePill"
+                            Visibility="Collapsed"
+                            CornerRadius="4"
+                            BorderThickness="1"
+                            Padding="4,2"
+                            Background="{DynamicResource QuietLatencyBgBrush}"
+                            BorderBrush="{DynamicResource QuietTierBorderBrush}"
+                            VerticalAlignment="Center"
+                            Margin="0,0,6,0">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:Button x:Name="BtnQueuePrev"
+                                       Visibility="Collapsed"
+                                       Appearance="Transparent"
+                                       BorderThickness="0"
+                                       Width="20"
+                                       Height="20"
+                                       Padding="0"
+                                       Icon="{ui:SymbolIcon ChevronLeft16}"
+                                       ToolTip="上一条待审批请求 (Alt+Left)"
+                                       Click="OnQueuePrevClick"/>
+                            <TextBlock x:Name="TxtQueueCount"
+                                       Text=""
+                                       Style="{StaticResource FluentTabularCaptionStyle}"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       Margin="4,0"
+                                       VerticalAlignment="Center"/>
+                            <ui:Button x:Name="BtnQueueNext"
+                                       Visibility="Collapsed"
+                                       Appearance="Transparent"
+                                       BorderThickness="0"
+                                       Width="20"
+                                       Height="20"
+                                       Padding="0"
+                                       Icon="{ui:SymbolIcon ChevronRight16}"
+                                       ToolTip="下一条待审批请求 (Alt+Right)"
+                                       Click="OnQueueNextClick"/>
+                        </StackPanel>
                     </Border>
-                    <Border x:Name="SudoPill" Visibility="Collapsed" CornerRadius="4" Padding="6,2"
-                            Background="{DynamicResource BadgeDangerBgBrush}" VerticalAlignment="Center" Margin="0,0,5,0">
-                        <TextBlock Text="SUDO" FontFamily="{StaticResource UiFont}" FontSize="10.5" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource BadgeDangerFgBrush}"/>
+
+                    <!-- SUDO Elevation Pill -->
+                    <Border x:Name="SudoPill"
+                            Visibility="Collapsed"
+                            CornerRadius="4"
+                            Padding="7,2"
+                            Background="{DynamicResource StatusDangerBgBrush}"
+                            VerticalAlignment="Center"
+                            Margin="0,0,6,0">
+                        <TextBlock Text="SUDO"
+                                   Style="{StaticResource FluentCaptionStyle}"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource StatusDangerBrush}"
+                                   VerticalAlignment="Center"/>
                     </Border>
-                    <Border x:Name="RiskBadge" CornerRadius="4" Padding="7,2"
-                            Background="{DynamicResource BadgeDangerBgBrush}" VerticalAlignment="Center">
-                        <TextBlock x:Name="TxtRisk" Text="L3 高危" FontFamily="{StaticResource UiFont}"
-                                   FontSize="11" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource BadgeDangerFgBrush}"
-                                   Typography.NumeralAlignment="Tabular"/>
+
+                    <!-- Risk Level Badge (Quiet single-dot for L1, Amber L2, Crimson L3) -->
+                    <Border x:Name="RiskBadge"
+                            CornerRadius="4"
+                            BorderThickness="1"
+                            BorderBrush="Transparent"
+                            Padding="7,2"
+                            Background="{DynamicResource StatusDangerBgBrush}"
+                            VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="RiskQuietDot"
+                                     Width="6"
+                                     Height="6"
+                                     Fill="{DynamicResource StatusOnlineBrush}"
+                                     Margin="0,0,5,0"
+                                     VerticalAlignment="Center"
+                                     Visibility="Collapsed"/>
+                            <TextBlock x:Name="TxtRisk"
+                                       Text="L3 高危"
+                                       Style="{StaticResource FluentTabularCaptionStyle}"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource StatusDangerBrush}"
+                                       VerticalAlignment="Center"/>
+                        </StackPanel>
                     </Border>
                 </StackPanel>
             </ui:TitleBar.TrailingContent>
         </ui:TitleBar>
 
-        <!-- Body -->
+        <!-- Row 1: Fluent 2 Approval Body -->
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" MaxHeight="540">
-            <StackPanel Margin="18,8,18,14">
-                <!-- Header: Host Tier Badge + Host Name + Source -->
-                <DockPanel Margin="0,0,0,8">
-                    <TextBlock x:Name="TxtSource" DockPanel.Dock="Right" Text="" FontFamily="{StaticResource UiFont}"
-                               FontSize="11.5" Foreground="{DynamicResource TextTertiaryBrush}"
-                               VerticalAlignment="Center" Margin="8,0,0,0"/>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border x:Name="HostTierBadgeHost" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                        <TextBlock x:Name="TxtHostName" Text="" FontFamily="{StaticResource UiFont}"
-                                   FontSize="13" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextPrimaryBrush}"
-                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="250"/>
-                    </StackPanel>
-                </DockPanel>
+            <StackPanel Margin="18,8,18,16">
+                <!-- Context Header: Neutral Host Tier Badge + Host Name + Source -->
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid Grid.Column="0" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="HostTierBadgeHost"
+                                Grid.Column="0"
+                                VerticalAlignment="Center"
+                                Margin="0,0,8,0"/>
+                        <TextBlock x:Name="TxtHostName"
+                                   Grid.Column="1"
+                                   Text=""
+                                   Style="{StaticResource FluentTabularBodyStrongStyle}"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"/>
+                    </Grid>
+                    <TextBlock x:Name="TxtSource"
+                               Grid.Column="1"
+                               Text=""
+                               Style="{StaticResource FluentCaptionMutedStyle}"
+                               VerticalAlignment="Center"
+                               Margin="10,0,0,0"/>
+                </Grid>
 
                 <!-- Matched Policy Rule Pill -->
-                <Border x:Name="MatchedRulePill" Visibility="Collapsed" CornerRadius="4" Padding="7,2.5"
-                        Background="{DynamicResource LatencyPillBgBrush}" HorizontalAlignment="Left" Margin="0,0,0,8">
-                    <TextBlock x:Name="TxtMatchedRule" Text="" FontFamily="{StaticResource UiFont}"
-                               FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"
-                               TextTrimming="CharacterEllipsis" MaxWidth="400"/>
+                <Border x:Name="MatchedRulePill"
+                        Visibility="Collapsed"
+                        CornerRadius="4"
+                        BorderThickness="1"
+                        Padding="7,2"
+                        Background="{DynamicResource QuietTierBgBrush}"
+                        BorderBrush="{DynamicResource QuietTierBorderBrush}"
+                        HorizontalAlignment="Left"
+                        Margin="0,0,0,10">
+                    <TextBlock x:Name="TxtMatchedRule"
+                               Text=""
+                               Style="{StaticResource FluentTabularCaptionStyle}"
+                               TextTrimming="CharacterEllipsis"
+                               MaxWidth="404"/>
                 </Border>
 
-                <!-- Command Preview -->
-                <Border CornerRadius="6" Padding="12,10" Margin="0,0,0,10"
+                <!-- Recessed Dark Shell Command Block with 3px Left Semantic Risk Bar -->
+                <Border x:Name="CommandCodeCard"
+                        AutomationProperties.AutomationId="ApprovalCommandCodeBox"
+                        CornerRadius="6"
+                        Margin="0,0,0,10"
                         Background="{DynamicResource TerminalBgBrush}"
-                        BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1">
-                    <TextBox x:Name="CommandBox" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0"
-                             Background="Transparent" Foreground="{DynamicResource TerminalFgBrush}"
-                             FontFamily="{StaticResource MonoFont}" FontSize="12" MaxHeight="110"
-                             VerticalScrollBarVisibility="Auto"/>
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        ClipToBounds="True">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="3"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="CommandRiskBar"
+                                Grid.Column="0"
+                                Width="3"
+                                CornerRadius="3,0,0,3"
+                                Background="{DynamicResource StatusDangerBrush}"/>
+                        <TextBox x:Name="CommandBox"
+                                 Grid.Column="1"
+                                 IsReadOnly="True"
+                                 TextWrapping="Wrap"
+                                 BorderThickness="0"
+                                 Padding="12,10"
+                                 Background="Transparent"
+                                 Foreground="{DynamicResource TerminalFgBrush}"
+                                 CaretBrush="{DynamicResource TerminalFgBrush}"
+                                 FontFamily="{StaticResource MonoFont}"
+                                 FontSize="12"
+                                 MaxHeight="116"
+                                 VerticalScrollBarVisibility="Auto">
+                            <TextBox.Resources>
+                                <SolidColorBrush x:Key="ControlFillColorDefaultBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="ControlFillColorSecondaryBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="ControlFillColorInputActiveBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="ControlStrokeColorDefaultBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="ControlStrokeColorSecondaryBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextControlBackground" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent"/>
+                            </TextBox.Resources>
+                        </TextBox>
+                    </Grid>
                 </Border>
 
-                <!-- Reason -->
-                <TextBlock x:Name="TxtReason" FontFamily="{StaticResource UiFont}" FontSize="12"
-                           Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                <!-- Trigger Reason -->
+                <TextBlock x:Name="TxtReason"
+                           Style="{StaticResource FluentCaptionStyle}"
+                           TextWrapping="Wrap"
+                           Margin="0,0,0,10"/>
 
-                <!-- Host Cautions -->
-                <ui:InfoBar x:Name="CautionsInfoBar" Severity="Warning" IsClosable="False" IsOpen="False"
-                            Title="主机安全禁忌" Margin="0,0,0,10"/>
+                <!-- Host Security Cautions (Official ui:InfoBar, zero interactive Content) -->
+                <ui:InfoBar x:Name="CautionsInfoBar"
+                            Severity="Warning"
+                            IsClosable="False"
+                            IsOpen="False"
+                            Visibility="Collapsed"
+                            FontSize="12"
+                            Title="主机安全禁忌"
+                            Margin="0,0,0,10"/>
 
-                <!-- STG L2 Countdown Auto-Approve Strip -->
-                <Border x:Name="CountdownBanner" Visibility="Collapsed" CornerRadius="6" Padding="10,8" Margin="0,0,0,10"
-                        Background="{DynamicResource BadgeWarnBgBrush}">
+                <!-- STG L2 Countdown Auto-Approve Strip (P-002: 2-Col Grid, transparent InfoBar Col 0, toggle Button Col 1) -->
+                <Border x:Name="CountdownBanner"
+                        Visibility="Collapsed"
+                        CornerRadius="6"
+                        BorderThickness="1"
+                        Margin="0,0,0,10"
+                        Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        UseLayoutRounding="True"
+                        SnapsToDevicePixels="True">
                     <StackPanel>
-                        <DockPanel>
-                            <ui:Button x:Name="BtnCancelCountdown" DockPanel.Dock="Right" Content="取消倒计时"
-                                       Appearance="Secondary" Padding="8,3" FontSize="11"
-                                       Click="OnCancelCountdownClick"/>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <ui:SymbolIcon x:Name="CountdownIcon" Symbol="Info20" FontSize="14"
-                                               Foreground="{DynamicResource BadgeWarnFgBrush}"
-                                               VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                <TextBlock x:Name="TxtCountdown" Text="" FontFamily="{StaticResource UiFont}"
-                                           FontSize="12" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource BadgeWarnFgBrush}"
-                                           Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </DockPanel>
-                        <ProgressBar x:Name="CountdownProgressBar" Style="{StaticResource ModernProgressBar}"
-                                     Minimum="0" Maximum="100" Value="100"
-                                     Foreground="{DynamicResource RingWarnBrush}" Margin="0,7,0,0"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ui:InfoBar x:Name="CountdownInfoBar"
+                                        Grid.Column="0"
+                                        Severity="Warning"
+                                        IsOpen="True"
+                                        IsClosable="False"
+                                        BorderThickness="0"
+                                        Background="Transparent"
+                                        FontSize="12"
+                                        Typography.NumeralAlignment="Tabular"
+                                        Title="STG L2 自动放行">
+                                <ui:InfoBar.Resources>
+                                    <SolidColorBrush x:Key="SystemFillColorCautionBackgroundBrush" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="SystemFillColorAttentionBackgroundBrush" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="SystemFillColorNeutralBackgroundBrush" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="CardBackgroundFillColorDefaultBrush" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="InfoBarWarningSeverityBackgroundBrush" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="InfoBarInformationalSeverityBackgroundBrush" Color="Transparent"/>
+                                </ui:InfoBar.Resources>
+                            </ui:InfoBar>
+                            <ui:Button x:Name="BtnCancelCountdown"
+                                       Grid.Column="1"
+                                       Content="取消倒计时"
+                                       Appearance="Secondary"
+                                       Height="28"
+                                       Padding="10,2"
+                                       FontSize="12"
+                                       Margin="8,0,12,0"
+                                       VerticalAlignment="Center"
+                                       Click="OnToggleCountdownClick"/>
+                        </Grid>
+                        <ProgressBar x:Name="CountdownProgressBar"
+                                     Style="{StaticResource ModernProgressBar}"
+                                     Minimum="0"
+                                     Maximum="100"
+                                     Value="100"
+                                     Foreground="{DynamicResource StatusWarnBrush}"
+                                     Margin="12,0,12,8"/>
                     </StackPanel>
                 </Border>
 
-                <!-- Handover-Only Notice -->
-                <Border x:Name="HandoverNoticeBanner" Visibility="Collapsed" CornerRadius="6" Padding="10,8" Margin="0,0,0,10"
+                <!-- Handover-Only Policy Notice -->
+                <Border x:Name="HandoverNoticeBanner"
+                        Visibility="Collapsed"
+                        CornerRadius="6"
+                        BorderThickness="1"
+                        Margin="0,0,0,10"
                         Background="{DynamicResource HandoverSoftBrush}"
-                        BorderBrush="{DynamicResource HandoverBrush}" BorderThickness="1">
-                    <DockPanel>
-                        <ui:SymbolIcon DockPanel.Dock="Left" Symbol="WindowConsole20" FontSize="15"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        ClipToBounds="True">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="3"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0"
+                                Width="3"
+                                Background="{DynamicResource HandoverBrush}"/>
+                        <DockPanel Grid.Column="1" Margin="11,9">
+                            <ui:SymbolIcon DockPanel.Dock="Left"
+                                           Symbol="WindowConsole20"
+                                           FontSize="16"
+                                           Foreground="{DynamicResource HandoverBrush}"
+                                           VerticalAlignment="Center"
+                                           Margin="0,0,8,0"/>
+                            <TextBlock Text="此主机分级策略要求交互式终端人工执行"
+                                       Style="{StaticResource FluentCaptionStyle}"
+                                       FontWeight="SemiBold"
                                        Foreground="{DynamicResource HandoverBrush}"
-                                       VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <TextBlock Text="此主机分级策略要求交互式终端人工执行" FontFamily="{StaticResource UiFont}"
-                                   FontSize="12" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource HandoverBrush}"
-                                   TextWrapping="Wrap" VerticalAlignment="Center"/>
-                    </DockPanel>
+                                       TextWrapping="Wrap"
+                                       VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </Grid>
                 </Border>
 
-                <!-- Inline Sudo Password Box -->
-                <Border x:Name="SudoPasswordPanel" Visibility="Collapsed" CornerRadius="6" Padding="11,9" Margin="0,0,0,10"
-                        Background="{DynamicResource CardSurfaceBgBrush}"
-                        BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1">
+                <!-- Mode 1: L3 SUDO Local Memory-Only Password Injection Card -->
+                <ui:Card x:Name="SudoPasswordPanel"
+                         Visibility="Collapsed"
+                         Style="{StaticResource FluentSurfaceCard}"
+                         Padding="14,12"
+                         Margin="0,0,0,10">
                     <StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,7">
-                            <ui:SymbolIcon Symbol="Key20" FontSize="14"
-                                           Foreground="{DynamicResource ActionAmberBrush}"
-                                           VerticalAlignment="Center" Margin="0,0,6,0"/>
-                            <TextBlock Text="提权命令需要主机 sudo 密码（仅内存注入，不经过 AI）"
-                                       FontFamily="{StaticResource UiFont}" FontSize="12" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-                        </StackPanel>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <ui:SymbolIcon Grid.Column="0"
+                                           Symbol="Key20"
+                                           FontSize="16"
+                                           Foreground="{DynamicResource StatusWarnBrush}"
+                                           VerticalAlignment="Top"
+                                           Margin="0,2,8,0"/>
+                            <TextBlock Grid.Column="1"
+                                       Text="提权命令需要主机 sudo 密码（仅内存注入，不经过 AI）"
+                                       Style="{StaticResource FluentBodyStrongStyle}"
+                                       TextWrapping="Wrap"/>
+                        </Grid>
                         <ui:PasswordBox x:Name="SudoPasswordBox"
                                         PlaceholderText="输入主机 sudo 密码以执行此提权命令"
-                                        RevealButtonEnabled="True" Margin="0,0,0,7"
+                                        RevealButtonEnabled="True"
+                                        FontSize="14"
+                                        Margin="0,0,0,8"
                                         KeyDown="OnSudoPasswordKeyDown"
                                         PasswordChanged="OnSudoPasswordChanged"/>
                         <CheckBox x:Name="ChkSaveSudoPassword"
                                   Content="保存到 Portico 密钥库供后续受控 sudo 复用"
-                                  FontFamily="{StaticResource UiFont}" FontSize="11.5"/>
-                        <TextBlock x:Name="TxtSudoError" FontFamily="{StaticResource UiFont}" FontSize="11.5"
-                                   Foreground="{DynamicResource BadgeDangerFgBrush}" TextWrapping="Wrap"
-                                   Margin="0,5,0,0" Visibility="Collapsed"/>
+                                  FontSize="12"/>
+                        <TextBlock x:Name="TxtSudoError"
+                                   Style="{StaticResource FluentCaptionStyle}"
+                                   Foreground="{DynamicResource StatusDangerBrush}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,6,0,0"
+                                   Visibility="Collapsed"/>
                     </StackPanel>
-                </Border>
+                </ui:Card>
 
-                <!-- Learn-from-Popup Compact Rule Control -->
-                <StackPanel x:Name="LearnRulePanel" Visibility="Collapsed" Margin="0,0,0,4">
+                <!-- Learn-from-Popup Rule Control -->
+                <StackPanel x:Name="LearnRulePanel" Visibility="Collapsed" Margin="0,2,0,4">
                     <CheckBox x:Name="ChkLearnRule"
                               Content="批准后记住同类命令 (本主机自动放行)"
-                              FontFamily="{StaticResource UiFont}" FontSize="11.5"
-                              Checked="OnLearnRuleToggled" Unchecked="OnLearnRuleToggled"/>
+                              FontSize="12"
+                              Checked="OnLearnRuleToggled"
+                              Unchecked="OnLearnRuleToggled"/>
                     <ui:TextBox x:Name="LearnPatternBox"
-                                FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                                AutomationProperties.AutomationId="ApprovalLearnPatternBox"
+                                FontFamily="{StaticResource MonoFont}"
+                                FontSize="12"
                                 PlaceholderText="命令前缀规则，例如 systemctl restart"
-                                Margin="0,6,0,0" Visibility="Collapsed"
+                                Margin="0,8,0,0"
+                                Visibility="Collapsed"
                                 TextChanged="OnLearnPatternChanged"/>
                 </StackPanel>
 
-                <!-- Inline Action Error Banner -->
-                <Border x:Name="ErrorBanner" Visibility="Collapsed" CornerRadius="6" Padding="9,6" Margin="0,6,0,0"
-                        Background="{DynamicResource BadgeDangerBgBrush}">
-                    <TextBlock x:Name="TxtInlineError" FontFamily="{StaticResource UiFont}" FontSize="11.5"
-                               Foreground="{DynamicResource BadgeDangerFgBrush}" TextWrapping="Wrap"/>
-                </Border>
+                <!-- Inline Action Error InfoBar -->
+                <ui:InfoBar x:Name="ErrorBanner"
+                            Severity="Error"
+                            IsClosable="False"
+                            IsOpen="False"
+                            Visibility="Collapsed"
+                            FontSize="12"
+                            Title="操作失败"
+                            Margin="0,8,0,0"/>
             </StackPanel>
         </ScrollViewer>
 
-        <!-- Clean Fluent 2 Footer -->
-        <Border Grid.Row="2" BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,1,0,0"
-                Background="{DynamicResource AppSurfaceBgBrush}" Padding="16,11">
+        <!-- Row 2: Standard Fluent 2 Dialog Footer -->
+        <Border Grid.Row="2"
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0"
+                Background="{DynamicResource LayerFillColorDefaultBrush}"
+                Padding="18,12">
             <DockPanel>
-                <ui:Button x:Name="BtnReject" DockPanel.Dock="Left" Content="拒绝"
-                           Appearance="Danger" Foreground="White" Padding="11,6" Click="OnRejectClick"/>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
-                    <ui:Button x:Name="BtnHandover" Content="移交终端" Appearance="Secondary"
-                               Padding="10,6" Margin="0,0,6,0" Click="OnHandoverClick"/>
-                    <ui:Button x:Name="BtnApproveJit" Content="批准 + 15m JIT" Appearance="Secondary"
-                               Padding="10,6" Margin="0,0,6,0" Visibility="Collapsed"
+                <ui:Button x:Name="BtnReject"
+                           DockPanel.Dock="Left"
+                           Content="拒绝"
+                           Appearance="Danger"
+                           Height="32"
+                           Padding="12,4"
+                           FontSize="12"
+                           Click="OnRejectClick"/>
+                <StackPanel DockPanel.Dock="Right"
+                            Orientation="Horizontal"
+                            HorizontalAlignment="Right">
+                    <ui:Button x:Name="BtnHandover"
+                               Content="移交终端"
+                               Appearance="Secondary"
+                               Height="32"
+                               Padding="11,4"
+                               FontSize="12"
+                               Margin="0,0,8,0"
+                               Click="OnHandoverClick"/>
+                    <ui:Button x:Name="BtnApproveJit"
+                               Content="批准 + 15m JIT"
+                               Appearance="Secondary"
+                               Height="32"
+                               Padding="11,4"
+                               FontSize="12"
+                               Margin="0,0,8,0"
+                               Visibility="Collapsed"
                                ToolTip="批准本次并在 15 分钟内对该主机 L2 操作免审批"
                                Click="OnApproveJitClick"/>
-                    <ui:Button x:Name="BtnApproveSudo" Content="授权执行 sudo" Appearance="Primary"
-                               Padding="11,6" Visibility="Collapsed" Click="OnApproveSudoClick"/>
-                    <ui:Button x:Name="BtnApprove" Content="批准执行" Appearance="Primary"
-                               Padding="11,6" Click="OnApproveClick"/>
+                    <ui:Button x:Name="BtnApproveSudo"
+                               Content="授权执行 sudo"
+                               Appearance="Primary"
+                               Height="32"
+                               Padding="12,4"
+                               FontSize="12"
+                               Visibility="Collapsed"
+                               Click="OnApproveSudoClick"/>
+                    <ui:Button x:Name="BtnApprove"
+                               Content="批准执行"
+                               Appearance="Primary"
+                               Height="32"
+                               Padding="12,4"
+                               FontSize="12"
+                               Click="OnApproveClick"/>
                 </StackPanel>
             </DockPanel>
         </Border>
