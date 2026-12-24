@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -11,9 +12,7 @@ using Wpf.Ui.Controls;
 
 namespace Portico.Windows.Services;
 
-/// <summary>
-/// Configuration for presenting a Fluent 2 <see cref="ContentDialog"/> via <see cref="IFluentDialogService"/>.
-/// </summary>
+/// <summary>Configuration for presenting a Fluent 2 <see cref="ContentDialog"/> via <see cref="IFluentDialogService"/>.</summary>
 public sealed class FluentDialogOptions
 {
     public string Title { get; init; } = string.Empty;
@@ -32,16 +31,11 @@ public sealed class FluentDialogOptions
     public double DialogMaxWidth { get; init; } = 560;
     public double DialogMaxHeight { get; init; } = 720;
 
-    /// <summary>
-    /// Optional synchronous validation callback invoked on <see cref="ContentDialog.Closing"/>.
-    /// Return <c>false</c> to cancel closing (e.g. when inline form validation fails).
-    /// </summary>
+    /// <summary>Optional synchronous validation callback invoked on <see cref="ContentDialog.Closing"/>; return false to cancel.</summary>
     public Func<ContentDialog, ContentDialogResult, bool>? ValidateBeforeClose { get; init; }
 }
 
-/// <summary>
-/// Configuration for presenting a standard confirmation <see cref="ContentDialog"/>.
-/// </summary>
+/// <summary>Configuration for presenting a standard confirmation <see cref="ContentDialog"/>.</summary>
 public sealed class FluentConfirmOptions
 {
     public string Title { get; init; } = string.Empty;
@@ -53,9 +47,7 @@ public sealed class FluentConfirmOptions
     public double DialogMaxWidth { get; init; } = 440;
 }
 
-/// <summary>
-/// Typed outcome returned by <see cref="IFluentDialogService.ShowCustomDialogAsync{T}"/>.
-/// </summary>
+/// <summary>Typed outcome returned by <see cref="IFluentDialogService.ShowCustomDialogAsync{T}"/>.</summary>
 public sealed record FluentCustomDialogResult<T>(ContentDialogResult ButtonResult, T? Value)
 {
     public bool IsConfirmed => ButtonResult == ContentDialogResult.Primary;
@@ -64,7 +56,7 @@ public sealed record FluentCustomDialogResult<T>(ContentDialogResult ButtonResul
 /// <summary>
 /// Unified async Fluent 2 dialog presentation contract backed by WPF-UI 4.3.0
 /// <see cref="ContentDialogHost"/> / <see cref="IContentDialogService"/>,
-/// with serialized FIFO queuing, Esc cancellation, and WebView2 Airspace coordination.
+/// with serialized FIFO queuing, Esc cancellation, single-ScrollViewer normalization, and WebView2 Airspace coordination.
 /// </summary>
 public interface IFluentDialogService
 {
@@ -72,55 +64,19 @@ public interface IFluentDialogService
     bool HasActiveDialog { get; }
     bool IsOverlaySuspended { get; }
 
-    /// <summary>
-    /// Raised with <c>true</c> immediately before a dialog opens over the window,
-    /// and with <c>false</c> once all active and queued dialogs have closed.
-    /// </summary>
     event Action<bool>? OverlaySuspensionChanged;
 
     void AttachHost(ContentDialogHost dialogHost);
-
-    /// <summary>
-    /// Registers an overlay participant (e.g. a WebView2 host) that must suspend while dialogs are open.
-    /// Disposing the returned handle unregisters the participant cleanly.
-    /// </summary>
     IDisposable RegisterOverlayParticipant(Action<bool> onOverlaySuspendedChanged);
-
-    /// <summary>
-    /// Convenience registration that links a <see cref="TerminalBridge"/> directly to dialog overlay suspension.
-    /// </summary>
     IDisposable RegisterTerminalBridge(TerminalBridge bridge);
 
     Task<ContentDialogResult> ShowDialogAsync(FluentDialogOptions options, CancellationToken cancellationToken = default);
     Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog, bool allowEscapeCancel = true, CancellationToken cancellationToken = default);
 
-    Task<bool> ShowConfirmAsync(
-        string title,
-        string message,
-        string confirmText = "确定",
-        string cancelText = "取消",
-        bool isDestructive = false,
-        CancellationToken cancellationToken = default);
-
+    Task<bool> ShowConfirmAsync(string title, string message, string confirmText = "确定", string cancelText = "取消", bool isDestructive = false, CancellationToken cancellationToken = default);
     Task<bool> ShowConfirmAsync(FluentConfirmOptions options, CancellationToken cancellationToken = default);
-
-    Task<FluentCustomDialogResult<T>> ShowCustomDialogAsync<T>(
-        FluentDialogOptions options,
-        Func<ContentDialogResult, T?> resultSelector,
-        CancellationToken cancellationToken = default);
-
-    Task<ContentDialogResult> ShowCustomDialogAsync(
-        string title,
-        object content,
-        string primaryButtonText = "确定",
-        string closeButtonText = "取消",
-        string secondaryButtonText = "",
-        bool isFooterVisible = true,
-        double maxWidth = 560,
-        double maxHeight = 720,
-        bool allowEscapeCancel = true,
-        CancellationToken cancellationToken = default);
-
+    Task<FluentCustomDialogResult<T>> ShowCustomDialogAsync<T>(FluentDialogOptions options, Func<ContentDialogResult, T?> resultSelector, CancellationToken cancellationToken = default);
+    Task<ContentDialogResult> ShowCustomDialogAsync(string title, object content, string primaryButtonText = "确定", string closeButtonText = "取消", string secondaryButtonText = "", bool isFooterVisible = true, double maxWidth = 560, double maxHeight = 720, bool allowEscapeCancel = true, CancellationToken cancellationToken = default);
     bool TryDismissActiveDialog(ContentDialogResult result = ContentDialogResult.None);
 }
 
@@ -130,6 +86,7 @@ public interface IFluentDialogService
 /// </summary>
 public sealed class FluentDialogService : IFluentDialogService
 {
+    internal const double ScrollBarSafeRightPadding = 16.0;
     private static readonly Geometry EmptyClip = CreateEmptyClip();
 
     private static Geometry CreateEmptyClip()
@@ -161,9 +118,7 @@ public sealed class FluentDialogService : IFluentDialogService
         _contentDialogService = contentDialogService ?? throw new ArgumentNullException(nameof(contentDialogService));
     }
 
-    /// <summary>
-    /// Testability seam for deterministic queue, cancellation, and Airspace coordination unit tests.
-    /// </summary>
+    /// <summary>Testability seam for deterministic queue, cancellation, and Airspace coordination unit tests.</summary>
     internal FluentDialogService(Func<FluentDialogOptions?, ContentDialog?, CancellationToken, Task<ContentDialogResult>> testPresenter)
     {
         _contentDialogService = new ContentDialogService();
@@ -184,18 +139,7 @@ public sealed class FluentDialogService : IFluentDialogService
         var container = dialogHost.Parent is FrameworkElement parentFe && parentFe.Name == "RootContentDialogContainer"
             ? parentFe
             : null;
-        if (container is not null)
-        {
-            container.IsHitTestVisible = false;
-            container.Visibility = Visibility.Collapsed;
-            container.Clip = EmptyClip;
-        }
-        else
-        {
-            dialogHost.IsHitTestVisible = false;
-            dialogHost.Visibility = Visibility.Collapsed;
-            dialogHost.Clip = EmptyClip;
-        }
+        SetHostVisibility(container, dialogHost, visible: false);
         lock (_stateLock)
         {
             _dialogHost = dialogHost;
@@ -208,19 +152,13 @@ public sealed class FluentDialogService : IFluentDialogService
     public IDisposable RegisterOverlayParticipant(Action<bool> onOverlaySuspendedChanged)
     {
         ArgumentNullException.ThrowIfNull(onOverlaySuspendedChanged);
-
         bool alreadySuspended;
         lock (_stateLock)
         {
             _overlayParticipants.Add(onOverlaySuspendedChanged);
             alreadySuspended = _isOverlaySuspended;
         }
-
-        if (alreadySuspended)
-        {
-            SafeInvokeParticipant(onOverlaySuspendedChanged, true);
-        }
-
+        if (alreadySuspended) SafeInvokeParticipant(onOverlaySuspendedChanged, true);
         return new OverlayParticipantRegistration(this, onOverlaySuspendedChanged);
     }
 
@@ -251,14 +189,9 @@ public sealed class FluentDialogService : IFluentDialogService
     }
 
     public Task<bool> ShowConfirmAsync(
-        string title,
-        string message,
-        string confirmText = "确定",
-        string cancelText = "取消",
-        bool isDestructive = false,
-        CancellationToken cancellationToken = default)
-    {
-        return ShowConfirmAsync(new FluentConfirmOptions
+        string title, string message, string confirmText = "确定", string cancelText = "取消",
+        bool isDestructive = false, CancellationToken cancellationToken = default) =>
+        ShowConfirmAsync(new FluentConfirmOptions
         {
             Title = title,
             Message = message,
@@ -266,65 +199,41 @@ public sealed class FluentDialogService : IFluentDialogService
             CancelButtonText = cancelText,
             IsDestructive = isDestructive
         }, cancellationToken);
-    }
 
     public async Task<bool> ShowConfirmAsync(FluentConfirmOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-
         var dialogOptions = new FluentDialogOptions
         {
-            Title = options.Title,
-            Content = options.Message,
-            PrimaryButtonText = options.ConfirmButtonText,
-            CloseButtonText = options.CancelButtonText,
+            Title = options.Title, Content = options.Message,
+            PrimaryButtonText = options.ConfirmButtonText, CloseButtonText = options.CancelButtonText,
             PrimaryButtonAppearance = options.IsDestructive ? ControlAppearance.Danger : ControlAppearance.Primary,
             DefaultButton = options.IsDestructive ? ContentDialogButton.Close : ContentDialogButton.Primary,
-            AllowEscapeCancel = options.AllowEscapeCancel,
-            DialogMaxWidth = options.DialogMaxWidth
+            AllowEscapeCancel = options.AllowEscapeCancel, DialogMaxWidth = options.DialogMaxWidth
         };
-
-        ContentDialogResult result = await ShowDialogAsync(dialogOptions, cancellationToken).ConfigureAwait(false);
-        return result == ContentDialogResult.Primary;
+        return await ShowDialogAsync(dialogOptions, cancellationToken).ConfigureAwait(false) == ContentDialogResult.Primary;
     }
 
     public async Task<FluentCustomDialogResult<T>> ShowCustomDialogAsync<T>(
-        FluentDialogOptions options,
-        Func<ContentDialogResult, T?> resultSelector,
-        CancellationToken cancellationToken = default)
+        FluentDialogOptions options, Func<ContentDialogResult, T?> resultSelector, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(resultSelector);
-
         ContentDialogResult buttonResult = await ShowDialogAsync(options, cancellationToken).ConfigureAwait(false);
-        T? value = resultSelector(buttonResult);
-        return new FluentCustomDialogResult<T>(buttonResult, value);
+        return new FluentCustomDialogResult<T>(buttonResult, resultSelector(buttonResult));
     }
 
     public Task<ContentDialogResult> ShowCustomDialogAsync(
-        string title,
-        object content,
-        string primaryButtonText = "确定",
-        string closeButtonText = "取消",
-        string secondaryButtonText = "",
-        bool isFooterVisible = true,
-        double maxWidth = 560,
-        double maxHeight = 720,
-        bool allowEscapeCancel = true,
-        CancellationToken cancellationToken = default)
+        string title, object content, string primaryButtonText = "确定", string closeButtonText = "取消",
+        string secondaryButtonText = "", bool isFooterVisible = true, double maxWidth = 560, double maxHeight = 720,
+        bool allowEscapeCancel = true, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(content);
-
         return ShowDialogAsync(new FluentDialogOptions
         {
-            Title = title,
-            Content = content,
-            PrimaryButtonText = primaryButtonText,
-            SecondaryButtonText = secondaryButtonText,
-            CloseButtonText = closeButtonText,
-            IsFooterVisible = isFooterVisible,
-            DialogMaxWidth = maxWidth,
-            DialogMaxHeight = maxHeight,
+            Title = title, Content = content, PrimaryButtonText = primaryButtonText,
+            SecondaryButtonText = secondaryButtonText, CloseButtonText = closeButtonText,
+            IsFooterVisible = isFooterVisible, DialogMaxWidth = maxWidth, DialogMaxHeight = maxHeight,
             AllowEscapeCancel = allowEscapeCancel
         }, cancellationToken);
     }
@@ -338,20 +247,96 @@ public sealed class FluentDialogService : IFluentDialogService
             active = _currentDialog;
             dispatcher = _hostDispatcher;
         }
-
-        if (active is null)
-            return false;
-
+        if (active is null) return false;
         if (dispatcher is not null && !dispatcher.CheckAccess())
-        {
             dispatcher.Invoke(() => active.Hide(result));
-        }
         else
-        {
             active.Hide(result);
+        return true;
+    }
+
+    /// <summary>
+    /// Ensures WPF-UI 4.3.0 ContentDialog's built-in ContentScrollViewer is the sole vertical scroll host:
+    /// unwraps redundant top-level ScrollViewer wrappers (e.g. HostFormDialog, VaultDialog) and disables
+    /// redundant root ScrollViewers inside UserControl dialog bodies without changing Content identity.
+    /// </summary>
+    internal static void NormalizeDialogScrollHost(ContentDialog dialog)
+    {
+        if (dialog.Content is ScrollViewer topScrollViewer)
+        {
+            object? innerContent = topScrollViewer.Content;
+            topScrollViewer.Content = null;
+            dialog.Content = innerContent;
         }
 
-        return true;
+        if (dialog.Content is UserControl bodyControl && bodyControl.Content is ScrollViewer bodyScrollViewer)
+        {
+            bodyScrollViewer.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            bodyScrollViewer.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            bodyScrollViewer.MaxHeight = double.PositiveInfinity;
+        }
+    }
+
+    /// <summary>
+    /// Reserves right-side gutter clearance when ContentDialog's built-in ScrollViewer displays a vertical
+    /// scrollbar so WPF-UI's overlay ScrollBar never overlaps or clips input/card right borders.
+    /// </summary>
+    internal static void SyncDialogScrollBarClearance(ContentDialog dialog)
+    {
+        if (dialog.Content is not FrameworkElement contentFe)
+            return;
+
+        var outerScrollViewer = FindContentDialogScrollViewer(dialog);
+        if (outerScrollViewer is null || outerScrollViewer.ComputedVerticalScrollBarVisibility != Visibility.Visible)
+            return;
+
+        double currentPaddingRight = contentFe is Control ctrl ? ctrl.Padding.Right : 0;
+        double effectiveRight = contentFe.Margin.Right + currentPaddingRight;
+        if (effectiveRight < ScrollBarSafeRightPadding)
+        {
+            double neededMarginRight = ScrollBarSafeRightPadding - currentPaddingRight;
+            var m = contentFe.Margin;
+            contentFe.Margin = new Thickness(m.Left, m.Top, neededMarginRight, m.Bottom);
+        }
+    }
+
+    internal static ScrollViewer? FindContentDialogScrollViewer(ContentDialog dialog)
+    {
+        var queue = new Queue<DependencyObject>();
+        queue.Enqueue(dialog);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (cur is ScrollViewer sv && ReferenceEquals(sv.TemplatedParent, dialog))
+                return sv;
+            int count = VisualTreeHelper.GetChildrenCount(cur);
+            for (int i = 0; i < count; i++)
+                queue.Enqueue(VisualTreeHelper.GetChild(cur, i));
+        }
+        return null;
+    }
+
+    internal static int CountVisibleDialogScrollViewers(ContentDialog dialog)
+    {
+        int visibleCount = 0;
+        var queue = new Queue<DependencyObject>();
+        queue.Enqueue(dialog);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (cur is ScrollViewer sv
+                && sv.TemplatedParent is not TextBoxBase
+                && sv.TemplatedParent is not Selector
+                && sv.VerticalScrollBarVisibility != ScrollBarVisibility.Disabled
+                && sv.ComputedVerticalScrollBarVisibility == Visibility.Visible)
+            {
+                visibleCount++;
+            }
+            int count = VisualTreeHelper.GetChildrenCount(cur);
+            for (int i = 0; i < count; i++)
+                queue.Enqueue(VisualTreeHelper.GetChild(cur, i));
+        }
+        return visibleCount;
     }
 
     private async Task<ContentDialogResult> ExecuteSerializedAsync(
@@ -359,17 +344,11 @@ public sealed class FluentDialogService : IFluentDialogService
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
         if (!IsHostAttached)
-        {
             throw new InvalidOperationException(
                 "FluentDialogService has no attached ContentDialogHost. Call AttachHost(RootContentDialogHost) during MainWindow initialization.");
-        }
 
-        lock (_stateLock)
-        {
-            _waitingDialogs++;
-        }
+        lock (_stateLock) { _waitingDialogs++; }
 
         bool gateAcquired = false;
         try
@@ -388,11 +367,7 @@ public sealed class FluentDialogService : IFluentDialogService
                     shouldNotifySuspend = true;
                 }
             }
-
-            if (shouldNotifySuspend)
-            {
-                NotifyOverlaySuspension(true);
-            }
+            if (shouldNotifySuspend) NotifyOverlaySuspension(true);
 
             return await showAction(cancellationToken).ConfigureAwait(false);
         }
@@ -401,14 +376,8 @@ public sealed class FluentDialogService : IFluentDialogService
             bool shouldNotifyResume = false;
             lock (_stateLock)
             {
-                if (gateAcquired)
-                {
-                    _activeDialogs--;
-                }
-                else
-                {
-                    _waitingDialogs--;
-                }
+                if (gateAcquired) _activeDialogs--;
+                else _waitingDialogs--;
 
                 if (_activeDialogs == 0 && _waitingDialogs == 0 && _isOverlaySuspended)
                 {
@@ -416,44 +385,26 @@ public sealed class FluentDialogService : IFluentDialogService
                     shouldNotifyResume = true;
                 }
             }
-
-            if (gateAcquired)
-            {
-                _queueGate.Release();
-            }
-
-            if (shouldNotifyResume)
-            {
-                NotifyOverlaySuspension(false);
-            }
+            if (gateAcquired) _queueGate.Release();
+            if (shouldNotifyResume) NotifyOverlaySuspension(false);
         }
     }
 
     private void RunOnHostDispatcher(Action action)
     {
         Dispatcher? dispatcher;
-        lock (_stateLock)
-            dispatcher = _hostDispatcher;
-
-        if (dispatcher is null || dispatcher.CheckAccess())
-        {
-            action();
-            return;
-        }
-
-        dispatcher.Invoke(action);
+        lock (_stateLock) dispatcher = _hostDispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) action();
+        else dispatcher.Invoke(action);
     }
 
     private Task<ContentDialogResult> InvokeOnHostDispatcherAsync(Func<Task<ContentDialogResult>> action)
     {
         Dispatcher? dispatcher;
-        lock (_stateLock)
-            dispatcher = _hostDispatcher;
-
-        if (dispatcher is null || dispatcher.CheckAccess())
-            return action();
-
-        return dispatcher.InvokeAsync(action).Task.Unwrap();
+        lock (_stateLock) dispatcher = _hostDispatcher;
+        return dispatcher is null || dispatcher.CheckAccess()
+            ? action()
+            : dispatcher.InvokeAsync(action).Task.Unwrap();
     }
 
     private Task<ContentDialogResult> PresentConfiguredDialogAsync(FluentDialogOptions options, CancellationToken cancellationToken)
@@ -470,20 +421,13 @@ public sealed class FluentDialogService : IFluentDialogService
 
         var dialog = new ContentDialog
         {
-            Title = options.Title,
-            Content = dialogContent,
-            PrimaryButtonText = options.PrimaryButtonText,
-            SecondaryButtonText = options.SecondaryButtonText,
-            CloseButtonText = options.CloseButtonText,
-            PrimaryButtonAppearance = options.PrimaryButtonAppearance,
-            SecondaryButtonAppearance = options.SecondaryButtonAppearance,
-            CloseButtonAppearance = options.CloseButtonAppearance,
-            DefaultButton = options.DefaultButton,
-            IsPrimaryButtonEnabled = options.IsPrimaryButtonEnabled,
-            IsSecondaryButtonEnabled = options.IsSecondaryButtonEnabled,
-            IsFooterVisible = options.IsFooterVisible,
-            DialogMaxWidth = options.DialogMaxWidth,
-            DialogMaxHeight = options.DialogMaxHeight
+            Title = options.Title, Content = dialogContent,
+            PrimaryButtonText = options.PrimaryButtonText, SecondaryButtonText = options.SecondaryButtonText,
+            CloseButtonText = options.CloseButtonText, PrimaryButtonAppearance = options.PrimaryButtonAppearance,
+            SecondaryButtonAppearance = options.SecondaryButtonAppearance, CloseButtonAppearance = options.CloseButtonAppearance,
+            DefaultButton = options.DefaultButton, IsPrimaryButtonEnabled = options.IsPrimaryButtonEnabled,
+            IsSecondaryButtonEnabled = options.IsSecondaryButtonEnabled, IsFooterVisible = options.IsFooterVisible,
+            DialogMaxWidth = options.DialogMaxWidth, DialogMaxHeight = options.DialogMaxHeight
         };
 
         return PresentDialogInstanceAsync(dialog, options.AllowEscapeCancel, options.ValidateBeforeClose, cancellationToken);
@@ -495,6 +439,26 @@ public sealed class FluentDialogService : IFluentDialogService
         Func<ContentDialog, ContentDialogResult, bool>? validateBeforeClose,
         CancellationToken cancellationToken)
     {
+        NormalizeDialogScrollHost(dialog);
+
+        ScrollViewer? hookedScrollViewer = null;
+        ScrollChangedEventHandler scrollChangedHandler = (_, _) => SyncDialogScrollBarClearance(dialog);
+        RoutedEventHandler loadedHandler = (_, _) =>
+        {
+            var sv = FindContentDialogScrollViewer(dialog);
+            if (sv is not null && !ReferenceEquals(sv, hookedScrollViewer))
+            {
+                if (hookedScrollViewer is not null)
+                    hookedScrollViewer.ScrollChanged -= scrollChangedHandler;
+                hookedScrollViewer = sv;
+                hookedScrollViewer.ScrollChanged += scrollChangedHandler;
+            }
+            SyncDialogScrollBarClearance(dialog);
+        };
+        SizeChangedEventHandler sizeChangedHandler = (_, _) => SyncDialogScrollBarClearance(dialog);
+        dialog.Loaded += loadedHandler;
+        dialog.SizeChanged += sizeChangedHandler;
+
         KeyEventHandler? keyDownHandler = null;
         if (allowEscapeCancel)
         {
@@ -515,31 +479,15 @@ public sealed class FluentDialogService : IFluentDialogService
             closingHandler = (sender, args) =>
             {
                 if (args.Result != ContentDialogResult.None && !validateBeforeClose(sender, args.Result))
-                {
                     args.Cancel = true;
-                }
             };
             dialog.Closing += closingHandler;
         }
 
-        lock (_stateLock)
-        {
-            _currentDialog = dialog;
-        }
+        lock (_stateLock) { _currentDialog = dialog; }
 
-        if (_hostContainer is not null)
-        {
-            _hostContainer.Clip = null;
-            _hostContainer.Visibility = Visibility.Visible;
-            _hostContainer.IsHitTestVisible = true;
-            _hostContainer.UpdateLayout();
-        }
-        else if (_dialogHost is not null)
-        {
-            _dialogHost.Clip = null;
-            _dialogHost.Visibility = Visibility.Visible;
-            _dialogHost.IsHitTestVisible = true;
-        }
+        SetHostVisibility(_hostContainer, _dialogHost, visible: true);
+        _hostContainer?.UpdateLayout();
 
         try
         {
@@ -549,24 +497,13 @@ public sealed class FluentDialogService : IFluentDialogService
         {
             RunOnHostDispatcher(() =>
             {
-                if (_hostContainer is not null)
-                {
-                    _hostContainer.IsHitTestVisible = false;
-                    _hostContainer.Visibility = Visibility.Collapsed;
-                    _hostContainer.Clip = EmptyClip;
-                }
-                else if (_dialogHost is not null)
-                {
-                    _dialogHost.IsHitTestVisible = false;
-                    _dialogHost.Visibility = Visibility.Collapsed;
-                    _dialogHost.Clip = EmptyClip;
-                }
-
-                if (keyDownHandler is not null)
-                    dialog.KeyDown -= keyDownHandler;
-
-                if (closingHandler is not null)
-                    dialog.Closing -= closingHandler;
+                SetHostVisibility(_hostContainer, _dialogHost, visible: false);
+                dialog.Loaded -= loadedHandler;
+                dialog.SizeChanged -= sizeChangedHandler;
+                if (hookedScrollViewer is not null)
+                    hookedScrollViewer.ScrollChanged -= scrollChangedHandler;
+                if (keyDownHandler is not null) dialog.KeyDown -= keyDownHandler;
+                if (closingHandler is not null) dialog.Closing -= closingHandler;
             });
 
             lock (_stateLock)
@@ -575,6 +512,15 @@ public sealed class FluentDialogService : IFluentDialogService
                     _currentDialog = null;
             }
         }
+    }
+
+    private static void SetHostVisibility(FrameworkElement? container, ContentDialogHost? host, bool visible)
+    {
+        FrameworkElement? target = container ?? host;
+        if (target is null) return;
+        target.Clip = visible ? null : EmptyClip;
+        target.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        target.IsHitTestVisible = visible;
     }
 
     private void NotifyOverlaySuspension(bool suspended)
@@ -586,61 +532,35 @@ public sealed class FluentDialogService : IFluentDialogService
             snapshot = _overlayParticipants.ToArray();
             eventHandlers = OverlaySuspensionChanged;
         }
-
-        foreach (var participant in snapshot)
-        {
-            SafeInvokeParticipant(participant, suspended);
-        }
-
+        foreach (var participant in snapshot) SafeInvokeParticipant(participant, suspended);
         if (eventHandlers is not null)
         {
             foreach (Delegate handler in eventHandlers.GetInvocationList())
-            {
-                if (handler is Action<bool> action)
-                    SafeInvokeParticipant(action, suspended);
-            }
+                if (handler is Action<bool> action) SafeInvokeParticipant(action, suspended);
         }
     }
 
     private static void SafeInvokeParticipant(Action<bool> callback, bool suspended)
     {
-        try
-        {
-            callback(suspended);
-        }
-        catch
-        {
-            // Isolate participant failures so dialog lifecycle and other WebView2 hosts remain consistent.
-        }
+        try { callback(suspended); }
+        catch { }
     }
 
     private void UnregisterOverlayParticipant(Action<bool> callback)
     {
-        lock (_stateLock)
-        {
-            _overlayParticipants.Remove(callback);
-        }
+        lock (_stateLock) { _overlayParticipants.Remove(callback); }
     }
 
-    private sealed class OverlayParticipantRegistration : IDisposable
+    private sealed class OverlayParticipantRegistration(FluentDialogService owner, Action<bool> callback) : IDisposable
     {
-        private FluentDialogService? _owner;
-        private Action<bool>? _callback;
-
-        public OverlayParticipantRegistration(FluentDialogService owner, Action<bool> callback)
-        {
-            _owner = owner;
-            _callback = callback;
-        }
+        private FluentDialogService? _owner = owner;
+        private Action<bool>? _callback = callback;
 
         public void Dispose()
         {
-            var owner = Interlocked.Exchange(ref _owner, null);
-            var callback = Interlocked.Exchange(ref _callback, null);
-            if (owner is not null && callback is not null)
-            {
-                owner.UnregisterOverlayParticipant(callback);
-            }
+            var o = Interlocked.Exchange(ref _owner, null);
+            var c = Interlocked.Exchange(ref _callback, null);
+            if (o is not null && c is not null) o.UnregisterOverlayParticipant(c);
         }
     }
 }

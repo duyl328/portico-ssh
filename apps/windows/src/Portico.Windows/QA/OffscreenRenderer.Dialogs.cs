@@ -46,7 +46,18 @@ public static partial class OffscreenRenderer
             "19-dialog-hostform-dark.png",
             660,
             640,
-            () => HostFormDialog.CreateContentDialog(dummyClient, fx.Hosts[0]).Dialog),
+            () =>
+            {
+                var (dialog, content) = HostFormDialog.CreateContentDialog(dummyClient, fx.Hosts[0]);
+                content.LoadVaultSecrets(
+                [
+                    ("s1", "portico-5090-ed25519", "ssh_private_key"),
+                    ("s2", "portico-win11-ed25519", "ssh_private_key"),
+                    ("s3", "portico-gomami-ed25519", "ssh_private_key")
+                ],
+                selectedSecretId: "s1");
+                return dialog;
+            }),
         new(
             "confirm",
             "22-dialog-confirm-light.png",
@@ -286,19 +297,24 @@ public static partial class OffscreenRenderer
                 PumpSettleFrames(hostWindow, frames: 3, sleepMs: 20);
             }
 
+            FluentDialogService.SyncDialogScrollBarClearance(dialog);
+            hostWindow.UpdateLayout();
+
             bool visualsReady = AreDialogVisualsReady(dialogContainer, dialogHost, dialog, out double finalCardHeight);
+            int visibleScrollViewers = FluentDialogService.CountVisibleDialogScrollViewers(dialog);
             if (dialogContainer.Visibility != Visibility.Visible
                 || !dialog.IsLoaded
                 || dialog.ActualWidth <= 0
                 || dialog.ActualHeight <= 0
                 || finalCardHeight <= 80
-                || !visualsReady)
+                || !visualsReady
+                || visibleScrollViewers > 1)
             {
                 throw new InvalidOperationException(
                     $"Native ContentDialog failed to mount/settle for QA snapshot '{Path.GetFileName(outPath)}': " +
                     $"containerVisibility={dialogContainer.Visibility}, hostVisibility={dialogHost.Visibility}, " +
                     $"dialogLoaded={dialog.IsLoaded}, dialogSize={dialog.ActualWidth:F0}x{dialog.ActualHeight:F0}, " +
-                    $"cardHeight={finalCardHeight:F0}, visualsReady={visualsReady}.");
+                    $"cardHeight={finalCardHeight:F0}, visualsReady={visualsReady}, visibleScrollViewers={visibleScrollViewers}.");
             }
 
             ThemeManager.SyncTitleBarsInTree(rootGrid, theme, fgBrush);
