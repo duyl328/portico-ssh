@@ -410,6 +410,9 @@ public static class UiAutomationTests
 
             // 16. Verify Fluent 2 AiCenterView native P-002 JIT InfoBar, 3px left risk bar approvals & multi-Agent attribution
             AiCenterViewTests.RunOnSta(assert);
+
+            // 17. Verify Fluent 2 ApprovalPopupWindow Mica Alt, dual-mode (L3 SUDO & STG L2 InfoBar pause/resume + JIT + Learn), batch queue & Font Purity
+            ApprovalPopupWindowTests.RunOnSta(assert);
         }
         finally
         {

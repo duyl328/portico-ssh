@@ -1,8 +1,6 @@
 using System.ComponentModel;
-using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
 using System.Windows.Threading;
 using Portico.Windows.Controls;
 using Portico.Windows.Models;
@@ -24,10 +22,9 @@ public partial class ApprovalPopupWindow : WpfUi.FluentWindow
     private const long DefaultJitTtlSecs = 900;
 
     private readonly DispatcherTimer _countdownTimer;
+    private readonly ApprovalPopupQueueController _queue = new();
     private ApprovalRecord? _record;
-    private DateTimeOffset _countdownDeadline;
-    private double _countdownTotalSecs;
-    private bool _countdownPaused;
+    private ApprovalCountdownState? _activeCountdown;
     private bool _isBusy;
     private bool _decisionReported;
     private bool _reusablePopup;
@@ -35,8 +32,13 @@ public partial class ApprovalPopupWindow : WpfUi.FluentWindow
 
     public string? CurrentApprovalId => _record?.Id;
     public ApprovalPopupChoice Choice { get; private set; } = ApprovalPopupChoice.Dismissed;
+    public int QueueCount => _queue.DisplayCount;
+    public int CurrentQueueIndex => _queue.CurrentIndex;
+    public IReadOnlyList<ApprovalRecord> QueuedApprovals => _queue.Items;
+    public bool IsCountdownPaused => _record is not null && _queue.IsCountdownPaused(_record.Id);
 
     public event Action<ApprovalPopupChoice>? DecisionMade;
+    public event Action<ApprovalRecord>? ActiveApprovalChanged;
     public event Func<string, Task>? ApproveRequested;
     public event Func<string, Task>? RejectRequested;
     public event Func<string, Task>? HandoverRequested;
@@ -83,7 +85,13 @@ public partial class ApprovalPopupWindow : WpfUi.FluentWindow
 
     public ApprovalPopupWindow(ApprovalRecord rec) : this()
     {
-        BindRecord(rec, remainingCount: 1);
+        _queue.SetSingle(rec, externalRemainingCount: 1);
+        BindActiveRecord(rec);
+    }
+
+    public ApprovalPopupWindow(IEnumerable<ApprovalRecord> records) : this()
+    {
+        SetQueue(records);
     }
 
     public void ShowApproval(ApprovalRecord record, int remainingCount = 1)
@@ -91,12 +99,73 @@ public partial class ApprovalPopupWindow : WpfUi.FluentWindow
         _reusablePopup = true;
         _decisionReported = false;
         Choice = ApprovalPopupChoice.Dismissed;
-        BindRecord(record, remainingCount);
+
+        _queue.SetSingle(record, externalRemainingCount: remainingCount);
+        BindActiveRecord(record);
 
         if (!IsVisible)
             Show();
 
         ScheduleRepositionBottomRight();
+    }
+
+    public void ShowApprovals(IEnumerable<ApprovalRecord> records, string? selectApprovalId = null)
+    {
+        _reusablePopup = true;
+        _decisionReported = false;
+        Choice = ApprovalPopupChoice.Dismissed;
+
+        SetQueue(records, selectApprovalId);
+        if (_record is null)
+            return;
+
+        if (!IsVisible)
+            Show();
+
+        ScheduleRepositionBottomRight();
+    }
+
+    public void SetQueue(IEnumerable<ApprovalRecord> records, string? selectApprovalId = null)
+    {
+        var active = _queue.SetQueue(records, selectApprovalId);
+        if (active is null)
+        {
+            StopCountdownTimer();
+            ClearSensitiveInputs();
+            _record = null;
+            _activeCountdown = null;
+            UpdateQueueChrome();
+            return;
+        }
+
+        BindActiveRecord(active);
+    }
+
+    public void EnqueueApproval(ApprovalRecord record, bool focusNew = false)
+    {
+        var active = _queue.Enqueue(record, focusNew);
+        if (focusNew || _record is null || string.Equals(_record.Id, active.Id, StringComparison.Ordinal))
+            BindActiveRecord(active);
+        else
+            UpdateQueueChrome();
+    }
+
+    public bool SelectPreviousApproval()
+    {
+        if (_isBusy) return false;
+        var prev = _queue.MovePrevious();
+        if (prev is null) return false;
+        BindActiveRecord(prev);
+        return true;
+    }
+
+    public bool SelectNextApproval()
+    {
+        if (_isBusy) return false;
+        var next = _queue.MoveNext();
+        if (next is null) return false;
+        BindActiveRecord(next);
+        return true;
     }
 
     public void ForceClose()
@@ -105,41 +174,38 @@ public partial class ApprovalPopupWindow : WpfUi.FluentWindow
         Close();
     }
 
-    private void BindRecord(ApprovalRecord rec, int remainingCount)
+    private void BindActiveRecord(ApprovalRecord rec)
     {
         StopCountdownTimer();
         ClearSensitiveInputs();
         ClearErrors();
 
         _record = rec;
-        _countdownPaused = false;
+        _activeCountdown = null;
         _isBusy = false;
 
-        // TitleBar badges & risk styling
+        bool isHandoverOnly = rec.IsHandoverOnly;
+        bool isDeny = rec.EffectiveEffect == PolicyEffectHelper.Deny;
+        bool isSudoMode = rec.RequiresSudo && !isHandoverOnly && !isDeny;
+        bool showLearn = !rec.RequiresSudo && !isHandoverOnly && !isDeny;
+        bool showJit = rec.CanGrantJit && !isSudoMode && !isHandoverOnly && !isDeny;
+        bool showCountdown = rec.IsCountdownAuto && !isHandoverOnly && !isSudoMode && !isDeny;
+
         TxtRisk.Text = DisplayFormatters.FormatRiskLabel(rec.Risk);
-        ApplyRiskBadgeResources(rec.Risk);
-
+        ApplyRiskSemantics(rec.Risk, isHandoverOnly, isDeny, rec.RequiresSudo);
         SudoPill.Visibility = rec.RequiresSudo ? Visibility.Visible : Visibility.Collapsed;
+        UpdateQueueChrome();
 
-        if (remainingCount > 1)
-        {
-            TxtQueueCount.Text = $"待审 {remainingCount}";
-            QueuePill.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            QueuePill.Visibility = Visibility.Collapsed;
-        }
-
-        // Header host tier badge + host name + source
         HostTierBadgeHost.Child = HostTierBadgeFactory.Create(rec.EffectiveHostTier);
         TxtHostName.Text = rec.HostName;
+        TxtHostName.ToolTip = rec.HostName;
         TxtSource.Text = $"来源：{FormatSourceLabel(rec.Source)}";
 
-        // Matched rule pill
         if (!string.IsNullOrWhiteSpace(rec.MatchedRule))
         {
-            TxtMatchedRule.Text = $"命中规则: {rec.MatchedRule.Trim()}";
+            string ruleText = $"命中规则: {rec.MatchedRule.Trim()}";
+            TxtMatchedRule.Text = ruleText;
+            TxtMatchedRule.ToolTip = ruleText;
             MatchedRulePill.Visibility = Visibility.Visible;
         }
         else
@@ -148,7 +214,6 @@ public partial class ApprovalPopupWindow : WpfUi.FluentWindow
             MatchedRulePill.Visibility = Visibility.Collapsed;
         }
 
-        // Command & reason
         CommandBox.Text = rec.Command;
         if (!string.IsNullOrWhiteSpace(rec.Reason))
         {
@@ -161,44 +226,36 @@ public partial class ApprovalPopupWindow : WpfUi.FluentWindow
             TxtReason.Visibility = Visibility.Collapsed;
         }
 
-        // Host cautions
-        var cautions = rec.HostCautions.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).ToList();
+        var cautions = rec.HostCautions
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c.Trim())
+            .ToList();
         if (cautions.Count > 0)
         {
             CautionsInfoBar.Message = string.Join(" · ", cautions);
+            CautionsInfoBar.Visibility = Visibility.Visible;
             CautionsInfoBar.IsOpen = true;
         }
         else
         {
             CautionsInfoBar.Message = "";
             CautionsInfoBar.IsOpen = false;
+            CautionsInfoBar.Visibility = Visibility.Collapsed;
         }
 
-        // Mode evaluation
-        bool isHandoverOnly = rec.IsHandoverOnly;
-        bool isDeny = rec.EffectiveEffect == PolicyEffectHelper.Deny;
-        bool isSudoMode = rec.RequiresSudo && !isHandoverOnly && !isDeny;
-        bool showLearn = !rec.RequiresSudo && !isHandoverOnly && !isDeny;
-        bool showJit = rec.CanGrantJit && !isSudoMode && !isHandoverOnly && !isDeny;
-        bool showCountdown = rec.IsCountdownAuto && !isHandoverOnly && !isSudoMode && !isDeny;
-
-        // HandoverOnly notice & button promotion
         HandoverNoticeBanner.Visibility = isHandoverOnly ? Visibility.Visible : Visibility.Collapsed;
         BtnHandover.Appearance = isHandoverOnly ? WpfUi.ControlAppearance.Primary : WpfUi.ControlAppearance.Secondary;
 
-        // Sudo password panel
         SudoPasswordPanel.Visibility = isSudoMode ? Visibility.Visible : Visibility.Collapsed;
         ChkSaveSudoPassword.IsChecked = false;
         TxtSudoError.Text = "";
         TxtSudoError.Visibility = Visibility.Collapsed;
 
-        // Learn-from-Popup
         LearnRulePanel.Visibility = showLearn ? Visibility.Visible : Visibility.Collapsed;
         ChkLearnRule.IsChecked = false;
         LearnPatternBox.Text = showLearn ? SecurityCommandHelper.SuggestCommandPattern(rec.Command) : "";
         LearnPatternBox.Visibility = Visibility.Collapsed;
 
-        // Footer buttons visibility
         BtnApproveSudo.Visibility = isSudoMode ? Visibility.Visible : Visibility.Collapsed;
         BtnApprove.Visibility = (!isSudoMode && !isHandoverOnly && !isDeny) ? Visibility.Visible : Visibility.Collapsed;
         BtnApproveJit.Visibility = showJit ? Visibility.Visible : Visibility.Collapsed;
@@ -207,12 +264,15 @@ public partial class ApprovalPopupWindow : WpfUi.FluentWindow
             BtnApproveSudo.Visibility == Visibility.Visible ||
             BtnApprove.Visibility == Visibility.Visible ||
             BtnApproveJit.Visibility == Visibility.Visible;
-        BtnHandover.Margin = hasActionRightOfHandover ? new Thickness(0, 0, 6, 0) : new Thickness(0);
+        BtnHandover.Margin = hasActionRightOfHandover ? new Thickness(0, 0, 8, 0) : new Thickness(0);
 
-        // STG L2 Countdown bar
         if (showCountdown)
         {
-            StartCountdown(rec);
+            _activeCountdown = _queue.EnsureCountdownState(rec, DateTimeOffset.UtcNow);
+            CountdownBanner.Visibility = Visibility.Visible;
+            ApplyCountdownVisualState();
+            if (!_activeCountdown.IsPaused && _queue.GetRemainingSeconds(_activeCountdown, DateTimeOffset.UtcNow) > 0)
+                _countdownTimer.Start();
         }
         else
         {
@@ -220,22 +280,65 @@ public partial class ApprovalPopupWindow : WpfUi.FluentWindow
         }
 
         SetBusy(false);
+        ActiveApprovalChanged?.Invoke(rec);
         ScheduleRepositionBottomRight();
     }
 
-    private void ApplyRiskBadgeResources(string? risk)
+    private void UpdateQueueChrome()
+    {
+        string text = _queue.FormatQueueBadgeText();
+        if (string.IsNullOrEmpty(text))
+        {
+            QueuePill.Visibility = Visibility.Collapsed;
+            BtnQueuePrev.Visibility = Visibility.Collapsed;
+            BtnQueueNext.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        TxtQueueCount.Text = text;
+        QueuePill.Visibility = Visibility.Visible;
+        Visibility navVis = _queue.CanNavigate ? Visibility.Visible : Visibility.Collapsed;
+        BtnQueuePrev.Visibility = navVis;
+        BtnQueueNext.Visibility = navVis;
+        BtnQueuePrev.IsEnabled = !_isBusy && _queue.CanMovePrevious;
+        BtnQueueNext.IsEnabled = !_isBusy && _queue.CanMoveNext;
+    }
+
+    private void ApplyRiskSemantics(string? risk, bool isHandoverOnly, bool isDeny, bool requiresSudo)
     {
         string normalized = (risk ?? "").Trim().ToLowerInvariant();
-        (string bgKey, string fgKey, string iconKey) = normalized switch
+        if (normalized == "read_only" && !isDeny && !requiresSudo)
         {
-            "read_only" => ("BadgeSuccessBgBrush", "BadgeSuccessFgBrush", "StatusOnlineBrush"),
-            "controlled" => ("BadgeWarnBgBrush", "BadgeWarnFgBrush", "ActionAmberBrush"),
-            _ => ("BadgeDangerBgBrush", "BadgeDangerFgBrush", "ActionAmberBrush")
-        };
+            RiskQuietDot.Visibility = Visibility.Visible;
+            RiskBadge.SetResourceReference(Border.BackgroundProperty, "QuietLatencyBgBrush");
+            RiskBadge.SetResourceReference(Border.BorderBrushProperty, "QuietTierBorderBrush");
+            TxtRisk.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+        }
+        else if (normalized == "controlled" && !isDeny && !requiresSudo)
+        {
+            RiskQuietDot.Visibility = Visibility.Collapsed;
+            RiskBadge.SetResourceReference(Border.BackgroundProperty, "StatusWarnBgBrush");
+            RiskBadge.BorderBrush = System.Windows.Media.Brushes.Transparent;
+            TxtRisk.SetResourceReference(TextBlock.ForegroundProperty, "StatusWarnBrush");
+        }
+        else
+        {
+            RiskQuietDot.Visibility = Visibility.Collapsed;
+            RiskBadge.SetResourceReference(Border.BackgroundProperty, "StatusDangerBgBrush");
+            RiskBadge.BorderBrush = System.Windows.Media.Brushes.Transparent;
+            TxtRisk.SetResourceReference(TextBlock.ForegroundProperty, "StatusDangerBrush");
+        }
 
-        RiskBadge.SetResourceReference(Border.BackgroundProperty, bgKey);
-        TxtRisk.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
-        TitleBarIcon.SetResourceReference(Control.ForegroundProperty, iconKey);
+        string accentKey = (normalized is not ("read_only" or "controlled") || requiresSudo || isDeny)
+            ? "StatusDangerBrush"
+            : isHandoverOnly
+                ? "HandoverBrush"
+                : normalized == "controlled"
+                    ? "StatusWarnBrush"
+                    : "AccentFillColorDefaultBrush";
+
+        TitleBarIcon.SetResourceReference(Control.ForegroundProperty, accentKey);
+        CommandRiskBar.SetResourceReference(Border.BackgroundProperty, accentKey);
     }
 
     private static string FormatSourceLabel(string? source)
@@ -249,347 +352,54 @@ public partial class ApprovalPopupWindow : WpfUi.FluentWindow
         };
     }
 
-    private void StartCountdown(ApprovalRecord rec)
-    {
-        double totalSecs = Math.Max(1.0, rec.CountdownSecs ?? 0);
-        _countdownTotalSecs = totalSecs;
-        _countdownPaused = false;
-
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-        if (!string.IsNullOrWhiteSpace(rec.CreatedAt) &&
-            DateTimeOffset.TryParse(rec.CreatedAt, CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var createdAt))
-        {
-            _countdownDeadline = createdAt.AddSeconds(totalSecs);
-        }
-        else
-        {
-            _countdownDeadline = now.AddSeconds(totalSecs);
-        }
-
-        CountdownBanner.SetResourceReference(Border.BackgroundProperty, "BadgeWarnBgBrush");
-        CountdownIcon.SetResourceReference(Control.ForegroundProperty, "BadgeWarnFgBrush");
-        TxtCountdown.SetResourceReference(TextBlock.ForegroundProperty, "BadgeWarnFgBrush");
-        CountdownProgressBar.SetResourceReference(ProgressBar.ForegroundProperty, "RingWarnBrush");
-        BtnCancelCountdown.Visibility = Visibility.Visible;
-        CountdownBanner.Visibility = Visibility.Visible;
-
-        UpdateCountdownVisual();
-        if ((_countdownDeadline - DateTimeOffset.UtcNow).TotalSeconds > 0)
-            _countdownTimer.Start();
-    }
-
     private void OnCountdownTick(object? sender, EventArgs e)
     {
-        if (_countdownPaused || _record is null)
+        if (_activeCountdown is null || _activeCountdown.IsPaused || _record is null)
         {
             StopCountdownTimer();
             return;
         }
-        UpdateCountdownVisual();
+        ApplyCountdownVisualState();
     }
 
-    private void UpdateCountdownVisual()
+    private void ApplyCountdownVisualState()
     {
-        double remaining = Math.Max(0.0, (_countdownDeadline - DateTimeOffset.UtcNow).TotalSeconds);
-        remaining = Math.Min(_countdownTotalSecs, remaining);
+        if (_activeCountdown is null) return;
+        var nowUtc = DateTimeOffset.UtcNow;
+        double remaining = _queue.GetRemainingSeconds(_activeCountdown, nowUtc);
+        double percent = _queue.GetProgressPercent(_activeCountdown, nowUtc);
 
-        TxtCountdown.Text = $"{remaining:0.0}s 后自动放行";
-        CountdownProgressBar.Value = _countdownTotalSecs > 0
-            ? Math.Clamp((remaining / _countdownTotalSecs) * 100.0, 0.0, 100.0)
-            : 0.0;
+        CountdownProgressBar.Value = percent;
+
+        if (_activeCountdown.IsPaused)
+        {
+            CountdownBanner.SetResourceReference(Border.BackgroundProperty, "QuietLatencyBgBrush");
+            CountdownInfoBar.Severity = WpfUi.InfoBarSeverity.Informational;
+            CountdownInfoBar.Title = "已暂停自动放行";
+            CountdownInfoBar.Message = $"剩余 {remaining:0.0}s · 等待人工审批";
+            CountdownProgressBar.SetResourceReference(ProgressBar.ForegroundProperty, "TextFillColorTertiaryBrush");
+            BtnCancelCountdown.Content = "恢复倒计时";
+            BtnCancelCountdown.IsEnabled = !_isBusy && remaining > 0.0;
+            StopCountdownTimer();
+            return;
+        }
+
+        CountdownBanner.SetResourceReference(Border.BackgroundProperty, "SystemFillColorCautionBackgroundBrush");
+        CountdownInfoBar.Severity = WpfUi.InfoBarSeverity.Warning;
+        CountdownInfoBar.Title = "STG L2 自动放行";
+        CountdownInfoBar.Message = remaining > 0.0 ? $"{remaining:0.0}s 后自动放行" : "0.0s · 等待守护进程自动放行";
+        CountdownProgressBar.SetResourceReference(ProgressBar.ForegroundProperty, "StatusWarnBrush");
+        BtnCancelCountdown.Content = "取消倒计时";
+        BtnCancelCountdown.IsEnabled = !_isBusy && remaining > 0.0;
 
         if (remaining <= 0.0)
-        {
             StopCountdownTimer();
-        }
     }
 
     private void StopCountdownTimer()
     {
         if (_countdownTimer.IsEnabled)
             _countdownTimer.Stop();
-    }
-
-    private void OnCancelCountdownClick(object sender, RoutedEventArgs e)
-    {
-        _countdownPaused = true;
-        StopCountdownTimer();
-        BtnCancelCountdown.Visibility = Visibility.Collapsed;
-        TxtCountdown.Text = "已取消倒计时 · 等待人工审批";
-        CountdownBanner.SetResourceReference(Border.BackgroundProperty, "LatencyPillBgBrush");
-        CountdownIcon.SetResourceReference(Control.ForegroundProperty, "TextSecondaryBrush");
-        TxtCountdown.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
-        CountdownProgressBar.SetResourceReference(ProgressBar.ForegroundProperty, "TextTertiaryBrush");
-        ScheduleRepositionBottomRight();
-    }
-
-    private void OnLearnRuleToggled(object sender, RoutedEventArgs e)
-    {
-        bool checkedState = ChkLearnRule.IsChecked == true;
-        LearnPatternBox.Visibility = checkedState ? Visibility.Visible : Visibility.Collapsed;
-        ClearErrors();
-        ScheduleRepositionBottomRight();
-    }
-
-    private void OnLearnPatternChanged(object sender, TextChangedEventArgs e)
-    {
-        ClearErrors();
-    }
-
-    private void OnSudoPasswordChanged(object sender, RoutedEventArgs e)
-    {
-        TxtSudoError.Text = "";
-        TxtSudoError.Visibility = Visibility.Collapsed;
-        ClearErrors();
-    }
-
-    private void OnSudoPasswordKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Enter)
-        {
-            e.Handled = true;
-            OnApproveSudoClick(sender, e);
-        }
-    }
-
-    private async void OnApproveClick(object sender, RoutedEventArgs e)
-    {
-        if (_isBusy || _record is null) return;
-        var rec = _record;
-        string approvalId = rec.Id;
-
-        bool wantsLearn = LearnRulePanel.Visibility == Visibility.Visible && ChkLearnRule.IsChecked == true;
-        string pattern = LearnPatternBox.Text.Trim();
-        if (wantsLearn && string.IsNullOrWhiteSpace(pattern))
-        {
-            ShowInlineError("请输入要记住的命令前缀规则，或取消勾选自动放行。");
-            LearnPatternBox.Focus();
-            return;
-        }
-
-        if (ApproveRequested is null && (!wantsLearn || LearnRuleRequested is null))
-        {
-            Choice = ApprovalPopupChoice.Approve;
-            FinishLegacyAction();
-            return;
-        }
-
-        StopCountdownTimer();
-        SetBusy(true);
-        ClearErrors();
-
-        try
-        {
-            if (wantsLearn && LearnRuleRequested is not null)
-            {
-                await LearnRuleRequested.Invoke(rec.HostName, pattern, PolicyEffectHelper.Allow);
-            }
-
-            if (ApproveRequested is not null)
-            {
-                await ApproveRequested.Invoke(approvalId);
-                CompleteAsyncAction(approvalId);
-            }
-            else
-            {
-                Choice = ApprovalPopupChoice.Approve;
-                FinishLegacyAction();
-            }
-        }
-        catch (Exception ex)
-        {
-            SetBusy(false);
-            ShowInlineError($"批准操作失败：{ex.Message}");
-        }
-    }
-
-    private async void OnApproveJitClick(object sender, RoutedEventArgs e)
-    {
-        if (_isBusy || _record is null) return;
-        string approvalId = _record.Id;
-
-        if (ApproveWithJitRequested is null)
-        {
-            if (ApproveRequested is not null)
-            {
-                OnApproveClick(sender, e);
-                return;
-            }
-            Choice = ApprovalPopupChoice.Approve;
-            FinishLegacyAction();
-            return;
-        }
-
-        StopCountdownTimer();
-        SetBusy(true);
-        ClearErrors();
-
-        try
-        {
-            await ApproveWithJitRequested.Invoke(approvalId, DefaultJitTtlSecs);
-            CompleteAsyncAction(approvalId);
-        }
-        catch (Exception ex)
-        {
-            SetBusy(false);
-            ShowInlineError($"15 分钟 JIT 授权失败：{ex.Message}");
-        }
-    }
-
-    private async void OnApproveSudoClick(object sender, RoutedEventArgs e)
-    {
-        if (_isBusy || _record is null) return;
-        string approvalId = _record.Id;
-
-        string password = SudoPasswordBox.Password;
-        if (string.IsNullOrEmpty(password))
-        {
-            TxtSudoError.Text = "请输入主机 sudo 密码后再授权执行。";
-            TxtSudoError.Visibility = Visibility.Visible;
-            ScheduleRepositionBottomRight();
-            SudoPasswordBox.Focus();
-            return;
-        }
-
-        bool saveForSubsequentSudo = ChkSaveSudoPassword.IsChecked == true;
-        SudoPasswordBox.Clear();
-        TxtSudoError.Text = "";
-        TxtSudoError.Visibility = Visibility.Collapsed;
-
-        if (ApproveSudoPasswordRequested is null)
-        {
-            if (ApproveRequested is not null)
-            {
-                StopCountdownTimer();
-                SetBusy(true);
-                try
-                {
-                    await ApproveRequested.Invoke(approvalId);
-                    CompleteAsyncAction(approvalId);
-                }
-                catch (Exception ex)
-                {
-                    SetBusy(false);
-                    TxtSudoError.Text = $"授权执行失败：{ex.Message}";
-                    TxtSudoError.Visibility = Visibility.Visible;
-                    ScheduleRepositionBottomRight();
-                }
-                return;
-            }
-
-            Choice = ApprovalPopupChoice.Approve;
-            FinishLegacyAction();
-            return;
-        }
-
-        StopCountdownTimer();
-        SetBusy(true);
-        ClearErrors();
-
-        try
-        {
-            await ApproveSudoPasswordRequested.Invoke(approvalId, password, saveForSubsequentSudo);
-            CompleteAsyncAction(approvalId);
-        }
-        catch (Exception ex)
-        {
-            SetBusy(false);
-            TxtSudoError.Text = $"sudo 授权执行失败：{ex.Message}";
-            TxtSudoError.Visibility = Visibility.Visible;
-            ScheduleRepositionBottomRight();
-            SudoPasswordBox.Focus();
-        }
-    }
-
-    private async void OnHandoverClick(object sender, RoutedEventArgs e)
-    {
-        if (_isBusy || _record is null) return;
-        string approvalId = _record.Id;
-
-        if (HandoverRequested is null)
-        {
-            Choice = ApprovalPopupChoice.Handover;
-            FinishLegacyAction();
-            return;
-        }
-
-        StopCountdownTimer();
-        SetBusy(true);
-        ClearErrors();
-
-        try
-        {
-            await HandoverRequested.Invoke(approvalId);
-            CompleteAsyncAction(approvalId);
-        }
-        catch (Exception ex)
-        {
-            SetBusy(false);
-            ShowInlineError($"移交终端失败：{ex.Message}");
-        }
-    }
-
-    private async void OnRejectClick(object sender, RoutedEventArgs e)
-    {
-        if (_isBusy || _record is null) return;
-        string approvalId = _record.Id;
-
-        if (RejectRequested is null)
-        {
-            Choice = ApprovalPopupChoice.Reject;
-            FinishLegacyAction();
-            return;
-        }
-
-        StopCountdownTimer();
-        SetBusy(true);
-        ClearErrors();
-
-        try
-        {
-            await RejectRequested.Invoke(approvalId);
-            CompleteAsyncAction(approvalId);
-        }
-        catch (Exception ex)
-        {
-            SetBusy(false);
-            ShowInlineError($"拒绝操作失败：{ex.Message}");
-        }
-    }
-
-    private void CompleteAsyncAction(string completedApprovalId)
-    {
-        SetBusy(false);
-        // Only dismiss if the caller did not immediately advance this popup to a subsequent approval.
-        if (!string.Equals(_record?.Id, completedApprovalId, StringComparison.Ordinal))
-            return;
-
-        _decisionReported = true;
-        StopCountdownTimer();
-        ClearSensitiveInputs();
-
-        if (_reusablePopup)
-            Hide();
-        else
-            Close();
-    }
-
-    private void FinishLegacyAction()
-    {
-        StopCountdownTimer();
-        ClearSensitiveInputs();
-
-        if (_reusablePopup)
-        {
-            _decisionReported = true;
-            DecisionMade?.Invoke(Choice);
-            Hide();
-        }
-        else
-        {
-            Close();
-        }
     }
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)
@@ -631,7 +441,9 @@ public partial class ApprovalPopupWindow : WpfUi.FluentWindow
         BtnApproveSudo.IsEnabled = !busy;
         BtnHandover.IsEnabled = !busy;
         BtnReject.IsEnabled = !busy;
-        BtnCancelCountdown.IsEnabled = !busy;
+        BtnCancelCountdown.IsEnabled = !busy && (_activeCountdown is null || _queue.GetRemainingSeconds(_activeCountdown, DateTimeOffset.UtcNow) > 0.0);
+        BtnQueuePrev.IsEnabled = !busy && _queue.CanMovePrevious;
+        BtnQueueNext.IsEnabled = !busy && _queue.CanMoveNext;
         SudoPasswordBox.IsEnabled = !busy;
         ChkSaveSudoPassword.IsEnabled = !busy;
         ChkLearnRule.IsEnabled = !busy;
@@ -640,21 +452,20 @@ public partial class ApprovalPopupWindow : WpfUi.FluentWindow
 
     private void ShowInlineError(string message)
     {
-        TxtInlineError.Text = message;
+        ErrorBanner.Message = message;
         ErrorBanner.Visibility = Visibility.Visible;
+        ErrorBanner.IsOpen = true;
         ScheduleRepositionBottomRight();
     }
 
     private void ClearErrors()
     {
-        TxtInlineError.Text = "";
+        ErrorBanner.Message = "";
+        ErrorBanner.IsOpen = false;
         ErrorBanner.Visibility = Visibility.Collapsed;
     }
 
-    private void ClearSensitiveInputs()
-    {
-        SudoPasswordBox.Clear();
-    }
+    private void ClearSensitiveInputs() => SudoPasswordBox.Clear();
 
     private void ScheduleRepositionBottomRight()
     {
