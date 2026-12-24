@@ -407,6 +407,9 @@ public static class UiAutomationTests
 
             // 15. Verify Fluent 2 CommandsView 3 sub-tabs (Atomic / Playbooks / Policies), CardControl stacks, macOS purpose parity & Font Purity
             CommandsViewTests.RunOnSta(assert);
+
+            // 16. Verify Fluent 2 AiCenterView native P-002 JIT InfoBar, 3px left risk bar approvals & multi-Agent attribution
+            AiCenterViewTests.RunOnSta(assert);
         }
         finally
         {

@@ -1,9 +1,8 @@
+using System.Globalization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Shapes;
 using Portico.Windows.Models;
 using Wpf.Ui.Controls;
 
@@ -13,7 +12,10 @@ public partial class AiCenterView
 {
     private AiActivitySnapshot _lastActivitySnapshot = new();
     private string? _selectedSessionFilterKey;
+    private string? _selectedHostFilter;
     private bool _groupActivityBySession = true;
+    private bool _suppressHostFilterEvent;
+    private readonly HashSet<string> _collapsedGroupKeys = new(StringComparer.Ordinal);
 
     private sealed record SessionSummaryItem(
         string Key,
@@ -21,6 +23,7 @@ public partial class AiCenterView
         string DisplayName,
         string? SessionLabel,
         bool IsOnline,
+        string? LastHost,
         int CallCount,
         string LatestTimestamp);
 
@@ -34,91 +37,45 @@ public partial class AiCenterView
         _lastActivitySnapshot = snap ?? new AiActivitySnapshot();
         var summaries = CollectSessionSummaries(_lastActivitySnapshot);
 
-        if (_selectedSessionFilterKey is not null &&
-            !summaries.Any(s => s.Key == _selectedSessionFilterKey))
-        {
+        if (_selectedSessionFilterKey is not null && !summaries.Any(s => s.Key == _selectedSessionFilterKey))
             _selectedSessionFilterKey = null;
-        }
 
-        SessionsWrap.Children.Clear();
-        SessionsWrap.Children.Add(BuildSessionFilterPill(
-            label: $"全部 ({_lastActivitySnapshot.RecentEvents.Count})",
-            agentKind: "all",
-            isOnline: false,
-            isSelected: _selectedSessionFilterKey is null,
-            onClick: () =>
-            {
-                _selectedSessionFilterKey = null;
-                RenderActivity(_lastActivitySnapshot);
-            }));
+        var distinctHosts = _lastActivitySnapshot.RecentEvents
+            .Where(e => !string.IsNullOrWhiteSpace(e.Host))
+            .Select(e => e.Host!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(h => h, StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
-        if (summaries.Count == 0)
-        {
-            var emptySession = new System.Windows.Controls.TextBlock
-            {
-                Text = "当前暂无在线 MCP / AI CLI 会话",
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(6, 0, 0, 0)
-            };
-            emptySession.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            SessionsWrap.Children.Add(emptySession);
-        }
-        else
-        {
-            foreach (var s in summaries)
-            {
-                var label = string.IsNullOrWhiteSpace(s.SessionLabel)
-                    ? $"{s.DisplayName} · {s.CallCount}"
-                    : $"{s.DisplayName} · {s.SessionLabel} ({s.CallCount})";
-                var key = s.Key;
-                SessionsWrap.Children.Add(BuildSessionFilterPill(
-                    label: label,
-                    agentKind: s.AgentKind,
-                    isOnline: s.IsOnline,
-                    isSelected: _selectedSessionFilterKey == key,
-                    onClick: () =>
-                    {
-                        _selectedSessionFilterKey = _selectedSessionFilterKey == key ? null : key;
-                        RenderActivity(_lastActivitySnapshot);
-                    }));
-            }
-        }
+        if (_selectedHostFilter is not null && !distinctHosts.Contains(_selectedHostFilter, StringComparer.OrdinalIgnoreCase))
+            _selectedHostFilter = null;
 
-        var modePill = BuildSessionFilterPill(
-            label: _groupActivityBySession ? "视图：按会话分组" : "视图：时间线",
-            agentKind: "mode",
-            isOnline: false,
-            isSelected: false,
-            onClick: () =>
-            {
-                _groupActivityBySession = !_groupActivityBySession;
-                RenderActivity(_lastActivitySnapshot);
-            });
-        modePill.Margin = new Thickness(4, 0, 0, 2);
-        SessionsWrap.Children.Add(modePill);
+        SyncHostFilterCombo(distinctHosts);
+        RenderSessionFilterStrip(summaries);
 
         ActivityPanel.Children.Clear();
         var filteredEvents = _lastActivitySnapshot.RecentEvents
             .Where(ev => _selectedSessionFilterKey is null || ev.SessionGroupKey == _selectedSessionFilterKey)
-            .Take(50)
+            .Where(ev => _selectedHostFilter is null || string.Equals(ev.Host?.Trim(), _selectedHostFilter, StringComparison.OrdinalIgnoreCase))
+            .Take(60)
             .ToList();
 
-        TxtActivityTitle.Text = _selectedSessionFilterKey is null
+        bool hasFilter = _selectedSessionFilterKey is not null || _selectedHostFilter is not null;
+        TxtActivityTitle.Text = !hasFilter
             ? $"实时调用记录（累计 {_lastActivitySnapshot.TotalCalls} 次）"
             : $"实时调用记录（已筛选 {filteredEvents.Count} / {_lastActivitySnapshot.RecentEvents.Count} 条）";
 
         if (filteredEvents.Count == 0)
         {
-            ActivityPanel.Children.Add(BuildEmptyCard(
-                _selectedSessionFilterKey is null ? "尚无 AI 调用记录。" : "当前 Agent / 会话筛选下暂无记录。"));
+            ActivityPanel.Children.Add(AiCenterUiPrimitives.BuildEmptyCard(
+                !hasFilter ? "尚无 AI 调用记录。" : "当前 Agent / 主机筛选条件下暂无记录。"));
             return;
         }
 
         if (_groupActivityBySession)
         {
             var groups = new List<(string Key, List<AiActivityEvent> Events)>();
-            var groupMap = new Dictionary<string, List<AiActivityEvent>>();
+            var groupMap = new Dictionary<string, List<AiActivityEvent>>(StringComparer.Ordinal);
             foreach (var ev in filteredEvents)
             {
                 if (!groupMap.TryGetValue(ev.SessionGroupKey, out var list))
@@ -134,66 +91,126 @@ public partial class AiCenterView
             {
                 var summary = summaries.FirstOrDefault(s => s.Key == key);
                 var collapsed = CollapseConsecutivePolls(events);
-                ActivityPanel.Children.Add(BuildSessionGroupHeader(events[0], summary?.IsOnline ?? false, collapsed.Count));
-                foreach (var item in collapsed)
+                bool isCollapsed = _collapsedGroupKeys.Contains(key);
+                ActivityPanel.Children.Add(BuildSessionGroupHeader(key, events[0], summary?.IsOnline ?? false, collapsed.Count, isCollapsed));
+                if (!isCollapsed)
                 {
-                    ActivityPanel.Children.Add(BuildActivityEventCard(item, showAgentBadge: false));
+                    foreach (var item in collapsed)
+                        ActivityPanel.Children.Add(BuildActivityEventCard(item, showAgentBadge: false));
                 }
             }
         }
         else
         {
             foreach (var item in CollapseConsecutivePolls(filteredEvents))
-            {
                 ActivityPanel.Children.Add(BuildActivityEventCard(item, showAgentBadge: true));
+        }
+    }
+
+    private void SyncHostFilterCombo(List<string> hosts)
+    {
+        if (HostFilterCombo is null) return;
+        _suppressHostFilterEvent = true;
+        try
+        {
+            if (hosts.Count <= 1)
+            {
+                HostFilterCombo.Visibility = Visibility.Collapsed;
+                HostFilterCombo.Items.Clear();
+                return;
             }
+
+            HostFilterCombo.Visibility = Visibility.Visible;
+            HostFilterCombo.Items.Clear();
+            HostFilterCombo.Items.Add(new ComboBoxItem { Content = "全部主机", Tag = "" });
+            int selectedIdx = 0;
+            for (int i = 0; i < hosts.Count; i++)
+            {
+                HostFilterCombo.Items.Add(new ComboBoxItem { Content = hosts[i], Tag = hosts[i] });
+                if (_selectedHostFilter is not null && string.Equals(hosts[i], _selectedHostFilter, StringComparison.OrdinalIgnoreCase))
+                    selectedIdx = i + 1;
+            }
+            HostFilterCombo.SelectedIndex = selectedIdx;
+        }
+        finally
+        {
+            _suppressHostFilterEvent = false;
+        }
+    }
+
+    private void RenderSessionFilterStrip(List<SessionSummaryItem> summaries)
+    {
+        SessionsWrap.Children.Clear();
+        SessionsWrap.Children.Add(AiCenterUiPrimitives.BuildSessionFilterPill(
+            label: $"全部 ({_lastActivitySnapshot.RecentEvents.Count})",
+            agentKind: "all",
+            isOnline: false,
+            isSelected: _selectedSessionFilterKey is null,
+            automationId: "AiSessionChip_all",
+            onClick: () => { _selectedSessionFilterKey = null; RenderActivity(_lastActivitySnapshot); }));
+
+        if (summaries.Count == 0)
+        {
+            var emptySession = new System.Windows.Controls.TextBlock
+            {
+                Text = "当前暂无在线 MCP / AI CLI 会话",
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0)
+            };
+            emptySession.SetResourceReference(FrameworkElement.StyleProperty, "FluentCaptionMutedStyle");
+            SessionsWrap.Children.Add(emptySession);
+            return;
+        }
+
+        foreach (var s in summaries)
+        {
+            string label = string.IsNullOrWhiteSpace(s.SessionLabel)
+                ? $"{s.DisplayName} · {s.CallCount}"
+                : $"{s.DisplayName} · {s.SessionLabel} ({s.CallCount})";
+            string key = s.Key;
+            SessionsWrap.Children.Add(AiCenterUiPrimitives.BuildSessionFilterPill(
+                label: label,
+                agentKind: s.AgentKind,
+                isOnline: s.IsOnline,
+                isSelected: _selectedSessionFilterKey == key,
+                automationId: $"AiSessionChip_{key}",
+                onClick: () =>
+                {
+                    _selectedSessionFilterKey = _selectedSessionFilterKey == key ? null : key;
+                    RenderActivity(_lastActivitySnapshot);
+                }));
         }
     }
 
     private static List<SessionSummaryItem> CollectSessionSummaries(AiActivitySnapshot snap)
     {
-        var map = new Dictionary<string, SessionSummaryItem>();
+        var map = new Dictionary<string, SessionSummaryItem>(StringComparer.Ordinal);
         var order = new List<string>();
         foreach (var s in snap.ActiveSessions)
         {
-            var key = $"sess:{s.SessionId}";
+            string key = $"sess:{s.SessionId}";
             map[key] = new SessionSummaryItem(
-                key,
-                s.ResolvedAgentKind,
-                s.AgentDisplayName,
-                s.ResolvedSessionTag,
-                true,
-                (int)s.CallCount,
-                "9999");
+                key, s.ResolvedAgentKind, s.AgentDisplayName, s.ResolvedSessionTag,
+                IsOnline: true, LastHost: s.LastHost, CallCount: (int)s.CallCount, LatestTimestamp: "9999");
             order.Add(key);
         }
 
-        var counts = new Dictionary<string, int>();
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var ev in snap.RecentEvents)
         {
-            var key = ev.SessionGroupKey;
+            string key = ev.SessionGroupKey;
             counts[key] = counts.TryGetValue(key, out var prev) ? prev + 1 : 1;
             if (!map.ContainsKey(key))
             {
                 map[key] = new SessionSummaryItem(
-                    key,
-                    ev.ResolvedAgentKind,
-                    ev.AgentDisplayName,
-                    ev.ResolvedSessionTag,
-                    false,
-                    0,
-                    ev.Timestamp);
+                    key, ev.ResolvedAgentKind, ev.AgentDisplayName, ev.ResolvedSessionTag,
+                    IsOnline: false, LastHost: ev.Host, CallCount: 0, LatestTimestamp: ev.Timestamp);
                 order.Add(key);
             }
         }
 
         return order
-            .Select(k =>
-            {
-                var baseItem = map[k];
-                var count = Math.Max(baseItem.CallCount, counts.TryGetValue(k, out var c) ? c : 0);
-                return baseItem with { CallCount = count };
-            })
+            .Select(k => map[k] with { CallCount = Math.Max(map[k].CallCount, counts.TryGetValue(k, out var c) ? c : 0) })
             .OrderByDescending(s => s.IsOnline)
             .ThenByDescending(s => s.LatestTimestamp, StringComparer.Ordinal)
             .ToList();
@@ -201,7 +218,7 @@ public partial class AiCenterView
 
     private static bool IsCollapsiblePoll(AiActivityEvent ev)
     {
-        var act = (ev.Action ?? "").ToLowerInvariant();
+        string act = (ev.Action ?? "").ToLowerInvariant();
         return act is "exec_poll" or "exec.poll" or "ai.exec_poll"
             or "read_output" or "exec.read_output" or "ai.read_output";
     }
@@ -232,272 +249,104 @@ public partial class AiCenterView
         return result;
     }
 
-    private static Color ResolveAgentAccentColor(string agentKind) => AiAgentIdentityHelper.NormalizeKind(agentKind) switch
-    {
-        "antigravity" => Color.FromRgb(87, 99, 240),
-        "codex" => Color.FromRgb(16, 163, 127),
-        "claude-code" => Color.FromRgb(217, 119, 43),
-        "cursor" => Color.FromRgb(15, 140, 210),
-        "gemini-cli" => Color.FromRgb(133, 84, 230),
-        "windsurf" => Color.FromRgb(12, 168, 164),
-        "zed" => Color.FromRgb(64, 120, 199),
-        _ => Color.FromRgb(118, 126, 142)
-    };
-
-    private Border BuildSessionFilterPill(
-        string label,
-        string agentKind,
-        bool isOnline,
-        bool isSelected,
-        Action onClick)
-    {
-        var accent = ResolveAgentAccentColor(agentKind);
-        var border = new Border
-        {
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(9, 4, 9, 4),
-            Margin = new Thickness(0, 0, 6, 4),
-            Cursor = Cursors.Hand,
-            BorderThickness = new Thickness(isSelected ? 1.25 : 1)
-        };
-
-        if (isSelected)
-        {
-            border.Background = new SolidColorBrush(Color.FromArgb(34, accent.R, accent.G, accent.B));
-            border.BorderBrush = new SolidColorBrush(Color.FromArgb(180, accent.R, accent.G, accent.B));
-        }
-        else
-        {
-            border.SetResourceReference(Border.BackgroundProperty, "CardSubtleBgBrush");
-            border.SetResourceReference(Border.BorderBrushProperty, "CardOutlineBrush");
-        }
-
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (isOnline)
-        {
-            var dot = new Ellipse { Width = 6, Height = 6, Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
-            dot.SetResourceReference(Shape.FillProperty, "StatusOnlineBrush");
-            row.Children.Add(dot);
-        }
-        else if (agentKind is not "all" and not "mode")
-        {
-            var dot = new Ellipse
-            {
-                Width = 6,
-                Height = 6,
-                Margin = new Thickness(0, 0, 5, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                Fill = new SolidColorBrush(accent)
-            };
-            row.Children.Add(dot);
-        }
-
-        var tb = new System.Windows.Controls.TextBlock
-        {
-            Text = label,
-            FontSize = 11.5,
-            FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Medium,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        if (isSelected)
-            tb.Foreground = new SolidColorBrush(accent);
-        else
-            tb.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
-        row.Children.Add(tb);
-
-        border.Child = row;
-        border.MouseLeftButtonUp += (_, _) => onClick();
-        return border;
-    }
-
-    private Border BuildAgentBadge(AiActivityEvent ev)
-    {
-        var accent = ResolveAgentAccentColor(ev.ResolvedAgentKind);
-        var label = string.IsNullOrWhiteSpace(ev.ResolvedSessionTag)
-            ? ev.AgentDisplayName
-            : $"{ev.AgentDisplayName} · {ev.ResolvedSessionTag}";
-        var badge = new Border
-        {
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(7, 1.5, 7, 1.5),
-            Margin = new Thickness(0, 0, 6, 0),
-            Background = new SolidColorBrush(Color.FromArgb(28, accent.R, accent.G, accent.B)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(80, accent.R, accent.G, accent.B)),
-            BorderThickness = new Thickness(0.75),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        badge.Child = new System.Windows.Controls.TextBlock
-        {
-            Text = label,
-            FontSize = 10.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(accent)
-        };
-        return badge;
-    }
-
-    private Border BuildSessionGroupHeader(AiActivityEvent sample, bool isOnline, int itemCount)
+    private Border BuildSessionGroupHeader(string groupKey, AiActivityEvent sample, bool isOnline, int itemCount, bool isCollapsed)
     {
         var bar = new Border
         {
-            CornerRadius = new CornerRadius(7),
+            CornerRadius = new CornerRadius(6),
             Padding = new Thickness(10, 6, 10, 6),
-            Margin = new Thickness(0, 6, 0, 6)
+            Margin = new Thickness(0, 6, 0, 6),
+            Cursor = Cursors.Hand,
+            UseLayoutRounding = true,
+            SnapsToDevicePixels = true
         };
-        bar.SetResourceReference(Border.BackgroundProperty, "CardSubtleBgBrush");
+        bar.SetResourceReference(Border.BackgroundProperty, "SubtleFillColorSecondaryBrush");
+        AutomationProperties.SetAutomationId(bar, $"AiSessionGroupHeader_{groupKey}");
 
-        var dock = new DockPanel();
-        var countText = new System.Windows.Controls.TextBlock
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var left = new Grid { Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        left.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        left.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        left.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var chevron = new SymbolIcon(isCollapsed ? SymbolRegular.ChevronRight20 : SymbolRegular.ChevronDown20)
         {
-            Text = isOnline ? $"在线 · {itemCount} 条" : $"{itemCount} 条",
-            FontSize = 11,
-            VerticalAlignment = VerticalAlignment.Center
+            FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0)
         };
-        countText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, isOnline ? "StatusOnlineBrush" : "TextTertiaryBrush");
-        DockPanel.SetDock(countText, Dock.Right);
-        dock.Children.Add(countText);
+        chevron.SetResourceReference(Control.ForegroundProperty, "TextFillColorTertiaryBrush");
+        Grid.SetColumn(chevron, 0);
+        left.Children.Add(chevron);
 
-        var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        left.Children.Add(BuildAgentBadge(sample));
+        var agentPill = AiCenterUiPrimitives.BuildAgentAttributionPill(
+            sample.ResolvedAgentKind, sample.AgentDisplayName, sample.ResolvedSessionTag, isOnline);
+        agentPill.Margin = new Thickness(0, 0, 8, 0);
+        Grid.SetColumn(agentPill, 1);
+        left.Children.Add(agentPill);
+
         if (!string.IsNullOrWhiteSpace(sample.Host))
         {
             var hostTxt = new System.Windows.Controls.TextBlock
             {
-                Text = sample.Host,
-                FontSize = 11.5,
-                VerticalAlignment = VerticalAlignment.Center
+                Text = sample.Host.Trim(),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                ToolTip = sample.Host.Trim()
             };
-            hostTxt.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            hostTxt.SetResourceReference(FrameworkElement.StyleProperty, "FluentTabularCaptionMutedStyle");
+            Grid.SetColumn(hostTxt, 2);
             left.Children.Add(hostTxt);
         }
-        dock.Children.Add(left);
-        bar.Child = dock;
+
+        Grid.SetColumn(left, 0);
+        grid.Children.Add(left);
+
+        var countText = new System.Windows.Controls.TextBlock
+        {
+            Text = isOnline ? $"在线 · {itemCount} 条" : $"{itemCount} 条",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        countText.SetResourceReference(FrameworkElement.StyleProperty, "FluentTabularCaptionMutedStyle");
+        Grid.SetColumn(countText, 1);
+        grid.Children.Add(countText);
+
+        bar.Child = grid;
+        bar.MouseLeftButtonUp += (_, _) =>
+        {
+            if (!_collapsedGroupKeys.Add(groupKey))
+                _collapsedGroupKeys.Remove(groupKey);
+            RenderActivity(_lastActivitySnapshot);
+        };
         return bar;
     }
 
-    private Wpf.Ui.Controls.Card BuildActivityEventCard(CollapsedEventItem item, bool showAgentBadge)
+    private Card BuildActivityEventCard(CollapsedEventItem item, bool showAgentBadge)
     {
         var ev = item.Primary;
-        var card = CreateItemCard(new Thickness(14, 10, 14, 10), new Thickness(0, 0, 0, 8));
+        var card = AiCenterUiPrimitives.CreateLayer2Card(new Thickness(14, 10, 14, 10), new Thickness(0, 0, 0, 8));
+        AutomationProperties.SetAutomationId(card, $"AiActivityCard_{ev.Id}");
+
+        bool isExecWithCmd = !string.IsNullOrWhiteSpace(ev.Command) &&
+                             ev.Action.Contains("exec", StringComparison.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(ev.Command))
+            card.ContextMenu = BuildEventContextMenu(ev, isExecWithCmd);
+
+        var rootGrid = new Grid();
         var sp = new StackPanel();
-        var top = new DockPanel();
-        var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-        if (!string.IsNullOrWhiteSpace(ev.Command) && ev.Action.Contains("exec", StringComparison.OrdinalIgnoreCase))
-        {
-            var btnBookmark = new Wpf.Ui.Controls.Button
-            {
-                Content = "收藏",
-                ToolTip = "收藏为原子指令以便后续复用",
-                Appearance = ControlAppearance.Secondary,
-                Padding = new Thickness(7, 2, 7, 2),
-                FontSize = 10.5,
-                Margin = new Thickness(0, 0, 5, 0)
-            };
-            btnBookmark.Click += async (_, _) => await BookmarkEventCommandAsync(ev);
-            right.Children.Add(btnBookmark);
-
-            var btnGuard = new Wpf.Ui.Controls.Button
-            {
-                Content = "标 L3",
-                ToolTip = "将首指令标为 L3 高危安全策略",
-                Appearance = ControlAppearance.Secondary,
-                Padding = new Thickness(6, 2, 6, 2),
-                FontSize = 10.5,
-                Margin = new Thickness(0, 0, 6, 0)
-            };
-            btnGuard.Click += async (_, _) => await MarkEventHighRiskAsync(ev);
-            right.Children.Add(btnGuard);
-        }
-
-        if (item.RepeatCount > 1)
-        {
-            var repPill = new Border
-            {
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(6, 1, 6, 1),
-                Margin = new Thickness(0, 0, 6, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            repPill.SetResourceReference(Border.BackgroundProperty, "CardSubtleBgBrush");
-            var repTxt = new System.Windows.Controls.TextBlock
-            {
-                Text = $"×{item.RepeatCount}",
-                FontSize = 10.5,
-                FontWeight = FontWeights.SemiBold
-            };
-            repTxt.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
-            repPill.Child = repTxt;
-            right.Children.Add(repPill);
-        }
-
-        var statusPill = BuildTonePill(
-            DisplayFormatters.FormatAiStatusLabel(ev.Status),
-            DisplayFormatters.ResolveAiStatusTone(ev.Status));
-        if (item.TotalDurationMs is not null)
-            statusPill.Margin = new Thickness(0, 0, 6, 0);
-        right.Children.Add(statusPill);
-
-        if (item.TotalDurationMs is not null)
-        {
-            var dur = new System.Windows.Controls.TextBlock
-            {
-                Text = $"{item.TotalDurationMs}ms",
-                FontSize = 11,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Typography.SetNumeralAlignment(dur, FontNumeralAlignment.Tabular);
-            dur.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            right.Children.Add(dur);
-        }
-
-        DockPanel.SetDock(right, Dock.Right);
-        top.Children.Add(right);
-
-        var leftTitle = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (showAgentBadge)
-            leftTitle.Children.Add(BuildAgentBadge(ev));
-
-        var actionTitle = new System.Windows.Controls.TextBlock
-        {
-            Text = $"{ev.Action}{(string.IsNullOrWhiteSpace(ev.Host) ? "" : $" · {ev.Host}")}",
-            FontSize = 12.5,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        };
-        actionTitle.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
-        leftTitle.Children.Add(actionTitle);
-        top.Children.Add(leftTitle);
-        sp.Children.Add(top);
+        sp.Children.Add(BuildEventHeaderRow(item, showAgentBadge));
 
         if (!string.IsNullOrWhiteSpace(ev.Task))
-        {
-            var taskBlock = new System.Windows.Controls.TextBlock
-            {
-                Text = $"意图：{ev.Task}",
-                FontSize = 11.5,
-                FontWeight = FontWeights.Medium,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 4, 0, 0)
-            };
-            taskBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
-            sp.Children.Add(taskBlock);
-        }
+            sp.Children.Add(BuildTaskIntentStrip(ev.Task.Trim()));
 
         if (!string.IsNullOrWhiteSpace(ev.Command))
         {
-            var cmdBlock = new System.Windows.Controls.TextBlock
-            {
-                Text = ev.Command,
-                FontSize = 11.5,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 4, 0, 0),
-                ToolTip = ev.Command
-            };
-            cmdBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextBodyBrush");
-            sp.Children.Add(cmdBlock);
+            sp.Children.Add(AiCenterUiPrimitives.BuildCommandCodeBox(
+                ev.Command, new Thickness(9, 6, 9, 6), new Thickness(0, 6, 0, 0), wrap: false, "AiCommandCodeBox"));
         }
 
         if (!string.IsNullOrWhiteSpace(ev.ResultSummary))
@@ -505,54 +354,235 @@ public partial class AiCenterView
             var summaryBlock = new System.Windows.Controls.TextBlock
             {
                 Text = ev.ResultSummary,
-                FontSize = 11.5,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 2, 0, 0)
+                ToolTip = ev.ResultSummary,
+                Margin = new Thickness(0, 5, 0, 0)
             };
-            summaryBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            summaryBlock.SetResourceReference(FrameworkElement.StyleProperty, "FluentCaptionStyle");
             sp.Children.Add(summaryBlock);
         }
 
         if (!string.IsNullOrWhiteSpace(ev.ResultPreview))
-        {
-            var previewBox = new Border
-            {
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(9, 7, 9, 7),
-                Margin = new Thickness(0, 6, 0, 0),
-                Visibility = Visibility.Collapsed
-            };
-            previewBox.SetResourceReference(Border.BackgroundProperty, "TerminalBgBrush");
-            var previewText = new System.Windows.Controls.TextBlock
-            {
-                Text = ev.ResultPreview,
-                FontFamily = (FontFamily)FindResource("MonoFont"),
-                FontSize = 11,
-                TextWrapping = TextWrapping.Wrap
-            };
-            previewText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TerminalFgBrush");
-            previewBox.Child = previewText;
+            AppendCollapsiblePreview(sp, ev.ResultPreview);
 
-            var togglePreview = new System.Windows.Controls.TextBlock
-            {
-                Text = "查看返回预览 ▸",
-                FontSize = 11,
-                FontWeight = FontWeights.Medium,
-                Margin = new Thickness(0, 5, 0, 0),
-                Cursor = Cursors.Hand
-            };
-            togglePreview.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "NavAccentBarBrush");
-            togglePreview.MouseLeftButtonUp += (_, _) =>
-            {
-                bool expand = previewBox.Visibility != Visibility.Visible;
-                previewBox.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
-                togglePreview.Text = expand ? "收起返回预览 ▾" : "查看返回预览 ▸";
-            };
-            sp.Children.Add(togglePreview);
-            sp.Children.Add(previewBox);
+        rootGrid.Children.Add(sp);
+
+        if (isExecWithCmd)
+            rootGrid.Children.Add(BuildExecHoverOverlay(card, ev));
+
+        card.Content = rootGrid;
+        return card;
+    }
+
+    private ContextMenu BuildEventContextMenu(AiActivityEvent ev, bool isExecWithCmd)
+    {
+        var ctx = new ContextMenu();
+        var copyItem = new System.Windows.Controls.MenuItem { Header = "复制命令" };
+        copyItem.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(ev.Command); ToastRequested?.Invoke("已复制命令到剪贴板"); }
+            catch { }
+        };
+        ctx.Items.Add(copyItem);
+
+        if (isExecWithCmd)
+        {
+            var bookmarkItem = new System.Windows.Controls.MenuItem { Header = "收藏为原子指令" };
+            bookmarkItem.Click += async (_, _) => await BookmarkEventCommandAsync(ev);
+            ctx.Items.Add(bookmarkItem);
+
+            var l3Item = new System.Windows.Controls.MenuItem { Header = "标记首指令为 L3 高危策略" };
+            l3Item.Click += async (_, _) => await MarkEventHighRiskAsync(ev);
+            ctx.Items.Add(l3Item);
+        }
+        return ctx;
+    }
+
+    private static Grid BuildEventHeaderRow(CollapsedEventItem item, bool showAgentBadge)
+    {
+        var ev = item.Primary;
+        var topGrid = new Grid();
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var leftGrid = new Grid { Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        int colIdx = 0;
+        if (showAgentBadge)
+        {
+            leftGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var agentBadge = AiCenterUiPrimitives.BuildAgentAttributionPill(
+                ev.ResolvedAgentKind, ev.AgentDisplayName, ev.ResolvedSessionTag, isOnline: false);
+            agentBadge.Margin = new Thickness(0, 0, 7, 0);
+            Grid.SetColumn(agentBadge, colIdx++);
+            leftGrid.Children.Add(agentBadge);
         }
 
-        card.Content = sp;
-        return card;
+        leftGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        string titleStr = string.IsNullOrWhiteSpace(ev.Host) ? ev.Action : $"{ev.Action} · {ev.Host.Trim()}";
+        var actionTitle = new System.Windows.Controls.TextBlock
+        {
+            Text = titleStr,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = titleStr
+        };
+        actionTitle.SetResourceReference(FrameworkElement.StyleProperty, "FluentTabularBodyStrongStyle");
+        Grid.SetColumn(actionTitle, colIdx);
+        leftGrid.Children.Add(actionTitle);
+        Grid.SetColumn(leftGrid, 0);
+        topGrid.Children.Add(leftGrid);
+
+        var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (item.RepeatCount > 1)
+        {
+            var repPill = AiCenterUiPrimitives.BuildNeutralTagPill($"×{item.RepeatCount}", tabular: true, bold: true);
+            repPill.Margin = new Thickness(0, 0, 6, 0);
+            right.Children.Add(repPill);
+        }
+
+        right.Children.Add(AiCenterUiPrimitives.BuildTonePill(
+            DisplayFormatters.FormatAiStatusLabel(ev.Status),
+            DisplayFormatters.ResolveAiStatusTone(ev.Status),
+            tabular: true));
+
+        string shortTime = FormatShortTimestamp(ev.Timestamp);
+        if (!string.IsNullOrEmpty(shortTime))
+        {
+            var timeTxt = new System.Windows.Controls.TextBlock
+            {
+                Text = shortTime,
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            timeTxt.SetResourceReference(FrameworkElement.StyleProperty, "FluentTabularCaptionMutedStyle");
+            right.Children.Add(timeTxt);
+        }
+
+        if (item.TotalDurationMs is not null)
+        {
+            var durTxt = new System.Windows.Controls.TextBlock
+            {
+                Text = $"{item.TotalDurationMs}ms",
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            durTxt.SetResourceReference(FrameworkElement.StyleProperty, "FluentTabularCaptionMutedStyle");
+            right.Children.Add(durTxt);
+        }
+
+        Grid.SetColumn(right, 1);
+        topGrid.Children.Add(right);
+        return topGrid;
+    }
+
+    private static Border BuildTaskIntentStrip(string task)
+    {
+        var taskStrip = new Border
+        {
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(8, 4, 8, 4),
+            Margin = new Thickness(0, 6, 0, 0)
+        };
+        taskStrip.SetResourceReference(Border.BackgroundProperty, "SubtleFillColorSecondaryBrush");
+
+        var taskRow = new Grid();
+        taskRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        taskRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var taskIcon = new SymbolIcon(SymbolRegular.DocumentText20)
+        {
+            FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        taskIcon.SetResourceReference(Control.ForegroundProperty, "TextFillColorSecondaryBrush");
+        Grid.SetColumn(taskIcon, 0);
+        taskRow.Children.Add(taskIcon);
+
+        var taskBlock = new System.Windows.Controls.TextBlock
+        {
+            Text = $"任务意图：{task}",
+            FontWeight = FontWeights.Medium,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        taskBlock.SetResourceReference(FrameworkElement.StyleProperty, "FluentCaptionStyle");
+        taskBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+        Grid.SetColumn(taskBlock, 1);
+        taskRow.Children.Add(taskBlock);
+
+        taskStrip.Child = taskRow;
+        return taskStrip;
+    }
+
+    private static void AppendCollapsiblePreview(StackPanel sp, string resultPreview)
+    {
+        var previewBox = AiCenterUiPrimitives.BuildCommandCodeBox(
+            resultPreview, new Thickness(9, 7, 9, 7), new Thickness(0, 6, 0, 0), wrap: true, "AiResultPreviewBox");
+        previewBox.Visibility = Visibility.Collapsed;
+
+        var togglePreview = new System.Windows.Controls.TextBlock
+        {
+            Text = "查看返回预览 ▸",
+            FontWeight = FontWeights.Medium,
+            Margin = new Thickness(0, 5, 0, 0),
+            Cursor = Cursors.Hand
+        };
+        togglePreview.SetResourceReference(FrameworkElement.StyleProperty, "FluentCaptionStyle");
+        togglePreview.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "AccentFillColorDefaultBrush");
+        togglePreview.MouseLeftButtonUp += (_, _) =>
+        {
+            bool expand = previewBox.Visibility != Visibility.Visible;
+            previewBox.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+            togglePreview.Text = expand ? "收起返回预览 ▾" : "查看返回预览 ▸";
+        };
+        sp.Children.Add(togglePreview);
+        sp.Children.Add(previewBox);
+    }
+
+    private Border BuildExecHoverOverlay(Card card, AiActivityEvent ev)
+    {
+        var hoverTools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetAutomationId(hoverTools, $"AiActivityHoverTools_{ev.Id}");
+
+        var btnBookmark = FleetUiPrimitives.CreateSubtleIconButton(SymbolRegular.Add20, "收藏为原子指令");
+        btnBookmark.Click += async (_, e) => { e.Handled = true; await BookmarkEventCommandAsync(ev); };
+        hoverTools.Children.Add(btnBookmark);
+
+        var btnGuard = FleetUiPrimitives.CreateSubtleIconButton(SymbolRegular.ShieldError20, "标记首指令为 L3 高危策略");
+        btnGuard.Click += async (_, e) => { e.Handled = true; await MarkEventHighRiskAsync(ev); };
+        hoverTools.Children.Add(btnGuard);
+
+        return FleetUiPrimitives.CreateCardHeaderOverlay(card, hoverTools);
+    }
+
+    internal static string FormatShortTimestamp(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dto))
+            return dto.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        return raw.Length >= 8 ? raw[^8..] : raw;
+    }
+
+    private void OnHostFilterChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressHostFilterEvent || HostFilterCombo is null) return;
+        if (HostFilterCombo.SelectedItem is not ComboBoxItem item) return;
+        string? tag = item.Tag as string;
+        _selectedHostFilter = string.IsNullOrWhiteSpace(tag) ? null : tag;
+        RenderActivity(_lastActivitySnapshot);
+    }
+
+    private void OnFeedModeChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized || ViewModeGrouped is null) return;
+        bool grouped = ViewModeGrouped.IsChecked == true;
+        if (_groupActivityBySession == grouped) return;
+        _groupActivityBySession = grouped;
+        RenderActivity(_lastActivitySnapshot);
     }
 }
