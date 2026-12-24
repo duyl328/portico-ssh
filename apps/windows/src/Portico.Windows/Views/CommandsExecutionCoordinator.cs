@@ -33,7 +33,8 @@ internal static class CommandsExecutionCoordinator
         DaemonClient? client,
         IReadOnlyList<HostItem> targets,
         AtomicCommandItem cmd,
-        ExecutionOutputTargets ui)
+        ExecutionOutputTargets ui,
+        IFluentDialogService? dialogService = null)
     {
         if (client is null || targets.Count == 0)
         {
@@ -42,11 +43,25 @@ internal static class CommandsExecutionCoordinator
         }
 
         var paramMap = new Dictionary<string, string>();
-        foreach (var p in cmd.Params)
+        if (cmd.Params.Count > 0)
         {
-            var dlg = new TextPromptDialog($"参数：{p.Name}", p.Description ?? $"请输入 {p.Name} 的值:", p.DefaultValue ?? "");
-            if (dlg.ShowDialog() != true) return;
-            paramMap[p.Name] = dlg.Value.Trim();
+            var resolvedDialogService = ResolveDialogService(ui, dialogService);
+            if (resolvedDialogService is null)
+            {
+                ui.EmitToast("无法定位主窗口对话框宿主，请稍后重试");
+                return;
+            }
+
+            foreach (var p in cmd.Params)
+            {
+                string? value = await TextPromptDialog.ShowAsync(
+                    resolvedDialogService,
+                    $"参数：{p.Name}",
+                    p.Description ?? $"请输入 {p.Name} 的值:",
+                    p.DefaultValue ?? "");
+                if (value is null) return;
+                paramMap[p.Name] = value.Trim();
+            }
         }
 
         ui.BatchResultsPanel.Children.Clear();
@@ -272,6 +287,13 @@ internal static class CommandsExecutionCoordinator
             ? $"组合流程「{pb.Name}」批量执行完成（成功 {succeededHosts}/{targets.Count}）"
             : $"组合流程「{pb.Name}」执行完成");
     }
+
+    private static IFluentDialogService? ResolveDialogService(
+        ExecutionOutputTargets ui,
+        IFluentDialogService? explicitService) =>
+        explicitService
+        ?? (Window.GetWindow(ui.OutputCard) as MainWindow)?.DialogService
+        ?? (Application.Current?.MainWindow as MainWindow)?.DialogService;
 
     private static void MarkSkippedSteps(Dispatcher dispatcher, IReadOnlyList<PlaybookStepRowUi> rows, int startIndex)
     {

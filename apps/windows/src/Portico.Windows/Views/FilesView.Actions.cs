@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
+using Portico.Windows.Services;
 using SymbolIcon = Wpf.Ui.Controls.SymbolIcon;
 using SymbolRegular = Wpf.Ui.Controls.SymbolRegular;
 
@@ -11,6 +12,23 @@ namespace Portico.Windows.Views;
 
 public partial class FilesView
 {
+    internal IFluentDialogService? DialogServiceOverride { get; set; }
+
+    internal Task ChmodEntryForTestingAsync(RemoteFileEntry entry) => ChmodEntryAsync(entry);
+    internal Task DeleteEntriesForTestingAsync(IReadOnlyList<RemoteFileEntry> entries) => DeleteEntriesAsync(entries);
+    internal Task CreateSymlinkForTestingAsync(string? defaultTarget) => CreateSymlinkForTargetAsync(defaultTarget);
+    internal Task RenameEntryForTestingAsync(RemoteFileEntry entry) => RenameEntryAsync(entry);
+    internal Task NewFileForTestingAsync() => NewFileAsync();
+
+    private IFluentDialogService? ResolveDialogService()
+    {
+        var service = DialogServiceOverride
+            ?? (Window.GetWindow(this) as MainWindow)?.DialogService
+            ?? (Application.Current?.MainWindow as MainWindow)?.DialogService;
+        if (service is null)
+            ToastRequested?.Invoke("无法定位主窗口对话框宿主，请稍后重试");
+        return service;
+    }
     private ContextMenu BuildEntryContextMenu(RemoteFileEntry entry)
     {
         var ctx = new ContextMenu();
@@ -206,8 +224,14 @@ public partial class FilesView
             string resolved = res?["resolved"]?.GetValue<string>() ?? target;
             entry.SymlinkTarget = target;
             RenderEntries();
-            ConfirmDialog.ShowInfo(Window.GetWindow(this), $"符号链接 · {entry.Name}",
-                $"链接目标：{target}\n解析路径：{resolved}");
+            var dialogService = ResolveDialogService();
+            if (dialogService is not null)
+            {
+                await ConfirmDialog.ShowInfoAsync(
+                    dialogService,
+                    $"符号链接 · {entry.Name}",
+                    $"链接目标：{target}\n解析路径：{resolved}");
+            }
         }
         catch (Exception ex) { ToastRequested?.Invoke($"解析符号链接失败: {ex.Message}"); }
     }
@@ -215,21 +239,35 @@ public partial class FilesView
     private async Task CreateSymlinkForTargetAsync(string? defaultTarget)
     {
         if (_client is null || _host is null) return;
-        var owner = Window.GetWindow(this);
-        var targetDlg = new TextPromptDialog("新建符号链接", "目标路径 (target):", defaultTarget ?? _currentPath) { Owner = owner };
-        if (targetDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(targetDlg.Value)) return;
-        string suggestedLink = _currentPath.TrimEnd('/') + "/link-" + System.IO.Path.GetFileName(targetDlg.Value.Trim().TrimEnd('/'));
-        var linkDlg = new TextPromptDialog("符号链接路径", "新链接路径 (link path):", suggestedLink) { Owner = owner };
-        if (linkDlg.ShowDialog() != true || string.IsNullOrWhiteSpace(linkDlg.Value)) return;
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
+        string? targetPath = await TextPromptDialog.ShowAsync(
+            dialogService,
+            "新建符号链接",
+            "目标路径 (target):",
+            defaultTarget ?? _currentPath);
+        if (string.IsNullOrWhiteSpace(targetPath)) return;
+
+        string trimmedTarget = targetPath.Trim();
+        string suggestedLink = _currentPath.TrimEnd('/') + "/link-" + System.IO.Path.GetFileName(trimmedTarget.TrimEnd('/'));
+        string? linkPath = await TextPromptDialog.ShowAsync(
+            dialogService,
+            "符号链接路径",
+            "新链接路径 (link path):",
+            suggestedLink);
+        if (string.IsNullOrWhiteSpace(linkPath)) return;
+
+        string trimmedLink = linkPath.Trim();
         try
         {
             await _client.CallRawAsync("sftp.symlink", new Dictionary<string, object?>
             {
                 ["host"] = _host.Id,
-                ["target_path"] = targetDlg.Value.Trim(),
-                ["link_path"] = linkDlg.Value.Trim()
+                ["target_path"] = trimmedTarget,
+                ["link_path"] = trimmedLink
             });
-            ToastRequested?.Invoke($"已创建符号链接 {linkDlg.Value.Trim()}");
+            ToastRequested?.Invoke($"已创建符号链接 {trimmedLink}");
             await RefreshAsync();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"创建符号链接失败: {ex.Message}"); }
@@ -238,13 +276,17 @@ public partial class FilesView
     private async Task RenameEntryAsync(RemoteFileEntry entry)
     {
         if (_client is null || _host is null) return;
-        var dlg = new TextPromptDialog("重命名", "新名称:", entry.Name) { Owner = Window.GetWindow(this) };
-        if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Value) || dlg.Value.Trim() == entry.Name) return;
-        string newPath = _currentPath.TrimEnd('/') + "/" + dlg.Value.Trim();
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
+        string? newName = await TextPromptDialog.ShowAsync(dialogService, "重命名", "新名称:", entry.Name);
+        if (string.IsNullOrWhiteSpace(newName) || newName.Trim() == entry.Name) return;
+        string trimmedName = newName.Trim();
+        string newPath = _currentPath.TrimEnd('/') + "/" + trimmedName;
         try
         {
             await _client.CallRawAsync("sftp.rename", new Dictionary<string, object?> { ["host"] = _host.Id, ["old_path"] = entry.Path, ["new_path"] = newPath });
-            ToastRequested?.Invoke($"已重命名为 {dlg.Value.Trim()}");
+            ToastRequested?.Invoke($"已重命名为 {trimmedName}");
             await RefreshAsync();
         }
         catch (Exception ex) { ToastRequested?.Invoke($"重命名失败: {ex.Message}"); }
@@ -253,9 +295,12 @@ public partial class FilesView
     private async Task ChmodEntryAsync(RemoteFileEntry entry)
     {
         if (_client is null || _host is null) return;
-        var dlg = new ChmodDialog(entry.Path, entry.Mode, entry.Permissions) { Owner = Window.GetWindow(this) };
-        if (dlg.ShowDialog() != true) return;
-        string modeStr = dlg.ModeOctal;
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
+        var chmodResult = await ChmodDialog.ShowAsync(dialogService, entry.Path, entry.Mode, entry.Permissions);
+        if (chmodResult is null) return;
+        string modeStr = chmodResult.ModeOctal;
         try
         {
             await _client.CallRawAsync("sftp.chmod", new Dictionary<string, object?>
@@ -304,10 +349,16 @@ public partial class FilesView
     private async Task DeleteEntriesAsync(IReadOnlyList<RemoteFileEntry> entries)
     {
         if (_client is null || _host is null || entries.Count == 0) return;
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
         string desc = entries.Count == 1 ? $"「{entries[0].Name}」" : $"选中的 {entries.Count} 个远端项目";
-        if (!ConfirmDialog.ShowConfirm(Window.GetWindow(this), "确认删除",
+        if (!await ConfirmDialog.ShowConfirmAsync(
+                dialogService,
+                "确认删除",
                 $"确定删除远端{desc}？\n删除后无法恢复。",
-                confirmLabel: "确认删除", isDestructive: true))
+                confirmLabel: "确认删除",
+                isDestructive: true))
             return;
         try
         {
@@ -340,7 +391,11 @@ public partial class FilesView
             bool shouldInject = string.Equals(SftpMissingPolicy, "auto", StringComparison.OrdinalIgnoreCase);
             if (!shouldInject)
             {
-                shouldInject = ConfirmDialog.ShowConfirm(Window.GetWindow(this), "目标主机缺少原生 SFTP 服务",
+                var dialogService = ResolveDialogService();
+                if (dialogService is null) return;
+                shouldInject = await ConfirmDialog.ShowConfirmAsync(
+                    dialogService,
+                    "目标主机缺少原生 SFTP 服务",
                     $"「{host.Name}」当前正运行在 Shell 兼容模式。\n是否一键向 ~/.portico/bin/ 注入轻量静态 SFTP Helper 以大幅提升浏览与断点续传性能？（无需 root）",
                     confirmLabel: "注入 SFTP Helper");
             }
@@ -358,21 +413,31 @@ public partial class FilesView
         }
     }
 
-    private async void OnNewFileClick(object sender, RoutedEventArgs e)
+    private async void OnNewFileClick(object sender, RoutedEventArgs e) => await NewFileAsync();
+
+    private async Task NewFileAsync()
     {
         if (_client is null || _host is null) return;
-        var dlg = new TextPromptDialog("新建空文件", "文件名（例如 config.yaml）:") { Owner = Window.GetWindow(this) };
-        if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Value)) return;
-        try { await _client.CallRawAsync("sftp.create_file", new Dictionary<string, object?> { ["host"] = _host.Id, ["path"] = _currentPath.TrimEnd('/') + "/" + dlg.Value.Trim() }); await RefreshAsync(); }
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
+        string? fileName = await TextPromptDialog.ShowAsync(dialogService, "新建空文件", "文件名（例如 config.yaml）:");
+        if (string.IsNullOrWhiteSpace(fileName)) return;
+        try { await _client.CallRawAsync("sftp.create_file", new Dictionary<string, object?> { ["host"] = _host.Id, ["path"] = _currentPath.TrimEnd('/') + "/" + fileName.Trim() }); await RefreshAsync(); }
         catch (Exception ex) { ToastRequested?.Invoke($"新建文件失败: {ex.Message}"); }
     }
 
-    private async void OnNewFolderClick(object sender, RoutedEventArgs e)
+    private async void OnNewFolderClick(object sender, RoutedEventArgs e) => await NewFolderAsync();
+
+    private async Task NewFolderAsync()
     {
         if (_client is null || _host is null) return;
-        var dlg = new TextPromptDialog("新建文件夹", "文件夹名称:") { Owner = Window.GetWindow(this) };
-        if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Value)) return;
-        try { await _client.CallRawAsync("sftp.mkdir", new Dictionary<string, object?> { ["host"] = _host.Id, ["path"] = _currentPath.TrimEnd('/') + "/" + dlg.Value.Trim() }); await RefreshAsync(); }
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
+        string? folderName = await TextPromptDialog.ShowAsync(dialogService, "新建文件夹", "文件夹名称:");
+        if (string.IsNullOrWhiteSpace(folderName)) return;
+        try { await _client.CallRawAsync("sftp.mkdir", new Dictionary<string, object?> { ["host"] = _host.Id, ["path"] = _currentPath.TrimEnd('/') + "/" + folderName.Trim() }); await RefreshAsync(); }
         catch (Exception ex) { ToastRequested?.Invoke($"新建文件夹失败: {ex.Message}"); }
     }
 
@@ -385,17 +450,25 @@ public partial class FilesView
         {
             JsonNode? st = await _client.CallRawAsync("sftp.helper_status", new Dictionary<string, object?> { ["host"] = _host.Id });
             bool installed = st?["helper_installed"]?.GetValue<bool>() == true;
+            var dialogService = ResolveDialogService();
+            if (dialogService is null) return;
+
             if (installed)
             {
-                if (ConfirmDialog.ShowConfirm(Window.GetWindow(this), "SFTP Helper",
+                if (await ConfirmDialog.ShowConfirmAsync(
+                        dialogService,
+                        "SFTP Helper",
                         "当前主机已注入 Portico 轻量 SFTP Helper（~/.portico/bin/），是否移除？",
-                        confirmLabel: "移除 Helper", isDestructive: true))
+                        confirmLabel: "移除 Helper",
+                        isDestructive: true))
                 {
                     await _client.CallRawAsync("sftp.remove_helper", new Dictionary<string, object?> { ["host"] = _host.Id });
                     ToastRequested?.Invoke("已移除远端 SFTP Helper");
                 }
             }
-            else if (ConfirmDialog.ShowConfirm(Window.GetWindow(this), "SFTP Helper",
+            else if (await ConfirmDialog.ShowConfirmAsync(
+                         dialogService,
+                         "SFTP Helper",
                          "是否向 ~/.portico/bin/ 注入轻量静态 SFTP Helper（无需 root 权限）？",
                          confirmLabel: "注入 Helper"))
             {

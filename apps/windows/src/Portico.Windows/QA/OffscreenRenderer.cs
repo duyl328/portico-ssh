@@ -159,42 +159,9 @@ public static partial class OffscreenRenderer
             encoder.Save(fs);
         }
 
-        // Render ALL Fluent 2 dialogs (auto-sized height so nothing is artificially clipped)
-        ThemeManager.Apply(AppThemeMode.Light, app);
-        RenderDialogSnapshot(new AuthAssistantDialog(dummyClient, fx.Hosts[0]), 540, 0, Path.Combine(outputDir, "18-dialog-auth-light.png"), app);
-        RenderDialogSnapshot(new ApprovalPopupWindow(fx.Approvals[0]), 460, 0, Path.Combine(outputDir, "21-dialog-approval-light.png"), app);
-        RenderDialogSnapshot(new ConfirmDialog("移除主机", "确定从 Portico 移除主机「5090-gpu-lab」？\n（不会改动远端服务器或 ~/.ssh/config）", "移除主机", isConfirm: true, isDestructive: true), 420, 0, Path.Combine(outputDir, "22-dialog-confirm-light.png"), app);
-        RenderDialogSnapshot(new WorkspaceFormDialog("5090-gpu-lab", "portico-linux", "/home/dev/src/portico-linux"), 460, 0, Path.Combine(outputDir, "33-dialog-workspace-light.png"), app);
-        RenderDialogSnapshot(new AtomicCommandDialog(), 520, 0, Path.Combine(outputDir, "34-dialog-atomic-cmd-light.png"), app);
-        RenderDialogSnapshot(new HostFormDialog(dummyClient, fx.Hosts[0]), 640, 700, Path.Combine(outputDir, "19b-dialog-hostform-light.png"), app);
-        RenderDialogSnapshot(new CrossHostTransferDialog(fx.Hosts[0], "/srv/portico-prod/porticod-release.tar.gz", fx.Hosts), 500, 0, Path.Combine(outputDir, "25-dialog-crosshost-light.png"), app);
-        RenderMenuAndSnackbarShowcase(Path.Combine(outputDir, "28-menu-and-snackbar-light.png"), app, fx.Hosts);
-
-        ThemeManager.Apply(AppThemeMode.Dark, app);
-        RenderDialogSnapshot(new ConfirmDialog("移除主机", "确定从 Portico 移除主机「5090-gpu-lab」？\n（不会改动远端服务器或 ~/.ssh/config）", "移除主机", isConfirm: true, isDestructive: true), 420, 0, Path.Combine(outputDir, "22b-dialog-confirm-dark.png"), app);
-        RenderDialogSnapshot(new HostFormDialog(dummyClient, fx.Hosts[0]), 640, 700, Path.Combine(outputDir, "19-dialog-hostform-dark.png"), app);
-        RenderDialogSnapshot(new ApprovalPopupWindow(fx.Approvals[0]), 460, 0, Path.Combine(outputDir, "20-dialog-approval-dark.png"), app);
-        RenderDialogSnapshot(new ChmodDialog("/srv/portico-prod/docker-compose.yml", 0x1A4, "-rw-r--r--"), 420, 0, Path.Combine(outputDir, "23-dialog-chmod-dark.png"), app);
-        RenderDialogSnapshot(new QuickJumpDialog(fx.Hosts, fx.Snapshots), 540, 480, Path.Combine(outputDir, "24-dialog-quickjump-dark.png"), app);
-        var vaultDlg = new VaultDialog(dummyClient, new WindowsKeyStore(Path.Combine(Path.GetTempPath(), "portico-qa-dummy")));
-        vaultDlg.LoadQaFixture();
-        RenderDialogSnapshot(vaultDlg, 620, 560, Path.Combine(outputDir, "27-dialog-vault-dark.png"), app);
-
-        // Render new v3 parity dialogs (KBI 2FA, KeyDetail+Enroll, 1Password Import, Sudo/JIT Approval)
-        RenderDialogSnapshot(new KbiChallengeDialog(fx.KbiChallenge), 460, 0, Path.Combine(outputDir, "29-dialog-kbi-dark.png"), app);
-        RenderDialogSnapshot(new OnePasswordImportDialog(dummyClient), 560, 500, Path.Combine(outputDir, "31-dialog-1password-dark.png"), app);
-
-        ThemeManager.Apply(AppThemeMode.Light, app);
-        RenderDialogSnapshot(
-            new KeyDetailDialog(new SecurityPolicyService(dummyClient), "s1", "portico-5090-ed25519", "ssh_private_key",
-                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI9fA4kLxQ2pR8vC7eT1nW portico-managed",
-                "SHA256:9fA4kLxQ2pR8vC7eT1nW0zH5mJ3yB6dU4sE8gK2wN1o", fx.Hosts),
-            560, 0, Path.Combine(outputDir, "30-dialog-keydetail-light.png"), app);
-        RenderDialogSnapshot(new ApprovalPopupWindow(fx.Approvals[1]), 460, 0, Path.Combine(outputDir, "32-dialog-approval-stg-light.png"), app);
-
-        // Render Fluent 2 Menu + Submenu + Snackbar showcase on dark canvas
-        ThemeManager.Apply(AppThemeMode.Dark, app);
-        RenderMenuAndSnackbarShowcase(Path.Combine(outputDir, "26-menu-and-snackbar-dark.png"), app, fx.Hosts);
+        // Render all 13 main-window Fluent 2 native ContentDialogs (Light & Dark),
+        // independent Mica Alt ApprovalPopupWindow renders, and Menu/Snackbar showcases.
+        RenderAllDialogs(outputDir, app, dummyClient, fx);
     }
 
     private static void PumpUntilNavigationSettled(MainWindow win)

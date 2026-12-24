@@ -233,21 +233,33 @@ public partial class FilesView
         }
     }
 
+    internal Task CrossHostTransferForTestingAsync(RemoteFileEntry entry) => CrossHostTransferAsync(entry);
+
     private async Task CrossHostTransferAsync(RemoteFileEntry entry)
     {
         if (_client is null || _host is null) return;
-        var dlg = new CrossHostTransferDialog(_host, entry.Path, _allHosts) { Owner = Window.GetWindow(this) };
-        if (dlg.ShowDialog() != true || dlg.SelectedTarget is null) return;
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+
+        var transfer = await CrossHostTransferDialog.ShowAsync(dialogService, _host, entry.Path, _allHosts);
+        if (transfer is null) return;
         try
         {
-            await _client.CallRawAsync("transfer.cross_host", new Dictionary<string, object?> { ["source_host"] = _host.Id, ["source_path"] = entry.Path, ["target_host"] = dlg.SelectedTarget.Id, ["target_dir"] = dlg.TargetDir, ["direct_preferred"] = dlg.DirectPreferred });
+            await _client.CallRawAsync("transfer.cross_host", new Dictionary<string, object?>
+            {
+                ["source_host"] = _host.Id,
+                ["source_path"] = entry.Path,
+                ["target_host"] = transfer.TargetHost.Id,
+                ["target_dir"] = transfer.TargetDir,
+                ["direct_preferred"] = transfer.DirectPreferred
+            });
             _transferDrawerOpen = true;
-            ToastRequested?.Invoke($"已发起跨机传输 {entry.Name} → {dlg.SelectedTarget.Name}");
+            ToastRequested?.Invoke($"已发起跨机传输 {entry.Name} → {transfer.TargetHost.Name}");
             await RefreshTransfersAsync();
         }
         catch (Exception ex)
         {
-            _logger?.Exception("sftp", "cross_host.failed", ex, host: _host.Name, context: $"target={dlg.SelectedTarget.Name} path={entry.Path}");
+            _logger?.Exception("sftp", "cross_host.failed", ex, host: _host.Name, context: $"target={transfer.TargetHost.Name} path={entry.Path}");
             ToastRequested?.Invoke($"跨机传输失败: {ex.Message}");
         }
     }

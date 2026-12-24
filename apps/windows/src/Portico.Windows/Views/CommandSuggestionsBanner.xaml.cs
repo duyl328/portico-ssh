@@ -22,6 +22,7 @@ namespace Portico.Windows.Views;
 public partial class CommandSuggestionsBanner : UserControl
 {
     private DaemonClient? _client;
+    private IFluentDialogService? _dialogService;
     private List<CommandSuggestionItem> _suggestions = new();
     private readonly HashSet<string> _expandedSampleIds = new(StringComparer.Ordinal);
     private CommandSuggestionExportResult? _activeExport;
@@ -37,8 +38,26 @@ public partial class CommandSuggestionsBanner : UserControl
 
     public int PendingCount => _suggestions.Count;
     public bool IsExpanded => _isExpanded;
+    internal IFluentDialogService? DialogServiceOverride { get => _dialogService; set => _dialogService = value; }
 
-    public void Attach(DaemonClient client) => _client = client;
+    public void Attach(DaemonClient client, IFluentDialogService? dialogService = null)
+    {
+        _client = client;
+        if (dialogService is not null)
+            _dialogService = dialogService;
+    }
+
+    internal Task AcceptSuggestionForTestingAsync(CommandSuggestionItem item) => AcceptSuggestionAsync(item);
+
+    private IFluentDialogService? ResolveDialogService()
+    {
+        var service = _dialogService
+            ?? (Window.GetWindow(this) as MainWindow)?.DialogService
+            ?? (Application.Current?.MainWindow as MainWindow)?.DialogService;
+        if (service is null)
+            ToastRequested?.Invoke("无法定位主窗口对话框宿主，请稍后重试");
+        return service;
+    }
 
     public async Task RefreshAsync()
     {
@@ -280,9 +299,10 @@ public partial class CommandSuggestionsBanner : UserControl
     private async Task AcceptSuggestionAsync(CommandSuggestionItem item)
     {
         if (_client is null) return;
-        var dlg = AtomicCommandDialog.ForSuggestion(item);
-        dlg.Owner = Window.GetWindow(this);
-        if (dlg.ShowDialog() != true) return;
+        var dialogService = ResolveDialogService();
+        if (dialogService is null) return;
+        var draft = await AtomicCommandDialog.ShowForSuggestionAsync(dialogService, item);
+        if (draft is null) return;
 
         var paramSpecs = item.InferredParams.Select(p => new Dictionary<string, object?>
         {
@@ -303,14 +323,14 @@ public partial class CommandSuggestionsBanner : UserControl
             await _client.CallRawAsync("cmd.suggestion_accept", new Dictionary<string, object?>
             {
                 ["id"] = item.Id,
-                ["name"] = dlg.CommandName,
-                ["description"] = dlg.CommandDescription,
-                ["command_template"] = dlg.CommandTemplate,
-                ["risk_level"] = dlg.RiskLevel,
+                ["name"] = draft.Name,
+                ["description"] = draft.Description,
+                ["command_template"] = draft.CommandTemplate,
+                ["risk_level"] = draft.RiskLevel,
                 ["params"] = paramSpecs,
                 ["target_tags"] = tags
             });
-            ToastRequested?.Invoke($"已确认固化为原子指令「{dlg.CommandName}」");
+            ToastRequested?.Invoke($"已确认固化为原子指令「{draft.Name}」");
             if (SuggestionAccepted is not null)
                 await SuggestionAccepted.Invoke();
             else
