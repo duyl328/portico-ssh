@@ -486,6 +486,7 @@ public static class UiAutomationTests
         ThemeManager.Apply(AppThemeMode.Light, app);
 
         Fluent2CleanupAndTierBadgeTests.RunOnSta(app, assert);
+        ControlsDynamicBrushAndPhase2PurityTests.RunOnSta(app, assert);
     }
 
     private static void FlushDispatcher(Window win)

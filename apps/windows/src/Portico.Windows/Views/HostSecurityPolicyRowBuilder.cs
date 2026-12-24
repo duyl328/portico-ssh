@@ -29,7 +29,7 @@ internal static class HostSecurityPolicyRowBuilder
         label.Text = text;
         (string bg, string fg) = text switch
         {
-            "自动放行" or "允许范围内自动" => ("StatusOnlineBgBrush", "StatusOnlineBrush"),
+            "自动放行" or "允许范围内自动" => ("QuietTierBgBrush", "TextFillColorSecondaryBrush"),
             "弹窗审批" => ("StatusWarnBgBrush", "StatusWarnBrush"),
             "强制移交终端" => ("HandoverSoftBrush", "HandoverBrush"),
             "拒绝写入" or "拒绝高危" => ("StatusDangerBgBrush", "StatusDangerBrush"),
@@ -47,7 +47,7 @@ internal static class HostSecurityPolicyRowBuilder
             : PolicyEffectHelper.Normalize(rule.Effect);
         (string bg, string fg) = eff switch
         {
-            PolicyEffectHelper.Allow => ("StatusOnlineBgBrush", "StatusOnlineBrush"),
+            PolicyEffectHelper.Allow => ("QuietTierBgBrush", "TextFillColorSecondaryBrush"),
             PolicyEffectHelper.CountdownAuto => ("SubtleFillColorSecondaryBrush", "GpuAccentBrush"),
             PolicyEffectHelper.HandoverOnly => ("HandoverSoftBrush", "HandoverBrush"),
             PolicyEffectHelper.Deny => ("StatusDangerBgBrush", "StatusDangerBrush"),

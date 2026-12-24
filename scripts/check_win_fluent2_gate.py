@@ -17,7 +17,7 @@ Modes:
   --changed   Inspect added lines relative to git merge-base (+ untracked files)
               under apps/windows/src/Portico.Windows/.
   --all       Full-file scan across apps/windows/src/Portico.Windows/Views,
-              Dialogs, and Themes.
+              Dialogs, Controls, and Themes.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ LINE_LIMIT_SUBDIRS = {"Views", "Dialogs", "Controls", "Themes"}
 SUPPORTED_EXTENSIONS = {".xaml", ".cs"}
 SKIP_DIR_NAMES = {"bin", "obj", ".vs", "Assets"}
 WIN_SRC_REL = Path("apps/windows/src/Portico.Windows")
-ALL_SCAN_SUBDIRS = ("Views", "Dialogs", "Themes")
+ALL_SCAN_SUBDIRS = ("Views", "Dialogs", "Controls", "Themes")
 
 HEX_COLOR_RE = re.compile(r"(?<![0-9A-Fa-f])#(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6})(?![0-9A-Fa-f])")
 DEPRECATED_LEGACY_UI_RE = re.compile(
@@ -325,6 +325,13 @@ def is_terminal_canvas_context(line: str, context: str, prev_lines: list[str]) -
     return False
 
 
+def is_icon_micro_badge_context(rel_path: str, lines: list[str], line_no: int, val: float) -> bool:
+    if val != 8.0 or Path(rel_path).parts[-2:] != ("Controls", "FileIconFactory.cs"):
+        return False
+    window = "\n".join(lines[max(0, line_no - 20) : line_no])
+    return "CrispIcon.Create" in window and "spec.BadgeText" in window and "new TextBlock" in window
+
+
 def inspect_file(
     repo_root: Path,
     rel_path: str,
@@ -486,7 +493,7 @@ def inspect_file(
             if not is_icon_ctx and not is_term_ctx:
                 for m in CS_FONT_SIZE_RE.finditer(code_line):
                     val = float(m.group(1))
-                    if val not in ALLOWED_FONT_SIZES:
+                    if val not in ALLOWED_FONT_SIZES and not is_icon_micro_badge_context(rel_path, lines, line_no, val):
                         violations.append(
                             Violation(
                                 rule="INVALID_FONT_SIZE",
@@ -501,35 +508,13 @@ def inspect_file(
 
 
 def parse_args(argv: Iterable[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Static Fluent 2 visual/quality gate for Portico Windows."
-    )
+    parser = argparse.ArgumentParser(description="Static Fluent 2 visual/quality gate for Portico Windows.")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--changed",
-        action="store_true",
-        help="Check added lines relative to git merge-base (+ untracked files).",
-    )
-    mode.add_argument(
-        "--all",
-        action="store_true",
-        help="Scan all files under apps/windows/src/Portico.Windows/Views, Dialogs, and Themes.",
-    )
-    parser.add_argument(
-        "--base",
-        default=None,
-        help="Optional base git ref for --changed merge-base calculation.",
-    )
-    parser.add_argument(
-        "--root",
-        default=None,
-        help="Optional repository root override.",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="Emit machine-readable JSON output.",
-    )
+    mode.add_argument("--changed", action="store_true", help="Check added lines vs git merge-base (+ untracked files).")
+    mode.add_argument("--all", action="store_true", help="Scan Views, Dialogs, Controls, and Themes under Portico.Windows.")
+    parser.add_argument("--base", default=None, help="Optional base git ref for --changed merge-base calculation.")
+    parser.add_argument("--root", default=None, help="Optional repository root override.")
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
     return parser.parse_args(list(argv))
 
 
@@ -545,7 +530,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     try:
         if scan_all:
             targets = collect_all_target_files(repo_root)
-            scope_desc = "all (Views + Dialogs + Themes)"
+            scope_desc = "all (Views + Dialogs + Controls + Themes)"
             scanned_files = len(targets)
             for rel in targets:
                 violations.extend(inspect_file(repo_root, rel, target_lines=None))
