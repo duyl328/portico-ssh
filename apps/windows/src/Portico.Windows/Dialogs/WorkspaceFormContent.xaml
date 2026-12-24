@@ -1,0 +1,45 @@
+<UserControl x:Class="Portico.Windows.Dialogs.WorkspaceFormContent"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             Background="Transparent"
+             Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+             UseLayoutRounding="True"
+             SnapsToDevicePixels="True"
+             TextOptions.TextFormattingMode="Ideal"
+             TextOptions.TextRenderingMode="Grayscale">
+    <StackPanel>
+        <TextBlock Text="将常用项目目录登记到设备画像中，终端可一键直达，AI 也能按工作区读写代码。"
+                   Style="{StaticResource FluentCaptionStyle}"
+                   TextWrapping="Wrap"
+                   Margin="0,0,0,14"/>
+
+        <TextBlock Text="工作区名称 *"
+                   Style="{StaticResource FluentCaptionStyle}"
+                   FontWeight="SemiBold"
+                   Margin="0,0,0,6"/>
+        <ui:TextBox x:Name="NameBox"
+                    FontSize="14"
+                    PlaceholderText="例如 portico-linux 或 backend-api"
+                    Margin="0,0,0,14"
+                    TextChanged="OnInputTextChanged"/>
+
+        <TextBlock Text="远端项目根目录路径 *"
+                   Style="{StaticResource FluentCaptionStyle}"
+                   FontWeight="SemiBold"
+                   Margin="0,0,0,6"/>
+        <ui:TextBox x:Name="RootPathBox"
+                    FontSize="14"
+                    Typography.NumeralAlignment="Tabular"
+                    PlaceholderText="例如 /home/dev/src/portico-linux"
+                    TextChanged="OnInputTextChanged"/>
+
+        <ui:InfoBar x:Name="ValidationInfoBar"
+                    Severity="Error"
+                    IsClosable="False"
+                    IsOpen="False"
+                    Visibility="Collapsed"
+                    FontSize="12"
+                    Margin="0,12,0,0"/>
+    </StackPanel>
+</UserControl>

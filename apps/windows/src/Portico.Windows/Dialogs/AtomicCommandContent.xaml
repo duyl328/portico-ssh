@@ -1,0 +1,121 @@
+<UserControl x:Class="Portico.Windows.Dialogs.AtomicCommandContent"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             Background="Transparent"
+             Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+             UseLayoutRounding="True"
+             SnapsToDevicePixels="True"
+             TextOptions.TextFormattingMode="Ideal"
+             TextOptions.TextRenderingMode="Grayscale">
+    <StackPanel>
+        <TextBlock Text="定义人机共享的标准运维积木，支持 {{param}} 参数占位符与分级安全熔断。"
+                   Style="{StaticResource FluentCaptionStyle}"
+                   TextWrapping="Wrap"
+                   Margin="0,0,0,14"/>
+
+        <Grid Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.35*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="指令名称 *"
+                           Style="{StaticResource FluentCaptionStyle}"
+                           FontWeight="SemiBold"
+                           Margin="0,0,0,6"/>
+                <ui:TextBox x:Name="NameBox"
+                            FontSize="14"
+                            PlaceholderText="例如 gpu-health 或 docker-tail"
+                            TextChanged="OnInputTextChanged"/>
+            </StackPanel>
+
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="风险等级"
+                           Style="{StaticResource FluentCaptionStyle}"
+                           FontWeight="SemiBold"
+                           Margin="0,0,0,6"/>
+                <ComboBox x:Name="RiskCombo"
+                          Height="36"
+                          Padding="10,4"
+                          FontSize="14"
+                          VerticalContentAlignment="Center"
+                          SelectionChanged="OnRiskSelectionChanged">
+                    <ComboBoxItem Content="L1 只读（自动放行）" Tag="read_only" IsSelected="True"/>
+                    <ComboBoxItem Content="L2 受控（按分级审批）" Tag="controlled"/>
+                    <ComboBoxItem Content="L3 高危（必须人工审批）" Tag="high_risk"/>
+                </ComboBox>
+            </StackPanel>
+        </Grid>
+
+        <!-- Shell Template Label + Live Quiet Risk Pill -->
+        <DockPanel Margin="0,0,0,6">
+            <Border x:Name="RiskPreviewBadge"
+                    DockPanel.Dock="Right"
+                    CornerRadius="4"
+                    BorderThickness="1"
+                    Padding="7,2"
+                    VerticalAlignment="Center"
+                    Background="{DynamicResource QuietLatencyBgBrush}"
+                    BorderBrush="{DynamicResource QuietTierBorderBrush}">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse x:Name="RiskQuietDot"
+                             Width="6"
+                             Height="6"
+                             Fill="{DynamicResource StatusOnlineBrush}"
+                             Margin="0,0,5,0"
+                             VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtRiskPreview"
+                               Text="L1 只读"
+                               Style="{StaticResource FluentTabularCaptionStyle}"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center"/>
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="Shell 命令模板 *"
+                       Style="{StaticResource FluentCaptionStyle}"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center"/>
+        </DockPanel>
+
+        <!-- Authorized MonoFont scope #2: Shell command template code box -->
+        <ui:TextBox x:Name="TemplateBox"
+                    AutomationProperties.AutomationId="AtomicCommandTemplateBox"
+                    FontFamily="{StaticResource MonoFont}"
+                    FontSize="12"
+                    Typography.NumeralAlignment="Tabular"
+                    AcceptsReturn="True"
+                    TextWrapping="Wrap"
+                    MinHeight="76"
+                    MaxHeight="148"
+                    VerticalContentAlignment="Top"
+                    Padding="10,8"
+                    PlaceholderText="例如 nvidia-smi --query-gpu=name,utilization.gpu --format=csv 或 docker logs --tail {{lines}} {{container}}"
+                    TextChanged="OnTemplateTextChanged"/>
+
+        <!-- Live {{param}} Placeholder Preview Row -->
+        <WrapPanel x:Name="ParamChipsPanel"
+                   Visibility="Collapsed"
+                   Orientation="Horizontal"
+                   Margin="0,8,0,0"/>
+
+        <TextBlock Text="用途说明（供人与 AI 阅读）"
+                   Style="{StaticResource FluentCaptionStyle}"
+                   FontWeight="SemiBold"
+                   Margin="0,14,0,6"/>
+        <ui:TextBox x:Name="DescBox"
+                    FontSize="14"
+                    PlaceholderText="简短描述此指令的作用与预期输出"/>
+
+        <ui:InfoBar x:Name="ValidationInfoBar"
+                    Severity="Error"
+                    IsClosable="False"
+                    IsOpen="False"
+                    Visibility="Collapsed"
+                    FontSize="12"
+                    Margin="0,12,0,0"/>
+    </StackPanel>
+</UserControl>

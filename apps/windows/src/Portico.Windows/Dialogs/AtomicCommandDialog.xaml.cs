@@ -1,82 +1,141 @@
 using System.Windows;
-using System.Windows.Controls;
 using Portico.Windows.Models;
+using Portico.Windows.Services;
 using Portico.Windows.Themes;
-using Wpf.Ui.Controls;
+using WpfUi = Wpf.Ui.Controls;
 
 namespace Portico.Windows.Dialogs;
 
-public partial class AtomicCommandDialog : FluentWindow
+/// <summary>
+/// Atomic command editor dialog providing native <see cref="WpfUi.ContentDialog"/> factories
+/// via <see cref="CreateContentDialog"/> / <see cref="ShowAsync"/> while retaining backward-compatible window APIs.
+/// </summary>
+public partial class AtomicCommandDialog : WpfUi.FluentWindow
 {
-    public string CommandName => NameBox.Text.Trim();
-    public string CommandTemplate => TemplateBox.Text.Trim();
-    public string CommandDescription => DescBox.Text.Trim();
-    public string RiskLevel => (RiskCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "read_only";
+    public AtomicCommandContent FormContent { get; }
+
+    public string CommandName => FormContent.CommandName;
+    public string CommandTemplate => FormContent.CommandTemplate;
+    public string CommandDescription => FormContent.CommandDescription;
+    public string RiskLevel => FormContent.RiskLevel;
+    public IReadOnlyList<string> DetectedParameters => FormContent.DetectedParameters;
 
     public AtomicCommandDialog(AtomicCommandItem? existing = null)
     {
         InitializeComponent();
+        FormContent = new AtomicCommandContent(existing);
+        FormHost.Content = FormContent;
+
         if (existing is not null)
         {
-            DlgTitleBar.Title = $"编辑原子指令 · {existing.Name}";
+            string title = $"编辑原子指令 · {existing.Name}";
+            Title = title;
+            DlgTitleBar.Title = title;
             BtnSave.Content = "更新指令";
-            NameBox.Text = existing.Name;
-            TemplateBox.Text = existing.CommandTemplate;
-            DescBox.Text = existing.Description;
-            foreach (ComboBoxItem item in RiskCombo.Items)
-            {
-                if (string.Equals(item.Tag as string, existing.RiskLevel, StringComparison.OrdinalIgnoreCase))
-                {
-                    RiskCombo.SelectedItem = item;
-                    break;
-                }
-            }
         }
 
         Loaded += (_, _) =>
         {
             ThemeManager.ApplyWindowChrome(this, ThemeManager.Current);
-            NameBox.Focus();
-            NameBox.SelectAll();
+            FormContent.FocusPrimaryInput();
         };
     }
 
     public static AtomicCommandDialog ForSuggestion(CommandSuggestionItem suggestion)
     {
-        string defaultDesc = !string.IsNullOrWhiteSpace(suggestion.Description)
-            ? suggestion.Description.Trim()
-            : $"固化自 {suggestion.DisplayHost}（成功 {suggestion.SuccessCount} 次{(suggestion.PreventedRetries > 0 ? $" · 曾重试 {suggestion.PreventedRetries} 次" : "")}）";
-        var draft = new AtomicCommandItem
-        {
-            Name = suggestion.SuggestedName,
-            CommandTemplate = suggestion.SkeletonTemplate,
-            Description = defaultDesc,
-            RiskLevel = string.Equals(suggestion.InferredRisk, "high_risk", StringComparison.OrdinalIgnoreCase)
-                ? "high_risk"
-                : "controlled"
-        };
+        var draft = AtomicCommandContent.BuildDraftFromSuggestion(suggestion);
         var dlg = new AtomicCommandDialog(draft);
+        dlg.Title = "确认固化为原子指令";
         dlg.DlgTitleBar.Title = "确认固化为原子指令";
         dlg.BtnSave.Content = "确认入库";
         return dlg;
     }
 
+    /// <summary>
+    /// Creates a native WPF-UI 4.3.0 Fluent 2 <see cref="WpfUi.ContentDialog"/> for creating or editing an atomic command.
+    /// </summary>
+    public static (WpfUi.ContentDialog Dialog, AtomicCommandContent Content) CreateContentDialog(
+        AtomicCommandItem? existing = null)
+    {
+        string title = existing is not null ? $"编辑原子指令 · {existing.Name}" : "新建原子指令";
+        string primaryText = existing is not null ? "更新指令" : "保存指令";
+        return BuildContentDialog(existing, title, primaryText);
+    }
+
+    /// <summary>
+    /// Creates a native WPF-UI 4.3.0 Fluent 2 <see cref="WpfUi.ContentDialog"/> prefilled from a self-evolving command suggestion.
+    /// </summary>
+    public static (WpfUi.ContentDialog Dialog, AtomicCommandContent Content) CreateSuggestionContentDialog(
+        CommandSuggestionItem suggestion)
+    {
+        var draft = AtomicCommandContent.BuildDraftFromSuggestion(suggestion);
+        return BuildContentDialog(draft, "确认固化为原子指令", "确认入库");
+    }
+
+    /// <summary>
+    /// Presents the atomic command editor as a native Fluent 2 <see cref="WpfUi.ContentDialog"/>
+    /// through <see cref="IFluentDialogService"/>.
+    /// </summary>
+    public static async Task<AtomicCommandDraft?> ShowAsync(
+        IFluentDialogService dialogService,
+        AtomicCommandItem? existing = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dialogService);
+        var (dialog, content) = CreateContentDialog(existing);
+        var result = await dialogService.ShowDialogAsync(dialog, allowEscapeCancel: true, cancellationToken).ConfigureAwait(false);
+        return result == WpfUi.ContentDialogResult.Primary ? content.ToDraft() : null;
+    }
+
+    /// <summary>
+    /// Presents a suggestion confirmation form as a native Fluent 2 <see cref="WpfUi.ContentDialog"/>
+    /// through <see cref="IFluentDialogService"/>.
+    /// </summary>
+    public static async Task<AtomicCommandDraft?> ShowForSuggestionAsync(
+        IFluentDialogService dialogService,
+        CommandSuggestionItem suggestion,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dialogService);
+        var (dialog, content) = CreateSuggestionContentDialog(suggestion);
+        var result = await dialogService.ShowDialogAsync(dialog, allowEscapeCancel: true, cancellationToken).ConfigureAwait(false);
+        return result == WpfUi.ContentDialogResult.Primary ? content.ToDraft() : null;
+    }
+
+    private static (WpfUi.ContentDialog Dialog, AtomicCommandContent Content) BuildContentDialog(
+        AtomicCommandItem? initial,
+        string title,
+        string primaryButtonText)
+    {
+        var content = new AtomicCommandContent(initial);
+        var dialog = new WpfUi.ContentDialog
+        {
+            Title = title,
+            Content = content,
+            PrimaryButtonText = primaryButtonText,
+            CloseButtonText = "取消",
+            PrimaryButtonAppearance = WpfUi.ControlAppearance.Primary,
+            CloseButtonAppearance = WpfUi.ControlAppearance.Secondary,
+            DefaultButton = WpfUi.ContentDialogButton.Primary,
+            IsFooterVisible = true,
+            DialogMaxWidth = 560,
+            DialogMaxHeight = 680
+        };
+
+        dialog.Opened += (_, _) => content.FocusPrimaryInput();
+        dialog.Closing += (_, args) =>
+        {
+            if (args.Result == WpfUi.ContentDialogResult.Primary && !content.TryValidate(out string? _))
+                args.Cancel = true;
+        };
+
+        return (dialog, content);
+    }
+
     private void OnSaveClick(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(CommandName))
-        {
-            TxtError.Text = "请输入原子指令名称。";
-            TxtError.Visibility = Visibility.Visible;
-            NameBox.Focus();
+        if (!FormContent.TryValidate(out _))
             return;
-        }
-        if (string.IsNullOrWhiteSpace(CommandTemplate))
-        {
-            TxtError.Text = "请输入 Shell 命令模板。";
-            TxtError.Visibility = Visibility.Visible;
-            TemplateBox.Focus();
-            return;
-        }
         DialogResult = true;
     }
 }

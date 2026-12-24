@@ -2,154 +2,72 @@
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-                 Title="主机配置" Width="640" MaxHeight="740" SizeToContent="Height"
-                 WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-                 ExtendsContentIntoTitleBar="True" WindowBackdropType="None" WindowCornerPreference="Round"
-                 Background="{DynamicResource CanvasSurfaceBgBrush}"
-                 Foreground="{DynamicResource TextPrimaryBrush}"
-                 UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.ClearTypeHint="Enabled">
-    <Grid Background="{DynamicResource CanvasSurfaceBgBrush}">
+                 Title="主机配置"
+                 Width="640"
+                 MaxHeight="740"
+                 SizeToContent="Height"
+                 WindowStartupLocation="CenterOwner"
+                 ResizeMode="NoResize"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Tabbed"
+                 WindowCornerPreference="Round"
+                 Background="Transparent"
+                 Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                 UseLayoutRounding="True"
+                 SnapsToDevicePixels="True"
+                 TextOptions.TextFormattingMode="Ideal"
+                 TextOptions.TextRenderingMode="Grayscale">
+    <Grid Background="Transparent">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <ui:TitleBar x:Name="DlgTitleBar" Grid.Row="0" Height="40" Title="添加 SSH 主机"
-                     Foreground="{DynamicResource TextPrimaryBrush}"
-                     ButtonsForeground="{DynamicResource TextPrimaryBrush}"
-                     ShowMinimize="False" ShowMaximize="False" ShowClose="True"
+        <ui:TitleBar x:Name="DlgTitleBar"
+                     Grid.Row="0"
+                     Height="40"
+                     Title="添加 SSH 主机"
+                     Background="Transparent"
+                     Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                     ButtonsForeground="{DynamicResource TextFillColorPrimaryBrush}"
+                     ShowMinimize="False"
+                     ShowMaximize="False"
+                     ShowClose="True"
                      CloseWindowByDoubleClickOnIcon="False">
             <ui:TitleBar.Icon>
-                <ui:SymbolIcon Symbol="Server20" Foreground="{DynamicResource NavAccentBarBrush}" FontSize="16"/>
+                <ui:SymbolIcon Symbol="Server20"
+                               Foreground="{DynamicResource AccentFillColorDefaultBrush}"
+                               FontSize="16"/>
             </ui:TitleBar.Icon>
         </ui:TitleBar>
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-            <StackPanel Margin="20,8,20,16">
-                <Grid Margin="0,0,0,12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="12"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="12"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0">
-                        <TextBlock Text="主机名称 *" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                        <ui:TextBox x:Name="NameBox" PlaceholderText="例如 5090-gpu-lab"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="2">
-                        <TextBlock Text="用户名 *" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                        <ui:TextBox x:Name="UserBox" PlaceholderText="例如 root 或 dev"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="4">
-                        <TextBlock Text="分组" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                        <ui:TextBox x:Name="GroupBox" PlaceholderText="可选分组"/>
-                    </StackPanel>
-                </Grid>
-
-                <!-- Multi-Endpoint Editor -->
-                <ui:Card Background="{DynamicResource CardSurfaceBgBrush}"
-                         BorderBrush="{DynamicResource CardOutlineBrush}" BorderThickness="1"
-                         HorizontalContentAlignment="Stretch" Margin="0,0,0,12" Padding="14,12">
-                    <StackPanel>
-                        <DockPanel Margin="0,0,0,4">
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                <ui:Button x:Name="BtnTestEndpoints" Content="测试连接" Appearance="Secondary"
-                                           Padding="10,4" FontSize="12" Margin="0,0,6,0" Click="OnTestEndpointsClick"/>
-                                <ui:Button Content="添加入口" Icon="{ui:SymbolIcon Add20}" Appearance="Secondary"
-                                           Padding="10,4" FontSize="12" Click="OnAddEndpointRowClick"/>
-                            </StackPanel>
-                            <TextBlock Text="多网络入口" FontSize="13" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
-                        </DockPanel>
-                        <TextBlock Text="支持排序、锁定与并发探测；首行地址栏可直接粘贴 ssh user@host -p 2222 自动解析"
-                                   FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,10"/>
-                        <StackPanel x:Name="EndpointsEditorPanel"/>
-                        <TextBlock x:Name="TxtProbeResult" Visibility="Collapsed" FontSize="11.5"
-                                   Typography.NumeralAlignment="Tabular"
-                                   Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,6,0,0"/>
-                    </StackPanel>
-                </ui:Card>
-
-                <!-- Auth Mode & WorkDir -->
-                <Grid Margin="0,0,0,12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="12"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0">
-                        <TextBlock Text="认证方式" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                        <ComboBox x:Name="AuthModeCombo" Height="34" Padding="10,4" FontSize="12" VerticalContentAlignment="Center" SelectionChanged="OnAuthModeChanged">
-                            <ComboBoxItem Content="自动匹配（Agent / Vault / 默认私钥）" Tag="agent_or_default" IsSelected="True"/>
-                            <ComboBoxItem Content="密钥库托管凭证（Vault）" Tag="vault_secret"/>
-                            <ComboBoxItem Content="指定本地私钥文件" Tag="external_key_file"/>
-                        </ComboBox>
-                    </StackPanel>
-                    <StackPanel Grid.Column="2">
-                        <TextBlock Text="默认工作目录（可选）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                        <ui:TextBox x:Name="WorkDirBox" PlaceholderText="例如 /srv/app"/>
-                    </StackPanel>
-                </Grid>
-
-                <DockPanel x:Name="AuthVaultPanel" Visibility="Collapsed" Margin="0,0,0,12">
-                    <TextBlock DockPanel.Dock="Top" Text="选择密钥库凭证" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                    <ComboBox x:Name="VaultSecretCombo" Height="34" Padding="10,4" FontSize="12" VerticalContentAlignment="Center"/>
-                </DockPanel>
-
-                <DockPanel x:Name="AuthKeyFilePanel" Visibility="Collapsed" Margin="0,0,0,12">
-                    <TextBlock DockPanel.Dock="Top" Text="本地私钥路径" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                    <ui:Button DockPanel.Dock="Right" Content="浏览…" Appearance="Secondary" Margin="8,0,0,0" Click="OnBrowseKeyFileClick"/>
-                    <ui:TextBox x:Name="ExternalKeyPathBox" FontFamily="{StaticResource MonoFont}" PlaceholderText="~/.ssh/id_ed25519"/>
-                </DockPanel>
-
-                <Grid Margin="0,0,0,12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="12"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0">
-                        <TextBlock Text="标签（逗号分隔）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                        <ui:TextBox x:Name="TagsBox" PlaceholderText="例如 gpu, prod"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="2">
-                        <TextBlock Text="跳板机 ProxyJump（可选）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                        <ui:TextBox x:Name="ProxyJumpBox" FontFamily="{StaticResource MonoFont}" PlaceholderText="user@bastion:22"/>
-                    </StackPanel>
-                </Grid>
-
-                <Grid Margin="0,0,0,12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="12"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0">
-                        <TextBlock Text="用途说明" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                        <ui:TextBox x:Name="PurposeBox" PlaceholderText="例如 模型推理 / 构建机"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="2">
-                        <TextBlock Text="硬件规格" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                        <ui:TextBox x:Name="HardwareBox" PlaceholderText="例如 RTX 5090 · 64GB"/>
-                    </StackPanel>
-                </Grid>
-
-                <TextBlock Text="安全禁忌（每行一条，自动注入 AI 审查与审批弹窗）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
-                <ui:TextBox x:Name="CautionsBox" AcceptsReturn="True" Height="56" PlaceholderText="例如：禁止在训练任务运行时重启机器"/>
-
-                <ui:InfoBar x:Name="ValidationInfoBar" Severity="Error" IsClosable="False" IsOpen="False" Margin="0,10,0,0"/>
-            </StackPanel>
+            <ContentPresenter x:Name="FormHost" Margin="20,10,20,18"/>
         </ScrollViewer>
 
-        <Border Grid.Row="2" Background="{DynamicResource AppSurfaceBgBrush}"
-                BorderBrush="{DynamicResource CardDividerBrush}" BorderThickness="0,1,0,0"
-                Padding="20,11">
+        <!-- Native Fluent 2 ContentDialog-parity Footer -->
+        <Border Grid.Row="2"
+                Background="{DynamicResource LayerFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="20,12">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <ui:Button Content="取消" Appearance="Secondary" Margin="0,0,8,0" IsCancel="True"/>
-                <ui:Button x:Name="BtnSave" Content="保存主机" Appearance="Primary" IsDefault="True" Click="OnSaveClick"/>
+                <ui:Button Content="取消"
+                           Appearance="Secondary"
+                           FontSize="14"
+                           Height="32"
+                           Padding="16,4"
+                           Margin="0,0,8,0"
+                           IsCancel="True"/>
+                <ui:Button x:Name="BtnSave"
+                           Content="保存主机"
+                           Appearance="Primary"
+                           FontSize="14"
+                           Height="32"
+                           Padding="16,4"
+                           IsDefault="True"
+                           Click="OnSaveClick"/>
             </StackPanel>
         </Border>
     </Grid>
