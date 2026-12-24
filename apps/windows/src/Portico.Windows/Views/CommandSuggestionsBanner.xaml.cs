@@ -1,24 +1,29 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Documents;
-using System.Windows.Media;
 using Microsoft.Win32;
 using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
 using Wpf.Ui.Controls;
+using TextBlock = System.Windows.Controls.TextBlock;
+using UiButton = Wpf.Ui.Controls.Button;
 
 namespace Portico.Windows.Views;
 
 /// <summary>
 /// Restrained, collapsible WPF-UI Fluent 2 banner for Track-B pending command suggestions.
 /// Visible only when at least one pending suggestion exists.
+/// Renders each suggestion as an independent 60-64px <see cref="CardControl"/> row with
+/// macOS-parity semantic intent, sample command toggle, strictly scoped MonoFont template
+/// blocks, max 1 frameless right ghost action, hover-reveal secondary actions, and ContextMenu.
 /// </summary>
 public partial class CommandSuggestionsBanner : UserControl
 {
     private DaemonClient? _client;
     private List<CommandSuggestionItem> _suggestions = new();
+    private readonly HashSet<string> _expandedSampleIds = new(StringComparer.Ordinal);
     private CommandSuggestionExportResult? _activeExport;
     private bool _isExpanded = true;
 
@@ -57,6 +62,8 @@ public partial class CommandSuggestionsBanner : UserControl
             .Where(s => string.Equals(s.Status, "pending", StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(s => s.FrictionScore)
             .ToList();
+        var validIds = _suggestions.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        _expandedSampleIds.RemoveWhere(id => !validIds.Contains(id));
         Render();
     }
 
@@ -80,178 +87,194 @@ public partial class CommandSuggestionsBanner : UserControl
         BtnToggleExpand.Icon = new SymbolIcon(_isExpanded ? SymbolRegular.ArrowUp16 : SymbolRegular.ArrowDown16);
 
         for (int i = 0; i < _suggestions.Count; i++)
-        {
-            var item = _suggestions[i];
-            SuggestionsListPanel.Children.Add(BuildSuggestionCard(item, i == _suggestions.Count - 1));
-        }
+            SuggestionsListPanel.Children.Add(BuildSuggestionCard(_suggestions[i], i == _suggestions.Count - 1));
     }
 
-    private Card BuildSuggestionCard(CommandSuggestionItem item, bool isLast)
+    private CardControl BuildSuggestionCard(CommandSuggestionItem item, bool isLast)
     {
-        var card = new Card
+        var headerGrid = new Grid { Margin = new Thickness(0, 0, 10, 0) };
+        var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+
+        // Line 1: Constrained Grid (Star name + Auto risk badge & tabular metrics)
+        var titleRow = new Grid
         {
-            Padding = new Thickness(12, 10, 12, 10),
-            Margin = new Thickness(0, 0, 0, isLast ? 0 : 8),
-            BorderThickness = new Thickness(1),
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Stretch,
-            UseLayoutRounding = true,
-            SnapsToDevicePixels = true
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center
         };
-        card.SetResourceReference(Control.BackgroundProperty, "AppSurfaceBgBrush");
-        card.SetResourceReference(Control.BorderBrushProperty, "CardOutlineBrush");
-        card.MouseEnter += (_, _) => card.SetResourceReference(Control.BorderBrushProperty, "CardOutlineHoverBrush");
-        card.MouseLeave += (_, _) => card.SetResourceReference(Control.BorderBrushProperty, "CardOutlineBrush");
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var dock = new DockPanel();
+        var nameText = FleetUiPrimitives.CreateBodyStrongText(item.SuggestedName);
+        nameText.TextTrimming = TextTrimming.CharacterEllipsis;
+        nameText.ToolTip = item.SuggestedName;
+        Grid.SetColumn(nameText, 0);
+        titleRow.Children.Add(nameText);
 
-        var actions = new StackPanel
+        var trailing = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center
         };
+        trailing.Children.Add(CommandsAtomicRenderer.BuildRiskPill(item.InferredRisk));
 
-        var btnAccept = new Wpf.Ui.Controls.Button
+        var metricsText = FleetUiPrimitives.CreateCaptionText(item.MetricsSummary, mono: false, muted: false, tabular: true);
+        metricsText.Margin = new Thickness(8, 0, 0, 0);
+        trailing.Children.Add(metricsText);
+
+        Grid.SetColumn(trailing, 1);
+        titleRow.Children.Add(trailing);
+        left.Children.Add(titleRow);
+
+        // Line 2: macOS-parity semantic intent description (falls back to ResolveCommandPurpose)
+        string purpose = ResolveSuggestionPurpose(item);
+        var purposeText = FleetUiPrimitives.CreateCaptionText(purpose, mono: false, muted: false);
+        purposeText.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+        purposeText.FontWeight = FontWeights.Medium;
+        purposeText.Margin = new Thickness(0, 3, 0, 0);
+        purposeText.TextWrapping = TextWrapping.Wrap;
+        AutomationProperties.SetAutomationId(purposeText, $"SuggestionPurpose_{item.Id}");
+        left.Children.Add(purposeText);
+
+        // Line 3: Recessed Shell skeleton template code block (MonoFont)
+        left.Children.Add(CommandsAtomicRenderer.BuildCommandCodeBlock(item.SkeletonTemplate, $"SuggestionTemplate_{item.Id}"));
+
+        // Line 4: Quiet parameter tags + optional sample commands toggle
+        if (item.InferredParams.Count > 0 || item.SampleCommands.Count > 0)
         {
-            Content = "确认入库为原子指令",
-            Appearance = ControlAppearance.Primary,
-            Padding = new Thickness(11, 4, 11, 4),
-            FontSize = 11.5,
-            Margin = new Thickness(0, 0, 6, 0)
-        };
-        btnAccept.Click += async (_, _) => await AcceptSuggestionAsync(item);
-
-        var btnExport = new Wpf.Ui.Controls.Button
-        {
-            Content = "导出脚本",
-            Appearance = ControlAppearance.Secondary,
-            Padding = new Thickness(9, 4, 9, 4),
-            FontSize = 11.5,
-            Margin = new Thickness(0, 0, 6, 0)
-        };
-        btnExport.Click += async (_, _) => await ExportSuggestionAsync(item);
-
-        var btnDismiss = new Wpf.Ui.Controls.Button
-        {
-            Content = "忽略",
-            Appearance = ControlAppearance.Secondary,
-            Padding = new Thickness(9, 4, 9, 4),
-            FontSize = 11.5
-        };
-        btnDismiss.Click += async (_, _) => await DismissSuggestionAsync(item);
-
-        actions.Children.Add(btnAccept);
-        actions.Children.Add(btnExport);
-        actions.Children.Add(btnDismiss);
-        DockPanel.SetDock(actions, Dock.Right);
-        dock.Children.Add(actions);
-
-        var left = new StackPanel { Margin = new Thickness(0, 0, 14, 0) };
-        var headerRow = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-        var nameText = new System.Windows.Controls.TextBlock
-        {
-            Text = item.SuggestedName,
-            FontFamily = (FontFamily)FindResource("DisplayFont"),
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 13,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        nameText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
-        headerRow.Children.Add(nameText);
-        headerRow.Children.Add(BuildRiskBadge(item.InferredRisk));
-
-        var metricsText = new System.Windows.Controls.TextBlock
-        {
-            Text = item.MetricsSummary,
-            FontSize = 11.5,
-            Margin = new Thickness(8, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        Typography.SetNumeralAlignment(metricsText, FontNumeralAlignment.Tabular);
-        metricsText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
-        headerRow.Children.Add(metricsText);
-        left.Children.Add(headerRow);
-
-        if (!string.IsNullOrWhiteSpace(item.Description))
-        {
-            var purposeText = new System.Windows.Controls.TextBlock
-            {
-                Text = item.Description,
-                FontSize = 12,
-                FontWeight = FontWeights.Medium,
-                Margin = new Thickness(0, 5, 0, 0),
-                TextWrapping = TextWrapping.Wrap
-            };
-            purposeText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextPrimaryBrush");
-            left.Children.Add(purposeText);
-        }
-
-        var templateText = new System.Windows.Controls.TextBlock
-        {
-            Text = item.SkeletonTemplate,
-            FontSize = 11.5,
-            Margin = new Thickness(0, 4, 0, 0),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            ToolTip = item.SkeletonTemplate
-        };
-        templateText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextSecondaryBrush");
-        left.Children.Add(templateText);
-
-        if (item.InferredParams.Count > 0)
-        {
-            var paramWrap = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
+            var metaWrap = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
             foreach (var p in item.InferredParams)
             {
-                var pill = new Border
-                {
-                    CornerRadius = new CornerRadius(4),
-                    Padding = new Thickness(6, 1.5, 6, 1.5),
-                    Margin = new Thickness(0, 0, 6, 0)
-                };
-                pill.SetResourceReference(Border.BackgroundProperty, "LatencyPillBgBrush");
-                var lbl = new System.Windows.Controls.TextBlock
-                {
-                    Text = string.IsNullOrWhiteSpace(p.DefaultValue)
-                        ? $"参数 {p.Name}"
-                        : $"参数 {p.Name} = {p.DefaultValue}",
-                    FontSize = 10.5,
-                    FontWeight = FontWeights.Medium
-                };
-                lbl.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "LatencyPillFgBrush");
-                pill.Child = lbl;
-                paramWrap.Children.Add(pill);
+                string label = string.IsNullOrWhiteSpace(p.DefaultValue)
+                    ? $"参数 {p.Name}"
+                    : $"参数 {p.Name} = {p.DefaultValue}";
+                var pill = FleetUiPrimitives.CreateSubtleTag(
+                    label,
+                    bgKey: "QuietTierBgBrush",
+                    fgKey: "TextFillColorSecondaryBrush",
+                    borderBrushKey: "QuietTierBorderBrush",
+                    tabular: true);
+                pill.Margin = new Thickness(0, 0, 6, 2);
+                metaWrap.Children.Add(pill);
             }
-            left.Children.Add(paramWrap);
+
+            if (item.SampleCommands.Count > 0)
+            {
+                bool samplesOpen = _expandedSampleIds.Contains(item.Id);
+                var btnSamples = new UiButton
+                {
+                    Content = samplesOpen ? "收起执行样本" : $"查看样本 ({item.SampleCommands.Count})",
+                    Appearance = ControlAppearance.Transparent,
+                    BorderThickness = new Thickness(0),
+                    Padding = new Thickness(6, 1, 6, 1),
+                    FontSize = 12,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                btnSamples.SetResourceReference(Control.ForegroundProperty, "TextFillColorSecondaryBrush");
+                AutomationProperties.SetAutomationId(btnSamples, $"BtnSuggestionSamples_{item.Id}");
+                btnSamples.Click += (_, e) =>
+                {
+                    e.Handled = true;
+                    if (!_expandedSampleIds.Add(item.Id))
+                        _expandedSampleIds.Remove(item.Id);
+                    Render();
+                };
+                metaWrap.Children.Add(btnSamples);
+            }
+
+            left.Children.Add(metaWrap);
         }
 
-        dock.Children.Add(left);
-        card.Content = dock;
+        if (_expandedSampleIds.Contains(item.Id) && item.SampleCommands.Count > 0)
+        {
+            var samplesPanel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+            int sampleIdx = 0;
+            foreach (string sample in item.SampleCommands.Take(3))
+            {
+                var sampleLine = FleetUiPrimitives.CreateCaptionText($"• {sample}", mono: true, muted: true);
+                sampleLine.TextTrimming = TextTrimming.CharacterEllipsis;
+                sampleLine.ToolTip = sample;
+                AutomationProperties.SetAutomationId(sampleLine, $"SuggestionSample_{item.Id}_{sampleIdx++}");
+                samplesPanel.Children.Add(sampleLine);
+            }
+            left.Children.Add(samplesPanel);
+        }
+
+        headerGrid.Children.Add(left);
+
+        // Right column: strictly max 1 lightweight frameless ghost primary button
+        var btnAccept = CommandsAtomicRenderer.BuildGhostPrimaryButton(
+            "确认入库",
+            $"BtnSuggestionAccept_{item.Id}",
+            "确认固化为原子指令",
+            () => AcceptSuggestionAsync(item));
+
+        var card = new CardControl
+        {
+            Header = headerGrid,
+            Content = btnAccept,
+            MinHeight = 62,
+            Padding = new Thickness(14, 10, 14, 10),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(0, 0, 0, isLast ? 0 : 4),
+            ContextMenu = BuildSuggestionContextMenu(item)
+        };
+        AutomationProperties.SetAutomationId(card, $"SuggestionCard_{item.Id}");
+
+        // Zero-footprint hover-reveal secondary actions (export script / dismiss)
+        var hoverTools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        hoverTools.Children.Add(CommandsAtomicRenderer.BuildHoverSubtleButton(
+            "导出脚本",
+            $"BtnSuggestionExport_{item.Id}",
+            $"导出 {item.SuggestedName} 独立脚本",
+            danger: false,
+            () => ExportSuggestionAsync(item)));
+        hoverTools.Children.Add(CommandsAtomicRenderer.BuildHoverSubtleButton(
+            "忽略",
+            $"BtnSuggestionDismiss_{item.Id}",
+            "忽略该建议，同骨架命令不再提醒",
+            danger: false,
+            () => DismissSuggestionAsync(item)));
+
+        var overlay = FleetUiPrimitives.CreateCardHeaderOverlay(card, hoverTools);
+        overlay.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetAutomationId(overlay, $"SuggestionHoverOverlay_{item.Id}");
+        headerGrid.Children.Add(overlay);
+
         return card;
     }
 
-    private static Border BuildRiskBadge(string risk)
+    public static string ResolveSuggestionPurpose(CommandSuggestionItem item)
     {
-        bool isHigh = string.Equals(risk, "high_risk", StringComparison.OrdinalIgnoreCase);
-        var pill = new Border
-        {
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(6, 1.5, 6, 1.5),
-            Margin = new Thickness(8, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        pill.SetResourceReference(Border.BackgroundProperty, isHigh ? "BadgeDangerBgBrush" : "BadgeWarnBgBrush");
+        if (!string.IsNullOrWhiteSpace(item.Description))
+            return item.Description.Trim();
+        return CommandSuggestionItem.ResolveCommandPurpose(item.SkeletonTemplate);
+    }
 
-        var lbl = new System.Windows.Controls.TextBlock
-        {
-            Text = isHigh ? "L3 高危" : "L2 受控",
-            FontSize = 10.5,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        lbl.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, isHigh ? "BadgeDangerFgBrush" : "BadgeWarnFgBrush");
-        pill.Child = lbl;
-        return pill;
+    private ContextMenu BuildSuggestionContextMenu(CommandSuggestionItem item)
+    {
+        var menu = new ContextMenu();
+        menu.Items.Add(CommandsAtomicRenderer.MakeMenuItem(
+            "确认入库为原子指令", SymbolRegular.Add20, () => _ = AcceptSuggestionAsync(item)));
+        menu.Items.Add(CommandsAtomicRenderer.MakeMenuItem(
+            "导出独立脚本", SymbolRegular.Document20, () => _ = ExportSuggestionAsync(item)));
+        menu.Items.Add(CommandsAtomicRenderer.MakeMenuItem(
+            "复制命令骨架", SymbolRegular.Copy16, () =>
+            {
+                try
+                {
+                    Clipboard.SetText(item.SkeletonTemplate);
+                    ToastRequested?.Invoke($"已复制命令骨架「{item.SuggestedName}」");
+                }
+                catch { }
+            }));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(CommandsAtomicRenderer.MakeMenuItem(
+            "忽略此建议", SymbolRegular.Dismiss16, () => _ = DismissSuggestionAsync(item)));
+        return menu;
     }
 
     private async Task AcceptSuggestionAsync(CommandSuggestionItem item)
@@ -327,6 +350,7 @@ public partial class CommandSuggestionsBanner : UserControl
         {
             await _client.CallRawAsync("cmd.suggestion_dismiss", new Dictionary<string, object?> { ["id"] = item.Id });
             _suggestions.RemoveAll(s => s.Id == item.Id);
+            _expandedSampleIds.Remove(item.Id);
             if (_activeExport?.SuggestionId == item.Id)
             {
                 _activeExport = null;
