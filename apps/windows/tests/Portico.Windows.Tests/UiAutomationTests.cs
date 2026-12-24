@@ -1,14 +1,11 @@
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
-using System.Windows.Automation.Peers;
-using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using System.Windows.Threading;
-using Portico.Windows;
 using Portico.Windows.Dialogs;
 using Portico.Windows.Models;
 using Portico.Windows.Services;
@@ -19,12 +16,31 @@ using Wpf.Ui.Controls;
 namespace Portico.Windows.Tests;
 
 /// <summary>
-/// Real STA WPF UI automation & hit-testing suite that boots the real App resource dictionary
-/// and MainWindow visual tree, verifies that no visual overlay blocks clicks (VisualTreeHelper.HitTest),
-/// and invokes real ButtonBase / AutomationPeer interactions across every navigation tab and key flow.
+/// Real STA WPF UI automation & hit-testing orchestrator that boots the real App resource dictionary
+/// and MainWindow visual tree, verifies Fluent 2 theme contracts, runs full-page zero-occlusion HitTest
+/// & integrated shell flows, and executes every per-view and ContentDialog STA regression suite.
 /// </summary>
 public static class UiAutomationTests
 {
+    private const string SampleDockerInspectJson = """
+    {
+      "container_id": "c1a2b3",
+      "full_id": "c1a2b3d4e5f67890abcdef1234567890",
+      "image": "vllm/vllm-openai:latest",
+      "working_dir": "/workspace",
+      "command": "python3 -m vllm.entrypoints.openai.api_server --model /models/Qwen3-32B",
+      "compose_project": "llm-serving",
+      "compose_dir": "/srv/portico-prod",
+      "size_display": "1.24GB (virtual 14.8GB)",
+      "restart_policy": "unless-stopped",
+      "started_at": "2026-12-15T08:12:04Z",
+      "gpu_memory_mb": 11240,
+      "port_bindings": [{ "host_ip": "127.0.0.1", "host_port": 8000, "container_port": "8000/tcp" }],
+      "mounts": [{ "mount_type": "bind", "source": "/data/models", "destination": "/models", "read_write": false }],
+      "network_endpoints": [{ "network": "llm-serving_default", "ip_address": "172.22.0.4", "gateway": "172.22.0.1" }]
+    }
+    """;
+
     public static void RunAll(Action<bool, string> assert)
     {
         Exception? failure = null;
@@ -74,6 +90,52 @@ public static class UiAutomationTests
             ShowActivated = false
         };
 
+        var (hosts, snaps) = BuildPrimaryHostsAndSnapshots();
+        LoadRichMainWindowFixture(win, hosts, snaps);
+
+        // Show off-screen so real WPF HwndSource, control templates, VisualTreeHelper.HitTest, and AutomationPeers are active.
+        win.Show();
+        FlushDispatcher(win);
+
+        try
+        {
+            VerifyPrimaryNavAndHeaderControls(win, app, assert);
+            VerifyHostDetailSplitAndPopups(win, assert);
+
+            // T-402 Full-page HitTest zero-occlusion, integrated sidebar/Compact rail/SelectorBar/SFTP/Docker flows,
+            // modal ContentDialog HitTest + Airspace callbacks, and dual-mode Approval/route QA pixel renders.
+            FullPageHitTestAndFlowTests.RunOnSta(win, app, dummyClient, assert);
+
+            // Focused per-view, layout, dialog & wiring regression suites
+            TitleBarAndCompactRailLayoutTests.RunOnSta(win, assert);
+            SidebarAndTransitionTests.RunOnSta(assert);
+            FleetViewTests.RunOnSta(assert);
+            HostDetailViewTests.RunOnSta(assert);
+            FilesAndTunnelsViewTests.RunOnSta(assert);
+            TerminalViewTests.RunOnSta(app, assert);
+            FilesBreadcrumbLifecycleTests.RunOnSta(assert);
+            ContainersViewTests.RunOnSta(assert);
+            CommandsViewTests.RunOnSta(assert);
+            AiCenterViewTests.RunOnSta(assert);
+            ApprovalPopupWindowTests.RunOnSta(assert);
+            ApprovalPopupWindowTests.VerifyMainWindowQueueWiringOnSta(win, assert);
+            VaultAndSettingsViewTests.RunOnSta(assert);
+            CoreDialogsTests.RunOnSta(win, hosts, snaps, dummyClient, assert);
+            SecurityAuthDialogsTests.RunOnSta(assert);
+            WaitForStaTask(win, SecurityAuthDialogsTests.VerifyFluentDialogServiceIntegrationAsync(assert), TimeSpan.FromSeconds(15));
+            VisualTreeSafetyAndAuthDialogStaTests.RunOnSta(win, app, hosts, dummyClient, assert);
+            FileAndVaultDialogsTests.RunOnSta(win, hosts, dummyClient, assert);
+            MainShellContentDialogWiringTests.RunOnSta(win, hosts, assert);
+            FilesCommandsDialogAndQaRenderTests.RunOnSta(win, hosts, dummyClient, assert);
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static (List<HostItem> Hosts, Dictionary<string, HostSnapshot> Snapshots) BuildPrimaryHostsAndSnapshots()
+    {
         var hosts = new List<HostItem>
         {
             new()
@@ -95,364 +157,223 @@ public static class UiAutomationTests
             {
                 HostId = "h-1", HostName = "prod-api", Reachable = true, CpuPercent = 22,
                 ActiveEndpoint = new EndpointHit { Label = "LAN", Address = "10.0.0.10", Port = 22, RttMs = 5 },
-                Memory = new UsageBytes { UsedBytes = 4_000_000_000, TotalBytes = 16_000_000_000 }
+                Memory = new UsageBytes { UsedBytes = 4_000_000_000, TotalBytes = 16_000_000_000 },
+                Containers =
+                [
+                    new ContainerSummary { Id = "c1a2b3", Name = "vllm-inference", Image = "vllm/vllm-openai:latest", State = "running", Status = "Up 6 days", CpuPercent = 12.4, MemoryUsage = "4.2 GiB" },
+                    new ContainerSummary { Id = "c3f4a5", Name = "nightly-eval", Image = "pytorch/pytorch:2.6", State = "exited", Status = "Exited (0) 4h ago" }
+                ]
             }
         };
+        return (hosts, snaps);
+    }
 
+    private static void LoadRichMainWindowFixture(
+        MainWindow win,
+        List<HostItem> hosts,
+        Dictionary<string, HostSnapshot> snaps)
+    {
+        var sampleFiles = new List<RemoteFileEntry>
+        {
+            new() { Name = "crates", Path = "/srv/portico-prod/crates", IsDir = true, Permissions = "drwxr-xr-x", ModifiedAt = "2026-12-21T10:12:00Z" },
+            new() { Name = "docker-compose.yml", Path = "/srv/portico-prod/docker-compose.yml", Size = 4812, Permissions = "-rw-r--r--", ModifiedAt = "2026-12-21T09:40:00Z" }
+        };
+        var sampleTransfers = new List<TransferJob>
+        {
+            new() { Id = "tr-1", FileName = "porticod-release.tar.gz", SourceLabel = "prod-api", TargetLabel = "stg-web", Status = "running", CompletedBytes = 6_420_000, TotalBytes = 8_942_120, SpeedBytesPerSec = 28_400_000 }
+        };
         var sampleActivity = new AiActivitySnapshot
         {
             TotalCalls = 3,
             ActiveSessions =
             [
-                new AiClientSession
-                {
-                    SessionId = "ai_1111aaaa",
-                    ClientName = "Antigravity",
-                    AgentKind = "antigravity",
-                    SessionLabel = "portico-ssh",
-                    Transport = "mcp",
-                    CallCount = 2
-                },
-                new AiClientSession
-                {
-                    SessionId = "ai_2222bbbb",
-                    ClientName = "codex-cli",
-                    AgentKind = "codex",
-                    SessionLabel = "api-srv",
-                    Transport = "mcp",
-                    CallCount = 1
-                }
+                new AiClientSession { SessionId = "ai_1111aaaa", ClientName = "Antigravity", AgentKind = "antigravity", SessionLabel = "portico-ssh", Transport = "mcp", CallCount = 2 },
+                new AiClientSession { SessionId = "ai_2222bbbb", ClientName = "codex-cli", AgentKind = "codex", SessionLabel = "api-srv", Transport = "mcp", CallCount = 1 }
             ],
             RecentEvents =
             [
-                new AiActivityEvent
-                {
-                    Id = "e1",
-                    Timestamp = "2026-12-23T08:05:00Z",
-                    SessionId = "ai_1111aaaa",
-                    Source = "Antigravity",
-                    AgentKind = "antigravity",
-                    SessionLabel = "portico-ssh",
-                    Host = "prod-api",
-                    Action = "exec_poll",
-                    Command = "poll job_1",
-                    Status = "ok",
-                    DurationMs = 11,
-                    ResultSummary = "running"
-                },
-                new AiActivityEvent
-                {
-                    Id = "e2",
-                    Timestamp = "2026-12-23T08:04:55Z",
-                    SessionId = "ai_1111aaaa",
-                    Source = "Antigravity",
-                    AgentKind = "antigravity",
-                    SessionLabel = "portico-ssh",
-                    Host = "prod-api",
-                    Action = "exec_poll",
-                    Command = "poll job_1",
-                    Status = "ok",
-                    DurationMs = 14,
-                    ResultSummary = "running"
-                },
-                new AiActivityEvent
-                {
-                    Id = "e3",
-                    Timestamp = "2026-12-23T08:04:00Z",
-                    SessionId = "ai_2222bbbb",
-                    Source = "codex-cli",
-                    AgentKind = "codex",
-                    SessionLabel = "api-srv",
-                    Task = "检查生产 API 服务状态",
-                    Host = "prod-api",
-                    Action = "exec",
-                    Command = "systemctl status api",
-                    Status = "ok",
-                    DurationMs = 39,
-                    ResultSummary = "active (running)"
-                }
+                new AiActivityEvent { Id = "e1", Timestamp = "2026-12-23T08:05:00Z", SessionId = "ai_1111aaaa", Source = "Antigravity", AgentKind = "antigravity", SessionLabel = "portico-ssh", Host = "prod-api", Action = "exec_poll", Command = "poll job_1", Status = "ok", DurationMs = 11, ResultSummary = "running" },
+                new AiActivityEvent { Id = "e2", Timestamp = "2026-12-23T08:04:00Z", SessionId = "ai_2222bbbb", Source = "codex-cli", AgentKind = "codex", SessionLabel = "api-srv", Task = "检查生产 API 服务状态", Host = "prod-api", Action = "exec", Command = "systemctl status api", Status = "ok", DurationMs = 39, ResultSummary = "active (running)" }
             ]
+        };
+        var sampleCommands = new List<AtomicCommandItem>
+        {
+            new() { Id = "cmd-1", Name = "gpu-health", Description = "Query GPU load", RiskLevel = "read_only", CommandTemplate = "nvidia-smi" }
+        };
+        var samplePlaybooks = new List<PlaybookItem>
+        {
+            new() { Id = "pb-1", Name = "daily-audit", Description = "Daily health check", Steps = [new() { CommandId = "cmd-1" }] }
+        };
+        var samplePolicies = new List<PolicyRuleItem>
+        {
+            new() { Id = "pol-1", Pattern = "systemctl stop", RiskLevel = "high_risk", Scope = PolicyScopeModel.ForHost("prod-api"), Effect = "ask", Reason = "Production guard" }
+        };
+        var sampleTunnelRules = new List<PortForwardRuleStatusModel>
+        {
+            new()
+            {
+                Rule = new PortForwardRuleModel { Id = "r1", HostId = "h-1", HostName = "prod-api", Kind = "local", Label = "API", BindAddress = "127.0.0.1", LocalPort = 8000, RemoteHost = "127.0.0.1", RemotePort = 8000, AutoStart = true },
+                Active = true, ActiveConnections = 2, AccessUrl = "http://127.0.0.1:8000"
+            }
+        };
+        var samplePorts = new List<ListeningPort>
+        {
+            new() { Proto = "tcp", BindAddress = "0.0.0.0", Port = 8000, Container = "vllm-inference", Pid = 4120 }
+        };
+        var sampleServices = new HostServicesReport
+        {
+            HostId = "h-1", HostName = "prod-api", Managers = ["systemd"], Platform = "linux",
+            Summary = new HostServicesSummary { Total = 1, Running = 1, AutoStartEnabled = 1 },
+            Services = [new HostServiceEntry { Name = "docker.service", Description = "Docker Engine", Manager = "systemd", Scope = "system", State = "running", AutoStart = true, AutoStartState = "enabled", Pid = 1482 }]
         };
 
         win.LoadQaFixture(
             hosts, snaps, null, "status", "overview", false, false,
-            [], [], [], sampleActivity, [], [], [], []);
-
-        // Show off-screen so real WPF HwndSource, control templates, VisualTreeHelper.HitTest, and AutomationPeers are active!
-        win.Show();
-        FlushDispatcher(win);
-
-        try
-        {
-            // 1. Verify EVERY left NavigationViewItem is hit-testable (not obscured by overlay/chrome) AND clicking switches the visible view!
-            var navCases = new (string NavName, string ExpectedViewName)[]
-            {
-                ("NavContainers", "ContainersView"),
-                ("NavSnippets", "CommandsView"),
-                ("NavAi", "AiCenterView"),
-                ("NavVault", "VaultView"),
-                ("NavSettings", "SettingsView"),
-                ("NavStatus", "FleetView")
-            };
-
-            foreach (var (navName, viewName) in navCases)
-            {
-                var navItem = win.FindName(navName) as NavigationViewItem;
-                assert(navItem is not null, $"NavigationViewItem '{navName}' must exist");
-                assert(navItem!.ActualWidth >= 32 && navItem.ActualHeight >= 20,
-                    $"'{navName}' must have non-zero hit area (got {navItem.ActualWidth}x{navItem.ActualHeight})");
-
-                // Real geometric HitTest at the center of the nav item inside the window!
-                Point centerInWin = navItem.TransformToAncestor(win)
-                    .Transform(new Point(navItem.ActualWidth / 2.0, navItem.ActualHeight / 2.0));
-                var hit = VisualTreeHelper.HitTest(win, centerInWin);
-                assert(hit?.VisualHit is not null, $"HitTest at {centerInWin} for '{navName}' returned null");
-                assert(IsDescendantOf(hit!.VisualHit, navItem),
-                    $"HitTest for '{navName}' at {centerInWin} hit '{hit.VisualHit.GetType().Name}' instead of '{navName}' (something is blocking clicks!)");
-
-                // Invoke via real WPF Click / AutomationPeer (same path as user mouse click!)
-                InvokeButtonBase(navItem);
-                FlushDispatcher(win);
-
-                var targetView = win.FindName(viewName) as UIElement;
-                assert(targetView is not null && targetView.Visibility == Visibility.Visible,
-                    $"Clicking '{navName}' must make '{viewName}' Visible (actual: {targetView?.Visibility})");
-                assert(navItem.IsActive, $"Clicking '{navName}' must mark '{navName}.IsActive == true'");
-            }
-
-            // 2. Verify Fluent 2 MainWindow shell contract (Mica Alt, AutoSuggestBox, FadeInWithSlide, ContentDialogHost, Airspace)
-            MainWindowShellTests.VerifyShellAndAirspace(win, app, assert);
-
-            var paneBtn = win.FindName("BtnPaneToggle") as ButtonBase;
-            var nav = win.FindName("RootNavigation") as NavigationView;
-            var sidebar = win.FindName("Sidebar") as SidebarView;
-            assert(paneBtn is not null && nav is not null && sidebar is not null,
-                "BtnPaneToggle, RootNavigation and Sidebar must exist");
-
-            bool wasOpen = nav!.IsPaneOpen;
-            InvokeButtonBase(paneBtn!);
-            FlushDispatcher(win);
-            assert(nav.IsPaneOpen != wasOpen, "Clicking BtnPaneToggle must toggle RootNavigation.IsPaneOpen");
-            InvokeButtonBase(paneBtn!);
-            FlushDispatcher(win);
-            assert(nav.IsPaneOpen == wasOpen, "Clicking BtnPaneToggle again must restore RootNavigation.IsPaneOpen");
-
-            // 3. Verify TitleBar trailing button (🌙) shares the exact vertical centerline with Minimize/Maximize/Close caption buttons,
-            //    and primary '+ 添加主机' CTA (BtnAddHost) lives in HeaderStandardBar next to '导入 SSH Config'.
-            var themeBtn = win.FindName("BtnThemeToggle") as ButtonBase;
-            var addBtn = win.FindName("BtnAddHost") as ButtonBase;
-            var headerStandardBar = win.FindName("HeaderStandardBar") as DependencyObject;
-            var titleBar = win.FindName("RootTitleBar") as TitleBar;
-            assert(themeBtn is not null && addBtn is not null && titleBar is not null && headerStandardBar is not null, "TitleBar and header buttons must exist");
-            assert(IsDescendantOf(addBtn!, headerStandardBar!) && !IsDescendantOf(addBtn!, titleBar!),
-                "Primary BtnAddHost CTA must be placed in HeaderStandardBar rather than TitleBar");
-            ThemeManager.SyncTitleBarsInTree(win, ThemeManager.Current, null);
-            FlushDispatcher(win);
-            var captionBtn = FindFirstVisualChild<TitleBarButton>(titleBar!, b => b.Visibility == Visibility.Visible && b.ActualWidth > 0);
-            assert(captionBtn is not null, "TitleBar must contain visible TitleBarButton caption controls");
-            double themeCenterY = themeBtn!.TransformToAncestor(win).Transform(new Point(themeBtn.ActualWidth / 2, themeBtn.ActualHeight / 2)).Y;
-            double capCenterY = captionBtn!.TransformToAncestor(win).Transform(new Point(captionBtn.ActualWidth / 2, captionBtn.ActualHeight / 2)).Y;
-            assert(Math.Abs(themeCenterY - capCenterY) <= 1.5,
-                $"TitleBar trailing buttons (Y={themeCenterY:F1}) must align vertically with window caption buttons (Y={capCenterY:F1}, h={captionBtn.ActualHeight:F1})");
-
-            var beforeTheme = ThemeManager.Current;
-            InvokeButtonBase(themeBtn!);
-            FlushDispatcher(win);
-            assert(ThemeManager.Current != beforeTheme, "Clicking BtnThemeToggle must toggle Light/Dark theme");
-            InvokeButtonBase(themeBtn!);
-            FlushDispatcher(win);
-
-            // 4. Verify Host Detail opens in macOS-style Left-Detail + Right-Services/Containers Split Mode on wide desktop!
-            win.OpenHostDetail("h-1", "overview");
-            FlushDispatcher(win);
-            var detailShell = win.FindName("HostDetailShell") as UIElement;
-            var detailView = win.FindName("HostDetailView") as HostDetailView;
-            var filesView = win.FindName("FilesView") as UIElement;
-            assert(detailShell?.Visibility == Visibility.Visible && detailView?.Visibility == Visibility.Visible,
-                "OpenHostDetail must show HostDetailShell and HostDetailView");
-            var secPolicy = detailView!.FindName("SecurityPolicySection") as UIElement;
-            var svcSection = detailView.FindName("ServicesSection") as UIElement;
-            assert(secPolicy is not null && svcSection is not null, "HostDetailView must host SecurityPolicySection & ServicesSection");
-
-            var rightPane = detailView.FindName("RightInspectorPane") as UIElement;
-            var detailGrip = detailView.FindName("DetailSplitGrip") as UIElement;
-            assert(rightPane?.Visibility == Visibility.Visible && detailGrip?.Visibility == Visibility.Visible,
-                "Wide HostDetailView must default to Left Detail + Right Services/Containers split layout with draggable splitter");
-
-            // Switch right pane tab to Docker Containers and verify visibility
-            var rightTabContainers = detailView.FindName("RightTabContainers") as RadioButton;
-            assert(rightTabContainers is not null, "RightTabContainers must exist");
-            rightTabContainers!.IsChecked = true;
-            FlushDispatcher(win);
-            assert(((UIElement)detailView.FindName("RightContainersHost")!).Visibility == Visibility.Visible,
-                "Checking RightTabContainers must show RightContainersHost");
-
-            // Toggle top-bar Services split button off & back on
-            var btnDetailServices = win.FindName("BtnDetailServices") as ButtonBase;
-            assert(btnDetailServices is not null, "BtnDetailServices must exist");
-            InvokeButtonBase(btnDetailServices!);
-            FlushDispatcher(win);
-            assert(rightPane!.Visibility == Visibility.Collapsed, "Clicking BtnDetailServices must collapse right split pane");
-            InvokeButtonBase(btnDetailServices!);
-            FlushDispatcher(win);
-            assert(rightPane.Visibility == Visibility.Visible, "Clicking BtnDetailServices again must re-open right split pane");
-
-            var tabFiles = win.FindName("DetailTabFiles") as RadioButton;
-            assert(tabFiles is not null, "DetailTabFiles must exist");
-            tabFiles!.IsChecked = true;
-            FlushDispatcher(win);
-            assert(filesView?.Visibility == Visibility.Visible && detailView.Visibility == Visibility.Collapsed,
-                "Checking DetailTabFiles must switch to FilesView");
-
-            // Switch back to overview to verify 920-1039px docked-terminal -> services toggle, Tunnels Pivot, and Compact fullscreen rail
-            ((RadioButton)win.FindName("DetailTabOverview")!).IsChecked = true;
-            FlushDispatcher(win);
-            MainWindowShellTests.VerifyDetailTunnelsCompactRailAndNarrowServicesToggle(
-                win, nav, sidebar!, detailShell!, rightPane, filesView!, assert);
-
-            // 5. Verify ApprovalPopupWindow renders both Sudo and STG Countdown states cleanly
-            var sudoPopup = new ApprovalPopupWindow(new ApprovalRecord
-            {
-                Id = "apr-sudo", HostName = "prod-api", HostTier = "prod", Effect = "ask", RequiresTouchId = true,
-                Command = "sudo systemctl restart nginx", Risk = "high_risk", Reason = "sudo", State = "pending"
-            });
-            assert(((UIElement)sudoPopup.FindName("SudoPasswordPanel")!).Visibility == Visibility.Visible,
-                "ApprovalPopupWindow must show SudoPasswordPanel for sudo commands");
-            assert(((UIElement)sudoPopup.FindName("BtnApprove")!).Visibility == Visibility.Collapsed,
-                "ApprovalPopupWindow must hide plain Approve button in sudo mode");
-
-            var stgPopup = new ApprovalPopupWindow(new ApprovalRecord
-            {
-                Id = "apr-stg", HostName = "stg-web", HostTier = "staging", Effect = "countdown_auto", CountdownSecs = 10,
-                Command = "docker restart web", Risk = "controlled", Reason = "stg l2", State = "pending",
-                CreatedAt = DateTimeOffset.UtcNow.ToString("O")
-            });
-            assert(((UIElement)stgPopup.FindName("CountdownBanner")!).Visibility == Visibility.Visible,
-                "ApprovalPopupWindow must show CountdownBanner for STG countdown_auto");
-            assert(((UIElement)stgPopup.FindName("BtnApproveJit")!).Visibility == Visibility.Visible,
-                "ApprovalPopupWindow must show 15m JIT button for L2 controlled non-sudo command");
-            sudoPopup.Close();
-            stgPopup.Close();
-
-            // 6. Verify KbiChallengeDialog builds masked/echo inputs matching prompt count
-            var kbiDlg = new KbiChallengeDialog(new KbiChallengeModel
-            {
-                ChallengeId = "kbi-1", HostName = "bastion", Username = "ops",
-                Prompts =
-                [
-                    new KbiPromptModel { Prompt = "Username confirm", Echo = true },
-                    new KbiPromptModel { Prompt = "OTP Code", Echo = false }
-                ],
-                CreatedAt = DateTimeOffset.UtcNow,
-                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(2)
-            });
-            var promptsPanel = kbiDlg.FindName("PromptsPanel") as Panel;
-            assert(promptsPanel is not null && promptsPanel.Children.Count == 2,
-                $"KbiChallengeDialog must render 2 prompt rows, got {promptsPanel?.Children.Count}");
-            kbiDlg.Close();
-
-            // Verify CommandSuggestionsBanner stays collapsed when empty and surfaces pending items cleanly
-            if (win.FindName("CommandsView") is CommandsView cmdView)
-            {
-                var banner = cmdView.FindName("SuggestionsBanner") as CommandSuggestionsBanner;
-                assert(banner is not null && banner.Visibility == Visibility.Collapsed,
-                    "CommandSuggestionsBanner must be Collapsed when there are no pending suggestions");
-                cmdView.LoadSuggestionsFixture([
-                    new CommandSuggestionItem
-                    {
-                        Id = "sug-1",
-                        SuggestedName = "cmd-dotnet-build",
-                        Description = "构建 Windows Release 客户端",
-                        HostName = "主 windows",
-                        OsFamily = "windows",
-                        SkeletonTemplate = "dotnet build {{path}} -c {{config}}",
-                        InferredRisk = "controlled",
-                        SuccessCount = 4,
-                        PreventedRetries = 3,
-                        FrictionScore = 18,
-                        Status = "pending"
-                    }
-                ]);
-                FlushDispatcher(win);
-                assert(banner!.Visibility == Visibility.Visible && banner.PendingCount == 1,
-                    "CommandSuggestionsBanner must become Visible when pending suggestions exist");
-                var toggleBtn = banner.FindName("BtnToggleExpand") as ButtonBase;
-                assert(toggleBtn is not null, "CommandSuggestionsBanner must expose collapse toggle");
-                InvokeButtonBase(toggleBtn!);
-                FlushDispatcher(win);
-                assert(!banner.IsExpanded, "CommandSuggestionsBanner should collapse on toggle click");
-            }
-
-            // 7. Verify narrow 920px TitleBar layout, Ctrl+K hint clearance, and Compact 48px vs Expanded 216px nav rail
-            TitleBarAndCompactRailLayoutTests.RunOnSta(win, assert);
-
-            // 8. Verify Fluent 2 SidebarView context switching, tokens, and ViewTransitionHelper guards
-            SidebarAndTransitionTests.RunOnSta(assert);
-
-            // 9. Verify Fluent 2 FleetView card wall & list view (zero MetricRingControl, 3px ProgressBars, InfoBars, Type Ramp)
-            FleetViewTests.RunOnSta(assert);
-
-            // 10. Verify Fluent 2 HostDetailView dual-pane workbench, CardExpander, CardControl services, InfoBars & security policy
-            HostDetailViewTests.RunOnSta(assert);
-
-            // 11. Verify Fluent 2 FilesView (BreadcrumbBar, inspector, cross-host transfer bar) & TunnelsView (3 panels, CardControl + ToggleSwitch)
-            FilesAndTunnelsViewTests.RunOnSta(assert);
-
-            // 12. Verify Fluent 2 TerminalView cockpit, CONPTY status bar + 4-tier AI switcher, GPU mini-telemetry drawer & Follow Theme live sync
-            TerminalViewTests.RunOnSta(app, assert);
-
-            // 13. Verify FilesView BreadcrumbBar Collapsed/Loaded/Visible/PathEdit/HostSwitch lifecycle regression
-            FilesBreadcrumbLifecycleTests.RunOnSta(assert);
-
-            // 14. Verify Fluent 2 ContainersView per-host collapsible cards, quiet healthy tags, hover subtle actions & structured Inspect drawer
-            ContainersViewTests.RunOnSta(assert);
-
-            // 15. Verify Fluent 2 CommandsView 3 sub-tabs (Atomic / Playbooks / Policies), CardControl stacks, macOS purpose parity & Font Purity
-            CommandsViewTests.RunOnSta(assert);
-
-            // 16. Verify Fluent 2 AiCenterView native P-002 JIT InfoBar, 3px left risk bar approvals & multi-Agent attribution
-            AiCenterViewTests.RunOnSta(assert);
-
-            // 17. Verify Fluent 2 ApprovalPopupWindow Mica Alt, dual-mode (L3 SUDO & STG L2 InfoBar pause/resume + JIT + Learn), batch queue & Font Purity
-            ApprovalPopupWindowTests.RunOnSta(assert);
-            ApprovalPopupWindowTests.VerifyMainWindowQueueWiringOnSta(win, assert);
-
-            // 18. Verify T-304 VaultView (P-002 InfoBar + 60px CardControl rows) & SettingsView (CardControl/CardExpander stacks + macOS parity switches)
-            VaultAndSettingsViewTests.RunOnSta(assert);
-
-            // 19. Verify T-305a core business dialogs as native Fluent 2 ContentDialogs + backward-compatible Mica Alt windows
-            CoreDialogsTests.RunOnSta(win, hosts, snaps, dummyClient, assert);
-
-            // 20. Verify T-305b Security & Auth ContentDialogs (KeyDetail, KbiChallenge, OnePasswordImport, AuthAssistant)
-            //     including FluentDialogService + TerminalBridge Airspace routing under initialized LightTheme/FluentStyles context
-            SecurityAuthDialogsTests.RunOnSta(assert);
-            WaitForStaTask(win, SecurityAuthDialogsTests.VerifyFluentDialogServiceIntegrationAsync(assert), TimeSpan.FromSeconds(15));
-            VisualTreeSafetyAndAuthDialogStaTests.RunOnSta(win, app, hosts, dummyClient, assert);
-
-            // 21. Verify T-305c file & Vault dialogs as native Fluent 2 ContentDialogs + backward-compatible Mica Alt windows
-            FileAndVaultDialogsTests.RunOnSta(win, hosts, dummyClient, assert);
-
-            // 22. Verify M3-GAP-1-2 MainWindow & core/security/vault/settings/AI production ContentDialog wiring + Airspace sync
-            MainShellContentDialogWiringTests.RunOnSta(win, hosts, assert);
-
-            // 23. Verify M3-GAP-1-3 Commands/Files ContentDialog wiring + OffscreenRenderer 13-dialog pixel-verified QA snapshots
-            FilesCommandsDialogAndQaRenderTests.RunOnSta(win, hosts, dummyClient, assert);
-        }
-        finally
-        {
-            win.Close();
-        }
+            sampleFiles, sampleTransfers, [], sampleActivity, sampleCommands, samplePlaybooks, samplePolicies, [],
+            SampleDockerInspectJson, sampleTunnelRules, [], samplePorts, null, sampleServices);
     }
 
-    private static void InvokeButtonBase(ButtonBase button)
+    private static void VerifyPrimaryNavAndHeaderControls(MainWindow win, Application app, Action<bool, string> assert)
     {
-        if (UIElementAutomationPeer.CreatePeerForElement(button) is IInvokeProvider provider)
+        var navCases = new (string NavName, string ExpectedViewName)[]
         {
-            provider.Invoke();
+            ("NavContainers", "ContainersView"),
+            ("NavSnippets", "CommandsView"),
+            ("NavAi", "AiCenterView"),
+            ("NavVault", "VaultView"),
+            ("NavSettings", "SettingsView"),
+            ("NavStatus", "FleetView")
+        };
+
+        foreach (var (navName, viewName) in navCases)
+        {
+            var navItem = win.FindName(navName) as NavigationViewItem;
+            assert(navItem is not null, $"NavigationViewItem '{navName}' must exist");
+            FullPageHitTestAndFlowTests.AssertHitTestable(win, navItem!, $"NavRail.{navName}", assert);
+            FullPageHitTestAndFlowTests.ActivateControl(navItem!, win);
+
+            var targetView = win.FindName(viewName) as UIElement;
+            assert(targetView is not null && targetView.Visibility == Visibility.Visible,
+                $"Clicking '{navName}' must make '{viewName}' Visible (actual: {targetView?.Visibility})");
+            assert(navItem!.IsActive, $"Clicking '{navName}' must mark '{navName}.IsActive == true'");
         }
-        else
+
+        MainWindowShellTests.VerifyShellAndAirspace(win, app, assert);
+
+        var paneBtn = (ButtonBase)win.FindName("BtnPaneToggle")!;
+        var nav = (NavigationView)win.FindName("RootNavigation")!;
+        bool wasOpen = nav.IsPaneOpen;
+        FullPageHitTestAndFlowTests.ActivateControl(paneBtn, win);
+        assert(nav.IsPaneOpen != wasOpen, "Clicking BtnPaneToggle must toggle RootNavigation.IsPaneOpen");
+        FullPageHitTestAndFlowTests.ActivateControl(paneBtn, win);
+        assert(nav.IsPaneOpen == wasOpen, "Clicking BtnPaneToggle again must restore RootNavigation.IsPaneOpen");
+
+        var themeBtn = (ButtonBase)win.FindName("BtnThemeToggle")!;
+        var addBtn = (ButtonBase)win.FindName("BtnAddHost")!;
+        var headerStandardBar = (DependencyObject)win.FindName("HeaderStandardBar")!;
+        var titleBar = (TitleBar)win.FindName("RootTitleBar")!;
+        assert(IsDescendantOf(addBtn, headerStandardBar) && !IsDescendantOf(addBtn, titleBar),
+            "Primary BtnAddHost CTA must be placed in HeaderStandardBar rather than TitleBar");
+
+        ThemeManager.SyncTitleBarsInTree(win, ThemeManager.Current, null);
+        FlushDispatcher(win);
+        var captionBtn = FindFirstVisualChild<TitleBarButton>(titleBar, b => b.Visibility == Visibility.Visible && b.ActualWidth > 0);
+        assert(captionBtn is not null, "TitleBar must contain visible TitleBarButton caption controls");
+        double themeCenterY = themeBtn.TransformToAncestor(win).Transform(new Point(themeBtn.ActualWidth / 2, themeBtn.ActualHeight / 2)).Y;
+        double capCenterY = captionBtn!.TransformToAncestor(win).Transform(new Point(captionBtn.ActualWidth / 2, captionBtn.ActualHeight / 2)).Y;
+        assert(Math.Abs(themeCenterY - capCenterY) <= 1.5,
+            $"TitleBar trailing buttons (Y={themeCenterY:F1}) must align vertically with caption buttons (Y={capCenterY:F1})");
+
+        var beforeTheme = ThemeManager.Current;
+        FullPageHitTestAndFlowTests.ActivateControl(themeBtn, win);
+        assert(ThemeManager.Current != beforeTheme, "Clicking BtnThemeToggle must toggle Light/Dark theme");
+        FullPageHitTestAndFlowTests.ActivateControl(themeBtn, win);
+    }
+
+    private static void VerifyHostDetailSplitAndPopups(MainWindow win, Action<bool, string> assert)
+    {
+        var nav = (NavigationView)win.FindName("RootNavigation")!;
+        var sidebar = (SidebarView)win.FindName("Sidebar")!;
+
+        win.OpenHostDetail("h-1", "overview");
+        FlushDispatcher(win);
+        var detailShell = (UIElement)win.FindName("HostDetailShell")!;
+        var detailView = (HostDetailView)win.FindName("HostDetailView")!;
+        var filesView = (UIElement)win.FindName("FilesView")!;
+        assert(detailShell.Visibility == Visibility.Visible && detailView.Visibility == Visibility.Visible,
+            "OpenHostDetail must show HostDetailShell and HostDetailView");
+        assert(detailView.FindName("SecurityPolicySection") is UIElement && detailView.FindName("ServicesSection") is UIElement,
+            "HostDetailView must host SecurityPolicySection & ServicesSection");
+
+        var rightPane = (UIElement)detailView.FindName("RightInspectorPane")!;
+        var detailGrip = (UIElement)detailView.FindName("DetailSplitGrip")!;
+        assert(rightPane.Visibility == Visibility.Visible && detailGrip.Visibility == Visibility.Visible,
+            "Wide HostDetailView must default to Left Detail + Right Services/Containers split layout");
+
+        var rightTabContainers = (RadioButton)detailView.FindName("RightTabContainers")!;
+        FullPageHitTestAndFlowTests.ActivateControl(rightTabContainers, win);
+        assert(((UIElement)detailView.FindName("RightContainersHost")!).Visibility == Visibility.Visible,
+            "Selecting RightTabContainers must show RightContainersHost");
+        FullPageHitTestAndFlowTests.ActivateControl((RadioButton)detailView.FindName("RightTabServices")!, win);
+
+        var btnDetailServices = (ButtonBase)win.FindName("BtnDetailServices")!;
+        FullPageHitTestAndFlowTests.ActivateControl(btnDetailServices, win);
+        assert(rightPane.Visibility == Visibility.Collapsed, "Clicking BtnDetailServices must collapse right split pane");
+        FullPageHitTestAndFlowTests.ActivateControl(btnDetailServices, win);
+        assert(rightPane.Visibility == Visibility.Visible, "Clicking BtnDetailServices again must re-open right split pane");
+
+        MainWindowShellTests.VerifyDetailTunnelsCompactRailAndNarrowServicesToggle(
+            win, nav, sidebar, detailShell, rightPane, filesView, assert);
+
+        var sudoPopup = new ApprovalPopupWindow(new ApprovalRecord
         {
-            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+            Id = "apr-sudo", HostName = "prod-api", HostTier = "prod", Effect = "ask", RequiresTouchId = true,
+            Command = "sudo systemctl restart nginx", Risk = "high_risk", Reason = "sudo", State = "pending"
+        });
+        assert(((UIElement)sudoPopup.FindName("SudoPasswordPanel")!).Visibility == Visibility.Visible
+               && ((UIElement)sudoPopup.FindName("BtnApprove")!).Visibility == Visibility.Collapsed,
+            "ApprovalPopupWindow must show SudoPasswordPanel and hide plain Approve button in sudo mode");
+
+        var stgPopup = new ApprovalPopupWindow(new ApprovalRecord
+        {
+            Id = "apr-stg", HostName = "stg-web", HostTier = "staging", Effect = "countdown_auto", CountdownSecs = 10,
+            Command = "docker restart web", Risk = "controlled", Reason = "stg l2", State = "pending",
+            CreatedAt = DateTimeOffset.UtcNow.ToString("O")
+        });
+        assert(((UIElement)stgPopup.FindName("CountdownBanner")!).Visibility == Visibility.Visible
+               && ((UIElement)stgPopup.FindName("BtnApproveJit")!).Visibility == Visibility.Visible,
+            "ApprovalPopupWindow must show CountdownBanner and 15m JIT button for STG L2");
+        sudoPopup.Close();
+        stgPopup.Close();
+
+        var kbiDlg = new KbiChallengeDialog(new KbiChallengeModel
+        {
+            ChallengeId = "kbi-1", HostName = "bastion", Username = "ops",
+            Prompts = [new KbiPromptModel { Prompt = "Username confirm", Echo = true }, new KbiPromptModel { Prompt = "OTP Code", Echo = false }],
+            CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(2)
+        });
+        assert(kbiDlg.FindName("PromptsPanel") is Panel promptsPanel && promptsPanel.Children.Count == 2,
+            "KbiChallengeDialog must render 2 prompt rows");
+        kbiDlg.Close();
+
+        if (win.FindName("CommandsView") is CommandsView cmdView)
+        {
+            var banner = cmdView.FindName("SuggestionsBanner") as CommandSuggestionsBanner;
+            assert(banner is not null && banner.Visibility == Visibility.Collapsed,
+                "CommandSuggestionsBanner must be Collapsed when there are no pending suggestions");
+            cmdView.LoadSuggestionsFixture([
+                new CommandSuggestionItem
+                {
+                    Id = "sug-1", SuggestedName = "cmd-dotnet-build", Description = "构建 Windows Release 客户端",
+                    HostName = "主 windows", OsFamily = "windows", SkeletonTemplate = "dotnet build {{path}} -c {{config}}",
+                    InferredRisk = "controlled", SuccessCount = 4, PreventedRetries = 3, FrictionScore = 18, Status = "pending"
+                }
+            ]);
+            FlushDispatcher(win);
+            assert(banner!.Visibility == Visibility.Visible && banner.PendingCount == 1,
+                "CommandSuggestionsBanner must become Visible when pending suggestions exist");
+            FullPageHitTestAndFlowTests.ActivateControl((ButtonBase)banner.FindName("BtnToggleExpand")!, win);
+            assert(!banner.IsExpanded, "CommandSuggestionsBanner should collapse on toggle click");
         }
     }
 
@@ -513,7 +434,6 @@ public static class UiAutomationTests
 
     private static void VerifyFluent2ThemeContract(Application app, Action<bool, string> assert)
     {
-        // 1. Verify LightTheme.xaml & DarkTheme.xaml never override WPF-UI 4.3.0 official surface/elevation/text brushes
         foreach (string themeUri in new[]
         {
             "pack://application:,,,/Portico;component/Themes/LightTheme.xaml",
@@ -522,99 +442,56 @@ public static class UiAutomationTests
         {
             var dict = new ResourceDictionary { Source = new Uri(themeUri, UriKind.Absolute) };
             foreach (string protectedKey in ThemeManager.ProtectedWpfUiResourceKeys)
-            {
-                assert(!dict.Contains(protectedKey),
-                    $"Theme dictionary '{themeUri}' must NOT override official WPF-UI key '{protectedKey}'");
-            }
+                assert(!dict.Contains(protectedKey), $"Theme dictionary '{themeUri}' must NOT override official WPF-UI key '{protectedKey}'");
         }
 
-        // 2. Verify locked 5-level Type Ramp, Tabular Sans, Mono, Pivot, Segmented, and 4px ModernProgressBar styles exist
         string[] requiredStyles =
         [
-            "FluentTitleStyle",
-            "FluentSubtitleStyle",
-            "FluentBodyStrongStyle",
-            "FluentBodyStyle",
-            "FluentCaptionStyle",
-            "FluentCaptionMutedStyle",
-            "FluentTabularTitleStyle",
-            "FluentTabularBodyStrongStyle",
-            "FluentTabularBodyStyle",
-            "FluentTabularCaptionStyle",
-            "FluentTabularCaptionMutedStyle",
-            "FluentMonoBodyStrongStyle",
-            "FluentMonoBodyStyle",
-            "FluentMonoCaptionStyle",
-            "FluentMonoCaptionMutedStyle",
-            "FluentPivotBarBorder",
-            "FluentPivotTab",
-            "FluentSegmentedBorder",
-            "FluentSegmentedButton",
-            "FluentLayerContainer",
-            "FluentSurfaceCard",
-            "FluentSubtleTag",
-            "ModernProgressBar"
+            "FluentTitleStyle", "FluentSubtitleStyle", "FluentBodyStrongStyle", "FluentBodyStyle",
+            "FluentCaptionStyle", "FluentCaptionMutedStyle",
+            "FluentTabularTitleStyle", "FluentTabularBodyStrongStyle", "FluentTabularBodyStyle",
+            "FluentTabularCaptionStyle", "FluentTabularCaptionMutedStyle",
+            "FluentMonoBodyStrongStyle", "FluentMonoBodyStyle", "FluentMonoCaptionStyle", "FluentMonoCaptionMutedStyle",
+            "FluentPivotBarBorder", "FluentPivotTab", "FluentSegmentedBorder", "FluentSegmentedButton",
+            "FluentLayerContainer", "FluentSurfaceCard", "FluentSubtleTag", "ModernProgressBar"
         ];
         foreach (string styleKey in requiredStyles)
-        {
             assert(app.TryFindResource(styleKey) is Style, $"Missing required Fluent 2 Style '{styleKey}'");
-        }
 
         var pb = new ProgressBar { Style = (Style)app.FindResource("ModernProgressBar") };
         assert(Math.Abs(pb.Height - 4.0) < 0.01, $"ModernProgressBar must be 4px tall, got {pb.Height}");
 
-        // 3. Verify native WPF-UI 4.3.0 brushes & Portico semantic tokens resolve and switch cleanly Light <-> Dark
-        string[] requiredNativeKeys =
+        string[] requiredBrushes =
         [
-            "ControlElevationBorderBrush",
-            "LayerFillColorDefaultBrush",
-            "CardBackgroundFillColorDefaultBrush",
-            "TextFillColorPrimaryBrush",
-            "TextFillColorSecondaryBrush",
-            "TextFillColorTertiaryBrush",
-            "SubtleFillColorSecondaryBrush",
-            "AccentFillColorDefaultBrush"
-        ];
-        string[] requiredSemanticKeys =
-        [
-            "StatusOnlineBrush",
-            "StatusWarnBrush",
-            "StatusDangerBrush",
-            "StatusMutedBrush",
-            "GpuAccentBrush",
-            "HandoverBrush",
-            "HandoverSoftBrush",
-            "TerminalBgBrush",
-            "TerminalFgBrush",
-            "MetricTrackBrush"
+            "ControlElevationBorderBrush", "LayerFillColorDefaultBrush", "CardBackgroundFillColorDefaultBrush",
+            "TextFillColorPrimaryBrush", "TextFillColorSecondaryBrush", "TextFillColorTertiaryBrush",
+            "SubtleFillColorSecondaryBrush", "AccentFillColorDefaultBrush",
+            "StatusOnlineBrush", "StatusWarnBrush", "StatusDangerBrush", "StatusMutedBrush",
+            "GpuAccentBrush", "HandoverBrush", "HandoverSoftBrush", "TerminalBgBrush", "TerminalFgBrush", "MetricTrackBrush"
         ];
 
         ThemeManager.Apply(AppThemeMode.Light, app);
         var lightOnline = (app.TryFindResource("StatusOnlineBrush") as SolidColorBrush)?.Color;
         var lightGpu = (app.TryFindResource("GpuAccentBrush") as SolidColorBrush)?.Color;
-        foreach (string key in requiredNativeKeys.Concat(requiredSemanticKeys))
+        foreach (string key in requiredBrushes)
             assert(app.TryFindResource(key) is Brush, $"Light theme missing brush '{key}'");
 
         ThemeManager.Apply(AppThemeMode.Dark, app);
         var darkOnline = (app.TryFindResource("StatusOnlineBrush") as SolidColorBrush)?.Color;
         var darkGpu = (app.TryFindResource("GpuAccentBrush") as SolidColorBrush)?.Color;
-        foreach (string key in requiredNativeKeys.Concat(requiredSemanticKeys))
+        foreach (string key in requiredBrushes)
             assert(app.TryFindResource(key) is Brush, $"Dark theme missing brush '{key}'");
 
-        assert(lightOnline != darkOnline, "StatusOnlineBrush must adapt between Light and Dark themes");
-        assert(lightGpu != darkGpu, "GpuAccentBrush must adapt between Light and Dark themes");
-
-        // Restore Light mode for the subsequent UI automation flow
+        assert(lightOnline != darkOnline && lightGpu != darkGpu, "Semantic brushes must adapt between Light and Dark themes");
         ThemeManager.Apply(AppThemeMode.Light, app);
 
-        // 4. Verify T-401 legacy cleanup (MetricRingControl & deprecated segmented aliases removed) + quiet HostTierBadgeFactory
         Fluent2CleanupAndTierBadgeTests.RunOnSta(app, assert);
     }
 
     private static void FlushDispatcher(Window win)
     {
         win.UpdateLayout();
-        win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+        win.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
         win.UpdateLayout();
     }
 }

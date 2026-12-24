@@ -155,6 +155,53 @@ public static partial class OffscreenRenderer
             () => TextPromptDialog.CreateQaRenderDialog("重命名", "新名称:", "docker-compose.yml"))
     ];
 
+    internal sealed record QaApprovalPopupSpec(
+        string Id,
+        string Mode,
+        string LightFileName,
+        string DarkFileName,
+        int Width,
+        Func<ApprovalPopupWindow> CreateWindow);
+
+    internal static IReadOnlyList<QaApprovalPopupSpec> BuildApprovalPopupSpecs() =>
+        BuildApprovalPopupSpecs(BuildSampleFixtures());
+
+    private static IReadOnlyList<QaApprovalPopupSpec> BuildApprovalPopupSpecs(QaFixture fx) =>
+    [
+        new(
+            "approval-sudo",
+            "l3_sudo",
+            "21-dialog-approval-light.png",
+            "20-dialog-approval-dark.png",
+            460,
+            () => new ApprovalPopupWindow(fx.Approvals[0])),
+        new(
+            "approval-stg-countdown",
+            "stg_countdown",
+            "32-dialog-approval-stg-light.png",
+            "32b-dialog-approval-stg-dark.png",
+            460,
+            () => new ApprovalPopupWindow(fx.Approvals[1]))
+    ];
+
+    internal static void RenderApprovalPopupSnapshot(
+        ApprovalPopupWindow popup,
+        int width,
+        string outPath,
+        Application app,
+        AppThemeMode theme)
+    {
+        ArgumentNullException.ThrowIfNull(popup);
+        ArgumentNullException.ThrowIfNull(app);
+
+        string? outDir = Path.GetDirectoryName(outPath);
+        if (!string.IsNullOrEmpty(outDir))
+            Directory.CreateDirectory(outDir);
+
+        ThemeManager.Apply(theme, app);
+        RenderDialogSnapshot(popup, width, 0, outPath, app);
+    }
+
     private static void RenderAllDialogs(
         string outputDir,
         Application app,
@@ -163,8 +210,9 @@ public static partial class OffscreenRenderer
     {
         var keyStore = new WindowsKeyStore(Path.Combine(Path.GetTempPath(), "portico-qa-dummy"));
         var specs = BuildNativeContentDialogSpecs(dummyClient, keyStore, fx);
+        var approvalSpecs = BuildApprovalPopupSpecs(fx);
 
-        // Light theme pass: 13 native ContentDialogs + independent Mica Alt ApprovalPopupWindow + Menu/Snackbar
+        // Light theme pass: 13 native ContentDialogs + dual-mode Mica Alt ApprovalPopupWindow + Menu/Snackbar
         ThemeManager.Apply(AppThemeMode.Light, app);
         foreach (var spec in specs)
         {
@@ -177,21 +225,18 @@ public static partial class OffscreenRenderer
                 AppThemeMode.Light);
         }
 
-        RenderDialogSnapshot(
-            new ApprovalPopupWindow(fx.Approvals[0]),
-            460,
-            0,
-            Path.Combine(outputDir, "21-dialog-approval-light.png"),
-            app);
-        RenderDialogSnapshot(
-            new ApprovalPopupWindow(fx.Approvals[1]),
-            460,
-            0,
-            Path.Combine(outputDir, "32-dialog-approval-stg-light.png"),
-            app);
+        foreach (var approvalSpec in approvalSpecs)
+        {
+            RenderDialogSnapshot(
+                approvalSpec.CreateWindow(),
+                approvalSpec.Width,
+                0,
+                Path.Combine(outputDir, approvalSpec.LightFileName),
+                app);
+        }
         RenderMenuAndSnackbarShowcase(Path.Combine(outputDir, "28-menu-and-snackbar-light.png"), app, fx.Hosts);
 
-        // Dark theme pass: 13 native ContentDialogs + independent Mica Alt ApprovalPopupWindow + Menu/Snackbar
+        // Dark theme pass: 13 native ContentDialogs + dual-mode Mica Alt ApprovalPopupWindow + Menu/Snackbar
         ThemeManager.Apply(AppThemeMode.Dark, app);
         foreach (var spec in specs)
         {
@@ -204,12 +249,15 @@ public static partial class OffscreenRenderer
                 AppThemeMode.Dark);
         }
 
-        RenderDialogSnapshot(
-            new ApprovalPopupWindow(fx.Approvals[0]),
-            460,
-            0,
-            Path.Combine(outputDir, "20-dialog-approval-dark.png"),
-            app);
+        foreach (var approvalSpec in approvalSpecs)
+        {
+            RenderDialogSnapshot(
+                approvalSpec.CreateWindow(),
+                approvalSpec.Width,
+                0,
+                Path.Combine(outputDir, approvalSpec.DarkFileName),
+                app);
+        }
         RenderMenuAndSnackbarShowcase(Path.Combine(outputDir, "26-menu-and-snackbar-dark.png"), app, fx.Hosts);
     }
 

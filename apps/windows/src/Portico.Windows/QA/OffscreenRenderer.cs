@@ -36,6 +36,70 @@ public static partial class OffscreenRenderer
             ?? Brushes.Transparent;
     }
 
+    internal sealed record QaRouteScenarioSpec(
+        string Id,
+        string RouteGroup,
+        string FileName,
+        AppThemeMode Theme,
+        string Section,
+        string? HostId,
+        string DetailTab,
+        bool DockedTerm,
+        bool FullTerm,
+        bool EmptyHosts,
+        string Layout,
+        bool WithDockerInspect,
+        string TerminalTheme = "obsidian");
+
+    internal static IReadOnlyList<QaRouteScenarioSpec> BuildRouteScenarioSpecs() =>
+    [
+        // 1. Fleet Overview (Cards Light/Dark, Empty Light, List Dark/Light)
+        new("fleet-cards-light", "fleet", "01-status-cards-light.png", AppThemeMode.Light, "status", null, "overview", false, false, false, "grid", false),
+        new("fleet-cards-dark", "fleet", "02-status-cards-dark.png", AppThemeMode.Dark, "status", null, "overview", false, false, false, "grid", false),
+        new("fleet-empty-light", "fleet", "03-status-empty-light.png", AppThemeMode.Light, "status", null, "overview", false, false, true, "grid", false),
+        new("fleet-list-dark", "fleet", "04-status-list-dark.png", AppThemeMode.Dark, "status", null, "overview", false, false, false, "list", false),
+        new("fleet-list-light", "fleet", "04b-status-list-light.png", AppThemeMode.Light, "status", null, "overview", false, false, false, "list", false),
+
+        // 2. Host Detail Workbench (Split Services Light/Dark, Docked Terminal Dark, Fingerprint Conflict, Auth Guidance)
+        new("host-detail-light", "host-detail", "05-host-detail-light.png", AppThemeMode.Light, "status", "h-5090", "overview", false, false, false, "grid", false),
+        new("host-detail-dark", "host-detail", "05b-host-detail-dark.png", AppThemeMode.Dark, "status", "h-5090", "overview", false, false, false, "grid", false),
+        new("host-detail-docked-term-dark", "host-detail", "06-host-detail-docked-term-dark.png", AppThemeMode.Dark, "status", "h-5090", "overview", true, false, false, "grid", false),
+        new("host-detail-fingerprint-dark", "host-detail", "10-fingerprint-conflict-dark.png", AppThemeMode.Dark, "status", "h-router", "overview", false, false, false, "grid", false),
+        new("host-detail-auth-light", "host-detail", "16-auth-guidance-light.png", AppThemeMode.Light, "status", "h-auth", "overview", false, false, false, "grid", false),
+
+        // 3. SFTP Files & Cross-Host Transfer Drawer (Dark/Light)
+        new("files-dark", "files", "07-host-files-dark.png", AppThemeMode.Dark, "status", "h-5090", "files", false, false, false, "grid", false),
+        new("files-light", "files", "17-host-files-light.png", AppThemeMode.Light, "status", "h-5090", "files", false, false, false, "grid", false),
+
+        // 4. Port Forwarding & Sniffer Tunnels (Light/Dark)
+        new("tunnels-light", "tunnels", "14-tunnels-light.png", AppThemeMode.Light, "status", "h-5090", "tunnels", false, false, false, "grid", false),
+        new("tunnels-dark", "tunnels", "14b-tunnels-dark.png", AppThemeMode.Dark, "status", "h-5090", "tunnels", false, false, false, "grid", false),
+
+        // 5. Fullscreen ConPTY Terminal Cockpit (Dark Obsidian / Light Follow-Theme)
+        new("fullscreen-term-dark", "terminal", "09-fullscreen-term-dark.png", AppThemeMode.Dark, "status", "h-5090", "overview", false, true, false, "grid", false, "obsidian"),
+        new("fullscreen-term-light", "terminal", "09b-fullscreen-term-light.png", AppThemeMode.Light, "status", "h-5090", "overview", false, true, false, "grid", false, "auto"),
+
+        // 6. Docker Containers & Structured Inspect Drawer (Dark/Light)
+        new("containers-dark", "containers", "11-containers-dark.png", AppThemeMode.Dark, "containers", null, "overview", false, false, false, "grid", true),
+        new("containers-light", "containers", "11b-containers-light.png", AppThemeMode.Light, "containers", null, "overview", false, false, false, "grid", true),
+
+        // 7. Commands, Playbooks & Security Policies (Light/Dark)
+        new("commands-light", "commands", "12-commands-light.png", AppThemeMode.Light, "snippets", null, "overview", false, false, false, "grid", false),
+        new("commands-dark", "commands", "12b-commands-dark.png", AppThemeMode.Dark, "snippets", null, "overview", false, false, false, "grid", false),
+
+        // 8. AI Center & Multi-Agent Attribution (Dark/Light)
+        new("ai-center-dark", "ai", "13-ai-center-dark.png", AppThemeMode.Dark, "ai", null, "overview", false, false, false, "grid", false),
+        new("ai-center-light", "ai", "13b-ai-center-light.png", AppThemeMode.Light, "ai", null, "overview", false, false, false, "grid", false),
+
+        // 9. Vault DPAPI Keystore (Light/Dark)
+        new("vault-light", "vault", "08-vault-light.png", AppThemeMode.Light, "vault", null, "overview", false, false, false, "grid", false),
+        new("vault-dark", "vault", "08b-vault-dark.png", AppThemeMode.Dark, "vault", null, "overview", false, false, false, "grid", false),
+
+        // 10. Settings & Diagnostics (Dark/Light)
+        new("settings-dark", "settings", "15-settings-dark.png", AppThemeMode.Dark, "settings", null, "overview", false, false, false, "grid", false),
+        new("settings-light", "settings", "15b-settings-light.png", AppThemeMode.Light, "settings", null, "overview", false, false, false, "grid", false)
+    ];
+
     public static void RenderAll(string outputDir, Application app)
     {
         Controls.ViewTransitionHelper.SuppressAnimations = true;
@@ -43,125 +107,118 @@ public static partial class OffscreenRenderer
         var fx = BuildSampleFixtures();
         var dummyClient = new DaemonClient(Path.Combine(Path.GetTempPath(), "portico-qa-dummy"), @"\\.\pipe\portico-qa-dummy");
 
-        var scenarios = new (string FileName, AppThemeMode Theme, string Section, string? HostId, string DetailTab, bool DockedTerm, bool FullTerm, bool EmptyHosts, string Layout, string? DockerInspect)[]
+        foreach (var spec in BuildRouteScenarioSpecs())
         {
-            ("01-status-cards-light.png", AppThemeMode.Light, "status", null, "overview", false, false, false, "grid", null),
-            ("02-status-cards-dark.png", AppThemeMode.Dark, "status", null, "overview", false, false, false, "grid", null),
-            ("03-status-empty-light.png", AppThemeMode.Light, "status", null, "overview", false, false, true, "grid", null),
-            ("04-status-list-dark.png", AppThemeMode.Dark, "status", null, "overview", false, false, false, "list", null),
-            ("05-host-detail-light.png", AppThemeMode.Light, "status", "h-5090", "overview", false, false, false, "grid", null),
-            ("06-host-detail-docked-term-dark.png", AppThemeMode.Dark, "status", "h-5090", "overview", true, false, false, "grid", null),
-            ("07-host-files-dark.png", AppThemeMode.Dark, "status", "h-5090", "files", false, false, false, "grid", null),
-            ("08-vault-light.png", AppThemeMode.Light, "vault", null, "overview", false, false, false, "grid", null),
-            ("09-fullscreen-term-dark.png", AppThemeMode.Dark, "status", "h-5090", "overview", false, true, false, "grid", null),
-            ("10-fingerprint-conflict-dark.png", AppThemeMode.Dark, "status", "h-router", "overview", false, false, false, "grid", null),
-            ("11-containers-dark.png", AppThemeMode.Dark, "containers", null, "overview", false, false, false, "grid", fx.DockerInspect),
-            ("11b-containers-light.png", AppThemeMode.Light, "containers", null, "overview", false, false, false, "grid", fx.DockerInspect),
-            ("12-commands-light.png", AppThemeMode.Light, "snippets", null, "overview", false, false, false, "grid", null),
-            ("12b-commands-dark.png", AppThemeMode.Dark, "snippets", null, "overview", false, false, false, "grid", null),
-            ("13-ai-center-dark.png", AppThemeMode.Dark, "ai", null, "overview", false, false, false, "grid", null),
-            ("13b-ai-center-light.png", AppThemeMode.Light, "ai", null, "overview", false, false, false, "grid", null),
-            ("14-tunnels-light.png", AppThemeMode.Light, "status", "h-5090", "tunnels", false, false, false, "grid", null),
-            ("15-settings-dark.png", AppThemeMode.Dark, "settings", null, "overview", false, false, false, "grid", null),
-            ("15b-settings-light.png", AppThemeMode.Light, "settings", null, "overview", false, false, false, "grid", null),
-            ("16-auth-guidance-light.png", AppThemeMode.Light, "status", "h-auth", "overview", false, false, false, "grid", null),
-            ("17-host-files-light.png", AppThemeMode.Light, "status", "h-5090", "files", false, false, false, "grid", null),
-            ("08b-vault-dark.png", AppThemeMode.Dark, "vault", null, "overview", false, false, false, "grid", null)
-        };
-
-        foreach (var (fileName, theme, section, hostId, detailTab, dockedTerm, fullTerm, emptyHosts, layout, dockerInspect) in scenarios)
-        {
-            ThemeManager.Apply(theme, app);
-            var prefs = new UiPreferences
-            {
-                Appearance = theme == AppThemeMode.Light ? "light" : "dark",
-                TerminalTheme = "obsidian",
-                TerminalFontSize = 12.5,
-                SidebarWidth = 216.0,
-                FleetLayout = layout
-            };
-            var win = new MainWindow(dummyClient, prefs, offlineDemoMode: true)
-            {
-                Width = 1280,
-                Height = 800,
-                WindowStartupLocation = WindowStartupLocation.Manual,
-                Left = -32000,
-                Top = -32000,
-                ShowInTaskbar = false,
-                ShowActivated = false,
-                WindowBackdropType = Wpf.Ui.Controls.WindowBackdropType.None
-            };
-            win.LoadQaFixture(
-                emptyHosts ? [] : fx.Hosts,
-                emptyHosts ? new() : fx.Snapshots,
-                hostId,
-                section,
-                detailTab,
-                dockedTerm,
-                fullTerm,
-                fx.Files,
-                fx.Transfers,
-                fx.Approvals,
-                fx.Activity,
-                fx.Commands,
-                fx.Playbooks,
-                fx.Policies,
-                fx.Logs,
-                dockerInspect,
-                fx.TunnelRules,
-                fx.Tunnels,
-                fx.Ports,
-                fx.JitGrants,
-                fx.Services);
-
-            // Show offscreen at (-32000,-32000) so WPF-UI 4.3.0 controls (AutoSuggestBox.AcquireTemplateResources)
-            // have a live Window + HwndSource during OnApplyTemplate(), and NavigationView settles its pane width.
-            var bgBrush = ResolveMicaBackdropBrush(app);
-            var fgBrush = ResolveBrush(app, "TextFillColorPrimaryBrush", "TextPrimaryBrush");
-
-            FrameworkElement root;
-            win.Show();
-            try
-            {
-                PumpUntilNavigationSettled(win);
-                root = (FrameworkElement)win.Content;
-                win.Content = null;
-            }
-            finally
-            {
-                win.Close();
-            }
-
-            // Re-parent into a brand-new 1280x800 Border after closing Session 0's 1024x768-clamped HWND
-            // so WPF performs a fresh unconstrained 1280x800 Measure/Arrange pass with zero right/bottom clipping.
-            var hostBorder = new Border
-            {
-                Width = 1280,
-                Height = 800,
-                Background = bgBrush,
-                Child = root
-            };
-            TextOptions.SetTextFormattingMode(hostBorder, TextFormattingMode.Ideal);
-            TextOptions.SetTextRenderingMode(hostBorder, TextRenderingMode.Grayscale);
-            TextElement.SetForeground(hostBorder, fgBrush);
-            hostBorder.Measure(new Size(1280, 800));
-            hostBorder.Arrange(new Rect(0, 0, 1280, 800));
-            hostBorder.UpdateLayout();
-            ThemeManager.SyncTitleBarsInTree(hostBorder, theme, fgBrush);
-            hostBorder.UpdateLayout();
-
-            var rtb = new RenderTargetBitmap(1280, 800, 96, 96, PixelFormats.Pbgra32);
-            rtb.Render(hostBorder);
-
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(rtb));
-            using var fs = File.Create(Path.Combine(outputDir, fileName));
-            encoder.Save(fs);
+            RenderRouteScenario(spec, outputDir, app, dummyClient, fx);
         }
 
         // Render all 13 main-window Fluent 2 native ContentDialogs (Light & Dark),
-        // independent Mica Alt ApprovalPopupWindow renders, and Menu/Snackbar showcases.
+        // independent Mica Alt ApprovalPopupWindow dual-mode renders (L3 SUDO & STG Countdown, Light & Dark),
+        // and Menu/Snackbar showcases.
         RenderAllDialogs(outputDir, app, dummyClient, fx);
+    }
+
+    internal static void RenderRouteScenario(
+        QaRouteScenarioSpec spec,
+        string outputDir,
+        Application app,
+        DaemonClient dummyClient) =>
+        RenderRouteScenario(spec, outputDir, app, dummyClient, BuildSampleFixtures());
+
+    private static void RenderRouteScenario(
+        QaRouteScenarioSpec spec,
+        string outputDir,
+        Application app,
+        DaemonClient dummyClient,
+        QaFixture fx)
+    {
+        Directory.CreateDirectory(outputDir);
+        ThemeManager.Apply(spec.Theme, app);
+        var prefs = new UiPreferences
+        {
+            Appearance = spec.Theme == AppThemeMode.Light ? "light" : "dark",
+            TerminalTheme = spec.TerminalTheme,
+            TerminalFontSize = 12.5,
+            SidebarWidth = 216.0,
+            FleetLayout = spec.Layout
+        };
+        var win = new MainWindow(dummyClient, prefs, offlineDemoMode: true)
+        {
+            Width = 1280,
+            Height = 800,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -32000,
+            Top = -32000,
+            ShowInTaskbar = false,
+            ShowActivated = false,
+            WindowBackdropType = Wpf.Ui.Controls.WindowBackdropType.None
+        };
+        win.LoadQaFixture(
+            spec.EmptyHosts ? [] : fx.Hosts,
+            spec.EmptyHosts ? new() : fx.Snapshots,
+            spec.HostId,
+            spec.Section,
+            spec.DetailTab,
+            spec.DockedTerm,
+            spec.FullTerm,
+            fx.Files,
+            fx.Transfers,
+            fx.Approvals,
+            fx.Activity,
+            fx.Commands,
+            fx.Playbooks,
+            fx.Policies,
+            fx.Logs,
+            spec.WithDockerInspect ? fx.DockerInspect : null,
+            fx.TunnelRules,
+            fx.Tunnels,
+            fx.Ports,
+            fx.JitGrants,
+            fx.Services);
+
+        // Show offscreen at (-32000,-32000) so WPF-UI 4.3.0 controls (AutoSuggestBox.AcquireTemplateResources)
+        // have a live Window + HwndSource during OnApplyTemplate(), and NavigationView settles its pane width.
+        var bgBrush = ResolveMicaBackdropBrush(app);
+        var fgBrush = ResolveBrush(app, "TextFillColorPrimaryBrush", "TextPrimaryBrush");
+
+        FrameworkElement root;
+        win.Show();
+        try
+        {
+            PumpUntilNavigationSettled(win);
+            root = (FrameworkElement)win.Content;
+            win.Content = null;
+        }
+        finally
+        {
+            win.Close();
+        }
+
+        // Re-parent into a brand-new 1280x800 Border after closing Session 0's 1024x768-clamped HWND
+        // so WPF performs a fresh unconstrained 1280x800 Measure/Arrange pass with zero right/bottom clipping.
+        var hostBorder = new Border
+        {
+            Width = 1280,
+            Height = 800,
+            Background = bgBrush,
+            Child = root
+        };
+        TextOptions.SetTextFormattingMode(hostBorder, TextFormattingMode.Ideal);
+        TextOptions.SetTextRenderingMode(hostBorder, TextRenderingMode.Grayscale);
+        TextElement.SetForeground(hostBorder, fgBrush);
+        hostBorder.Measure(new Size(1280, 800));
+        hostBorder.Arrange(new Rect(0, 0, 1280, 800));
+        hostBorder.UpdateLayout();
+        ThemeManager.SyncTitleBarsInTree(hostBorder, spec.Theme, fgBrush);
+        hostBorder.UpdateLayout();
+
+        var rtb = new RenderTargetBitmap(1280, 800, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(hostBorder);
+
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(rtb));
+        using var fs = File.Create(Path.Combine(outputDir, spec.FileName));
+        encoder.Save(fs);
     }
 
     private static void PumpUntilNavigationSettled(MainWindow win)
@@ -190,44 +247,51 @@ public static partial class OffscreenRenderer
 
     private static void RenderDialogSnapshot(Window dlg, int width, int height, string outPath, Application app)
     {
-        var root = (FrameworkElement)dlg.Content;
-        dlg.Content = null;
-
-        int resolvedHeight = height;
-        if (resolvedHeight <= 0)
+        try
         {
-            root.Measure(new Size(width, 960));
-            resolvedHeight = Math.Clamp((int)Math.Ceiling(root.DesiredSize.Height) + 2, 180, 760);
+            var root = (FrameworkElement)dlg.Content;
+            dlg.Content = null;
+
+            int resolvedHeight = height;
+            if (resolvedHeight <= 0)
+            {
+                root.Measure(new Size(width, 960));
+                resolvedHeight = Math.Clamp((int)Math.Ceiling(root.DesiredSize.Height) + 2, 180, 760);
+            }
+
+            var fgBrush = ResolveBrush(app, "TextFillColorPrimaryBrush", "TextPrimaryBrush");
+            var wrapper = new Border
+            {
+                Width = width,
+                Height = resolvedHeight,
+                CornerRadius = new CornerRadius(8),
+                BorderBrush = ResolveBrush(app, "ControlElevationBorderBrush", "CardStrokeColorDefaultBrush"),
+                BorderThickness = new Thickness(1),
+                Background = ResolveMicaBackdropBrush(app),
+                ClipToBounds = true,
+                Child = root
+            };
+            TextOptions.SetTextFormattingMode(wrapper, TextFormattingMode.Ideal);
+            TextOptions.SetTextRenderingMode(wrapper, TextRenderingMode.Grayscale);
+            TextElement.SetForeground(wrapper, fgBrush);
+            dlg.Content = wrapper;
+            wrapper.Measure(new Size(width, resolvedHeight));
+            wrapper.Arrange(new Rect(0, 0, width, resolvedHeight));
+            wrapper.UpdateLayout();
+            ThemeManager.SyncTitleBarsInTree(wrapper, ThemeManager.Current, fgBrush);
+            wrapper.UpdateLayout();
+
+            var rtb = new RenderTargetBitmap(width, resolvedHeight, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(wrapper);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(rtb));
+            using var fs = File.Create(outPath);
+            encoder.Save(fs);
         }
-
-        var fgBrush = ResolveBrush(app, "TextFillColorPrimaryBrush", "TextPrimaryBrush");
-        var wrapper = new Border
+        finally
         {
-            Width = width,
-            Height = resolvedHeight,
-            CornerRadius = new CornerRadius(8),
-            BorderBrush = ResolveBrush(app, "ControlElevationBorderBrush", "CardStrokeColorDefaultBrush"),
-            BorderThickness = new Thickness(1),
-            Background = ResolveMicaBackdropBrush(app),
-            ClipToBounds = true,
-            Child = root
-        };
-        TextOptions.SetTextFormattingMode(wrapper, TextFormattingMode.Ideal);
-        TextOptions.SetTextRenderingMode(wrapper, TextRenderingMode.Grayscale);
-        TextElement.SetForeground(wrapper, fgBrush);
-        dlg.Content = wrapper;
-        wrapper.Measure(new Size(width, resolvedHeight));
-        wrapper.Arrange(new Rect(0, 0, width, resolvedHeight));
-        wrapper.UpdateLayout();
-        ThemeManager.SyncTitleBarsInTree(wrapper, ThemeManager.Current, fgBrush);
-        wrapper.UpdateLayout();
-
-        var rtb = new RenderTargetBitmap(width, resolvedHeight, 96, 96, PixelFormats.Pbgra32);
-        rtb.Render(wrapper);
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(rtb));
-        using var fs = File.Create(outPath);
-        encoder.Save(fs);
+            dlg.Close();
+        }
     }
 
     private static void RenderMenuAndSnackbarShowcase(string outPath, Application app, List<HostItem> hosts)
