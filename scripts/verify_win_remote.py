@@ -21,6 +21,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+try:
+    from win_remote_sync import build_cargo_path_command, sync_and_prune_windows
+except ImportError:
+    from scripts.win_remote_sync import build_cargo_path_command, sync_and_prune_windows
+
 DEFAULT_HOST = "主 windows"
 DEFAULT_WORKSPACE = "portico-windows"
 DEFAULT_REMOTE_QA_DIR = "qa-shots-fluent2-verify"
@@ -315,6 +320,7 @@ def run_remote_exec(
     timeout_secs: int,
     dry_run: bool,
     max_retries: int = DEFAULT_MAX_RETRIES,
+    display_cmd: str | None = None,
 ) -> Any | None:
     cmd = [
         str(cli), "exec", host,
@@ -323,12 +329,14 @@ def run_remote_exec(
         "--sample-secs", str(timeout_secs),
         "--json", "--", remote_cmd,
     ]
-    print(f"[STEP] {step}: {remote_cmd}")
-    rc, stdout, stderr, parsed = run_cli(
-        cmd, step=step, timeout_secs=timeout_secs + 30, dry_run=dry_run, max_retries=max_retries
-    )
+    shown_cmd = display_cmd if display_cmd is not None else remote_cmd
+    print(f"[STEP] {step}: {shown_cmd}")
     if dry_run:
-        return parsed
+        print(f"[DRY-RUN] [{step}] {format_command([*cmd[:-1], shown_cmd])}")
+        return {}
+    rc, stdout, stderr, parsed = run_cli(
+        cmd, step=step, timeout_secs=timeout_secs + 30, dry_run=False, max_retries=max_retries
+    )
 
     remote_exit = parsed.get("exit_code") if isinstance(parsed, dict) else None
     status = parsed.get("status") if isinstance(parsed, dict) else None
@@ -447,30 +455,22 @@ def main(argv: Iterable[str] | None = None) -> int:
             cli, args.host, args.workspace, min(args.timeout, 60), args.dry_run, max_retries=args.max_retries
         )
 
-        # 1. Sync apps/windows -> remote workspace portico-windows
+        # 1. Sync apps/windows -> remote workspace and prune orphan .cs/.xaml sources
         if not args.skip_sync:
-            sync_cmd = [
-                str(cli), "sync", args.host, str(repo_root),
-                "--workspace", args.workspace, "--path", "apps/windows",
-                "--exclude", "bin", "--exclude", "obj", "--exclude", ".vs", "--exclude", "*.user", "--json",
-            ]
-            print("[STEP] sync: syncing apps/windows to remote workspace...")
-            rc, stdout, stderr, parsed = run_cli(
-                sync_cmd, step="sync", timeout_secs=args.timeout, dry_run=args.dry_run, max_retries=args.max_retries
+            remote_root = sync_and_prune_windows(
+                cli=cli,
+                host=args.host,
+                workspace=args.workspace,
+                repo_root=repo_root,
+                remote_root=remote_root,
+                timeout_secs=args.timeout,
+                dry_run=args.dry_run,
+                max_retries=args.max_retries,
+                run_cli_fn=run_cli,
+                run_remote_exec_fn=run_remote_exec,
+                error_cls=RemoteStepError,
+                extract_details_fn=extract_exec_details,
             )
-            if not args.dry_run:
-                if rc != 0:
-                    raise RemoteStepError(
-                        step="sync", exit_code=rc, message="portico sync failed.",
-                        details=extract_exec_details(stdout, stderr, parsed),
-                    )
-                if isinstance(parsed, dict):
-                    if parsed.get("remote_dir"):
-                        remote_root = str(parsed["remote_dir"]).rstrip("\\/")
-                    print(
-                        f"       synced files={parsed.get('files_synced')} "
-                        f"bytes={parsed.get('archive_bytes')} duration_ms={parsed.get('duration_ms')}"
-                    )
 
         # 2. Remote Release build
         run_remote_exec(
@@ -559,7 +559,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         if args.full_e2e:
             run_remote_exec(
                 cli, args.host, args.workspace,
-                r"$env:Path = \"$env:USERPROFILE\.cargo\bin;\" + $env:Path; cargo test --workspace",
+                build_cargo_path_command("cargo test --workspace"),
                 step="cargo-test", timeout_secs=max(args.timeout, 360), dry_run=args.dry_run, max_retries=args.max_retries,
             )
             run_remote_exec(
@@ -570,7 +570,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         if args.install:
             run_remote_exec(
                 cli, args.host, args.workspace,
-                r"$env:Path = \"$env:USERPROFILE\.cargo\bin;\" + $env:Path; .\apps\windows\scripts\install.ps1",
+                build_cargo_path_command(r".\apps\windows\scripts\install.ps1"),
                 step="install", timeout_secs=max(args.timeout, 360), dry_run=args.dry_run, max_retries=args.max_retries,
             )
 
